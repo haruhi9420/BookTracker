@@ -480,3 +480,140 @@ def build_clean_share_zip(app_root: Path, output_zip: Path) -> Dict[str, Any]:
         "size_bytes": output_zip.stat().st_size if output_zip.exists() else 0,
         "excluded": excluded_seen,
     }
+
+
+_LEND_TAG_RE = re.compile(r"\[借出:([^\]|]+)(?:\|([^\]]*))?\]")
+
+
+def parse_lending_tag(note: Any) -> Optional[Dict[str, str]]:
+    """從備註解析借出標記 [借出:對象|YYYY-MM-DD]。"""
+    m = _LEND_TAG_RE.search(str(note or ""))
+    if not m:
+        return None
+    return {"borrower": m.group(1).strip(), "date": (m.group(2) or "").strip()}
+
+
+def set_lending_tag(note: Any, borrower: str = "", lend_date: str = "") -> str:
+    """新增、更新或移除備註中的 [借出:對象|日期] 標記（完整保留 [電子書] 與其他原有備註）。"""
+    cleaned = _LEND_TAG_RE.sub("", str(note or "")).strip()
+    cleaned = re.sub(r"\s{2,}", " ", cleaned)
+    b = str(borrower or "").strip().replace("]", "").replace("|", "")
+    if not b:
+        return cleaned
+    d = str(lend_date or datetime.now().strftime("%Y-%m-%d")).strip()
+    tag = f"[借出:{b}|{d}]"
+    return f"{cleaned} {tag}".strip() if cleaned else tag
+
+
+def _safe_price_int(val: Any) -> int:
+    if val is None or val == "":
+        return 0
+    if isinstance(val, (int, float)):
+        return max(0, int(round(val)))
+    m = re.search(r"\d+", str(val).replace(",", ""))
+    return int(m.group(0)) if m else 0
+
+
+def compute_upcoming_releases(
+    sheet_state: Optional[Dict[str, Any]],
+    latest_books: Optional[List[Dict[str, Any]]] = None,
+    days_ahead: int = 7,
+    vip_cfg: Optional[Dict[str, Any]] = None,
+    today_date: Optional[Any] = None,
+) -> List[Dict[str, Any]]:
+    """
+    彙整未來 N 天（含今天，days_left = 0..days_ahead）即將發售的書籍：
+    來源涵蓋「實體待購買清單」、「電子書待購買清單」以及最新書單中命中「特別關注／追蹤系列」的預購新書。
+    """
+    today = today_date or datetime.now().date()
+    st = sheet_state or {}
+    out: List[Dict[str, Any]] = []
+    seen: set = set()
+
+    def _try_add(
+        title: str,
+        pub_date_raw: str,
+        publisher: str,
+        edition: str,
+        price: Any,
+        source_label: str,
+        is_vip: bool = False,
+        url: str = "",
+        isbn: str = "",
+        book_key: str = "",
+    ) -> None:
+        ds = str(pub_date_raw or "").strip()[:10]
+        if len(ds) < 10:
+            return
+        try:
+            d = datetime.strptime(ds, "%Y-%m-%d").date()
+        except ValueError:
+            return
+        delta = (d - today).days
+        if delta < 0 or delta > max(0, int(days_ahead)):
+            return
+        p = parse_book_title(title)
+        dk = (book_key or p.book_key or title).strip().lower()
+        if dk in seen:
+            return
+        seen.add(dk)
+        if not is_vip and vip_cfg:
+            matched, _ = match_vip_watch({"title": title, "series_name": p.series_name, "author": ""}, vip_cfg)
+            is_vip = matched
+        out.append({
+            "book_key": book_key or p.book_key or title,
+            "title": title,
+            "publisher": normalize_publisher(publisher),
+            "edition": edition or p.edition or "普通版",
+            "publish_date": ds,
+            "days_left": delta,
+            "days_label": "🔥 今天發售" if delta == 0 else ("⏰ 明天發售" if delta == 1 else f"📅 {delta} 天後發售"),
+            "price": _safe_price_int(price),
+            "source_label": source_label,
+            "is_vip": is_vip,
+            "url": url or "",
+            "isbn": isbn or "",
+        })
+
+    for src_label, rows in (
+        ("待購買清單（實體）", st.get("wishlist") or []),
+        ("電子書待購買清單", st.get("ebook_wishlist") or []),
+    ):
+        for r in rows:
+            t = str(r.get("書名") or "").strip()
+            if not t:
+                continue
+            _try_add(
+                title=t,
+                pub_date_raw=str(r.get("出版日") or ""),
+                publisher=str(r.get("出版社") or ""),
+                edition=str(r.get("版本") or ""),
+                price=r.get("優惠價") or r.get("定價"),
+                source_label=src_label,
+                url=str(r.get("連結") or ""),
+                isbn=str(r.get("ISBN") or ""),
+                book_key=str(r.get("辨識鍵") or ""),
+            )
+
+    for b in (latest_books or []):
+        if b.get("is_blacklisted") or b.get("dismissed"):
+            continue
+        if not (b.get("is_vip") or b.get("is_tracked")):
+            continue
+        if b.get("existing_status") == "已購買":
+            continue
+        _try_add(
+            title=str(b.get("title") or "").strip(),
+            pub_date_raw=str(b.get("publish_date") or ""),
+            publisher=str(b.get("publisher") or ""),
+            edition=str(b.get("edition") or ""),
+            price=b.get("sale_price") or b.get("list_price"),
+            source_label="👑 特別關注新書" if b.get("is_vip") else "⭐ 追蹤續集新書",
+            is_vip=bool(b.get("is_vip")),
+            url=str(b.get("url") or ""),
+            isbn=str(b.get("isbn") or ""),
+            book_key=str(b.get("book_key") or ""),
+        )
+
+    out.sort(key=lambda x: (x["days_left"], 0 if x["is_vip"] else 1, x["title"]))
+    return out

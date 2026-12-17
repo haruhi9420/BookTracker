@@ -173,3 +173,43 @@ class GasClient:
                 "isbns": isbns or [],
             },
         ).get("result", {})
+
+    def update_book(
+        self,
+        sheet_type: str,
+        book_key: str = "",
+        orig_title: str = "",
+        orig_isbn: str = "",
+        updates: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """單筆即時編輯指定分頁的書籍欄位（含借出備註更新）。"""
+        return self._post(
+            "update_book",
+            {
+                "sheet_type": sheet_type,
+                "book_key": book_key or "",
+                "orig_title": orig_title or "",
+                "orig_isbn": orig_isbn or "",
+                "updates": updates or {},
+            },
+        ).get("result", {})
+
+    def move_wishlist_target(
+        self,
+        from_sheet: str,
+        to_sheet: str,
+        book_key: str = "",
+        title: str = "",
+        isbn: str = "",
+    ) -> Dict[str, Any]:
+        """將待購書籍於「待購買清單（實體）」⇄「電子書待購買清單」間安全搬移。"""
+        return self._post(
+            "move_wishlist_target",
+            {
+                "from_sheet": from_sheet,
+                "to_sheet": to_sheet,
+                "book_key": book_key or "",
+                "title": title or "",
+                "isbn": isbn or "",
+            },
+        ).get("result", {})

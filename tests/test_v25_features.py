@@ -658,3 +658,134 @@ def test_v260_config_persistence_three_modes_and_revert_delete(monkeypatch, tmp_
     assert b0["existing_status"] == ""
     assert b0["existing_detail"] == {}
     assert b0["from_discord"] is True
+
+
+def test_v270_edit_move_lend_release_webhook_and_update_check(monkeypatch, tmp_path):
+    """驗證 v2.7.0 八大新功能：單筆編輯、實體⇄電子互轉、借出標籤、獨立發售倒數 Webhook、官方預告解析與 GitHub 版本檢查。"""
+    from datetime import date
+    import app as app_mod
+    import core.config as cfg_mod
+    import core.notifier as notif_mod
+    import core.paths as paths_mod
+    from core.analytics import compute_upcoming_releases, parse_lending_tag, set_lending_tag
+    from scrapers.kadokawa_official import _clean_kadokawa_title, _parse_shipping_date
+
+    # 1. 借出標籤讀寫（保留原有 [電子書] 與其他備註）
+    n1 = set_lending_tag("[電子書] 活動特典", "小明", "2026-12-18")
+    assert "[電子書]" in n1 and "[借出:小明|2026-12-18]" in n1
+    parsed = parse_lending_tag(n1)
+    assert parsed == {"borrower": "小明", "date": "2026-12-18"}
+    n2 = set_lending_tag(n1, "")
+    assert n2 == "[電子書] 活動特典"
+    assert parse_lending_tag(n2) is None
+
+    # 2. 台灣角川預購標題清理與出貨月推估
+    assert _parse_shipping_date("預購-示範輕小說 (7) （特裝版）【2027年3月下旬出貨】") == "2027-03-25"
+    assert _clean_kadokawa_title("✨預購-示範輕小說 (7) （特裝版）【2027年3月下旬出貨】") == "示範輕小說 (7) （特裝版）"
+
+    # 3. 發售日倒數計算
+    up = compute_upcoming_releases(
+        {
+            "wishlist": [
+                {"書名": "示範今天發售(01)", "出版社": "東立", "出版日": "2026-12-18", "優惠價": 150},
+                {"書名": "示範明天發售(02)", "出版社": "東立", "出版日": "2026-12-19", "優惠價": 240},
+                {"書名": "示範太遠發售(03)", "出版社": "東立", "出版日": "2027-02-01", "優惠價": 240},
+            ],
+            "ebook_wishlist": [],
+        },
+        days_ahead=7,
+        today_date=date(2026, 12, 18),
+    )
+    assert [u["title"] for u in up] == ["示範今天發售(01)", "示範明天發售(02)"]
+    assert up[0]["days_left"] == 0 and up[1]["days_left"] == 1
+
+    # 4. 獨立發售倒數 Discord Webhook 嚴格隔離測試（絕不混用一般抓書 Webhook！）
+    posted_urls = []
+
+    class _OkResp:
+        status_code = 204
+        def raise_for_status(self): pass
+        def json(self):
+            return {"tag_name": "v2.8.0", "name": "BookTracker v2.8.0", "html_url": "https://github.com/haruhi9420/BookTracker/releases/tag/v2.8.0", "published_at": "2026-12-20T00:00:00Z", "body": "New"}
+
+    monkeypatch.setattr(notif_mod.requests, "post", lambda url, **kw: (posted_urls.append(url), _OkResp())[1])
+    monkeypatch.setattr(notif_mod, "send_windows_toast", lambda *a, **kw: False)
+    test_cfg = {
+        "notifications": {
+            "windows_toast_enabled": False,
+            "discord_webhook_url": "https://discord.com/api/webhooks/0001/GENERAL_ONLY",
+            "release_discord_webhook_url": "https://discord.com/api/webhooks/0002/RELEASE_ONLY",
+        }
+    }
+    res_rel = notif_mod.dispatch_release_countdown_notification(test_cfg, "測試倒數", "內容", force_test=True)
+    assert res_rel["release_webhook"] is True
+    assert posted_urls == ["https://discord.com/api/webhooks/0002/RELEASE_ONLY"]
+    # 去識別化必須同時遮罩兩條 Webhook
+    san = cfg_mod.get_sanitized_config(test_cfg)
+    assert "GENERAL_ONLY" not in str(san) and "RELEASE_ONLY" not in str(san)
+
+    # 5. API 端點整合測試（update_book / lend_book / move_wishlist / check_update）
+    monkeypatch.setattr(app_mod, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(app_mod, "get_bundle_root", lambda: tmp_path)
+    monkeypatch.setattr(paths_mod, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(paths_mod, "get_bundle_root", lambda: tmp_path)
+    monkeypatch.setattr(cfg_mod, "get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr(app_mod.requests, "get", lambda *a, **kw: _OkResp())
+
+    gas_ops = []
+
+    class _FakeGas27:
+        def is_configured(self): return True
+        def update_book(self, sheet_type, book_key="", orig_title="", orig_isbn="", updates=None):
+            gas_ops.append(("update_book", sheet_type, updates))
+            return {"updated": 1, "sheet": sheet_type}
+        def move_wishlist_target(self, from_sheet, to_sheet, book_key="", title="", isbn=""):
+            gas_ops.append(("move_wishlist", from_sheet, to_sheet, title))
+            return {"moved": 1, "destination": "電子書待購買清單"}
+        def get_state(self):
+            return {"wishlist": [], "ebook_wishlist": [], "purchased": [], "tracked": []}
+
+    monkeypatch.setattr(app_mod, "GasClient", lambda *a, **kw: _FakeGas27())
+    monkeypatch.setattr(app_mod, "threading", type("_NoBg27", (), {
+        "Thread": staticmethod(lambda target=None, daemon=True, **kw: type("_T", (), {"start": lambda self: None})()),
+        "Lock": __import__("threading").Lock,
+        "RLock": __import__("threading").RLock,
+        "Event": __import__("threading").Event,
+        "Timer": __import__("threading").Timer,
+    }))
+
+    flask_app = app_mod.create_app()
+    client = flask_app.test_client()
+
+    from core.storage import LocalStorage
+    st = LocalStorage(tmp_path / "data" / "booktracker.db")
+    st.set_kv("sheet_state", {
+        "wishlist": [{"書名": "示範搬移書(01)", "辨識鍵": "示範搬移書::v1::normal", "ISBN": "9786264001111", "優惠價": 200}],
+        "ebook_wishlist": [],
+        "purchased": [{"書名": "示範借出書(01)", "辨識鍵": "示範借出書::v1::normal", "ISBN": "9786264002222", "備註": ""}],
+    })
+
+    # 編輯價格
+    r_upd = client.post("/api/sheet/update_book", json={
+        "sheet_type": "physical", "book_key": "示範搬移書::v1::normal", "orig_title": "示範搬移書(01)",
+        "updates": {"sale_price": 180, "note": "會場價"},
+    })
+    assert r_upd.status_code == 200 and st.get_kv("sheet_state")["wishlist"][0]["優惠價"] == 180
+
+    # 實體 ⇄ 電子書互轉
+    r_mv = client.post("/api/sheet/move_wishlist", json={
+        "from_sheet": "physical", "to_sheet": "ebook", "book_key": "示範搬移書::v1::normal", "title": "示範搬移書(01)",
+    })
+    assert r_mv.status_code == 200
+    assert len(st.get_kv("sheet_state")["wishlist"]) == 0 and len(st.get_kv("sheet_state")["ebook_wishlist"]) == 1
+
+    # 借出登記
+    r_lend = client.post("/api/sheet/lend_book", json={
+        "book_key": "示範借出書::v1::normal", "title": "示範借出書(01)", "current_note": "", "borrower": "阿華", "lend_date": "2026-12-18",
+    })
+    assert r_lend.status_code == 200 and "[借出:阿華|2026-12-18]" in st.get_kv("sheet_state")["purchased"][0]["備註"]
+
+    # GitHub 版本檢查
+    r_chk = client.get("/api/system/check_update")
+    j_chk = r_chk.get_json()
+    assert r_chk.status_code == 200 and j_chk["has_update"] is True and j_chk["latest_version"] == "2.8.0"

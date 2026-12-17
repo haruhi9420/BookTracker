@@ -12,7 +12,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "gas_token": "",
     "categories": ["輕小說", "漫畫"],
     "limit_per_category": 60,
-    "store_priority": ["博客來", "誠品線上", "金石堂"],
+    "store_priority": ["博客來", "誠品線上", "金石堂", "東立官網", "台灣角川官網"],
     "dedup_priority": ["price", "store", "completeness"],
     "enrich_weights": {
         "isbn_bonus": 18,
@@ -28,6 +28,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "discord_books": True,
         "eslite": True,
         "kingstone": True,
+        "tongli_official": True,
+        "kadokawa_official": True,
     },
     "discord_bot_token": "",
     "discord_channel_ids": [],
@@ -79,7 +81,11 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "notify_on_tracked": True,
         "notify_on_scraper_fail": True,
         "discord_webhook_url": "",
+        "notify_release_countdown": True,
+        "release_countdown_days": 1,
+        "release_discord_webhook_url": "",
     },
+    "github_repo": "haruhi9420/BookTracker",
     "barcode_scanner": {
         "enabled": True,
         "auto_detect_cino": True,
@@ -204,6 +210,9 @@ def get_sanitized_config(cfg: Dict[str, Any] | None = None) -> Dict[str, Any]:
     if c.get("google_books_api_key"):
         c["google_books_api_key"] = "***REDACTED***"
     notif = c.get("notifications")
-    if isinstance(notif, dict) and notif.get("discord_webhook_url"):
-        notif["discord_webhook_url"] = "https://discord.com/api/webhooks/***REDACTED***"
+    if isinstance(notif, dict):
+        if notif.get("discord_webhook_url"):
+            notif["discord_webhook_url"] = "https://discord.com/api/webhooks/***REDACTED***"
+        if notif.get("release_discord_webhook_url"):
+            notif["release_discord_webhook_url"] = "https://discord.com/api/webhooks/***REDACTED***"
     return c

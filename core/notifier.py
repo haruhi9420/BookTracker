@@ -126,3 +126,51 @@ def dispatch_notification(
             f"Windows 桌面通知={toast_sent}｜Discord Webhook={webhook_sent}\n{message[:400]}",
         )
     return {"toast": toast_sent, "webhook": webhook_sent}
+
+
+def dispatch_release_countdown_notification(
+    cfg: Dict[str, Any],
+    title: str,
+    message: str,
+    color: int = 0xF59E0B,
+    force_test: bool = False,
+) -> Dict[str, Any]:
+    """
+    發售日倒數專屬主動通知：
+    - 嚴格只走專屬的 `notifications.release_discord_webhook_url`（絕不混用一般抓書／系統通知 Webhook！）。
+    - 同時依設定發送 Windows 桌面通知氣泡。
+    """
+    log = get_action_logger()
+    ncfg = cfg.get("notifications") or {}
+    toast_sent = False
+    webhook_sent = False
+
+    if force_test or ncfg.get("windows_toast_enabled", True):
+        toast_sent = send_windows_toast(title, message)
+
+    wh_url = (ncfg.get("release_discord_webhook_url") or "").strip()
+    if wh_url:
+        payload = {
+            "username": "BookTracker 發售倒數提醒",
+            "embeds": [
+                {
+                    "title": str(title)[:250],
+                    "description": str(message)[:3500],
+                    "color": int(color),
+                }
+            ],
+        }
+        try:
+            r = requests.post(wh_url, json=payload, timeout=10)
+            webhook_sent = 200 <= r.status_code < 300
+        except Exception:
+            webhook_sent = False
+
+    if toast_sent or webhook_sent:
+        log.info(
+            "發售倒數",
+            "notify.release_countdown",
+            f"已發送發售日倒數通知：{title}",
+            f"Windows 桌面通知={toast_sent}｜發售倒數專屬 Webhook={webhook_sent}\n{message[:400]}",
+        )
+    return {"toast": toast_sent, "release_webhook": webhook_sent}

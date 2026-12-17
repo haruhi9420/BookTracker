@@ -32,10 +32,12 @@ from flask import Flask, Response, jsonify, request, send_file, send_from_direct
 from core.analytics import (
     build_clean_share_zip,
     compute_collection_stats,
+    compute_upcoming_releases,
     detect_volume_gaps,
     export_sheets_to_xlsx,
     match_blacklist,
     match_vip_watch,
+    set_lending_tag,
 )
 from core.barcode_scanner import HardwareBarcodeScanner, extract_barcode_digits
 from core.config import get_sanitized_config, load_config, save_config
@@ -44,7 +46,7 @@ from core.gas_client import GasClient, GasClientError
 from core.logger import get_action_logger
 from core.models import BookItem, deduplicate_books
 from core.normalizer import classify_purchase_target, normalize_isbn, normalize_publisher, parse_book_title
-from core.notifier import dispatch_notification, play_scan_sound
+from core.notifier import dispatch_notification, dispatch_release_countdown_notification, play_scan_sound
 from core.organizer import (
     annotate_new_books,
     apply_series_publisher_inference,
@@ -67,9 +69,18 @@ from core.scraper_loader import load_external_scrapers
 from core.storage import LocalStorage
 from core.tray import start_system_tray
 
+APP_VERSION = "2.7.0"
+
 # 背景長任務狀態（例如批量補齊舊書資訊）
 JOBS: Dict[str, Dict[str, Any]] = {}
 JOBS_LOCK = threading.Lock()
+
+
+def _parse_semver_tuple(ver_str: str) -> tuple:
+    nums = [int(x) for x in re.findall(r"\d+", str(ver_str or ""))[:4]]
+    while len(nums) < 3:
+        nums.append(0)
+    return tuple(nums)
 
 
 def create_app() -> Flask:
@@ -325,7 +336,78 @@ def create_app() -> Flask:
                     "、".join(broken) + "，請至「執行紀錄 LOG」檢視詳情。",
                     color=0xEF4444,
                 )
+        try:
+            check_and_dispatch_release_countdown(force_send=False)
+        except Exception:
+            pass
         return payload
+
+    def check_and_dispatch_release_countdown(force_send: bool = False) -> Dict[str, Any]:
+        """
+        檢查今日／未來 N 天即將發售的待購與特別關注／追蹤書籍，
+        透過「獨立發售倒數 Discord Webhook（release_discord_webhook_url）」與桌面通知主動提醒，
+        並以 SQLite KV 每日去重避免重複洗版！
+        """
+        cfg = load_config()
+        ncfg = cfg.get("notifications") or {}
+        if not force_send and not ncfg.get("notify_release_countdown", True):
+            return {"ok": True, "notified": 0, "skipped": True, "reason": "disabled"}
+
+        days_ahead = max(0, min(int(ncfg.get("release_countdown_days", 1)), 14))
+        state = storage.get_kv("sheet_state", {}) or {}
+        latest = storage.get_kv("latest_fetch", {}) or {}
+        upcoming = compute_upcoming_releases(
+            state,
+            latest.get("books") or [],
+            days_ahead=days_ahead,
+            vip_cfg=cfg.get("vip_watch"),
+        )
+        if not upcoming:
+            return {"ok": True, "notified": 0, "items": []}
+
+        today_str = datetime.now().strftime("%Y-%m-%d")
+        sent_map: Dict[str, str] = storage.get_kv("release_notified_keys", {}) or {}
+        # 清理 14 天以前的去重紀錄
+        cutoff = datetime.now().toordinal() - 14
+        cleaned_map: Dict[str, str] = {}
+        for k, d_str in sent_map.items():
+            try:
+                if datetime.strptime(d_str[:10], "%Y-%m-%d").toordinal() >= cutoff:
+                    cleaned_map[k] = d_str
+            except Exception:
+                pass
+
+        to_notify: List[Dict[str, Any]] = []
+        for it in upcoming:
+            dedup_key = f"{today_str}::{it['book_key']}::d{it['days_left']}"
+            if force_send or dedup_key not in cleaned_map:
+                to_notify.append(it)
+                cleaned_map[dedup_key] = today_str
+
+        if not to_notify:
+            return {"ok": True, "notified": 0, "items": [], "already_notified": True}
+
+        lines: List[str] = []
+        for it in to_notify[:15]:
+            vip_tag = "👑 " if it.get("is_vip") else ""
+            price_str = f"｜${it['price']}" if it.get("price") else ""
+            lines.append(
+                f"• **{it['days_label']}**（{it['publish_date']}）{vip_tag}《{it['title']}》"
+                f"〔{it.get('publisher') or '未標示'}／{it.get('edition')}{price_str}｜{it.get('source_label')}〕"
+            )
+        if len(to_notify) > 15:
+            lines.append(f"…以及其他 {len(to_notify) - 15} 本即將發售，請開啟 BookTracker 檢視完整清單！")
+
+        title_msg = f"📅 發售日倒數提醒：近期有 {len(to_notify)} 本關注／待購新書即將發售！"
+        res = dispatch_release_countdown_notification(
+            cfg,
+            title_msg,
+            "\n".join(lines),
+            color=0xF59E0B,
+            force_test=force_send,
+        )
+        storage.set_kv("release_notified_keys", cleaned_map)
+        return {"ok": True, "notified": len(to_notify), "items": to_notify, "dispatch": res}
 
     def _score_candidate_completeness(c: Dict[str, Any]) -> Dict[str, Any]:
         """計算單筆書目候選的 7 項核心欄位完整度（供使用者跨書店比對資料量）。"""
@@ -1600,6 +1682,156 @@ def create_app() -> Flask:
             logger.error("試算表", "sheet.delete_fail", f"移除書籍失敗：{exc}")
             return jsonify({"ok": False, "error": str(exc)}), 400
 
+    @app.route("/api/sheet/update_book", methods=["POST"])
+    def api_sheet_update_book():
+        """v2.7.0：單筆即時編輯待購買／電子書待購／已購買清單的任意欄位。"""
+        data = request.get_json(force=True) or {}
+        sheet_type = str(data.get("sheet_type") or "").strip().lower()
+        if sheet_type not in ("physical", "ebook", "purchased"):
+            return jsonify({"ok": False, "error": f"無效的分頁類型：{sheet_type}"}), 400
+        book_key = str(data.get("book_key") or "").strip()
+        orig_title = str(data.get("orig_title") or "").strip()
+        orig_isbn = normalize_isbn(str(data.get("orig_isbn") or ""))
+        updates = data.get("updates") or {}
+        if not isinstance(updates, dict) or not (book_key or orig_title or orig_isbn):
+            return jsonify({"ok": False, "error": "缺少書籍辨識資訊或更新欄位"}), 400
+        try:
+            gas = get_gas()
+            res = gas.update_book(
+                sheet_type=sheet_type,
+                book_key=book_key,
+                orig_title=orig_title,
+                orig_isbn=orig_isbn,
+                updates=updates,
+            )
+            if not res.get("updated"):
+                return jsonify({"ok": False, "error": "找不到該筆書籍（請先重新同步試算表）"}), 404
+
+            # 立即更新本機快取
+            state = storage.get_kv("sheet_state") or {}
+            list_field = "wishlist" if sheet_type == "physical" else ("ebook_wishlist" if sheet_type == "ebook" else "purchased")
+            col_map = {
+                "purchased_date": "購買日期",
+                "title": "書名",
+                "volume_label": "集數",
+                "edition": "版本",
+                "author": "作者",
+                "publisher": "出版社",
+                "publish_date": "出版日",
+                "list_price": "定價",
+                "sale_price": "優惠價",
+                "store": "書店來源",
+                "url": "連結",
+                "note": "備註",
+                "isbn": "ISBN",
+                "book_key": "辨識鍵",
+            }
+            for r in (state.get(list_field) or []):
+                rk = str(r.get("辨識鍵") or r.get("書名") or "").strip()
+                ri = normalize_isbn(str(r.get("ISBN") or ""))
+                rt = str(r.get("書名") or "").strip()
+                if (book_key and rk == book_key) or (orig_isbn and ri == orig_isbn) or (orig_title and rt == orig_title):
+                    for k, cname in col_map.items():
+                        if k in updates:
+                            r[cname] = updates[k]
+                    break
+            storage.set_kv("sheet_state", state)
+            threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
+            logger.success("試算表", "sheet.update_book", f"已更新書籍資料：《{updates.get('title') or orig_title or book_key}》")
+            return jsonify({"ok": True, "result": res})
+        except GasClientError as exc:
+            logger.error("試算表", "sheet.update_fail", f"更新書籍失敗：{exc}")
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    @app.route("/api/sheet/lend_book", methods=["POST"])
+    def api_sheet_lend_book():
+        """v2.7.0：標記已購買書籍「🤝 借出給誰」或「📥 已歸還」（以結構化標籤安全保存於備註欄，零破壞表結構）。"""
+        data = request.get_json(force=True) or {}
+        book_key = str(data.get("book_key") or "").strip()
+        title = str(data.get("title") or "").strip()
+        isbn = normalize_isbn(str(data.get("isbn") or ""))
+        current_note = str(data.get("current_note") or "")
+        borrower = str(data.get("borrower") or "").strip()
+        lend_date = str(data.get("lend_date") or datetime.now().strftime("%Y-%m-%d")).strip()
+        if not (book_key or title or isbn):
+            return jsonify({"ok": False, "error": "缺少書籍辨識資訊"}), 400
+        new_note = set_lending_tag(current_note, borrower, lend_date)
+        try:
+            gas = get_gas()
+            res = gas.update_book(
+                sheet_type="purchased",
+                book_key=book_key,
+                orig_title=title,
+                orig_isbn=isbn,
+                updates={"note": new_note},
+            )
+            if not res.get("updated"):
+                return jsonify({"ok": False, "error": "在「已購買清單(新)」中找不到這本書"}), 404
+            state = storage.get_kv("sheet_state") or {}
+            for r in (state.get("purchased") or []):
+                rk = str(r.get("辨識鍵") or r.get("書名") or "").strip()
+                ri = normalize_isbn(str(r.get("ISBN") or ""))
+                rt = str(r.get("書名") or "").strip()
+                if (book_key and rk == book_key) or (isbn and ri == isbn) or (title and rt == title):
+                    r["備註"] = new_note
+                    break
+            storage.set_kv("sheet_state", state)
+            threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
+            action_desc = f"借出給「{borrower}」（{lend_date}）" if borrower else "已標記歸還"
+            logger.success("試算表", "sheet.lend_book", f"借閱紀錄更新：《{title or book_key}》{action_desc}")
+            return jsonify({"ok": True, "note": new_note, "borrower": borrower, "lend_date": lend_date})
+        except GasClientError as exc:
+            logger.error("試算表", "sheet.lend_fail", f"更新借閱紀錄失敗：{exc}")
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    @app.route("/api/sheet/move_wishlist", methods=["POST"])
+    def api_sheet_move_wishlist():
+        """v2.7.0：將待購書籍在「實體待購買清單」⇄「電子書待購買清單」間一鍵互轉。"""
+        data = request.get_json(force=True) or {}
+        from_sheet = str(data.get("from_sheet") or "").strip().lower()
+        to_sheet = str(data.get("to_sheet") or "").strip().lower()
+        if from_sheet not in ("physical", "ebook") or to_sheet not in ("physical", "ebook") or from_sheet == to_sheet:
+            return jsonify({"ok": False, "error": "來源與目標待購分頁參數無效"}), 400
+        book_key = str(data.get("book_key") or "").strip()
+        title = str(data.get("title") or "").strip()
+        isbn = normalize_isbn(str(data.get("isbn") or ""))
+        try:
+            gas = get_gas()
+            res = gas.move_wishlist_target(
+                from_sheet=from_sheet,
+                to_sheet=to_sheet,
+                book_key=book_key,
+                title=title,
+                isbn=isbn,
+            )
+            if not res.get("moved"):
+                return jsonify({"ok": False, "error": "找不到該筆待購書籍（請先重新同步試算表）"}), 404
+
+            state = storage.get_kv("sheet_state") or {}
+            src_field = "wishlist" if from_sheet == "physical" else "ebook_wishlist"
+            dst_field = "wishlist" if to_sheet == "physical" else "ebook_wishlist"
+            moved_row = None
+            kept = []
+            for r in (state.get(src_field) or []):
+                rk = str(r.get("辨識鍵") or r.get("書名") or "").strip()
+                ri = normalize_isbn(str(r.get("ISBN") or ""))
+                rt = str(r.get("書名") or "").strip()
+                if moved_row is None and ((book_key and rk == book_key) or (isbn and ri == isbn) or (title and rt == title)):
+                    moved_row = dict(r)
+                else:
+                    kept.append(r)
+            state[src_field] = kept
+            if moved_row is not None:
+                state.setdefault(dst_field, []).append(moved_row)
+            storage.set_kv("sheet_state", state)
+            threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
+            dest_label = res.get("destination") or ("電子書待購買清單" if to_sheet == "ebook" else "待購買清單")
+            logger.success("試算表", "sheet.move_wishlist", f"已將《{title or book_key}》移至「{dest_label}」")
+            return jsonify({"ok": True, "result": res, "destination": dest_label})
+        except GasClientError as exc:
+            logger.error("試算表", "sheet.move_wishlist_fail", f"待購分頁搬移失敗：{exc}")
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
     @app.route("/api/sheet/init", methods=["POST"])
     def api_sheet_init():
         try:
@@ -2674,12 +2906,21 @@ def create_app() -> Flask:
 
     @app.route("/api/analytics/overview", methods=["GET"])
     def api_analytics_overview():
+        cfg = load_config()
         state = storage.get_kv("sheet_state", {}) or {}
         legacy = storage.get_kv("legacy_data")
+        latest = storage.get_kv("latest_fetch", {}) or {}
         stats = compute_collection_stats(state)
         gaps = detect_volume_gaps(state, legacy)
+        upcoming = compute_upcoming_releases(state, latest.get("books") or [], days_ahead=14, vip_cfg=cfg.get("vip_watch"))
         health = storage.get_scraper_health()
-        return jsonify({"ok": True, "stats": stats, "gaps": gaps, "scraper_health": health})
+        return jsonify({
+            "ok": True,
+            "stats": stats,
+            "gaps": gaps,
+            "upcoming": upcoming,
+            "scraper_health": health,
+        })
 
     @app.route("/api/export/excel", methods=["GET"])
     def api_export_excel():
@@ -2727,7 +2968,7 @@ def create_app() -> Flask:
     def api_export_diagnostics():
         report = {
             "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "app_version": "2.6.0",
+            "app_version": APP_VERSION,
             "sanitized_config": get_sanitized_config(),
             "scraper_health": storage.get_scraper_health(),
             "barcode_hardware": barcode_scanner.get_status(),
@@ -2749,12 +2990,70 @@ def create_app() -> Flask:
             cfg.setdefault("notifications", {})["discord_webhook_url"] = data["discord_webhook_url"]
         res = dispatch_notification(
             cfg,
-            "📚 BookTracker v2.5 通知測試成功！",
+            f"📚 BookTracker v{APP_VERSION} 一般追書通知測試成功！",
             "當偵測到特別關注新書、追蹤續集或書店異常時，系統就會像這樣主動提醒你。",
             color=0x10B981,
             force_test=True,
         )
         return jsonify({"ok": True, **res})
+
+    @app.route("/api/notify/test_release", methods=["POST"])
+    def api_notify_test_release():
+        """測試「發售日倒數專屬 Discord Webhook」（獨立頻道，絕不與一般抓書通知混用）。"""
+        data = request.get_json(silent=True) or {}
+        cfg = load_config()
+        if "release_discord_webhook_url" in data:
+            cfg.setdefault("notifications", {})["release_discord_webhook_url"] = data["release_discord_webhook_url"]
+        res = dispatch_release_countdown_notification(
+            cfg,
+            f"📅 BookTracker v{APP_VERSION} 發售日倒數專屬通知測試成功！",
+            "當特別關注或待購清單的書籍「明天發售／今天發售」時，系統會只透過這個專屬 Webhook 主動提醒您，不會與抓書通知混在一起！",
+            color=0xF59E0B,
+            force_test=True,
+        )
+        return jsonify({"ok": True, **res})
+
+    @app.route("/api/notify/check_release_now", methods=["POST"])
+    def api_notify_check_release_now():
+        res = check_and_dispatch_release_countdown(force_send=True)
+        return jsonify(res)
+
+    @app.route("/api/system/check_update", methods=["GET"])
+    def api_check_github_update():
+        """透過 GitHub Releases API 檢查是否有新版 BookTracker 可下載。"""
+        cfg = load_config()
+        repo = str(cfg.get("github_repo") or "haruhi9420/BookTracker").strip()
+        try:
+            resp = requests.get(
+                f"https://api.github.com/repos/{repo}/releases/latest",
+                headers={"Accept": "application/vnd.github+json", "User-Agent": f"BookTracker/{APP_VERSION}"},
+                timeout=7,
+            )
+            if resp.status_code == 404:
+                return jsonify({
+                    "ok": True,
+                    "current_version": APP_VERSION,
+                    "latest_version": APP_VERSION,
+                    "has_update": False,
+                    "release_url": f"https://github.com/{repo}/releases",
+                    "message": "目前尚無發佈紀錄",
+                })
+            resp.raise_for_status()
+            j = resp.json() or {}
+            tag = str(j.get("tag_name") or "").lstrip("vV").strip() or APP_VERSION
+            has_upd = _parse_semver_tuple(tag) > _parse_semver_tuple(APP_VERSION)
+            return jsonify({
+                "ok": True,
+                "current_version": APP_VERSION,
+                "latest_version": tag,
+                "has_update": has_upd,
+                "release_name": str(j.get("name") or f"v{tag}"),
+                "release_url": str(j.get("html_url") or f"https://github.com/{repo}/releases"),
+                "published_at": str(j.get("published_at") or "")[:10],
+                "notes": str(j.get("body") or "")[:600],
+            })
+        except Exception as exc:
+            return jsonify({"ok": False, "current_version": APP_VERSION, "error": f"無法連線 GitHub 檢查版本：{exc}"}), 400
 
     @app.route("/api/gas_code", methods=["GET"])
     def api_gas_code():
@@ -2766,6 +3065,7 @@ def create_app() -> Flask:
         return jsonify({"ok": False, "error": "找不到 gas/Code.gs"}), 404
 
     app.run_fetch_books = run_fetch_books  # type: ignore[attr-defined]
+    app.check_release_countdown = check_and_dispatch_release_countdown  # type: ignore[attr-defined]
     app.scheduler = scheduler  # type: ignore[attr-defined]
     app.action_logger = logger  # type: ignore[attr-defined]
     app.barcode_scanner = barcode_scanner  # type: ignore[attr-defined]
@@ -2812,11 +3112,12 @@ def main() -> None:
     logger.info(
         "系統",
         "app.start",
-        f"BookTracker v2.6.0 本機伺服器啟動：{url}",
+        f"BookTracker v{APP_VERSION} 本機伺服器啟動：{url}",
         f"爬蟲目錄：{get_app_root() / 'scrapers'}\n紀錄目錄：{get_logs_dir()}",
     )
     app.scheduler.start()  # type: ignore[attr-defined]
     app.barcode_scanner.start()  # type: ignore[attr-defined]
+    threading.Timer(6.0, lambda: app.check_release_countdown(False)).start()  # type: ignore[attr-defined]
 
     if not args.no_tray:
         start_system_tray(
