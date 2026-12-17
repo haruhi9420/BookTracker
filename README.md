@@ -42,19 +42,23 @@
 | :---: | :---: |
 | ![表單管理與條碼入庫](docs/images/tab2_sheet.png) | ![會場手動錄入與比對視窗](docs/images/tab2_verify_modal.png) |
 
-| 🛒 獨立「待購買清單」分頁（單筆移除） | 📚 獨立「已購買清單」分頁（退回待購／刪除） |
+| 🛒 電子書待購（BW／Kobo／Readmoo 比價・互轉・編輯） | ✏️ 單筆書籍即時編輯視窗（全欄同步試算表） |
 | :---: | :---: |
-| ![獨立待購買清單](docs/images/tab_wishlist.png) | ![獨立已購買清單](docs/images/tab3_purchased.png) |
+| ![電子書待購買清單](docs/images/tab_wishlist_ebook.png) | ![單筆書籍即時編輯視窗](docs/images/tab_edit_modal.png) |
 
-| 📈 消費統計・斷集偵測・發售月曆 | 📋 即時動作流程 LOG 檢視器 |
+| 📚 獨立「已購買清單」（🤝 出借／歸還・退回待購） | 📈 消費統計・⏰ 發售倒數・🔍 斷集點擊補登 |
 | :---: | :---: |
-| ![統計斷集月曆](docs/images/tab6_stats.png) | ![執行紀錄 LOG](docs/images/tab5_logs.png) |
+| ![獨立已購買清單](docs/images/tab3_purchased.png) | ![統計斷集月曆](docs/images/tab6_stats.png) |
 
-### 手機端：書店現場掃碼查書與會場錄入（`?page=mobile`・100% 純查詢不自動寫入）
+| 📋 即時動作流程 LOG 檢視器 | ⚙️ 系統設定（5 大書源・獨立發售 Webhook・版本檢查） |
+| :---: | :---: |
+| ![執行紀錄 LOG](docs/images/tab5_logs.png) | ![系統設定](docs/images/tab4_settings.png) |
 
-| 🟡 命中待購買清單（純提示，確認才轉） | 🔴 命中已購買清單（現場防誤買警告） | 🔵 清單外反查／會場手動錄入 |
-| :---: | :---: | :---: |
-| ![手機端命中待購](docs/images/mobile_1_wishlist.png) | ![手機端防誤買警告](docs/images/mobile_2_purchased.png) | ![手機端清單外反查核對](docs/images/mobile_3_online_verify.png) |
+### 手機端：書店現場掃碼查書、會場錄入與「🛒 待購總表購物籃」（`?page=mobile`）
+
+| 🟡 命中待購買清單 | 🔴 命中已購買警告 | 🔵 清單外反查／會場錄入 | 🛒 待購總表購物籃試算 |
+| :---: | :---: | :---: | :---: |
+| ![手機端命中待購](docs/images/mobile_1_wishlist.png) | ![手機端防誤買警告](docs/images/mobile_2_purchased.png) | ![手機端清單外反查核對](docs/images/mobile_3_online_verify.png) | ![手機端待購購物籃](docs/images/mobile_4_basket.png) |
 
 ---
 
