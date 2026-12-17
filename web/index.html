@@ -1151,6 +1151,31 @@
     }
     .bar-track { height: 10px; background: #0b1220; border-radius: 999px; overflow: hidden; border: 1px solid var(--border); }
     .bar-fill { height: 100%; background: linear-gradient(90deg, #3b82f6, #14b8a6); border-radius: 999px; }
+    th.th-sort {
+      cursor: pointer;
+      user-select: none;
+      white-space: nowrap;
+      transition: background 0.12s, color 0.12s;
+    }
+    th.th-sort:hover {
+      background: rgba(59, 130, 246, 0.16);
+      color: #f8fafc;
+    }
+    th.th-sort.sort-active {
+      color: #93c5fd;
+      background: rgba(37, 99, 235, 0.2);
+    }
+    th.th-sort .sort-ind {
+      display: inline-block;
+      margin-left: 4px;
+      font-size: 0.72rem;
+      opacity: 0.42;
+    }
+    th.th-sort:hover .sort-ind { opacity: 0.8; }
+    th.th-sort.sort-active .sort-ind {
+      opacity: 1;
+      color: #60a5fa;
+    }
     .cal-grid {
       display: grid;
       grid-template-columns: repeat(7, minmax(0, 1fr));
@@ -1603,21 +1628,45 @@
         <div class="toolbar" style="margin-bottom:10px;">
           <button id="subtab-physical" class="subtab-btn active">📦 實體「待購買清單」（東立）<span id="cnt-physical"></span></button>
           <button id="subtab-ebook" class="subtab-btn ebook">📱 「電子書待購買清單」（角川/青文/東販/其他）<span id="cnt-ebook"></span></button>
-          <input type="text" id="wishlist-search" placeholder="篩選書名／出版社／作者／ISBN..." style="min-width:230px;" />
+          <input type="text" id="wishlist-search" placeholder="篩選書名／出版社／作者／ISBN..." style="min-width:210px;" />
+          <select id="wishlist-sort" title="選擇快速排序，或直接點擊下方欄位標題切換升冪／降冪">
+            <option value="">排序：預設（依系列與集數）</option>
+            <option value="publish_date:desc">出版日（新 → 舊）</option>
+            <option value="publish_date:asc">出版日（舊 → 新）</option>
+            <option value="added_date:desc">加入日期（新 → 舊）</option>
+            <option value="added_date:asc">加入日期（舊 → 新）</option>
+            <option value="sale_price:asc">優惠價（低 → 高）</option>
+            <option value="sale_price:desc">優惠價（高 → 低）</option>
+            <option value="title:asc">書名（升冪 A→Z）</option>
+            <option value="title:desc">書名（降冪 Z→A）</option>
+            <option value="publisher:asc">出版社（升冪）</option>
+            <option value="_custom" hidden>自訂欄位排序中...</option>
+          </select>
           <button id="btn-transfer-selected" class="btn btn-success">📦 將下方勾選轉移至「已購買清單(新)」</button>
           <div class="spacer"></div>
           <button type="button" class="btn btn-warn btn-sm" onclick="openManualBookModal()">✍️ 手動錄入（會場／同人）</button>
           <button id="btn-refresh-wishlist" class="btn btn-primary btn-sm">🔄 重新同步試算表</button>
         </div>
         <div id="wishlist-count-label" style="font-size:0.82rem;color:var(--muted);margin-bottom:8px;">
-          💡 提示：開啟網頁時會優先秒讀本機快取，按「🔄 重新同步試算表」可與雲端 Google 試算表即時對齊。
+          💡 提示：開啟網頁時會優先秒讀本機快取，點擊任一表格欄位標題即可切換 <strong>升冪 ▲／降冪 ▼</strong> 排序。
         </div>
         <div class="table-wrap" style="max-height:64vh;">
           <table>
             <thead>
               <tr>
-                <th>已購</th><th>集數</th><th>版本</th><th>書名</th>
-                <th>作者</th><th>出版社</th><th>出版日</th><th>定價</th><th>優惠價</th><th>書店來源</th><th>加入日期</th><th>ISBN</th><th>操作</th>
+                <th>已購</th>
+                <th class="th-sort" data-sort-table="wishlist" data-sort-col="vol">集數<span class="sort-ind">⇅</span></th>
+                <th class="th-sort" data-sort-table="wishlist" data-sort-col="edition">版本<span class="sort-ind">⇅</span></th>
+                <th class="th-sort" data-sort-table="wishlist" data-sort-col="title">書名<span class="sort-ind">⇅</span></th>
+                <th class="th-sort" data-sort-table="wishlist" data-sort-col="author">作者<span class="sort-ind">⇅</span></th>
+                <th class="th-sort" data-sort-table="wishlist" data-sort-col="publisher">出版社<span class="sort-ind">⇅</span></th>
+                <th class="th-sort" data-sort-table="wishlist" data-sort-col="publish_date">出版日<span class="sort-ind">⇅</span></th>
+                <th class="th-sort" data-sort-table="wishlist" data-sort-col="list_price">定價<span class="sort-ind">⇅</span></th>
+                <th class="th-sort" data-sort-table="wishlist" data-sort-col="sale_price">優惠價<span class="sort-ind">⇅</span></th>
+                <th class="th-sort" data-sort-table="wishlist" data-sort-col="store">書店來源<span class="sort-ind">⇅</span></th>
+                <th class="th-sort" data-sort-table="wishlist" data-sort-col="added_date">加入日期<span class="sort-ind">⇅</span></th>
+                <th class="th-sort" data-sort-table="wishlist" data-sort-col="isbn">ISBN<span class="sort-ind">⇅</span></th>
+                <th>操作</th>
               </tr>
             </thead>
             <tbody id="wishlist-body">
@@ -1641,10 +1690,18 @@
           <button id="subtab-pur-all" class="subtab-btn">📚 全部已購買<span id="cnt-pur-all"></span></button>
           <button id="subtab-pur-lent" class="subtab-btn" style="border-color:rgba(192,132,252,0.5);">🤝 借出中<span id="cnt-pur-lent"></span></button>
           <input type="text" id="purchased-search" placeholder="搜尋書名／作者／出版社／ISBN／借閱人..." style="min-width:230px;" />
-          <select id="purchased-sort">
-            <option value="series">排序：依系列與集數</option>
-            <option value="buy_desc">排序：購買日期（新 → 舊）</option>
-            <option value="pub_desc">排序：出版日（新 → 舊）</option>
+          <select id="purchased-sort" title="選擇快速排序，或直接點擊下方欄位標題切換升冪／降冪">
+            <option value="">排序：預設（依系列與集數）</option>
+            <option value="buy_date:desc">購買日期（新 → 舊）</option>
+            <option value="buy_date:asc">購買日期（舊 → 新）</option>
+            <option value="publish_date:desc">出版日（新 → 舊）</option>
+            <option value="publish_date:asc">出版日（舊 → 新）</option>
+            <option value="sale_price:desc">優惠價（高 → 低）</option>
+            <option value="sale_price:asc">優惠價（低 → 高）</option>
+            <option value="title:asc">書名（升冪 A→Z）</option>
+            <option value="title:desc">書名（降冪 Z→A）</option>
+            <option value="publisher:asc">出版社（升冪）</option>
+            <option value="_custom" hidden>自訂欄位排序中...</option>
           </select>
           <div class="spacer"></div>
           <button type="button" class="btn btn-warn btn-sm" onclick="openManualBookModal()">✍️ 手動錄入（會場／同人）</button>
@@ -1655,8 +1712,18 @@
           <table>
             <thead>
               <tr>
-                <th>特別關注</th><th>類型</th><th>購買日期</th><th>集數</th><th>版本</th><th>書名</th>
-                <th>作者</th><th>出版社</th><th>出版日</th><th>優惠價</th><th>ISBN</th><th>操作</th>
+                <th class="th-sort" data-sort-table="purchased" data-sort-col="vip">特別關注<span class="sort-ind">⇅</span></th>
+                <th class="th-sort" data-sort-table="purchased" data-sort-col="kind">類型<span class="sort-ind">⇅</span></th>
+                <th class="th-sort" data-sort-table="purchased" data-sort-col="buy_date">購買日期<span class="sort-ind">⇅</span></th>
+                <th class="th-sort" data-sort-table="purchased" data-sort-col="vol">集數<span class="sort-ind">⇅</span></th>
+                <th class="th-sort" data-sort-table="purchased" data-sort-col="edition">版本<span class="sort-ind">⇅</span></th>
+                <th class="th-sort" data-sort-table="purchased" data-sort-col="title">書名<span class="sort-ind">⇅</span></th>
+                <th class="th-sort" data-sort-table="purchased" data-sort-col="author">作者<span class="sort-ind">⇅</span></th>
+                <th class="th-sort" data-sort-table="purchased" data-sort-col="publisher">出版社<span class="sort-ind">⇅</span></th>
+                <th class="th-sort" data-sort-table="purchased" data-sort-col="publish_date">出版日<span class="sort-ind">⇅</span></th>
+                <th class="th-sort" data-sort-table="purchased" data-sort-col="sale_price">優惠價<span class="sort-ind">⇅</span></th>
+                <th class="th-sort" data-sort-table="purchased" data-sort-col="isbn">ISBN<span class="sort-ind">⇅</span></th>
+                <th>操作</th>
               </tr>
             </thead>
             <tbody id="purchased-body">
@@ -2374,6 +2441,8 @@
       sheetState: {},
       activeWishlistTab: "physical",
       activePurchasedTab: "physical",
+      wishlistSort: { col: "", dir: "asc" },
+      purchasedSort: { col: "", dir: "asc" },
       activeStatusFilter: "all",
       selectedPublishers: new Set(),
       barcodeScanMode: "confirm",
@@ -3203,6 +3272,143 @@
       return { borrower: m[1].trim(), date: (m[2] || "").trim() };
     }
 
+    // ==================== 表格欄位升降冪通用排序器（空值永遠置底） ====================
+    const _DESC_FIRST_COLS = new Set(["buy_date", "publish_date", "added_date", "list_price", "sale_price", "vip"]);
+    const _SORT_COL_LABELS = {
+      vol: "集數", edition: "版本", title: "書名", author: "作者", publisher: "出版社",
+      publish_date: "出版日", list_price: "定價", sale_price: "優惠價", store: "書店來源",
+      added_date: "加入日期", isbn: "ISBN", buy_date: "購買日期", vip: "特別關注", kind: "類型",
+    };
+
+    function _parseVolSortVal(raw) {
+      const s = String(raw ?? "").trim();
+      if (!s) return null;
+      const m = s.match(/(\d+(?:\.\d+)?)/);
+      if (!m) return null;
+      let v = parseFloat(m[1]);
+      if (s.includes("上") || s.includes("前")) v += 0.1;
+      else if (s.includes("中")) v += 0.2;
+      else if (s.includes("下") || s.includes("後")) v += 0.3;
+      return v;
+    }
+
+    function _parsePriceSortVal(raw) {
+      if (raw === null || raw === undefined || raw === "") return null;
+      const n = Number(String(raw).replace(/[^\d.]/g, ""));
+      return (Number.isFinite(n) && n > 0) ? n : null;
+    }
+
+    function _parseDateSortVal(raw) {
+      const s = String(raw ?? "").trim();
+      if (!s) return null;
+      const m = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+      if (m) {
+        return "2:" + m[1] + "-" + m[2].padStart(2, "0") + "-" + m[3].padStart(2, "0");
+      }
+      // 非日期文字（例如「舊表匯入」）排在真實日期之後，避免降冪時搶佔 2026 年最上方
+      return "1:" + s;
+    }
+
+    function _extractTableSortVal(row, col, isPurchased) {
+      switch (col) {
+        case "vol": return { type: "num", val: _parseVolSortVal(row["集數"]) };
+        case "list_price": return { type: "num", val: _parsePriceSortVal(row["定價"]) };
+        case "sale_price": {
+          const p = _parsePriceSortVal(row["優惠價"]);
+          return { type: "num", val: (p !== null ? p : (isPurchased ? _parsePriceSortVal(row["定價"]) : null)) };
+        }
+        case "publish_date": return { type: "str", val: _parseDateSortVal(row["出版日"]) };
+        case "added_date": return { type: "str", val: _parseDateSortVal(row["加入日期"]) };
+        case "buy_date": return { type: "str", val: _parseDateSortVal(row["購買日期"]) };
+        case "vip": return { type: "num", val: row._vipSort ? 1 : 0 };
+        case "kind": return { type: "str", val: row._kind === "physical" ? "實體" : "電子書" };
+        case "edition": return { type: "str", val: String(row["版本"] || "普通版").trim() || null };
+        case "title": return { type: "str", val: String(row["書名"] || "").trim() || null };
+        case "author": return { type: "str", val: String(row["作者"] || "").trim() || null };
+        case "publisher": return { type: "str", val: String(row["出版社"] || "").trim() || null };
+        case "store": return { type: "str", val: String(row["書店來源"] || "").trim() || null };
+        case "isbn": return { type: "str", val: String(row["ISBN"] || "").trim() || null };
+        default: return { type: "str", val: null };
+      }
+    }
+
+    function sortTableRows(rows, sortObj, isPurchased) {
+      if (!sortObj || !sortObj.col) return rows;
+      const col = sortObj.col;
+      const mult = (sortObj.dir === "desc") ? -1 : 1;
+      return rows.slice().sort((a, b) => {
+        const va = _extractTableSortVal(a, col, isPurchased);
+        const vb = _extractTableSortVal(b, col, isPurchased);
+        const aEmpty = (va.val === null || va.val === "");
+        const bEmpty = (vb.val === null || vb.val === "");
+        if (aEmpty && bEmpty) return 0;
+        if (aEmpty) return 1;  // 空值永遠排在最後
+        if (bEmpty) return -1;
+        let cmp = 0;
+        if (va.type === "num") {
+          cmp = va.val - vb.val;
+        } else {
+          cmp = String(va.val).localeCompare(String(vb.val), "zh-Hant-TW", { numeric: true, sensitivity: "base" });
+        }
+        if (cmp !== 0) return cmp * mult;
+        // 同值次要依書名自然排序保持穩定美觀
+        return String(a["書名"] || "").localeCompare(String(b["書名"] || ""), "zh-Hant-TW", { numeric: true });
+      });
+    }
+
+    function syncSortHeadersAndSelect(tableName, sortObj, selectId) {
+      document.querySelectorAll(`th.th-sort[data-sort-table="${tableName}"]`).forEach(th => {
+        const c = th.dataset.sortCol;
+        const ind = th.querySelector(".sort-ind");
+        if (sortObj.col && c === sortObj.col) {
+          th.classList.add("sort-active");
+          if (ind) ind.textContent = (sortObj.dir === "desc") ? "▼" : "▲";
+        } else {
+          th.classList.remove("sort-active");
+          if (ind) ind.textContent = "⇅";
+        }
+      });
+      const sel = document.getElementById(selectId);
+      if (sel) {
+        const key = sortObj.col ? `${sortObj.col}:${sortObj.dir}` : "";
+        const hasOpt = Array.from(sel.options).some(o => o.value === key);
+        if (hasOpt) {
+          sel.value = key;
+        } else {
+          const customOpt = sel.querySelector('option[value="_custom"]');
+          if (customOpt) {
+            const colLbl = _SORT_COL_LABELS[sortObj.col] || sortObj.col;
+            customOpt.textContent = `自訂：${colLbl}（${sortObj.dir === "desc" ? "降冪 ▼" : "升冪 ▲"}）`;
+          }
+          sel.value = "_custom";
+        }
+      }
+    }
+
+    function onTableHeaderSortClick(tableName, col) {
+      const sortObj = (tableName === "purchased") ? state.purchasedSort : state.wishlistSort;
+      const defaultDir = _DESC_FIRST_COLS.has(col) ? "desc" : "asc";
+      if (sortObj.col !== col) {
+        sortObj.col = col;
+        sortObj.dir = defaultDir;
+      } else if (sortObj.dir === defaultDir) {
+        sortObj.dir = (defaultDir === "asc") ? "desc" : "asc";
+      } else {
+        // 第 3 次點擊同一欄位 -> 恢復預設順序
+        sortObj.col = "";
+        sortObj.dir = "asc";
+      }
+      if (tableName === "purchased") renderPurchasedTable();
+      else renderWishlistTable();
+    }
+
+    document.querySelectorAll("th.th-sort").forEach(th => {
+      th.title = "點擊切換升冪 ▲／降冪 ▼／恢復預設順序";
+      th.addEventListener("click", () => {
+        onTableHeaderSortClick(th.dataset.sortTable, th.dataset.sortCol);
+      });
+    });
+
     // ==================== Tab 2 & Wishlist Tab: Sheet Management & Migration ====================
     function renderWishlistTable() {
       const tbody = document.getElementById("wishlist-body");
@@ -3215,14 +3421,19 @@
 
       const isEbookTab = (state.activeWishlistTab === "ebook");
       const sourceRows = isEbookTab ? ebookRows : physRows;
-      const rows = sourceRows.filter(r => {
+      let rows = sourceRows.filter(r => {
         if (!kw) return true;
         return `${r["書名"]} ${r["出版社"]} ${r["作者"]} ${r["ISBN"] || ""}`.toLowerCase().includes(kw);
       });
+      rows = sortTableRows(rows, state.wishlistSort, false);
+      syncSortHeadersAndSelect("wishlist", state.wishlistSort, "wishlist-sort");
       const lbl = document.getElementById("wishlist-count-label");
       if (lbl) {
         const curName = isEbookTab ? "電子書待購買清單" : "實體待購買清單";
-        lbl.textContent = `顯示 ${rows.length} 本「${curName}」（實體待購 ${physRows.length} 本 ｜ 電子書待購 ${ebookRows.length} 本）`;
+        const sortNote = state.wishlistSort.col
+          ? ` ｜ 排序：${_SORT_COL_LABELS[state.wishlistSort.col] || state.wishlistSort.col}${state.wishlistSort.dir === "desc" ? " ▼降冪" : " ▲升冪"}`
+          : " ｜ 點擊任一欄位標題可切換升冪 ▲／降冪 ▼";
+        lbl.textContent = `顯示 ${rows.length} 本「${curName}」（實體待購 ${physRows.length} 本 ｜ 電子書待購 ${ebookRows.length} 本${sortNote}）`;
       }
       if (!rows.length) {
         const label = isEbookTab ? "電子書待購買清單" : "待購買清單";
@@ -3445,6 +3656,16 @@
     document.getElementById("btn-refresh-sheet").addEventListener("click", refreshSheetState);
     document.getElementById("btn-refresh-wishlist").addEventListener("click", refreshSheetState);
     document.getElementById("wishlist-search").addEventListener("input", renderWishlistTable);
+    document.getElementById("wishlist-sort").addEventListener("change", (e) => {
+      const v = e.target.value || "";
+      if (!v) {
+        state.wishlistSort = { col: "", dir: "asc" };
+      } else if (v.includes(":")) {
+        const [col, dir] = v.split(":");
+        state.wishlistSort = { col, dir: dir === "desc" ? "desc" : "asc" };
+      }
+      renderWishlistTable();
+    });
 
     document.getElementById("btn-init-sheets").addEventListener("click", async () => {
       try {
@@ -3748,6 +3969,7 @@
         _idx: idx,
         _kind: classifyPurchasedRow(r),
         _lend: parseLendingTagJs(r["備註"]),
+        _vipSort: isRowMatchedVip(r["書名"], r["作者"]).isVip,
       }));
       const physRows = allRows.filter(r => r._kind === "physical");
       const ebookRows = allRows.filter(r => r._kind === "ebook");
@@ -3769,15 +3991,13 @@
         return `${r["書名"]} ${r["作者"]} ${r["出版社"]} ${r["ISBN"] || ""} ${r["購買日期"] || ""} ${r["備註"] || ""}`.toLowerCase().includes(kw);
       });
 
-      const sortMode = document.getElementById("purchased-sort").value || "series";
-      rows = rows.slice();
-      if (sortMode === "buy_desc") {
-        rows.sort((a, b) => String(b["購買日期"] || "").localeCompare(String(a["購買日期"] || "")));
-      } else if (sortMode === "pub_desc") {
-        rows.sort((a, b) => String(b["出版日"] || "").localeCompare(String(a["出版日"] || "")));
-      }
+      rows = sortTableRows(rows, state.purchasedSort, true);
+      syncSortHeadersAndSelect("purchased", state.purchasedSort, "purchased-sort");
 
-      document.getElementById("purchased-count-label").textContent = `顯示 ${Math.min(rows.length, 600)} / 共 ${rows.length} 本已購藏書（實體 ${physRows.length} 本 ｜ 電子書 ${ebookRows.length} 本 ｜ 借出中 ${lentRows.length} 本）`;
+      const pSortNote = state.purchasedSort.col
+        ? ` ｜ 排序：${_SORT_COL_LABELS[state.purchasedSort.col] || state.purchasedSort.col}${state.purchasedSort.dir === "desc" ? " ▼降冪" : " ▲升冪"}`
+        : " ｜ 點擊任一欄位標題可切換升冪 ▲／降冪 ▼";
+      document.getElementById("purchased-count-label").textContent = `顯示 ${Math.min(rows.length, 600)} / 共 ${rows.length} 本已購藏書（實體 ${physRows.length} 本 ｜ 電子書 ${ebookRows.length} 本 ｜ 借出中 ${lentRows.length} 本${pSortNote}）`;
       if (!rows.length) {
         tbody.innerHTML = `<tr><td colspan="12" style="color:var(--muted);text-align:center;">目前沒有符合條件的已購買紀錄</td></tr>`;
         return;
@@ -3925,7 +4145,16 @@
     document.getElementById("subtab-pur-all").addEventListener("click", () => setPurchasedSubtab("all"));
     document.getElementById("subtab-pur-lent").addEventListener("click", () => setPurchasedSubtab("lent"));
     document.getElementById("purchased-search").addEventListener("input", renderPurchasedTable);
-    document.getElementById("purchased-sort").addEventListener("change", renderPurchasedTable);
+    document.getElementById("purchased-sort").addEventListener("change", (e) => {
+      const v = e.target.value || "";
+      if (!v) {
+        state.purchasedSort = { col: "", dir: "asc" };
+      } else if (v.includes(":")) {
+        const [col, dir] = v.split(":");
+        state.purchasedSort = { col, dir: dir === "desc" ? "desc" : "asc" };
+      }
+      renderPurchasedTable();
+    });
     document.getElementById("btn-refresh-purchased").addEventListener("click", refreshSheetState);
 
     // ==================== Tab 3: Tracked Series ====================
