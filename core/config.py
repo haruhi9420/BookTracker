@@ -1,0 +1,209 @@
+"""應用程式設定檔管理（位於執行目錄下的 config.json）。"""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Dict
+
+from core.paths import get_config_path
+
+DEFAULT_CONFIG: Dict[str, Any] = {
+    "gas_url": "",
+    "gas_token": "",
+    "categories": ["輕小說", "漫畫"],
+    "limit_per_category": 60,
+    "store_priority": ["博客來", "誠品線上", "金石堂"],
+    "dedup_priority": ["price", "store", "completeness"],
+    "enrich_weights": {
+        "isbn_bonus": 18,
+        "publish_date_bonus": 8,
+        "edition_bonus": 15,
+        "publisher_bonus": 10,
+        "completeness_per_field": 2,
+    },
+    "default_sort_mode": "tracked_date_desc",
+    "physical_publishers": ["東立"],
+    "enabled_scrapers": {
+        "books": True,
+        "discord_books": True,
+        "eslite": True,
+        "kingstone": True,
+    },
+    "discord_bot_token": "",
+    "discord_channel_ids": [],
+    "discord_lookback_days": 14,
+    "discord_max_messages": 100,
+    "google_books_api_key": "",
+    "include_legacy_missing_for_tracking": True,
+    "eslite_publishers": [
+        "台灣角川",
+        "東立",
+        "尖端",
+        "青文",
+        "台灣東販",
+        "長鴻",
+        "平心",
+        "三日月",
+        "四季",
+        "蓋亞",
+        "威向",
+    ],
+    "port": 8765,
+    "auto_open_browser": True,
+    "auto_refresh": {
+        "on_startup_enabled": True,
+        "on_startup_stale_hours": 12,
+        "in_app_enabled": False,
+        "in_app_mode": "daily",
+        "in_app_daily_time": "20:00",
+        "in_app_interval_hours": 6,
+        "win_task_time": "20:00",
+        "win_task_name": "BookTracker每日抓書",
+    },
+    "logging": {
+        "max_entries": 1000,
+    },
+    "vip_watch": {
+        "series": [],
+        "authors": [],
+        "keywords": [],
+    },
+    "blacklist": {
+        "series": [],
+        "authors": [],
+        "keywords": [],
+    },
+    "notifications": {
+        "windows_toast_enabled": True,
+        "notify_on_vip": True,
+        "notify_on_tracked": True,
+        "notify_on_scraper_fail": True,
+        "discord_webhook_url": "",
+    },
+    "barcode_scanner": {
+        "enabled": True,
+        "auto_detect_cino": True,
+        "com_port": "AUTO",
+        "baudrate": 9600,
+        "scan_mode": "confirm",
+        "auto_transfer_on_scan": False,
+        "auto_popup_verify": True,
+        "play_sound": True,
+    },
+    "ui_prefs": {
+        "selected_publishers": [],
+    },
+}
+
+_NESTED_DICT_KEYS = (
+    "enabled_scrapers",
+    "enrich_weights",
+    "auto_refresh",
+    "logging",
+    "vip_watch",
+    "blacklist",
+    "notifications",
+    "barcode_scanner",
+    "ui_prefs",
+)
+
+
+def _merge_config_dict(base: Dict[str, Any], incoming: Dict[str, Any]) -> Dict[str, Any]:
+    for k, v in incoming.items():
+        if k in _NESTED_DICT_KEYS and isinstance(v, dict):
+            base.setdefault(k, {})
+            if isinstance(base[k], dict):
+                base[k].update(v)
+            else:
+                base[k] = dict(v)
+        else:
+            base[k] = v
+    return base
+
+
+def load_config() -> Dict[str, Any]:
+    path = get_config_path()
+    bak_path = path.with_suffix(".json.bak")
+    cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+    loaded = False
+    raw_user_cfg: Dict[str, Any] = {}
+    for candidate in (path, bak_path):
+        if candidate.exists():
+            try:
+                user_cfg = json.loads(candidate.read_text(encoding="utf-8"))
+                if isinstance(user_cfg, dict):
+                    raw_user_cfg = user_cfg
+                    _merge_config_dict(cfg, user_cfg)
+                    loaded = True
+                    break
+            except Exception:
+                continue
+    # v2.6.0 升級保護：若舊版 config.json 尚未設定 scan_mode，一律切換為安全預設「confirm（手動確認）」
+    raw_bs = raw_user_cfg.get("barcode_scanner") if isinstance(raw_user_cfg, dict) else None
+    bs = cfg.setdefault("barcode_scanner", {})
+    if not isinstance(raw_bs, dict) or raw_bs.get("scan_mode") not in ("confirm", "auto", "test"):
+        bs["scan_mode"] = "confirm"
+        bs["auto_transfer_on_scan"] = False
+    else:
+        bs["auto_transfer_on_scan"] = (bs["scan_mode"] == "auto")
+    if not path.exists() and not loaded:
+        save_config(cfg)
+    return cfg
+
+
+def save_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    path = get_config_path()
+    bak_path = path.with_suffix(".json.bak")
+    tmp_path = path.with_suffix(".json.tmp")
+    merged = json.loads(json.dumps(DEFAULT_CONFIG))
+    if path.exists():
+        try:
+            existing = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(existing, dict):
+                _merge_config_dict(merged, existing)
+        except Exception:
+            pass
+    _merge_config_dict(merged, cfg)
+
+    # 保持 barcode_scanner.scan_mode 與 auto_transfer_on_scan 一致
+    bs = merged.setdefault("barcode_scanner", {})
+    inc_bs = cfg.get("barcode_scanner") if isinstance(cfg, dict) else None
+    if isinstance(inc_bs, dict):
+        if "scan_mode" in inc_bs and inc_bs["scan_mode"] in ("confirm", "auto", "test"):
+            bs["scan_mode"] = inc_bs["scan_mode"]
+            bs["auto_transfer_on_scan"] = (bs["scan_mode"] == "auto")
+        elif "auto_transfer_on_scan" in inc_bs and "scan_mode" not in inc_bs:
+            bs["scan_mode"] = "auto" if inc_bs["auto_transfer_on_scan"] else "confirm"
+            bs["auto_transfer_on_scan"] = (bs["scan_mode"] == "auto")
+    if bs.get("scan_mode") not in ("confirm", "auto", "test"):
+        bs["scan_mode"] = "confirm"
+        bs["auto_transfer_on_scan"] = False
+
+    serialized = json.dumps(merged, ensure_ascii=False, indent=2)
+    tmp_path.write_text(serialized, encoding="utf-8")
+    if path.exists():
+        try:
+            bak_path.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+        except Exception:
+            pass
+    tmp_path.replace(path)
+    return merged
+
+
+def get_sanitized_config(cfg: Dict[str, Any] | None = None) -> Dict[str, Any]:
+    """回傳已完全去識別化的設定副本（移除個人網址、Token、頻道 ID 與 Webhook）。"""
+    c = json.loads(json.dumps(cfg if cfg is not None else load_config()))
+    if c.get("gas_url"):
+        c["gas_url"] = "https://script.google.com/macros/s/***REDACTED***/exec"
+    if c.get("gas_token"):
+        c["gas_token"] = "***REDACTED***"
+    if c.get("discord_bot_token"):
+        c["discord_bot_token"] = "***REDACTED***"
+    if c.get("discord_channel_ids"):
+        c["discord_channel_ids"] = [f"***CHANNEL_{i + 1}***" for i in range(len(c["discord_channel_ids"]))]
+    if c.get("google_books_api_key"):
+        c["google_books_api_key"] = "***REDACTED***"
+    notif = c.get("notifications")
+    if isinstance(notif, dict) and notif.get("discord_webhook_url"):
+        notif["discord_webhook_url"] = "https://discord.com/api/webhooks/***REDACTED***"
+    return c

@@ -1,0 +1,660 @@
+"""v2.5 功能完整單元測試：特別關注、黑名單、統計儀表板、斷集偵測、Excel 備份、去識別化分享包與 Cino 條碼槍。"""
+
+from __future__ import annotations
+
+import zipfile
+
+from core.analytics import (
+    build_clean_share_zip,
+    compute_collection_stats,
+    detect_volume_gaps,
+    export_sheets_to_xlsx,
+    match_blacklist,
+    match_vip_watch,
+)
+from core.barcode_scanner import extract_barcode_digits
+from core.config import get_sanitized_config
+
+
+def test_vip_watch_and_blacklist_matching():
+    book = {
+        "title": "魔女之旅(25)限定版",
+        "series_name": "魔女之旅",
+        "series_key": "魔女之旅",
+        "author": "白石定規",
+        "edition": "限定版",
+    }
+    vip_cfg = {"series": ["魔女之旅"], "authors": ["白石定規"], "keywords": ["限定版"]}
+    is_vip, reasons = match_vip_watch(book, vip_cfg)
+    assert is_vip is True
+    assert len(reasons) == 3
+
+    bl_cfg = {"series": [], "authors": ["白石定規"], "keywords": []}
+    is_bl, bl_reasons = match_blacklist(book, bl_cfg)
+    assert is_bl is True
+    assert any("白石定規" in r for r in bl_reasons)
+
+
+def test_collection_stats_and_gap_detector():
+    sheet_state = {
+        "wishlist": [
+            {"書名": "測試漫畫 4", "集數": "4", "出版社": "東立", "定價": 150, "優惠價": 135},
+        ],
+        "ebook_wishlist": [
+            {"書名": "測試輕小說(06)", "集數": "6", "出版社": "台灣角川", "定價": 260, "優惠價": 205},
+        ],
+        "purchased": [
+            {"書名": "測試漫畫 1", "集數": "1", "出版社": "東立", "定價": 140, "優惠價": 126, "購買日期": "2026-12-01"},
+            {"書名": "測試漫畫 2", "集數": "2", "出版社": "東立", "定價": 140, "優惠價": 126, "購買日期": "2026-12-02"},
+            # 刻意缺第 3 集！
+            {"書名": "測試輕小說(01)", "集數": "1", "出版社": "台灣角川", "定價": 240, "優惠價": 216, "購買日期": "2026-12-05"},
+            {"書名": "測試輕小說(03)", "集數": "3", "出版社": "台灣角川", "定價": 240, "優惠價": 216, "購買日期": "2026-12-06"},
+        ],
+    }
+
+    stats = compute_collection_stats(sheet_state)
+    assert stats["physical_wishlist_count"] == 1
+    assert stats["physical_wishlist_cost"] == 135
+    assert stats["ebook_wishlist_count"] == 1
+    assert stats["ebook_wishlist_cost"] == 205
+    assert stats["purchased_count"] == 4
+    assert stats["purchased_total_cost"] == 126 + 126 + 216 + 216
+    assert stats["purchased_saved"] == (140 - 126) * 2 + (240 - 216) * 2
+
+    gaps = detect_volume_gaps(sheet_state)
+    gap_map = {g["series_name"]: g["missing_vols"] for g in gaps}
+    assert gap_map["測試漫畫"] == [3]
+    assert gap_map["測試輕小說"] == [2, 4, 5]
+
+
+def test_export_excel_and_clean_share_zip(tmp_path):
+    # 1. Excel 離線備份測試
+    xlsx = export_sheets_to_xlsx(
+        {
+            "wishlist": [{"書名": "測試書 1", "集數": "1", "定價": 200, "優惠價": 180, "ISBN": "9786264001234"}],
+            "ebook_wishlist": [],
+            "purchased": [],
+            "tracked": [{"啟用追蹤": True, "系列名": "測試書"}],
+        },
+        tmp_path / "backup.xlsx",
+    )
+    assert xlsx.exists() and xlsx.stat().st_size > 2000
+
+    # 2. 乾淨分享壓縮包必須嚴格排除 config.json / data / logs
+    fake_root = tmp_path / "BookTracker"
+    (fake_root / "scrapers").mkdir(parents=True)
+    (fake_root / "data").mkdir(parents=True)
+    (fake_root / "logs").mkdir(parents=True)
+    (fake_root / "BookTracker.exe").write_bytes(b"MZ")
+    (fake_root / "scrapers" / "eslite.py").write_text("# ok", encoding="utf-8")
+    (fake_root / "config.json").write_text('{"discord_bot_token":"SECRET"}', encoding="utf-8")
+    (fake_root / "data" / "booktracker.db").write_bytes(b"PRIVATE")
+    (fake_root / "logs" / "activity.log").write_text("PRIVATE LOG", encoding="utf-8")
+
+    out_zip = tmp_path / "share.zip"
+    res = build_clean_share_zip(fake_root, out_zip)
+    assert res["file_count"] == 2
+    with zipfile.ZipFile(out_zip, "r") as zf:
+        names = zf.namelist()
+        assert "BookTracker/BookTracker.exe" in names
+        assert "BookTracker/scrapers/eslite.py" in names
+        assert not any("config.json" in n or "/data/" in n or "/logs/" in n for n in names)
+
+
+def test_sanitized_config_deidentification():
+    san = get_sanitized_config({
+        "gas_url": "https://script.google.com/macros/s/DEMO_DEPLOY_ID_EXAMPLE/exec",
+        "gas_token": "demo_secret_token",
+        "discord_bot_token": "DEMO.BOT.TOKEN",
+        "discord_channel_ids": ["111111111111111111", "222222222222222222"],
+        "google_books_api_key": "DEMO_BOOKS_KEY_EXAMPLE",
+        "notifications": {"discord_webhook_url": "https://discord.com/api/webhooks/000000/DEMO_HOOK"},
+    })
+    raw = str(san)
+    for secret in ("DEMO_DEPLOY_ID_EXAMPLE", "demo_secret_token", "DEMO.BOT.TOKEN", "111111111111111111", "DEMO_BOOKS_KEY_EXAMPLE", "/000000/DEMO_HOOK"):
+        assert secret not in raw
+
+
+def test_barcode_extraction():
+    assert extract_barcode_digits("978-626-400-219-6\r\n") == "9786264002196"
+    assert extract_barcode_digits("4711289634416") == "4711289634416"
+    assert extract_barcode_digits("408880123X") == "408880123X"
+    assert extract_barcode_digits("invalid") == ""
+
+
+def test_v252_barcode_lookup_and_multi_commit(monkeypatch, tmp_path):
+    """驗證 v2.5.2 清單外條碼書名重搜 API 與 3 種核對錄入去向（實體已購／電子書已購／自動分流待購）。"""
+    import app as app_mod
+
+    monkeypatch.setattr(app_mod, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(app_mod, "get_bundle_root", lambda: tmp_path)
+    import core.paths as paths_mod
+    monkeypatch.setattr(paths_mod, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(paths_mod, "get_bundle_root", lambda: tmp_path)
+
+    class _FakeScraperMod:
+        @staticmethod
+        def search_by_keyword(q, limit=5):
+            return [{
+                "title": "星塵幻境戰記(03)",
+                "author": "星野翔",
+                "publisher": "東立出版社",
+                "publish_date": "2026-12-10",
+                "list_price": 240,
+                "sale_price": 204,
+                "image_url": "https://example.com/cover.jpg",
+                "url": "https://example.com/book/1",
+                "isbn": "9786264008888",
+            }]
+
+    class _FakeScraperObj:
+        enabled = True
+        supports_search = True
+        load_error = None
+        store_name = "誠品線上"
+        module = _FakeScraperMod()
+
+    monkeypatch.setattr(app_mod, "load_external_scrapers", lambda enabled=None: [_FakeScraperObj()])
+
+    calls = []
+
+    class _FakeGas:
+        def is_configured(self):
+            return True
+
+        def merge_purchased(self, books):
+            calls.append(("merge_purchased", books))
+            return {"added": len(books)}
+
+        def add_books(self, books, target_sheet="auto", force_allow_duplicates=False):
+            calls.append(("add_books", target_sheet, books))
+            return {"added_physical": 1, "added_ebook": 0}
+
+        def get_state(self):
+            return {"wishlist": [], "ebook_wishlist": [], "purchased": [], "tracked": []}
+
+    monkeypatch.setattr(app_mod, "GasClient", lambda *a, **kw: _FakeGas())
+
+    flask_app = app_mod.create_app()
+    client = flask_app.test_client()
+
+    # 1. 書名重搜 API（應保留原始掃描條碼與查得欄位）
+    r_kw = client.post("/api/barcode/lookup_keyword", json={"keyword": "星塵幻境", "isbn": "4711289009999"})
+    assert r_kw.status_code == 200
+    j_kw = r_kw.get_json()
+    assert j_kw["ok"] is True
+    assert len(j_kw["candidates"]) >= 1
+    assert j_kw["best"]["publisher"] == "東立"
+
+    # 2. 錄入「已購買清單(新)（實體書）」
+    r1 = client.post("/api/barcode/commit_new", json={
+        "mode": "new_purchased",
+        "book": {
+            "title": "星塵幻境戰記(03)",
+            "volume_label": "3",
+            "edition": "首刷限定版",
+            "publisher": "東立",
+            "isbn": "9786264008888",
+            "list_price": 240,
+            "sale_price": 204,
+        },
+    })
+    assert r1.status_code == 200
+    assert r1.get_json()["ok"] is True
+    assert calls[-1][0] == "merge_purchased"
+    assert calls[-1][1][0]["edition"] == "首刷限定版"
+
+    # 3. 錄入「已購買清單(新)（電子書）」應自動於備註標記 [電子書]
+    r2 = client.post("/api/barcode/commit_new", json={
+        "mode": "new_purchased_ebook",
+        "book": {"title": "銀翼魔法學院(02)", "publisher": "台灣角川", "isbn": "9786264007777"},
+    })
+    assert r2.status_code == 200
+    assert "[電子書]" in calls[-1][1][0]["note"]
+
+    # 4. 加入「待購買清單（依出版社自動分流）」
+    r3 = client.post("/api/barcode/commit_new", json={
+        "mode": "new_wishlist",
+        "target_sheet": "auto",
+        "book": {"title": "星塵幻境戰記(04)", "publisher": "東立", "isbn": "9786264009999"},
+    })
+    assert r3.status_code == 200
+    assert r3.get_json()["destination"] == "待購買清單"
+    assert calls[-1][0] == "add_books"
+
+
+def test_v253_multi_store_comparison_and_openbd(monkeypatch, tmp_path):
+    """驗證 v2.5.3 多書店不合併比對、7 欄完整度評分、openBD 日文 ISBN 與現有書單同系列 +1 繼承。"""
+    import app as app_mod
+    import core.paths as paths_mod
+
+    monkeypatch.setattr(app_mod, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(app_mod, "get_bundle_root", lambda: tmp_path)
+    monkeypatch.setattr(paths_mod, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(paths_mod, "get_bundle_root", lambda: tmp_path)
+
+    class _FakeEslite:
+        enabled = True
+        supports_search = True
+        load_error = None
+        store_name = "誠品線上"
+        class module:
+            @staticmethod
+            def search_by_keyword(q, limit=5):
+                return [{
+                    "title": "星塵魔導師的旅途(01)",
+                    "author": "示範作者A",
+                    "publisher": "台灣角川",
+                    "publish_date": "2026-12-01",
+                    "list_price": 260,
+                    "sale_price": 205,
+                    "image_url": "https://example.com/e.jpg",
+                    "isbn": "9786264000001",
+                }]
+
+    class _FakeKingstone:
+        enabled = True
+        supports_search = True
+        load_error = None
+        store_name = "金石堂"
+        class module:
+            @staticmethod
+            def search_by_keyword(q, limit=5):
+                return [{
+                    "title": "星塵魔導師的旅途(01)",
+                    "author": "示範作者A",
+                    "publisher": "台灣角川",
+                    "list_price": 260,
+                    "sale_price": 205,
+                }]
+
+    monkeypatch.setattr(app_mod, "load_external_scrapers", lambda enabled=None: [_FakeEslite(), _FakeKingstone()])
+
+    class _MockResp:
+        def __init__(self, code, data):
+            self.status_code = code
+            self._data = data
+        def json(self):
+            return self._data
+
+    def _fake_get(url, params=None, timeout=6):
+        if "openbd.jp" in url:
+            return _MockResp(200, [{
+                "summary": {
+                    "title": "テスト異世界コミック",
+                    "volume": "1",
+                    "author": "テスト作者",
+                    "publisher": "KADOKAWA",
+                    "pubdate": "20261215",
+                    "cover": "https://example.com/jp.jpg",
+                    "isbn": "9784041111111",
+                },
+                "onix": {"ProductSupply": {"SupplyDetail": {"Price": [{"PriceAmount": "748"}]}}},
+            }])
+        return _MockResp(200, {"items": []})
+
+    monkeypatch.setattr(app_mod.requests, "get", _fake_get)
+
+    flask_app = app_mod.create_app()
+    # 先植入一筆現有書單紀錄，測試「我的書單(同系列+1)」範本繼承
+    from core.storage import LocalStorage
+    st = LocalStorage(tmp_path / "data" / "booktracker.db")
+    st.set_kv("sheet_state", {
+        "purchased": [{"書名": "星塵魔導師的旅途(07)", "集數": "7", "作者": "示範作者A", "出版社": "台灣角川", "定價": 260, "優惠價": 205}],
+        "wishlist": [],
+        "ebook_wishlist": [],
+    })
+    st.set_kv("latest_fetch", {
+        "books": [{
+            "title": "星塵魔導師的旅途(08)首刷特裝版",
+            "author": "示範作者A",
+            "publisher": "台灣角川",
+            "publish_date": "2026-12-24",
+            "list_price": 680,
+            "sale_price": 578,
+            "store": "博客來",
+            "from_discord": True,
+            "isbn": "4711289600001",
+        }]
+    })
+
+    client = flask_app.test_client()
+    r = client.post("/api/barcode/lookup_keyword", json={"keyword": "星塵魔導師"})
+    assert r.status_code == 200
+    j = r.get_json()
+    stores = {c["store"] for c in j["candidates"]}
+    # 必須同時保留各書店獨立卡片不合併（誠品、金石堂、博客來快取、我的書單+1）
+    assert "誠品線上" in stores
+    assert "金石堂" in stores
+    assert "博客來(快取)" in stores
+    assert "我的書單(同系列+1)" in stores
+
+    es_cand = next(c for c in j["candidates"] if c["store"] == "誠品線上")
+    ks_cand = next(c for c in j["candidates"] if c["store"] == "金石堂")
+    assert es_cand["completeness_score"] == 7
+    assert ks_cand["completeness_score"] < es_cand["completeness_score"]
+    assert "出版日" in ks_cand["missing_fields"]
+
+    my_cand = next(c for c in j["candidates"] if c["store"] == "我的書單(同系列+1)")
+    assert my_cand["volume_label"] == "8"
+
+    # 測試日文 9784 ISBN 觸發 openBD
+    r_jp = client.post("/api/barcode/lookup_keyword", json={"keyword": "9784041111111", "isbn": "9784041111111"})
+    assert r_jp.status_code == 200
+    jp_stores = {c["store"] for c in r_jp.get_json()["candidates"]}
+    assert "openBD(日本)" in jp_stores
+
+
+def test_v254_real_search_book_signature_and_fuzzy_matching(monkeypatch, tmp_path):
+    """驗證真實爬蟲介面為 search_book，並測試跳字／空白拆詞／降級重搜模糊搜尋。"""
+    import app as app_mod
+    import core.paths as paths_mod
+    from core.scraper_loader import load_external_scrapers
+
+    # 1. 驗證真實外部爬蟲 eslite / kingstone 皆具備 search_book
+    real_scrapers = load_external_scrapers()
+    real_map = {s.store_id: s for s in real_scrapers}
+    assert callable(getattr(real_map["eslite"].module, "search_book", None))
+    assert callable(getattr(real_map["kingstone"].module, "search_book", None))
+
+    monkeypatch.setattr(app_mod, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(app_mod, "get_bundle_root", lambda: tmp_path)
+    monkeypatch.setattr(paths_mod, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(paths_mod, "get_bundle_root", lambda: tmp_path)
+
+    tried_queries = []
+
+    class _RealSigEslite:
+        enabled = True
+        supports_search = True
+        load_error = None
+        store_name = "誠品線上"
+        class module:
+            @staticmethod
+            def search_book(query, config=None, limit=10):
+                tried_queries.append(query)
+                # 刻意模擬：含「會場限定版」查無，降級成核心書名才命中！
+                if "會場限定版" in query:
+                    return []
+                return [{
+                    "title": "不時輕聲地以俄語遮羞的鄰座艾莉同學(01)",
+                    "author": "燦燦SUN",
+                    "publisher": "台灣角川",
+                    "publish_date": "2022-03-10",
+                    "list_price": 240,
+                    "sale_price": 190,
+                    "isbn": "9786263210001",
+                }]
+
+    monkeypatch.setattr(app_mod, "load_external_scrapers", lambda enabled=None: [_RealSigEslite()])
+
+    class _EmptyResp:
+        status_code = 200
+        def json(self):
+            return {"items": []}
+
+    monkeypatch.setattr(app_mod.requests, "get", lambda *a, **kw: _EmptyResp())
+
+    flask_app = app_mod.create_app()
+    from core.storage import LocalStorage
+    st = LocalStorage(tmp_path / "data" / "booktracker.db")
+    st.set_kv("sheet_state", {
+        "purchased": [{"書名": "不時輕聲地以俄語遮羞的鄰座艾莉同學(05)", "集數": "5", "作者": "燦燦SUN", "出版社": "台灣角川"}],
+        "wishlist": [],
+        "ebook_wishlist": [],
+    })
+
+    client = flask_app.test_client()
+
+    # 2. 測試「跳字子序列模糊搜尋」：「不時俄語遮羞」應命中我的書單！
+    r1 = client.post("/api/barcode/lookup_keyword", json={"keyword": "不時俄語遮羞"})
+    assert r1.status_code == 200
+    cands1 = r1.get_json()["candidates"]
+    assert any(c["store"] == "我的書單(同系列+1)" and c["volume_label"] == "6" for c in cands1)
+    assert any(c["store"] == "誠品線上" for c in cands1)
+
+    # 3. 測試「空白拆詞模糊搜尋」：「俄語 艾莉」應命中！
+    r2 = client.post("/api/barcode/lookup_keyword", json={"keyword": "俄語 艾莉"})
+    assert r2.status_code == 200
+    assert any(c["store"] == "我的書單(同系列+1)" for c in r2.get_json()["candidates"])
+
+    # 4. 測試「線上剝雜訊自動降級重搜」：「不時輕聲地以俄語遮羞(01)會場限定版」-> 自動剝除「會場限定版」命中誠品普通版！
+    tried_queries.clear()
+    r3 = client.post("/api/barcode/lookup_keyword", json={"keyword": "不時輕聲地以俄語遮羞(01)會場限定版"})
+    assert r3.status_code == 200
+    assert len(tried_queries) >= 2
+    assert any(c["store"] == "誠品線上" for c in r3.get_json()["candidates"])
+
+
+def test_v255_series_unification_and_gap_healing():
+    """驗證 v2.5.5 7 大書名解析與系列歸一規則（會場限定版、波浪副標、中置集數、重複集數/羅馬數字、合輯區間、主副標安全歸併）。"""
+    from core.normalizer import parse_book_title
+
+    # 1. 會場限定版數字緊貼中文字
+    p_expo = parse_book_title("示範鄰居天使物語10 會場限定版")
+    assert p_expo.volume_num == 10.0
+    assert p_expo.edition == "會場限定版"
+    assert p_expo.series_key == parse_book_title("示範鄰居天使物語(12) 首刷限定版").series_key
+
+    # 2. 波浪號副標題自動歸入主系列
+    assert (
+        parse_book_title("示範治癒術士(12)").series_key
+        == parse_book_title("示範治癒術士～奔赴戰場的回復要員～(01)").series_key
+    )
+
+    # 3. 集數夾在主名與單集副標之間
+    p_mid = parse_book_title("示範精靈記 8 追憶的彼方（首刷限定版）")
+    assert p_mid.volume_num == 8.0
+    assert p_mid.series_key == parse_book_title("示範精靈記(09) 首刷限定版").series_key
+
+    # 4. 重複集數與重複羅馬數字清理
+    assert (
+        parse_book_title("示範櫃台小姐(02)").series_key
+        == parse_book_title("示範櫃台小姐1(01)").series_key
+    )
+    assert (
+        parse_book_title("示範無名記憶-after the end-I").series_key
+        == parse_book_title("示範無名記憶 -after the end-III (首刷附錄版) III").series_key
+    )
+
+    # 5. 尾端媒體類別「小說」清理
+    assert (
+        parse_book_title("示範戀人模擬(※似乎可行？) 8").series_key
+        == parse_book_title("示範戀人模擬(※似乎可行？) 小說(02)").series_key
+    )
+
+    # 6. 合輯區間 (13~14) 與非外傳主副標題跨列安全歸併（外傳仍獨立不誤併）
+    gaps = detect_volume_gaps({
+        "purchased": [
+            {"書名": "示範狂想曲(01)", "出版社": "台灣角川"},
+            {"書名": "示範狂想曲(02~03)", "出版社": "台灣角川"},
+            {"書名": "示範狂想曲(04)", "出版社": "台灣角川"},
+            # 主名 vs 主名+空白副標題（互補集數，應歸併零斷集）
+            {"書名": "示範武人千金(01)", "出版社": "東立"},
+            {"書名": "示範武人千金 轉生為嬌弱千金的華麗無雙錄 2", "出版社": "東立"},
+            {"書名": "示範武人千金 轉生為嬌弱千金的華麗無雙錄 3", "出版社": "東立"},
+            # 外傳不得誤併入本傳
+            {"書名": "示範將棋王 1", "出版社": "東立"},
+            {"書名": "示範將棋王 3", "出版社": "東立"},
+            {"書名": "示範將棋王 盤外篇 2", "出版社": "東立"},
+        ],
+        "wishlist": [],
+        "ebook_wishlist": [],
+    })
+    gap_names = {g["series_name"]: g["missing_vols"] for g in gaps}
+    assert "示範狂想曲" not in gap_names
+    assert "示範武人千金" not in gap_names
+    assert gap_names.get("示範將棋王") == [2]
+
+
+def test_v260_config_persistence_three_modes_and_revert_delete(monkeypatch, tmp_path):
+    """驗證 v2.6.0：預設手動確認模式、config.json 主程式記憶、三模式防誤刷、誤刷復原與單筆移除。"""
+    import json
+    import app as app_mod
+    import core.config as cfg_mod
+    import core.paths as paths_mod
+
+    monkeypatch.setattr(app_mod, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(app_mod, "get_bundle_root", lambda: tmp_path)
+    monkeypatch.setattr(paths_mod, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(paths_mod, "get_bundle_root", lambda: tmp_path)
+    monkeypatch.setattr(cfg_mod, "get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr(app_mod, "play_scan_sound", lambda *a, **kw: None)
+    monkeypatch.setattr(app_mod, "dispatch_notification", lambda *a, **kw: None)
+
+    # 模擬舊版 config.json（有 auto_transfer_on_scan: True 但無 scan_mode）-> 升級應自動切換為安全預設 confirm！
+    (tmp_path / "config.json").write_text(
+        json.dumps({"barcode_scanner": {"auto_transfer_on_scan": True}}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    loaded = cfg_mod.load_config()
+    assert loaded["barcode_scanner"]["scan_mode"] == "confirm"
+    assert loaded["barcode_scanner"]["auto_transfer_on_scan"] is False
+
+    gas_calls = []
+
+    class _FakeGas:
+        def is_configured(self):
+            return True
+
+        def transfer_purchased(self, book_keys=None, source_sheet="both"):
+            gas_calls.append(("transfer_purchased", book_keys, source_sheet))
+            return {"transferred": len(book_keys or [])}
+
+        def revert_purchased(self, book_keys=None, title="", isbn="", target_sheet="auto", physical_publishers=None):
+            gas_calls.append(("revert_purchased", book_keys, title, isbn, target_sheet))
+            return {"reverted": 1, "destination": "待購買清單"}
+
+        def delete_books(self, sheet_type, book_keys=None, titles=None, isbns=None):
+            gas_calls.append(("delete_books", sheet_type, book_keys, titles, isbns))
+            return {"deleted": 1, "sheet": "待購買清單" if sheet_type == "physical" else "已購買清單(新)"}
+
+        def get_state(self):
+            return {"wishlist": [], "ebook_wishlist": [], "purchased": [], "tracked": []}
+
+    monkeypatch.setattr(app_mod, "GasClient", lambda *a, **kw: _FakeGas())
+    monkeypatch.setattr(app_mod, "threading", type("_NoBg", (), {
+        "Thread": staticmethod(lambda target=None, daemon=True, **kw: type("_T", (), {"start": lambda self: None})()),
+        "Lock": __import__("threading").Lock,
+        "RLock": __import__("threading").RLock,
+        "Event": __import__("threading").Event,
+        "Timer": __import__("threading").Timer,
+    }))
+
+    flask_app = app_mod.create_app()
+    client = flask_app.test_client()
+
+    # 預先植入本機快取
+    from core.storage import LocalStorage
+    st = LocalStorage(tmp_path / "data" / "booktracker.db")
+    st.set_kv("sheet_state", {
+        "wishlist": [{
+            "書名": "示範防誤刷測試書(05)",
+            "集數": "5",
+            "版本": "普通版",
+            "作者": "示範作者B",
+            "出版社": "東立",
+            "ISBN": "9786264001234",
+            "辨識鍵": "示範防誤刷測試書::v5::normal",
+        }],
+        "ebook_wishlist": [],
+        "purchased": [],
+    })
+
+    # 1. GET /api/sheet/cached_state 秒讀本機快取（不打 GAS）
+    r_cache = client.get("/api/sheet/cached_state")
+    assert r_cache.status_code == 200
+    assert len(r_cache.get_json()["state"]["wishlist"]) == 1
+    assert len(gas_calls) == 0
+
+    # 2. 預設 confirm 模式刷待購書 -> 不自動寫入，回傳 matched_wishlist
+    r_conf = client.post("/api/barcode/scan", json={"barcode": "9786264001234"})
+    j_conf = r_conf.get_json()
+    assert j_conf["status"] == "matched_wishlist"
+    assert j_conf["scan_mode"] == "confirm"
+    assert j_conf["test_mode"] is False
+    assert len(gas_calls) == 0
+
+    # 3. 切換並持久化 test 模式至 config.json -> 100% 唯讀不呼叫 GAS
+    r_mode_test = client.post("/api/barcode/mode", json={"scan_mode": "test", "auto_popup_verify": False})
+    assert r_mode_test.status_code == 200
+    persisted = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    assert persisted["barcode_scanner"]["scan_mode"] == "test"
+    assert persisted["barcode_scanner"]["auto_popup_verify"] is False
+
+    r_test = client.post("/api/barcode/scan", json={"barcode": "9786264001234"})
+    j_test = r_test.get_json()
+    assert j_test["status"] == "matched_wishlist"
+    assert j_test["test_mode"] is True
+    assert len(gas_calls) == 0
+
+    # 4. 切換至 auto 模式 -> 自動轉入已購買，再用 revert_purchased 一鍵誤刷復原
+    client.post("/api/barcode/mode", json={"scan_mode": "auto"})
+    r_auto = client.post("/api/barcode/scan", json={"barcode": "9786264001234"})
+    j_auto = r_auto.get_json()
+    assert j_auto["status"] == "transferred"
+    assert gas_calls[-1][0] == "transfer_purchased"
+    assert len(st.get_kv("sheet_state")["purchased"]) == 1
+    assert len(st.get_kv("sheet_state")["wishlist"]) == 0
+
+    r_rev = client.post("/api/sheet/revert_purchased", json={
+        "book_key": "示範防誤刷測試書::v5::normal",
+        "title": "示範防誤刷測試書(05)",
+        "isbn": "9786264001234",
+        "target_sheet": "physical",
+        "scan_id": j_auto["scan_id"],
+    })
+    assert r_rev.status_code == 200
+    assert r_rev.get_json()["ok"] is True
+    assert gas_calls[-1][0] == "revert_purchased"
+    assert len(st.get_kv("sheet_state")["purchased"]) == 0
+    assert len(st.get_kv("sheet_state")["wishlist"]) == 1
+    # 刷碼動態卡片應已被更新為 reverted
+    scans = client.get("/api/barcode/status").get_json()["recent_scans"]
+    assert any(s.get("scan_id") == j_auto["scan_id"] and s.get("status") == "reverted" for s in scans)
+
+    # 5. delete_book 刪除待購書籍並同步更新快取
+    r_del = client.post("/api/sheet/delete_book", json={
+        "sheet_type": "physical",
+        "book_key": "示範防誤刷測試書::v5::normal",
+        "title": "示範防誤刷測試書(05)",
+        "isbn": "9786264001234",
+    })
+    assert r_del.status_code == 200
+    assert gas_calls[-1][0] == "delete_books"
+    assert len(st.get_kv("sheet_state")["wishlist"]) == 0
+
+    # 6. UI 偏好（selected_publishers）持久化至主程式 config.json
+    r_prefs = client.post("/api/ui_prefs", json={"selected_publishers": ["東立", "台灣角川"]})
+    assert r_prefs.status_code == 200
+    persisted2 = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    assert persisted2["ui_prefs"]["selected_publishers"] == ["東立", "台灣角川"]
+
+    # 7. 手動刪除表單書籍後，GET /api/books 必須即時重算並清除舊的 already_in_sheet 標記（免重抓書店！）
+    st.set_kv("latest_fetch", {
+        "fetched_at": "2026-12-18 04:00:00",
+        "books": [{
+            "book_key": "示範魔法愛藏版::v17::special",
+            "title": "示範魔法愛藏版 (首刷附錄版) 17",
+            "series_name": "示範魔法愛藏版",
+            "series_key": "示範魔法愛藏版",
+            "volume_num": 17,
+            "volume_label": "17",
+            "edition": "首刷附錄版",
+            "is_special": True,
+            "publisher": "東立",
+            "isbn": "9786260261139",
+            "already_in_sheet": True,
+            "existing_status": "待購買清單",
+            "existing_detail": {"sheet": "待購買清單", "conflict_type": "wishlist"},
+            "from_discord": True,
+        }],
+        "reports": [],
+    })
+    r_books = client.get("/api/books")
+    assert r_books.status_code == 200
+    b0 = r_books.get_json()["books"][0]
+    assert b0["already_in_sheet"] is False
+    assert b0["existing_status"] == ""
+    assert b0["existing_detail"] == {}
+    assert b0["from_discord"] is True

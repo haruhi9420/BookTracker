@@ -1,0 +1,491 @@
+"""
+書名正規化、集數解析與版本辨識引擎（專為台灣漫畫／輕小說設計）
+
+核心能力：
+1. NFKC 全形／半形統一（０-９ -> 0-9、（） -> ()、空白與 Tab 清理）
+2. 精準辨識集數：(01), (1), （１）, 第13集, Vol.13, (4)〈上〉, (上)/(下), (全), 12.5, 缺括號 (03 等
+3. 辨識特裝版／限定版／首刷附錄版等特殊版本，支援「普通版跨書店去重、特裝版獨立保留」
+4. 產生標準化 series_key 與 book_key，支援正確數值排序（1, 2, ..., 9, 10, 11 而非 1, 10, 2）
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from dataclasses import dataclass, asdict
+from typing import List, Optional, Tuple
+
+
+# 書名前綴分類／行銷標籤（比對系列時移除）
+LEADING_TAG_RE = re.compile(
+    r"^(?:\s*[\[\(【（〈《]\s*(?:小說|輕小說|漫畫|限定版-買斷|限定版|特裝版|首刷限定版|首刷附錄版|新裝版|完|預購|電子書)\s*[\]\)】）〉》]\s*)+"
+)
+
+# 特殊版本關鍵字（越長的放前面以優先匹配）
+SPECIAL_EDITION_PATTERNS = [
+    r"會場限定特裝版",
+    r"首刷限定特裝版",
+    r"豪華首刷限定版",
+    r"豪華特裝版",
+    r"豪華限定版",
+    r"會場特裝版",
+    r"會場限定版",
+    r"漫博限定版",
+    r"動漫節限定版",
+    r"書展限定版",
+    r"限定特裝版",
+    r"通路特裝版",
+    r"首刷書盒版",
+    r"首刷特裝版",
+    r"首刷限定版",
+    r"首刷附錄版",
+    r"首刷特別版",
+    r"雙書限定通路特典版",
+    r"限定通路特典版",
+    r"通路特典版",
+    r"限定版-買斷",
+    r"特裝版",
+    r"限定版",
+    r"特別版",
+    r"特典版",
+    r"附錄版",
+    r"典藏版",
+    r"愛藏版",
+    r"完全版",
+    r"盒裝版",
+    r"精裝版",
+    r"附書卡",
+    r"首刷限定",
+    r"附小冊子",
+    r"同人誌",
+]
+
+SPECIAL_EDITION_RE = re.compile(
+    r"(?:[\(\[【（〈]\s*)?(" + "|".join(SPECIAL_EDITION_PATTERNS) + r")(?:\s*[\)\]】）〉])?",
+    re.IGNORECASE,
+)
+
+# 輔助子卷：上／中／下／完／番外
+SUB_PART_MAP = {
+    "上": 0.1,
+    "前": 0.1,
+    "中": 0.2,
+    "下": 0.3,
+    "後": 0.3,
+    "完": 0.0,
+}
+
+# 羅馬數字集數對照表（NFKC 正規化會自動將全形 Ⅰ~Ⅹ 轉為半形 I~X）
+ROMAN_TO_INT = {
+    "I": 1, "II": 2, "III": 3, "IV": 4, "V": 5,
+    "VI": 6, "VII": 7, "VIII": 8, "IX": 9, "X": 10,
+}
+INT_TO_ROMAN = {v: k for k, v in ROMAN_TO_INT.items()}
+
+
+def int_to_roman(num: int) -> str:
+    return INT_TO_ROMAN.get(int(num), "")
+
+# 去除非中英日文與數字的字元（產生寬鬆比對 key）
+KEY_STRIP_RE = re.compile(r"[^\w\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+", re.UNICODE)
+
+# 跨網站出版社統一化對照表（依序比對，優先精準關鍵字）
+PUBLISHER_ALIAS_RULES: List[Tuple[str, Tuple[str, ...]]] = [
+    ("東立", ("東立",)),
+    ("台灣角川", ("台灣角川", "臺灣角川", "角川")),
+    ("青文", ("青文",)),
+    ("台灣東販", ("台灣東販", "臺灣東販", "東販")),
+    ("尖端", ("尖端",)),
+    ("長鴻", ("長鴻",)),
+    ("平心", ("平心",)),
+    ("三日月", ("三日月",)),
+    ("四季", ("四季",)),
+    ("蓋亞", ("蓋亞",)),
+    ("威向", ("威向",)),
+    ("獨步", ("獨步",)),
+    ("皇冠", ("皇冠",)),
+    ("春天", ("春天",)),
+    ("奇幻基地", ("奇幻基地",)),
+    ("大塊文化", ("大塊",)),
+    ("臉譜", ("臉譜",)),
+    ("時報", ("時報",)),
+    ("原動力", ("原動力",)),
+    ("知翎", ("知翎",)),
+    ("留守番", ("留守番",)),
+    ("銘顯", ("銘顯",)),
+    ("鮮歡", ("鮮歡",)),
+]
+
+PUBLISHER_SUFFIXES = (
+    "出版社股份有限公司",
+    "出版股份有限公司",
+    "文化事業股份有限公司",
+    "股份有限公司",
+    "出版社有限公司",
+    "出版有限公司",
+    "有限公司",
+    "出版集團",
+    "出版事業",
+    "出版社",
+    "出版",
+    "書版",
+    "書店",
+)
+
+
+def normalize_publisher(raw_publisher: str) -> str:
+    """將各網路書店與舊試算表的出版社寫法統一化（例如：角川/台灣角川股份有限公司 -> 台灣角川）。"""
+    if not raw_publisher:
+        return ""
+    s = normalize_text(str(raw_publisher))
+    # 過濾舊表誤填在出版社欄位的勾選記號或無效雜訊（如 V, ?, ✓, -）
+    if not s or s.upper() in ("未知", "無", "-", "—", "V", "X", "O", "?", "？", "✓", "✔", "TRUE", "FALSE"):
+        return ""
+    if len(s) == 1 and not ("\u4e00" <= s <= "\u9fff"):
+        return ""
+    s_norm = s.replace("臺灣", "台灣")
+    for canonical, aliases in PUBLISHER_ALIAS_RULES:
+        for alias in aliases:
+            if alias in s_norm:
+                return canonical
+    # 其他未列於對照表者，自動去除常見公司／出版社尾綴保持簡潔一致
+    cleaned = s_norm
+    for suffix in PUBLISHER_SUFFIXES:
+        if cleaned.endswith(suffix) and len(cleaned) > len(suffix):
+            cleaned = cleaned[: -len(suffix)].strip()
+    return cleaned
+
+
+def classify_purchase_target(publisher: str, physical_publishers: Optional[List[str]] = None) -> str:
+    """
+    依出版社決定寫入目標分頁：
+    - 預設僅「東立」歸入實體書待購買（"physical" -> 待購買清單）
+    - 其餘（台灣角川、青文、台灣東販、尖端、長鴻及其他／未標示）歸入電子書待購買（"ebook" -> 電子書待購買清單）
+    """
+    phys_set = {normalize_publisher(p) for p in (physical_publishers or ["東立"]) if p}
+    norm_pub = normalize_publisher(publisher)
+    if norm_pub and norm_pub in phys_set:
+        return "physical"
+    return "ebook"
+
+
+@dataclass
+class ParsedBookTitle:
+    raw_title: str
+    clean_title: str
+    series_name: str
+    series_key: str
+    volume_num: Optional[float]      # 數值化集數，用於排序與比對（例如 1.0, 4.1, 13.0）
+    volume_label: str                # 顯示用集數標籤（例如 "1", "4上", "12.5", "全", ""）
+    edition: str                     # "普通版" 或具體版本如 "首刷限定版", "特裝版"
+    is_special: bool                 # True 表示特裝／限定／附錄版
+    is_ebook: bool                   # True 表示電子書
+    book_key: str                    # 唯一比對鍵（區分普通版 vs 特裝版）
+    base_volume_key: str             # 不分版本的「系列＋集數」鍵（用於比對是否已購買過該集）
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def normalize_text(text: str) -> str:
+    """基礎文字清理：NFKC 全形轉半形、去前後空白與 Tab、壓縮多餘空白。"""
+    if not text:
+        return ""
+    # 處理引號與控制字元
+    s = text.replace("\u3000", " ").replace("\t", " ").replace("\r", " ").replace("\n", " ")
+    s = unicodedata.normalize("NFKC", s)
+    s = s.strip().strip('"').strip("'").strip()
+    s = re.sub(r"\s+", " ", s)
+    return s
+
+
+def normalize_isbn(raw_isbn: str) -> str:
+    """清理並正規化 ISBN-10 / ISBN-13（僅保留 10 或 13 碼有效字元）。"""
+    if not raw_isbn:
+        return ""
+    cleaned = re.sub(r"[^0-9Xx]", "", str(raw_isbn)).upper()
+    if len(cleaned) in (10, 13):
+        return cleaned
+    return ""
+
+
+def make_series_key(series_name: str) -> str:
+    """產生忽略標點符號、全半形差異與大小寫的系列比對鍵。"""
+    s = normalize_text(series_name).lower()
+    # 常見異體或慣用字微調
+    s = s.replace("臺", "台").replace("祕", "秘").replace("徳", "德")
+    s = KEY_STRIP_RE.sub("", s)
+    return s
+
+
+def _format_volume_label(vol_num: Optional[float], sub_part: str = "", is_complete: bool = False) -> str:
+    if is_complete and vol_num is None:
+        return "全"
+    if vol_num is None:
+        return sub_part or ""
+    # 檢查是否有上中下偏移（.1 / .2 / .3 且有 sub_part）
+    if sub_part:
+        base_int = int(vol_num)
+        if base_int == 0:
+            return sub_part
+        return f"{base_int}{sub_part}"
+    if float(vol_num).is_integer():
+        return str(int(vol_num))
+    return f"{vol_num:g}"
+
+
+def parse_book_title(raw_title: str) -> ParsedBookTitle:
+    """解析一本漫畫／輕小說書名，抽出系列名、集數、版本與標準化比對鍵。"""
+    clean = normalize_text(raw_title)
+    working = clean
+
+    # 1. 偵測是否為電子書
+    is_ebook = bool(re.search(r"(?:\(|\[|【|\s)?電子書(?:\)|\]|】)?", working))
+    working = re.sub(r"\s*[\(\[【]?\s*電子書\s*[\)\]】]?\s*", " ", working).strip()
+
+    # 2. 偵測特殊版本（限定版／特裝版／首刷附錄版等）
+    edition_matches = SPECIAL_EDITION_RE.findall(working)
+    if edition_matches:
+        # 選最具體（最長）的版本名稱
+        edition = max(edition_matches, key=len)
+        is_special = True
+        working = SPECIAL_EDITION_RE.sub(" ", working)
+    else:
+        edition = "普通版"
+        is_special = False
+
+    # 清理移除版本後可能殘留的複合括號（如 "(完/"、"/完)"、"(/ )"、"()"）
+    working = re.sub(r"[\(\[【〈]\s*(?:完|全)?\s*[/／]\s*[\)\]】〉]?", " ", working)
+    working = re.sub(r"[\(\[【〈]?\s*[/／]\s*(?:完|全)\s*[\)\]】〉]", " ", working)
+    working = re.sub(r"[\(\[【〈]\s*[\)\]】〉]", " ", working)
+
+    # 移除開頭分類標籤（例如 【小說】、【限定版-買斷】）
+    working = LEADING_TAG_RE.sub("", working).strip()
+
+    # 移除純 (完) / 【完】 / 完 標記但保留紀錄
+    has_complete_tag = False
+    if re.search(r"[\(\[〈]\s*全\s*[\)\]〉]", working):
+        has_complete_tag = True
+        working = re.sub(r"[\(\[〈]\s*全\s*[\)\]〉]", " ", working)
+    working = re.sub(r"[\(\[〈]\s*完\s*[\)\]〉]", " ", working)
+    working = re.sub(r"\s*[/／]\s*$", "", working).strip()
+
+    # 偵測獨立的 〈上〉/(上)/(中)/(下) 或緊跟在集數括號後的裸字 (10)上 / (03)下
+    sub_part = ""
+    sub_match = re.search(r"[\(\[〈]\s*([上中下前後])\s*[\)\]〉]", working)
+    if sub_match:
+        sub_part = sub_match.group(1)
+        working = working[:sub_match.start()] + " " + working[sub_match.end():]
+    else:
+        bare_sub = re.search(r"(?<=\))\s*([上中下前後])(?:\s|$)", working)
+        if bare_sub:
+            sub_part = bare_sub.group(1)
+            working = working[:bare_sub.start()] + " " + working[bare_sub.end():]
+
+    # 3. 集數辨識（依精準度高到低嘗試）
+    volume_num: Optional[float] = None
+    vol_span: Optional[Tuple[int, int]] = None
+    range_label: str = ""
+
+    # Pattern A0: 合輯區間集數 (13~14) / (13-14)
+    range_m = re.search(r"\(\s*0*(\d{1,3})\s*[~～\-–—]\s*0*(\d{1,3})\s*\)", working)
+    if range_m:
+        v1, v2 = int(range_m.group(1)), int(range_m.group(2))
+        if 1 <= v1 < v2 <= 250 and (v2 - v1) <= 10:
+            volume_num = float(v1)
+            vol_span = range_m.span()
+            range_label = f"{v1}~{v2}"
+
+    # Pattern A: (01), (12.5), (03  (含缺右括號情況)
+    # 排除像 (暫定)、(有全套...) 等非數字括號，且若有多個括號數字優先取最後一個合理集數（<= 250）
+    if volume_num is None:
+        paren_matches = list(re.finditer(r"\(\s*(\d{1,3}(?:\.\d)?)\s*(?:\)|$)", working))
+        valid_paren = [m for m in paren_matches if float(m.group(1)) <= 250]
+        if valid_paren:
+            m = valid_paren[-1]
+            volume_num = float(m.group(1))
+            vol_span = m.span()
+
+    # Pattern B: 第13集 / 第01卷 / 第5冊
+    if volume_num is None:
+        m = re.search(r"第\s*(\d{1,3}(?:\.\d)?)\s*[集卷冊話]", working)
+        if m and float(m.group(1)) <= 250:
+            volume_num = float(m.group(1))
+            vol_span = m.span()
+
+    # Pattern C: Vol.13 / Vol 13 / #13
+    if volume_num is None:
+        m = re.search(r"(?:vol\.?\s*|#)(\d{1,3}(?:\.\d)?)\b", working, re.IGNORECASE)
+        if m and float(m.group(1)) <= 250:
+            volume_num = float(m.group(1))
+            vol_span = m.span()
+
+    # Pattern C2: 主書名 [空白或直接接中文] 數字 [上中下]: / ~ 副標題
+    # 例如「和沒有信徒的女神大人一起攻略異世界 3: 冷血的冰山公主」、「初始攻擊力為零的劍聖譚3~被青梅竹馬...~」、「重組世界Rebuild World 2 下: ...」
+    if volume_num is None:
+        m = re.search(
+            r"(?:(?<=\s)|(?<=[\u4e00-\u9fff\u3040-\u30ff！？。!?]))(\d{1,3}(?:\.\d)?)\s*([上中下前後])?\s*(?:[:：\-–—~～]|\.(?=[^\d]))",
+            working,
+        )
+        if m and m.start() >= 2 and float(m.group(1)) <= 250:
+            volume_num = float(m.group(1))
+            if m.group(2) and not sub_part:
+                sub_part = m.group(2)
+            vol_span = m.span()
+
+    # Pattern D: 尾端數字（可選附帶 上/中/下，例如「葬送的芙莉蓮 13」、「重組世界Rebuild World 2 下」）
+    if volume_num is None:
+        m = re.search(r"(?:(?<=\s)|(?<=[\u4e00-\u9fff\u3040-\u30ff！？。!?.~～]))(\d{1,3}(?:\.\d)?)\s*([上中下前後])?\s*$", working)
+        if m and m.start() > 1 and float(m.group(1)) <= 250:
+            volume_num = float(m.group(1))
+            if m.group(2) and not sub_part:
+                sub_part = m.group(2)
+            vol_span = m.span()
+
+    # Pattern D2: 書名＋集數＋單集副標題（例如「精靈幻想記 8 追憶的彼方」、「人生逆轉2 被劈腿又蒙受冤罪的我...」、「佐佐木與文鳥小嗶12 來自妖精界...」）
+    if volume_num is None:
+        m = re.search(
+            r"(?:(?<=\s)|(?<=[\u4e00-\u9fff\u3040-\u30ff！？。!?]))(\d{1,3}(?:\.\d)?)\s+([\u4e00-\u9fff\u3040-\u30ffA-Za-z~～]{2,})",
+            working,
+        )
+        if m and m.start() >= 3 and float(m.group(1)) <= 250:
+            after_tok = m.group(2)
+            if not re.match(r"^(?:週年|周年|年|月|日|歲|人|個|萬|億|P|p|%|倍|強|大|級)", after_tok):
+                volume_num = float(m.group(1))
+                vol_span = (m.start(1), m.end(1))
+
+    # Pattern E: 尾端羅馬數字集數（例如「上古守則的魔法騎士 IV」、「上古守則的魔法騎士Ⅱ」、「Unnamed Memory -after the end-III」）
+    if volume_num is None:
+        m = re.search(
+            r"(?:(?<=\s)|(?<=[\u4e00-\u9fff\u3040-\u30ff\-–—]))(VIII|VII|III|IV|IX|VI|II|I|V|X)\s*$",
+            working,
+        )
+        if m and m.start() >= 2:
+            roman_val = ROMAN_TO_INT.get(m.group(1))
+            if roman_val is not None:
+                volume_num = float(roman_val)
+                vol_span = m.span()
+
+    # 若抽出集數，截出系列名（集數前的部分通常為主系列名，可自動去除集數後方的副標題！）
+    if vol_span is not None:
+        before = working[:vol_span[0]].strip()
+        after = working[vol_span[1]:].strip()
+        # 如果集數前已經有實質書名（>= 2 字），優先以集數前當系列名（可自然濾掉各集不同副標題）
+        if len(make_series_key(before)) >= 2:
+            series_raw = before
+        else:
+            series_raw = f"{before} {after}".strip()
+    else:
+        series_raw = working.strip()
+
+    # 3.5 清理波浪號副標題（~...~ / ～...～）與中文冒號長副標題（主名: 單集副標），讓不同書店寫法歸回同一系列
+    wave_m = re.match(r"^(.{4,}?)\s*[~～].+$", series_raw)
+    if wave_m and len(make_series_key(wave_m.group(1))) >= 4:
+        tail_wave = series_raw[wave_m.end(1):]
+        if not re.search(r"(?:外傳|盤外|短篇|append|side|story|after)", tail_wave, re.IGNORECASE):
+            series_raw = wave_m.group(1).strip()
+
+    colon_m = re.match(r"^([\u4e00-\u9fff\u3040-\u30ffA-Za-z0-9・･\s]{4,}?)\s*[:：]\s*(.{4,})$", series_raw)
+    if colon_m:
+        cjk_pre = len(re.findall(r"[\u4e00-\u9fff\u3040-\u30ff]", colon_m.group(1)))
+        cjk_suf = len(re.findall(r"[\u4e00-\u9fff\u3040-\u30ff]", colon_m.group(2)))
+        if cjk_pre >= 4 and cjk_suf >= 4 and not re.search(
+            r"(?:外傳|盤外|短篇|append|side|story|after|畫冊|公式|special|續|番外|前傳)",
+            colon_m.group(2),
+            re.IGNORECASE,
+        ):
+            series_raw = colon_m.group(1).strip()
+
+    # 3.6 清理重複黏在主名後的同集數數字／羅馬數字與單集副標題
+    # 例如：
+    # -「在男性禁入的遊戲世界裡,我唯一該做的事情3 我轉生成了夾在百合之間的男人」且 vol=3 -> 「在男性禁入的遊戲世界裡,我唯一該做的事情」
+    # -「帶著外掛轉生為公會櫃台小姐1」且 vol=1 -> 「帶著外掛轉生為公會櫃台小姐」
+    # -「Unnamed Memory 無名記憶 -after the end-III」且 vol=3 -> 「Unnamed Memory 無名記憶 -after the end」
+    if volume_num is not None and float(volume_num).is_integer():
+        v_int = str(int(volume_num))
+        dup_mid = re.match(
+            rf"^([\u4e00-\u9fff\u3040-\u30ffA-Za-z0-9.・･,，!！?？\- ]{{4,}}?)\s*(?:\(?0*{re.escape(v_int)}\)?)\s+(.{{3,}})$",
+            series_raw,
+        )
+        if dup_mid and len(make_series_key(dup_mid.group(1))) >= 4:
+            series_raw = dup_mid.group(1).strip()
+        else:
+            series_raw = re.sub(rf"(?:\s*\(\s*0*{re.escape(v_int)}\s*\)|\s*0*{re.escape(v_int)})\s*$", "", series_raw).strip()
+        rom = int_to_roman(int(volume_num))
+        if rom:
+            series_raw = re.sub(rf"(?:[\s\-–—]+){re.escape(rom)}\s*$", "", series_raw).strip()
+
+    # 3.7 移除尾端獨立媒體類別標記（例如「... (※似乎可行？) 小說」->「... (※似乎可行？)」）
+    series_raw = re.sub(r"\s+(?:輕小說|小說)\s*$", "", series_raw).strip()
+
+    # 若僅有「上／中／下」沒有數字，給予排序數值 0.1 / 0.2 / 0.3
+    if sub_part:
+        offset = SUB_PART_MAP.get(sub_part, 0.0)
+        if volume_num is not None:
+            volume_num = round(volume_num + offset, 2)
+        else:
+            volume_num = offset
+    elif has_complete_tag and volume_num is None:
+        volume_num = 1.0
+
+    # 清理系列名尾部多餘符號（如破折號、冒號、空白）
+    series_name = re.sub(r"[\s\-–—~～:：/]+$", "", series_raw).strip()
+    series_name = re.sub(r"\s+", " ", series_name)
+    if not series_name:
+        series_name = clean
+
+    series_key = make_series_key(series_name)
+    volume_label = range_label or _format_volume_label(volume_num, sub_part=sub_part, is_complete=has_complete_tag)
+
+    # 產生比對鍵
+    if volume_num is not None:
+        vol_token = f"v{volume_num:g}"
+    else:
+        vol_token = "v_none"
+
+    base_volume_key = f"{series_key}::{vol_token}"
+    edition_token = "special" if is_special else "normal"
+    book_key = f"{base_volume_key}::{edition_token}"
+
+    return ParsedBookTitle(
+        raw_title=raw_title,
+        clean_title=clean,
+        series_name=series_name,
+        series_key=series_key,
+        volume_num=volume_num,
+        volume_label=volume_label,
+        edition=edition,
+        is_special=is_special,
+        is_ebook=is_ebook,
+        book_key=book_key,
+        base_volume_key=base_volume_key,
+    )
+
+
+def expand_history_title_keys(raw_title: str) -> List[ParsedBookTitle]:
+    """
+    針對歷史書單（例如「八男？別鬧了！(1~7)」或「噬血狂襲 (9.11.13.14)」）
+    展開成多筆 ParsedBookTitle，方便比對已購買紀錄。
+    一般單本書則回傳單元素 list。
+    """
+    clean = normalize_text(raw_title)
+    # 檢查範圍格式，如 (1~7) 或 1-5
+    m_range = re.search(r"[\(\s](\d{1,2})\s*[~\-～]\s*(\d{1,2})\)?\s*$", clean)
+    if m_range:
+        start_v, end_v = int(m_range.group(1)), int(m_range.group(2))
+        if 0 < start_v < end_v <= start_v + 40:
+            prefix = clean[:m_range.start()].strip()
+            return [parse_book_title(f"{prefix}({v:02d})") for v in range(start_v, end_v + 1)]
+    return [parse_book_title(raw_title)]
+
+
+def sort_key_for_book(parsed: ParsedBookTitle) -> Tuple[str, float, int, str]:
+    """
+    標準排序鍵：
+    1. 同系列集中（series_key）
+    2. 集數由小到大（無集數排 0）
+    3. 同集數普通版排在特裝版前
+    4. 完整書名兜底
+    """
+    v = parsed.volume_num if parsed.volume_num is not None else 0.0
+    return (parsed.series_key, v, 1 if parsed.is_special else 0, parsed.clean_title)

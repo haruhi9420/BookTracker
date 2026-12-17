@@ -1,0 +1,13 @@
+Flask>=3.0.0
+waitress>=3.0.0
+requests>=2.31.0
+beautifulsoup4>=4.12.0
+lxml>=5.0.0
+openpyxl>=3.1.0
+pyserial>=3.5
+pystray>=0.19.5
+pillow>=10.0.0
+
+# 開發測試與打包（選填）
+pytest>=8.0.0
+pyinstaller>=6.0.0

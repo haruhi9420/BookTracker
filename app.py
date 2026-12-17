@@ -1,0 +1,2840 @@
+"""
+BookTracker 主程式入口（Flask 本機伺服器 + 靜默排程抓取模式）
+============================================================
+執行方式：
+  - 一般模式：直接執行 BookTracker.exe（啟動本機網頁介面並自動開啟瀏覽器）
+  - 排程模式：BookTracker.exe --fetch-only（靜默抓取今日新書並寫入本機快取，供每日排程使用）
+"""
+
+from __future__ import annotations
+
+import argparse
+import difflib
+import json
+import os
+import re
+import sys
+import threading
+import time
+import traceback
+import unicodedata
+import urllib.request
+import uuid
+import webbrowser
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List
+
+import requests
+from flask import Flask, Response, jsonify, request, send_file, send_from_directory
+
+from core.analytics import (
+    build_clean_share_zip,
+    compute_collection_stats,
+    detect_volume_gaps,
+    export_sheets_to_xlsx,
+    match_blacklist,
+    match_vip_watch,
+)
+from core.barcode_scanner import HardwareBarcodeScanner, extract_barcode_digits
+from core.config import get_sanitized_config, load_config, save_config
+from core.cover_resolver import resolve_missing_covers
+from core.gas_client import GasClient, GasClientError
+from core.logger import get_action_logger
+from core.models import BookItem, deduplicate_books
+from core.normalizer import classify_purchase_target, normalize_isbn, normalize_publisher, parse_book_title
+from core.notifier import dispatch_notification, play_scan_sound
+from core.organizer import (
+    annotate_new_books,
+    apply_series_publisher_inference,
+    build_series_publisher_map,
+    build_sheet_index,
+    check_submit_conflicts,
+    enrich_single_book,
+    prepare_legacy_migration,
+    prepare_legacy_purchased_migration,
+    reannotate_book_dicts,
+)
+from core.paths import get_app_root, get_bundle_root, get_logs_dir
+from core.scheduler import (
+    AutoRefreshManager,
+    get_windows_task_status,
+    register_windows_task,
+    remove_windows_task,
+)
+from core.scraper_loader import load_external_scrapers
+from core.storage import LocalStorage
+from core.tray import start_system_tray
+
+# 背景長任務狀態（例如批量補齊舊書資訊）
+JOBS: Dict[str, Dict[str, Any]] = {}
+JOBS_LOCK = threading.Lock()
+
+
+def create_app() -> Flask:
+    web_dir = get_bundle_root() / "web"
+    app = Flask(__name__, static_folder=str(web_dir), static_url_path="/static")
+    storage = LocalStorage()
+    logger = get_action_logger()
+
+    def get_gas() -> GasClient:
+        cfg = load_config()
+        return GasClient(cfg.get("gas_url", ""), cfg.get("gas_token", ""))
+
+    def refresh_sheet_state_safe() -> Dict[str, Any]:
+        gas = get_gas()
+        if not gas.is_configured():
+            return storage.get_kv("sheet_state", {}) or {}
+        try:
+            state = gas.get_state()
+            storage.set_kv("sheet_state", state)
+            return state
+        except Exception as exc:
+            logger.warn("試算表", "sheet.state.fallback", f"即時讀取 Google 試算表失敗，暫改用本機快取：{exc}")
+            return storage.get_kv("sheet_state", {}) or {}
+
+    _TRIGGER_LABELS = {
+        "manual": "手動點擊抓取",
+        "startup_auto": "方案A・開啟程式自動刷新",
+        "in_app_timer": "方案B・程式內建定時器",
+        "win_task": "方案C・Windows 排程（--fetch-only）",
+    }
+
+    def run_fetch_books(trigger: str = "manual") -> Dict[str, Any]:
+        t_all = time.monotonic()
+        trig_label = _TRIGGER_LABELS.get(trigger, trigger)
+        cfg = load_config()
+        scrapers = load_external_scrapers(cfg.get("enabled_scrapers"))
+        categories = cfg.get("categories") or ["輕小說", "漫畫"]
+        limit = int(cfg.get("limit_per_category") or 60)
+        phys_pubs = cfg.get("physical_publishers") or ["東立"]
+
+        logger.info(
+            "抓書",
+            "fetch_books.start",
+            f"開始抓取最新新書（觸發：{trig_label}｜分類：{'、'.join(categories)}｜上限 {limit}）",
+        )
+
+        raw_items: List[BookItem] = []
+        store_reports: List[Dict[str, Any]] = []
+
+        for sc in scrapers:
+            if not sc.enabled:
+                store_reports.append({
+                    "store_id": sc.store_id,
+                    "store_name": sc.store_name,
+                    "status": "disabled",
+                    "count": 0,
+                    "warning": sc.load_error or "已停用",
+                })
+                continue
+            if sc.load_error or not sc.module:
+                logger.error("抓書", f"scraper.{sc.store_id}.load_error", f"外部模組 {sc.store_name} 載入失敗", str(sc.load_error or ""))
+                store_reports.append({
+                    "store_id": sc.store_id,
+                    "store_name": sc.store_name,
+                    "status": "error",
+                    "count": 0,
+                    "warning": sc.load_error,
+                })
+                continue
+            t_sc = time.monotonic()
+            try:
+                res = sc.module.fetch_new_books(
+                    categories=categories,
+                    limit_per_category=limit,
+                    config=cfg,
+                )
+                if isinstance(res, dict):
+                    books_raw = res.get("books") or []
+                    warn = res.get("warning") or ""
+                else:
+                    books_raw = res or []
+                    warn = ""
+                parsed_list = [
+                    BookItem.from_raw(b, default_store=sc.store_name, physical_publishers=phys_pubs)
+                    for b in books_raw
+                ]
+                raw_items.extend(parsed_list)
+                dt_sc = time.monotonic() - t_sc
+                if warn:
+                    logger.warn(
+                        "抓書",
+                        f"scraper.{sc.store_id}.warn",
+                        f"{sc.store_name} 抓取完成：{len(parsed_list)} 筆（{dt_sc:.1f}s，含提示）",
+                        warn,
+                    )
+                else:
+                    logger.info(
+                        "抓書",
+                        f"scraper.{sc.store_id}.ok",
+                        f"{sc.store_name} 抓取成功：{len(parsed_list)} 筆（{dt_sc:.1f}s）",
+                    )
+                store_reports.append({
+                    "store_id": sc.store_id,
+                    "store_name": sc.store_name,
+                    "status": "warning" if warn else "ok",
+                    "count": len(parsed_list),
+                    "warning": warn,
+                })
+                if sc.store_id != "books":  # 博客來改由 discord_books 負責健康監控
+                    storage.record_scraper_health(
+                        sc.store_id, sc.store_name, "warning" if warn else "ok", len(parsed_list), dt_sc, warn
+                    )
+            except Exception as exc:
+                dt_sc = time.monotonic() - t_sc
+                logger.error(
+                    "抓書",
+                    f"scraper.{sc.store_id}.error",
+                    f"{sc.store_name} 執行模組發生例外（{dt_sc:.1f}s）：{exc}",
+                    traceback.format_exc(),
+                )
+                store_reports.append({
+                    "store_id": sc.store_id,
+                    "store_name": sc.store_name,
+                    "status": "error",
+                    "count": 0,
+                    "warning": f"執行模組時發生錯誤：{exc}",
+                })
+                if sc.store_id != "books":
+                    storage.record_scraper_health(sc.store_id, sc.store_name, "error", 0, dt_sc, str(exc))
+
+        # 若有從 Discord 速報讀取的博客來書籍，先透過誠品／金石堂快取反查補上 ISBN 與日文原名（保留博客來原連結與優惠價）
+        discord_need_isbn = 0
+        discord_got_isbn = 0
+        for item in raw_items:
+            if item.from_discord and not item.isbn:
+                discord_need_isbn += 1
+                try:
+                    enrich_single_book(
+                        item,
+                        scrapers,
+                        storage,
+                        use_cache=True,
+                        physical_publishers=phys_pubs,
+                        require_isbn=True,
+                        weights=cfg.get("enrich_weights"),
+                        config=cfg,
+                        preserve_primary_store=True,
+                    )
+                    if item.isbn:
+                        discord_got_isbn += 1
+                except Exception as exc:
+                    logger.warn("Discord", "discord.isbn_enrich.error", f"補查《{item.title[:28]}》ISBN 失敗：{exc}")
+        if discord_need_isbn > 0:
+            logger.info("Discord", "discord.isbn_enrich.done", f"Discord 博客來新書跨店反查 ISBN：{discord_got_isbn}/{discord_need_isbn} 本成功補齊")
+
+        deduped = deduplicate_books(
+            raw_items,
+            store_priority=cfg.get("store_priority"),
+            exclude_ebooks=True,
+            physical_publishers=phys_pubs,
+            dedup_priority=cfg.get("dedup_priority"),
+        )
+        logger.info("抓書", "fetch_books.dedup", f"三層去重合併完成：原始 {len(raw_items)} 筆 → 去重 {len(deduped)} 筆")
+
+        # 四層封面補圖（對缺封面／restricted.jpg 書籍用誠品日文原名補日版封面，含本機快取）
+        t_cov = time.monotonic()
+        try:
+            cov_stats = resolve_missing_covers(deduped, scrapers, config=cfg) or {}
+            logger.info(
+                "封面",
+                "cover_resolver.done",
+                f"四層封面補圖完成（{time.monotonic() - t_cov:.1f}s）",
+                json.dumps(cov_stats, ensure_ascii=False) if isinstance(cov_stats, dict) and cov_stats else "",
+            )
+        except Exception as exc:
+            logger.warn("封面", "cover_resolver.error", f"封面補圖過程發生異常（不影響書單）：{exc}", traceback.format_exc())
+
+        # 比對試算表狀態（先用同系列推斷補齊如金石堂缺出版社的新書，再重算實體／電子書分流與追蹤續集）
+        state = refresh_sheet_state_safe()
+        legacy_cache = storage.get_kv("legacy_data")
+        series_pub_map = build_series_publisher_map(state, legacy_cache, extra_books=deduped)
+        apply_series_publisher_inference(deduped, series_pub_map, physical_publishers=phys_pubs)
+
+        index = build_sheet_index(
+            state,
+            legacy_cache,
+            include_extra_for_tracking=bool(cfg.get("include_legacy_missing_for_tracking", True)),
+        )
+        annotated = annotate_new_books(deduped, index)
+        books_dicts = [b.to_dict() for b in annotated]
+        vip_cfg = cfg.get("vip_watch") or {}
+        bl_cfg = cfg.get("blacklist") or {}
+        for bd in books_dicts:
+            is_vip, vip_reasons = match_vip_watch(bd, vip_cfg)
+            is_bl, bl_reasons = match_blacklist(bd, bl_cfg)
+            bd["is_vip"] = is_vip
+            bd["vip_reasons"] = vip_reasons
+            bd["is_blacklisted"] = is_bl
+            bd["blacklist_reasons"] = bl_reasons
+
+        tracked_hits = sum(1 for bd in books_dicts if bd.get("is_tracked_series") and not bd.get("is_blacklisted"))
+        vip_new_hits = [
+            bd for bd in books_dicts
+            if bd.get("is_vip") and not bd.get("is_blacklisted") and not bd.get("already_purchased") and not bd.get("in_wishlist")
+        ]
+
+        payload = {
+            "fetched_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "books": books_dicts,
+            "reports": store_reports,
+            "raw_count": len(raw_items),
+            "deduped_count": len(books_dicts),
+            "trigger": trigger,
+        }
+        storage.set_kv("latest_fetch", payload)
+        summary_lines = [f"{r['store_name']}: {r['count']}筆({r['status']})" for r in store_reports]
+        logger.success(
+            "抓書",
+            "fetch_books.done",
+            f"新書抓取流程完成（{trig_label}）：去重 {len(books_dicts)} 本（特別關注 {len(vip_new_hits)} 本／追蹤續集 {tracked_hits} 本），總耗時 {time.monotonic() - t_all:.1f}s",
+            " ｜ ".join(summary_lines),
+        )
+
+        # 主動通知：背景排程發現特別關注／追蹤新書，或任一書店連續失敗疑似改版
+        ncfg = cfg.get("notifications") or {}
+        if trigger != "manual":
+            if ncfg.get("notify_on_vip", True) and vip_new_hits:
+                sample = "、".join(b["title"][:26] for b in vip_new_hits[:4])
+                dispatch_notification(
+                    cfg,
+                    f"👑 發現 {len(vip_new_hits)} 本特別關注新書！",
+                    f"{sample}{'…' if len(vip_new_hits) > 4 else ''}",
+                    color=0xF59E0B,
+                )
+            elif ncfg.get("notify_on_tracked", True) and tracked_hits > 0:
+                dispatch_notification(
+                    cfg,
+                    f"⭐ 發現 {tracked_hits} 本追蹤系列續集新書！",
+                    f"來源：{trig_label}，共去重 {len(books_dicts)} 本最新書目。",
+                    color=0x8B5CF6,
+                )
+        if ncfg.get("notify_on_scraper_fail", True):
+            health = storage.get_scraper_health()
+            broken = [
+                f"{v.get('store_name')}（連續 {v.get('consecutive_failures')} 次異常）"
+                for v in health.values()
+                if int(v.get("consecutive_failures") or 0) >= 2
+            ]
+            if broken:
+                dispatch_notification(
+                    cfg,
+                    "⚠️ 書店爬蟲連續異常警示（疑似網站改版）",
+                    "、".join(broken) + "，請至「執行紀錄 LOG」檢視詳情。",
+                    color=0xEF4444,
+                )
+        return payload
+
+    def _score_candidate_completeness(c: Dict[str, Any]) -> Dict[str, Any]:
+        """計算單筆書目候選的 7 項核心欄位完整度（供使用者跨書店比對資料量）。"""
+        checks = [
+            ("封面", bool(c.get("image_url"))),
+            ("作者", bool(str(c.get("author") or "").strip())),
+            ("出版社", bool(str(c.get("publisher") or "").strip())),
+            ("出版日", bool(str(c.get("publish_date") or "").strip())),
+            ("定價", bool(c.get("list_price"))),
+            ("優惠價", bool(c.get("sale_price"))),
+            ("ISBN", bool(normalize_isbn(str(c.get("isbn") or "")))),
+        ]
+        filled = [name for name, ok in checks if ok]
+        missing = [name for name, ok in checks if not ok]
+        c["completeness_score"] = len(filled)
+        c["completeness_max"] = len(checks)
+        c["filled_fields"] = filled
+        c["missing_fields"] = missing
+        return c
+
+    def _search_openbd(isbn_str: str, phys_pubs_local: List[str]) -> List[Dict[str, Any]]:
+        """查詢日本官方 openBD 書目 API（支援 9784 開頭日文原版漫畫／輕小說）。"""
+        norm = normalize_isbn(isbn_str)
+        if not norm or not (norm.startswith("9784") or norm.startswith("9794") or (len(norm) == 10 and norm.startswith("4"))):
+            return []
+        try:
+            resp = requests.get("https://api.openbd.jp/v1/get", params={"isbn": norm}, timeout=6)
+            if resp.status_code != 200:
+                return []
+            arr = resp.json() or []
+            out: List[Dict[str, Any]] = []
+            for entry in arr:
+                if not isinstance(entry, dict):
+                    continue
+                sm = entry.get("summary") or {}
+                title = str(sm.get("title") or "").strip()
+                if not title:
+                    continue
+                vol = str(sm.get("volume") or "").strip()
+                if vol and vol not in title:
+                    title = f"{title} ({vol})"
+                pubdate = str(sm.get("pubdate") or "").strip()
+                if len(pubdate) == 8 and pubdate.isdigit():
+                    pubdate = f"{pubdate[:4]}-{pubdate[4:6]}-{pubdate[6:8]}"
+                elif len(pubdate) == 6 and pubdate.isdigit():
+                    pubdate = f"{pubdate[:4]}-{pubdate[4:6]}"
+                lp = None
+                try:
+                    prices = (
+                        ((entry.get("onix") or {}).get("ProductSupply") or {}).get("SupplyDetail") or {}
+                    ).get("Price") or []
+                    for p in prices:
+                        amt = p.get("PriceAmount")
+                        if amt:
+                            lp = int(float(amt))
+                            break
+                except Exception:
+                    pass
+                item = BookItem.from_raw(
+                    {
+                        "title": title,
+                        "author": str(sm.get("author") or "").strip(),
+                        "publisher": str(sm.get("publisher") or "").strip(),
+                        "publish_date": pubdate,
+                        "list_price": lp,
+                        "sale_price": lp,
+                        "store": "openBD(日本)",
+                        "url": f"https://www.hanmoto.com/bd/isbn/{norm}",
+                        "image_url": str(sm.get("cover") or "").strip(),
+                        "isbn": normalize_isbn(str(sm.get("isbn") or norm)),
+                    },
+                    default_store="openBD(日本)",
+                    physical_publishers=phys_pubs_local,
+                )
+                out.append(item.to_dict())
+            return out
+        except Exception:
+            return []
+
+    def _norm_fuzzy_text(text: str) -> str:
+        s = unicodedata.normalize("NFKC", str(text or "")).lower()
+        return re.sub(r"[\s\-_:：～~・．.、，,！!？?（）()\[\]【】〈〉《》「」『』/\\]+", " ", s).strip()
+
+    def _fuzzy_match_score(query: str, target_text: str) -> float:
+        """多層次模糊比對評分（0~100）：支援全半形忽略、空白跳字拆詞、順序跳字子序列與 1~2 字錯漏容錯。"""
+        qn = _norm_fuzzy_text(query)
+        tn = _norm_fuzzy_text(target_text)
+        if not qn or not tn:
+            return 0.0
+        q_dense = qn.replace(" ", "")
+        t_dense = tn.replace(" ", "")
+        if not q_dense or not t_dense:
+            return 0.0
+
+        # 1. 完全連續子字串（最高分）
+        if q_dense in t_dense:
+            return 100.0 if q_dense == t_dense else 95.0
+
+        # 2. 空白拆詞：所有詞段皆出現於書名／作者／出版社內（不需連續）
+        tokens = [tk for tk in qn.split(" ") if tk]
+        if len(tokens) >= 2:
+            hit_cnt = sum(1 for tk in tokens if tk in t_dense)
+            if hit_cnt == len(tokens):
+                return 88.0
+            if hit_cnt > 0 and hit_cnt >= len(tokens) - 1 and len(tokens) >= 3:
+                return 68.0
+
+        # 3. 順序跳字子序列（例如「不時俄語遮羞」命中「不時輕聲地以俄語遮羞的鄰座艾莉同學」）
+        if len(q_dense) >= 2:
+            ti = 0
+            matched = 0
+            for ch in q_dense:
+                pos = t_dense.find(ch, ti)
+                if pos >= 0:
+                    matched += 1
+                    ti = pos + 1
+            if matched == len(q_dense):
+                return 78.0
+            if len(q_dense) >= 4 and (matched / len(q_dense)) >= 0.78:
+                return 62.0
+
+        # 4. 2-gram 重疊 + SequenceMatcher 錯字容錯（限 3 字以上避免過寬雜訊）
+        if len(q_dense) >= 3:
+            q_bi = {q_dense[i:i + 2] for i in range(len(q_dense) - 1)}
+            t_bi = {t_dense[i:i + 2] for i in range(len(t_dense) - 1)}
+            if q_bi and t_bi:
+                bi_ratio = len(q_bi & t_bi) / len(q_bi)
+                if bi_ratio >= 0.5:
+                    return 52.0 + bi_ratio * 24.0
+            seq_r = difflib.SequenceMatcher(None, q_dense, t_dense).ratio()
+            if seq_r >= 0.55:
+                return seq_r * 75.0
+        return 0.0
+
+    def _build_fuzzy_fallback_queries(q: str) -> List[str]:
+        """當原始搜尋詞太長或夾帶會場／版本雜訊導致線上 0 筆時，產生逐步放寬的降級關鍵字清單。"""
+        base = unicodedata.normalize("NFKC", str(q or "")).strip()
+        if not base:
+            return []
+        out: List[str] = []
+
+        def _add(s: str):
+            s2 = re.sub(r"\s+", " ", s).strip()
+            if len(s2) >= 2 and s2 != base and s2 not in out:
+                out.append(s2)
+
+        # 1. 移除括號與會場／限定版字樣
+        no_ed = re.sub(
+            r"(會場限定版|首刷限定版|首刷特裝版|首刷附錄版|特裝版|限定版|普通版|愛藏版|同人誌|電子書|漫博|動漫節|國際書展|哈密瓜書店|虎之穴|買動漫)",
+            " ",
+            base,
+        )
+        no_ed = re.sub(r"[\(\)（）\[\]【】〈〉《》「」『』:：～~・]+", " ", no_ed)
+        _add(no_ed)
+
+        # 2. 移除集數（第N集 / 尾端數字）只留純書名核心
+        no_vol = re.sub(r"(?:第\s*\d+(?:\.\d+)?\s*[集卷冊話]?|\b0*\d{1,3}(?:\.\d+)?\b|全)", " ", no_ed)
+        _add(no_vol)
+
+        # 3. 若有多個空白拆詞，取最長詞段（例如「魔女 旅途」-> 單搜「魔女」或「旅途」再於回傳做篩選）
+        parts = [p for p in re.split(r"\s+", no_vol.strip()) if len(p) >= 2]
+        if len(parts) >= 2:
+            parts.sort(key=len, reverse=True)
+            _add(parts[0])
+        elif len(no_vol.strip()) >= 8:
+            # 超長書名截前 6 字當寬鬆關鍵字
+            _add(no_vol.strip()[:6])
+
+        return out[:3]
+
+    def _search_local_books_cache(q: str, q_digits: str, phys_pubs_local: List[str]) -> List[Dict[str, Any]]:
+        """模糊搜尋本機最新抓取的博客來（Discord 速報）與各店新書快取（免爬蟲 Cloudflare、零延遲）。"""
+        latest = storage.get_kv("latest_fetch") or {}
+        books = latest.get("books") or []
+        scored: List[tuple] = []
+        seen = set()
+        for b in books:
+            st_name = str(b.get("store") or "")
+            if not (b.get("from_discord") or "博客來" in st_name):
+                continue
+            t = str(b.get("title") or "")
+            au = str(b.get("author") or "")
+            pub = str(b.get("publisher") or "")
+            bi = normalize_isbn(str(b.get("isbn") or ""))
+            sc = 100.0 if (q_digits and bi and q_digits == bi) else _fuzzy_match_score(q, f"{t} {au} {pub}")
+            if sc < 50.0:
+                continue
+            dk = (bi or t.lower())
+            if dk in seen:
+                continue
+            seen.add(dk)
+            cp = dict(b)
+            cp["store"] = "博客來(快取)"
+            cp["_match_score"] = sc
+            scored.append((sc, cp))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        return [x[1] for x in scored[:6]]
+
+    def _search_my_sheet_series(q: str, q_digits: str, phys_pubs_local: List[str]) -> List[Dict[str, Any]]:
+        """模糊搜尋使用者現有 Google 試算表快取中的同系列書籍，自動推算最高集數 +1 供會場續集快速繼承。"""
+        st = storage.get_kv("sheet_state") or {}
+        if not str(q or "").strip():
+            return []
+        by_series: Dict[str, Dict[str, Any]] = {}
+        all_rows = (
+            list(st.get("purchased") or [])
+            + list(st.get("wishlist") or [])
+            + list(st.get("ebook_wishlist") or [])
+        )
+        for r in all_rows:
+            title = str(r.get("書名") or "").strip()
+            if not title:
+                continue
+            author = str(r.get("作者") or "").strip()
+            pub = str(r.get("出版社") or "").strip()
+            r_isbn = normalize_isbn(str(r.get("ISBN") or ""))
+            sc = 100.0 if (q_digits and r_isbn == q_digits) else _fuzzy_match_score(q, f"{title} {author} {pub}")
+            if sc < 50.0:
+                continue
+            parsed = parse_book_title(title)
+            sk = parsed.series_key or title.lower()
+            cur_v = parsed.volume_num or 0.0
+            if not cur_v:
+                try:
+                    cur_v = float(str(r.get("集數") or "").strip())
+                except ValueError:
+                    cur_v = 0.0
+            ex = by_series.get(sk)
+            if not ex or cur_v >= ex["max_vol"]:
+                by_series[sk] = {
+                    "series_name": parsed.series_name or title,
+                    "max_vol": cur_v,
+                    "author": author or (ex["author"] if ex else ""),
+                    "publisher": normalize_publisher(pub) or (ex["publisher"] if ex else ""),
+                    "list_price": r.get("定價") or (ex["list_price"] if ex else None),
+                    "sale_price": r.get("優惠價") or (ex["sale_price"] if ex else None),
+                    "sample_title": title,
+                    "score": max(sc, ex["score"] if ex else 0.0),
+                }
+            else:
+                ex["score"] = max(sc, ex["score"])
+                if not ex["author"] and author:
+                    ex["author"] = author
+                if not ex["publisher"] and pub:
+                    ex["publisher"] = normalize_publisher(pub)
+                if not ex["list_price"] and r.get("定價"):
+                    ex["list_price"] = r.get("定價")
+
+        ranked_series = sorted(by_series.values(), key=lambda x: x["score"], reverse=True)[:5]
+        out: List[Dict[str, Any]] = []
+        for info in ranked_series:
+            next_vol = int(info["max_vol"] + 1) if info["max_vol"] > 0 else 1
+            next_vol_str = str(next_vol)
+            sug_title = f"{info['series_name']}({next_vol_str.zfill(2) if next_vol < 10 else next_vol_str})"
+            item = BookItem.from_raw(
+                {
+                    "title": sug_title,
+                    "author": info["author"],
+                    "publisher": info["publisher"],
+                    "list_price": info["list_price"],
+                    "sale_price": info["sale_price"],
+                    "store": "我的書單(同系列+1)",
+                    "note": f"由現有系列「{info['series_name']}」（最高第 {int(info['max_vol']) if info['max_vol'] else '?'} 集）繼承",
+                },
+                default_store="我的書單(同系列+1)",
+                physical_publishers=phys_pubs_local,
+            )
+            d = item.to_dict()
+            d["volume_label"] = next_vol_str
+            d["is_series_template"] = True
+            d["_match_score"] = info["score"]
+            d["template_hint"] = f"現有最高第 {int(info['max_vol']) if info['max_vol'] else 0} 集 → 自動建議第 {next_vol_str} 集"
+            out.append(d)
+        return out
+
+    def lookup_barcode_online(
+        query_str: str,
+        original_isbn: str,
+        cfg_obj: Dict[str, Any],
+        compare_all: bool = False,
+    ) -> Dict[str, Any]:
+        """多源並行模糊反查書目（誠品・金石堂・博客來快取・Google Books・openBD 日本・我的書單），保留各店獨立卡片供資料量比對。"""
+        q = str(query_str or "").strip()
+        norm_isbn = normalize_isbn(original_isbn or "")
+        q_digits = normalize_isbn(q)
+        is_isbn_query = bool(q_digits) and (q_digits == re.sub(r"[^0-9Xx]", "", q).upper())
+        phys_pubs_local = cfg_obj.get("physical_publishers") or ["東立"]
+        priority = cfg_obj.get("store_priority") or ["誠品線上", "博客來", "金石堂"]
+        fallback_qs = [] if is_isbn_query else _build_fuzzy_fallback_queries(q)
+
+        scrapers = load_external_scrapers(cfg_obj.get("enabled_scrapers"))
+        per_source_results: Dict[str, List[Dict[str, Any]]] = {}
+        sources_tried: List[str] = []
+
+        def _run_scraper(sc_obj: Any) -> tuple:
+            hits_out: List[Dict[str, Any]] = []
+            search_fn = getattr(sc_obj.module, "search_book", None) or getattr(sc_obj.module, "search_by_keyword", None)
+            if not callable(search_fn):
+                return (sc_obj.store_name, hits_out)
+            try:
+                queries_to_try = [q] + fallback_qs
+                hits: List[Dict[str, Any]] = []
+                for try_q in queries_to_try:
+                    if not try_q:
+                        continue
+                    try:
+                        hits = search_fn(try_q, limit=6) or []
+                    except TypeError:
+                        hits = search_fn(try_q) or []
+                    if hits:
+                        break
+                for h in hits[:6]:
+                    if not h or not h.get("title"):
+                        continue
+                    item = BookItem.from_raw(h, default_store=sc_obj.store_name, physical_publishers=phys_pubs_local)
+                    d = item.to_dict()
+                    if is_isbn_query and norm_isbn and not d.get("isbn"):
+                        d["isbn"] = norm_isbn
+                    hits_out.append(d)
+            except Exception:
+                pass
+            return (sc_obj.store_name, hits_out)
+
+        def _run_google_books() -> tuple:
+            hits_out: List[Dict[str, Any]] = []
+            try:
+                gb_queries = [f"isbn:{norm_isbn}"] if (is_isbn_query and norm_isbn) else ([q] + fallback_qs[:2])
+                items_found = []
+                for gb_q in gb_queries:
+                    if not gb_q:
+                        continue
+                    resp = requests.get(
+                        "https://www.googleapis.com/books/v1/volumes",
+                        params={"q": gb_q, "maxResults": 5, "printType": "books"},
+                        timeout=7,
+                    )
+                    if resp.status_code == 200:
+                        j = resp.json() or {}
+                        items_found = j.get("items") or []
+                        if items_found:
+                            break
+                for vol in items_found[:5]:
+                    vi = vol.get("volumeInfo") or {}
+                    t_main = str(vi.get("title") or "").strip()
+                    t_sub = str(vi.get("subtitle") or "").strip()
+                    full_title = f"{t_main}：{t_sub}" if (t_main and t_sub and t_sub not in t_main) else t_main
+                    if not full_title:
+                        continue
+                    authors = " / ".join(str(a).strip() for a in (vi.get("authors") or []) if a)
+                    pub = str(vi.get("publisher") or "").strip()
+                    pub_date = str(vi.get("publishedDate") or "").strip()
+                    img_links = vi.get("imageLinks") or {}
+                    img_url = str(img_links.get("thumbnail") or img_links.get("smallThumbnail") or "").strip()
+                    if img_url.startswith("http://"):
+                        img_url = "https://" + img_url[7:]
+                    gb_isbn = ""
+                    for ident in (vi.get("industryIdentifiers") or []):
+                        if ident.get("type") == "ISBN_13":
+                            gb_isbn = normalize_isbn(str(ident.get("identifier") or ""))
+                            break
+                    if not gb_isbn and is_isbn_query:
+                        gb_isbn = norm_isbn
+                    si = vol.get("saleInfo") or {}
+                    lp = (si.get("listPrice") or {}).get("amount")
+                    sp = (si.get("retailPrice") or {}).get("amount")
+                    item = BookItem.from_raw(
+                        {
+                            "title": full_title,
+                            "author": authors,
+                            "publisher": pub,
+                            "publish_date": pub_date,
+                            "list_price": lp,
+                            "sale_price": sp,
+                            "store": "Google Books",
+                            "url": str(vi.get("infoLink") or vi.get("canonicalVolumeLink") or ""),
+                            "image_url": img_url,
+                            "isbn": gb_isbn,
+                        },
+                        default_store="Google Books",
+                        physical_publishers=phys_pubs_local,
+                    )
+                    hits_out.append(item.to_dict())
+            except Exception:
+                pass
+            return ("Google Books", hits_out)
+
+        tasks = []
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            for sc in scrapers:
+                if sc.enabled and sc.supports_search and sc.module and not sc.load_error:
+                    sources_tried.append(sc.store_name)
+                    tasks.append(pool.submit(_run_scraper, sc))
+            if q:
+                sources_tried.append("Google Books")
+                tasks.append(pool.submit(_run_google_books))
+                target_jp_isbn = q_digits or norm_isbn
+                if target_jp_isbn and (target_jp_isbn.startswith("9784") or target_jp_isbn.startswith("9794") or (len(target_jp_isbn) == 10 and target_jp_isbn.startswith("4"))):
+                    sources_tried.append("openBD(日本)")
+                    tasks.append(pool.submit(lambda: ("openBD(日本)", _search_openbd(target_jp_isbn, phys_pubs_local))))
+                if compare_all:
+                    sources_tried.append("博客來(快取)")
+                    tasks.append(pool.submit(lambda: ("博客來(快取)", _search_local_books_cache(q, q_digits, phys_pubs_local))))
+                    sources_tried.append("我的書單(同系列+1)")
+                    tasks.append(pool.submit(lambda: ("我的書單(同系列+1)", _search_my_sheet_series(q, q_digits, phys_pubs_local))))
+            for fut in as_completed(tasks):
+                try:
+                    sname, slist = fut.result()
+                    per_source_results[sname] = slist
+                except Exception:
+                    pass
+
+        # 保留各書店獨立候選（同店內才去重），並標註每筆資料完整度分數，供使用者跨書店比對資料量！
+        per_store_candidates: List[Dict[str, Any]] = []
+        per_source_counts: Dict[str, int] = {}
+        store_order = list(priority) + ["博客來(快取)", "openBD(日本)", "Google Books", "我的書單(同系列+1)"]
+
+        def _srank(sn: str) -> int:
+            try:
+                return store_order.index(sn)
+            except ValueError:
+                return len(store_order) + 1
+
+        for sname in sorted(per_source_results.keys(), key=_srank):
+            slist = per_source_results.get(sname) or []
+            seen_in_store = set()
+            kept: List[Dict[str, Any]] = []
+            for c in slist:
+                dk = (normalize_isbn(str(c.get("isbn") or "")), str(c.get("title") or "").strip().lower())
+                if dk in seen_in_store:
+                    continue
+                seen_in_store.add(dk)
+                _score_candidate_completeness(c)
+                kept.append(c)
+            per_source_counts[sname] = len(kept)
+            per_store_candidates.extend(kept)
+
+        def _cand_sort(c: Dict[str, Any]) -> tuple:
+            exact_isbn = 0 if (norm_isbn and normalize_isbn(str(c.get("isbn") or "")) == norm_isbn) else 1
+            comp_desc = -int(c.get("completeness_score") or 0)
+            return (exact_isbn, comp_desc, _srank(str(c.get("store") or "")))
+
+        per_store_candidates.sort(key=_cand_sort)
+
+        # 為自動反查產生最佳合併預覽（best），同時在 candidates 保留「未合併的各店比對卡片」
+        best_book = None
+        if per_store_candidates:
+            # 挑選非「我的書單」優先當 best，並補齊欄位
+            primary = next((c for c in per_store_candidates if not c.get("is_series_template")), per_store_candidates[0])
+            best_book = dict(primary)
+            if norm_isbn and not best_book.get("isbn"):
+                best_book["isbn"] = norm_isbn
+            for other in per_store_candidates:
+                if other.get("is_series_template"):
+                    continue
+                same_id = (
+                    (best_book.get("isbn") and other.get("isbn") and best_book["isbn"] == other["isbn"])
+                    or (best_book.get("book_key") and other.get("book_key") == best_book["book_key"])
+                )
+                if same_id:
+                    for fld in ("image_url", "author", "publisher", "publish_date", "list_price", "sale_price", "url", "isbn"):
+                        if not best_book.get(fld) and other.get(fld):
+                            best_book[fld] = other[fld]
+            _score_candidate_completeness(best_book)
+
+        limit_n = 20 if compare_all else 12
+        return {
+            "best": best_book,
+            "candidates": per_store_candidates[:limit_n],
+            "sources_tried": sources_tried,
+            "per_source_counts": per_source_counts,
+        }
+
+    def _resolve_scan_mode(
+        bs_cfg: Dict[str, Any],
+        scan_mode_override: Any = None,
+        auto_transfer_override: Any = None,
+    ) -> str:
+        if isinstance(scan_mode_override, str) and scan_mode_override in ("confirm", "auto", "test"):
+            return scan_mode_override
+        if auto_transfer_override is not None:
+            return "auto" if bool(auto_transfer_override) else "confirm"
+        cfg_mode = str(bs_cfg.get("scan_mode") or "").strip().lower()
+        if cfg_mode in ("confirm", "auto", "test"):
+            return cfg_mode
+        return "confirm"
+
+    def handle_scanned_barcode(
+        barcode_raw: str,
+        source: str = "manual",
+        auto_transfer_override: Any = None,
+        scan_mode_override: Any = None,
+    ) -> Dict[str, Any]:
+        """統一處理來自 Cino COM3 硬體掃描槍、HID 鍵盤或鏡頭輸入的 10/13 碼條碼（支援 confirm/auto/test 三模式）。"""
+        cfg = load_config()
+        bs_cfg = cfg.get("barcode_scanner") or {}
+        phys_pubs = cfg.get("physical_publishers") or ["東立"]
+        play_snd = bool(bs_cfg.get("play_sound", True))
+        scan_mode = _resolve_scan_mode(bs_cfg, scan_mode_override, auto_transfer_override)
+        is_test = (scan_mode == "test")
+        auto_transfer = (scan_mode == "auto")
+
+        isbn = extract_barcode_digits(barcode_raw)
+        ts = datetime.now().strftime("%H:%M:%S")
+        scan_id = str(uuid.uuid4())[:8]
+        if not isbn:
+            if play_snd:
+                play_scan_sound("error")
+            return {
+                "ok": False, "scan_id": scan_id, "ts": ts, "barcode": str(barcode_raw),
+                "source": source, "scan_mode": scan_mode, "test_mode": is_test,
+                "status": "invalid", "message": "非有效的 10 或 13 碼 ISBN/EAN 條碼",
+            }
+
+        # 收到條碼當下立刻給出清脆收訊短音＋「處理中」即時卡片，讓使用者馬上知道已感應到條碼！
+        if play_snd:
+            play_scan_sound("ack")
+        barcode_scanner.record_scan_result({
+            "ok": True,
+            "scan_id": scan_id,
+            "ts": ts,
+            "barcode": isbn,
+            "source": source,
+            "scan_mode": scan_mode,
+            "test_mode": is_test,
+            "status": "processing",
+            "title": "",
+            "message": "⏳ 已收到條碼！正在極速比對表單與線上書目...",
+        })
+
+        gas = get_gas()
+        # 優先讀取本機 SQLite 試算表快取（2ms），避免每次刷碼先白等 3~4 秒 Google 網路來回！
+        state = storage.get_kv("sheet_state", {}) or {}
+        if not state and gas.is_configured():
+            state = refresh_sheet_state_safe()
+
+        test_prefix = "🧪 [測試純查詢] " if is_test else ""
+
+        # 1. 先檢查「已購買清單(新)」
+        for r in state.get("purchased") or []:
+            if normalize_isbn(str(r.get("ISBN") or "")) == isbn:
+                if play_snd:
+                    play_scan_sound("warn")
+                title = str(r.get("書名") or "")
+                pdate = str(r.get("購買日期") or "")
+                logger.warn("條碼槍", "barcode.already_purchased", f"{test_prefix}條碼 {isbn} 已在「已購買清單(新)」：{title}（購買日 {pdate}）")
+                if source != "manual_ui" and not is_test:
+                    dispatch_notification(cfg, "⚠️ 這本書已經買過囉！", f"《{title}》\n購買日期：{pdate}", color=0xEF4444)
+                return {
+                    "ok": True,
+                    "scan_id": scan_id,
+                    "ts": ts,
+                    "barcode": isbn,
+                    "source": source,
+                    "scan_mode": scan_mode,
+                    "test_mode": is_test,
+                    "status": "already_purchased",
+                    "title": title,
+                    "publisher": str(r.get("出版社") or ""),
+                    "purchased_date": pdate,
+                    "message": f"{test_prefix}已在「已購買清單(新)」（購買日：{pdate}）",
+                }
+
+        # 2. 檢查「待購買清單」與「電子書待購買清單」
+        def _find_wishlist_by_isbn(target_isbn: str):
+            for s_key, s_label, rows in (
+                ("physical", "待購買清單", state.get("wishlist") or []),
+                ("ebook", "電子書待購買清單", state.get("ebook_wishlist") or []),
+            ):
+                for r in rows:
+                    if normalize_isbn(str(r.get("ISBN") or "")) == target_isbn:
+                        return s_key, s_label, r
+            return None, None, None
+
+        wl_src, wl_label, wl_row = _find_wishlist_by_isbn(isbn)
+
+        # 3. 若試算表尚未命中 ISBN，更新進度並線上反查誠品／金石堂／Google Books（取得書名與完整資訊，同時反比無 ISBN 的待購／已購書！）
+        online_book: Dict[str, Any] = {}
+        online_candidates: List[Dict[str, Any]] = []
+        if not wl_row:
+            barcode_scanner.record_scan_result({
+                "ok": True,
+                "scan_id": scan_id,
+                "ts": ts,
+                "barcode": isbn,
+                "source": source,
+                "scan_mode": scan_mode,
+                "test_mode": is_test,
+                "status": "processing",
+                "title": "",
+                "message": "🔍 表單內無此 ISBN，正在線上反查誠品／金石堂／Google Books 書目...",
+            })
+            lookup_res = lookup_barcode_online(isbn, isbn, cfg)
+            online_book = lookup_res.get("best") or {}
+            online_candidates = lookup_res.get("candidates") or []
+
+            # 若線上查到了書名，回頭比對「已購買清單(新)」與待購清單中尚無 ISBN 的書！
+            if online_book and online_book.get("book_key"):
+                ob_key = online_book["book_key"]
+                for r in (state.get("purchased") or []):
+                    rk = str(r.get("辨識鍵") or "").strip()
+                    if not rk and r.get("書名"):
+                        rk = BookItem.from_raw({"title": r.get("書名")}, physical_publishers=phys_pubs).book_key
+                    if rk == ob_key:
+                        if play_snd:
+                            play_scan_sound("warn")
+                        title_p = str(r.get("書名") or online_book.get("title") or "")
+                        logger.warn("條碼槍", "barcode.already_purchased", f"{test_prefix}重複提醒（線上反查書名命中）：《{title_p}》（ISBN {isbn}）已在已購買清單")
+                        return {
+                            "ok": True,
+                            "scan_id": scan_id,
+                            "ts": ts,
+                            "barcode": isbn,
+                            "source": source,
+                            "scan_mode": scan_mode,
+                            "test_mode": is_test,
+                            "status": "already_purchased",
+                            "title": title_p,
+                            "publisher": str(r.get("出版社") or online_book.get("publisher") or ""),
+                            "purchased_date": str(r.get("購買日期") or ""),
+                            "book": online_book,
+                            "message": f"{test_prefix}⚠️ 您已經買過這本書囉！（已購日期：{r.get('購買日期') or '歷史紀錄'}）",
+                        }
+
+                for s_key, s_label, rows in (
+                    ("physical", "待購買清單", state.get("wishlist") or []),
+                    ("ebook", "電子書待購買清單", state.get("ebook_wishlist") or []),
+                ):
+                    for r in rows:
+                        rk = str(r.get("辨識鍵") or "").strip()
+                        if not rk and r.get("書名"):
+                            rk = BookItem.from_raw({"title": r.get("書名")}, physical_publishers=phys_pubs).book_key
+                        if rk == ob_key:
+                            wl_src, wl_label, wl_row = s_key, s_label, r
+                            break
+                    if wl_row:
+                        break
+
+        if wl_row:
+            title = str(wl_row.get("書名") or "")
+            bk = str(wl_row.get("辨識鍵") or title).strip()
+            if is_test:
+                if play_snd:
+                    play_scan_sound("success")
+                logger.info("條碼槍", "barcode.test_wishlist", f"🧪 [測試純查詢] 條碼 {isbn} 命中「{wl_label}」：《{title}》（未異動試算表）")
+                return {
+                    "ok": True,
+                    "scan_id": scan_id,
+                    "ts": ts,
+                    "barcode": isbn,
+                    "source": source,
+                    "scan_mode": "test",
+                    "test_mode": True,
+                    "status": "matched_wishlist",
+                    "title": title,
+                    "publisher": str(wl_row.get("出版社") or ""),
+                    "from_sheet": wl_label,
+                    "source_sheet": wl_src,
+                    "book_key": bk,
+                    "message": f"🧪 [測試純查詢] 命中「{wl_label}」（100% 唯讀，絕不寫入試算表）",
+                }
+            if auto_transfer and gas.is_configured():
+                barcode_scanner.record_scan_result({
+                    "ok": True,
+                    "scan_id": scan_id,
+                    "ts": ts,
+                    "barcode": isbn,
+                    "source": source,
+                    "scan_mode": "auto",
+                    "test_mode": False,
+                    "status": "processing",
+                    "title": title,
+                    "message": f"⚡ 已命中「{wl_label}」，正在寫入 Google 試算表轉移至已購買...",
+                })
+                try:
+                    t_res = gas.transfer_purchased([bk], source_sheet=wl_src)
+                    # 立即更新本機快取（免再等一次 gas.get_state()），並於背景非同步校對雲端狀態
+                    list_field = "wishlist" if wl_src == "physical" else "ebook_wishlist"
+                    state[list_field] = [x for x in (state.get(list_field) or []) if str(x.get("辨識鍵") or x.get("書名") or "").strip() != bk]
+                    moved = dict(wl_row)
+                    moved["購買日期"] = datetime.now().strftime("%Y-%m-%d")
+                    if not moved.get("ISBN"):
+                        moved["ISBN"] = isbn
+                    state.setdefault("purchased", []).append(moved)
+                    storage.set_kv("sheet_state", state)
+                    threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
+
+                    if play_snd:
+                        play_scan_sound("success")
+                    logger.success("條碼槍", "barcode.transferred", f"刷碼自動轉入已購：《{title}》（ISBN {isbn}｜原分頁：{wl_label}）")
+                    if source != "manual_ui":
+                        dispatch_notification(cfg, "✅ 刷碼已自動轉入已購買！", f"《{title}》\nISBN：{isbn}", color=0x10B981)
+                    return {
+                        "ok": True,
+                        "scan_id": scan_id,
+                        "ts": ts,
+                        "barcode": isbn,
+                        "source": source,
+                        "scan_mode": "auto",
+                        "test_mode": False,
+                        "status": "transferred",
+                        "title": title,
+                        "publisher": str(wl_row.get("出版社") or ""),
+                        "from_sheet": wl_label,
+                        "source_sheet": wl_src,
+                        "book_key": bk,
+                        "transferred": t_res.get("transferred", 1),
+                        "reverted": False,
+                        "message": f"已自動從「{wl_label}」轉移至「已購買清單(新)」（若為誤刷可按右側「↩️ 誤刷復原」一鍵退回）",
+                    }
+                except GasClientError as exc:
+                    if play_snd:
+                        play_scan_sound("error")
+                    logger.error("條碼槍", "barcode.transfer_fail", f"刷碼轉移《{title}》失敗：{exc}")
+                    return {"ok": False, "scan_id": scan_id, "ts": ts, "barcode": isbn, "source": source, "scan_mode": scan_mode, "test_mode": False, "status": "error", "title": title, "message": f"轉移失敗：{exc}"}
+
+            if play_snd:
+                play_scan_sound("success")
+            logger.info("條碼槍", "barcode.matched_wishlist", f"條碼 {isbn} 命中「{wl_label}」：《{title}》（手動確認模式，待確認轉入）")
+            return {
+                "ok": True,
+                "scan_id": scan_id,
+                "ts": ts,
+                "barcode": isbn,
+                "source": source,
+                "scan_mode": "confirm",
+                "test_mode": False,
+                "status": "matched_wishlist",
+                "title": title,
+                "publisher": str(wl_row.get("出版社") or ""),
+                "from_sheet": wl_label,
+                "source_sheet": wl_src,
+                "book_key": bk,
+                "message": f"🟡 命中「{wl_label}」（手動確認模式，請按右側「✅ 轉入已購買清單(新)」才寫入）",
+            }
+
+        if online_book:
+            if play_snd:
+                play_scan_sound("vip")
+            logger.info(
+                "條碼槍",
+                "barcode.found_online",
+                f"{test_prefix}條碼 {isbn} 不在清單內，已線上查得：《{online_book.get('title')}》（共 {len(online_candidates)} 筆候選）",
+            )
+            if source != "manual_ui" and not is_test:
+                dispatch_notification(
+                    cfg,
+                    "🆕 刷到清單外新書（已自動查得書目）",
+                    f"《{online_book.get('title')}》\n請至網頁點「🔍 核對並錄入」確認資料後入庫。",
+                    color=0x3B82F6,
+                )
+            return {
+                "ok": True,
+                "scan_id": scan_id,
+                "ts": ts,
+                "barcode": isbn,
+                "source": source,
+                "scan_mode": scan_mode,
+                "test_mode": is_test,
+                "status": "found_online",
+                "title": online_book.get("title", ""),
+                "publisher": online_book.get("publisher", ""),
+                "book": online_book,
+                "candidates": online_candidates,
+                "message": f"{test_prefix}不在表單內，已線上查得書目（{len(online_candidates)} 筆候選）" + ("（唯讀預覽）" if is_test else "，請點擊「🔍 核對並錄入」確認資料"),
+            }
+
+        if play_snd:
+            play_scan_sound("error")
+        logger.warn("條碼槍", "barcode.not_found", f"{test_prefix}條碼 {isbn} 不在表單內，且線上書店暫無此條碼資料")
+        return {
+            "ok": True,
+            "scan_id": scan_id,
+            "ts": ts,
+            "barcode": isbn,
+            "source": source,
+            "scan_mode": scan_mode,
+            "test_mode": is_test,
+            "status": "not_found",
+            "title": "",
+            "candidates": [],
+            "message": f"{test_prefix}不在表單內且線上暫查無此條碼" + ("（唯讀查詢）" if is_test else "，請點擊「🔍 核對並錄入」改用書名重搜或手動補填"),
+        }
+
+    scheduler = AutoRefreshManager(storage=storage, fetch_fn=run_fetch_books, logger=logger)
+    barcode_scanner = HardwareBarcodeScanner(on_scan=handle_scanned_barcode, logger=logger)
+
+    # ==================== 網頁首頁 ====================
+    @app.route("/")
+    def index_page():
+        return send_from_directory(str(web_dir), "index.html")
+
+    # ==================== 外附模組管理 ====================
+    @app.route("/api/scrapers", methods=["GET"])
+    def api_scrapers():
+        cfg = load_config()
+        scrapers = load_external_scrapers(cfg.get("enabled_scrapers"))
+        return jsonify({
+            "ok": True,
+            "scrapers_dir": str(get_app_root() / "scrapers"),
+            "scrapers": [s.to_meta() for s in scrapers],
+        })
+
+    # ==================== 新書抓取與勾選 ====================
+    @app.route("/api/books", methods=["GET"])
+    def api_get_books():
+        cfg = load_config()
+        phys_pubs = cfg.get("physical_publishers") or ["東立"]
+        latest = storage.get_kv("latest_fetch") or {
+            "fetched_at": "",
+            "books": [],
+            "reports": [],
+            "raw_count": 0,
+            "deduped_count": 0,
+        }
+        dismissed = storage.get_dismissed_keys()
+        state_cache = storage.get_kv("sheet_state", {}) or {}
+        legacy_cache = storage.get_kv("legacy_data")
+        if state_cache or legacy_cache:
+            live_index = build_sheet_index(
+                state_cache,
+                legacy_cache,
+                include_extra_for_tracking=bool(cfg.get("include_legacy_missing_for_tracking", True)),
+            )
+            reannotate_book_dicts(latest.get("books", []), live_index)
+        series_pub_map = build_series_publisher_map(state_cache, legacy_cache)
+        vip_cfg = cfg.get("vip_watch") or {}
+        bl_cfg = cfg.get("blacklist") or {}
+        for b in latest.get("books", []):
+            pub = normalize_publisher(b.get("publisher", ""))
+            if not pub:
+                sk = b.get("series_key") or parse_book_title(b.get("title", "")).series_key
+                pub = series_pub_map.get(sk, "")
+            b["publisher"] = pub
+            if b.get("target_sheet") not in ("physical", "ebook") or pub:
+                b["target_sheet"] = classify_purchase_target(pub, phys_pubs)
+            b["dismissed"] = b.get("book_key") in dismissed
+            is_vip, vip_reasons = match_vip_watch(b, vip_cfg)
+            is_bl, bl_reasons = match_blacklist(b, bl_cfg)
+            b["is_vip"] = is_vip
+            b["vip_reasons"] = vip_reasons
+            b["is_blacklisted"] = is_bl
+            b["blacklist_reasons"] = bl_reasons
+        return jsonify({"ok": True, **latest})
+
+    @app.route("/api/fetch", methods=["POST"])
+    def api_fetch():
+        result = scheduler.run_fetch_exclusive("manual")
+        if result.get("busy"):
+            return jsonify({"ok": False, "busy": True, "error": "目前已有抓書任務正在背景執行中，請稍候完成"}), 409
+        dismissed = storage.get_dismissed_keys()
+        for b in result.get("books", []):
+            b["dismissed"] = b.get("book_key") in dismissed
+        return jsonify({"ok": True, **result})
+
+    @app.route("/api/import_html", methods=["POST"])
+    def api_import_html():
+        """匯入本機另存的博客來 HTML 網頁或 CSV 書單（books_export.csv / comic_books_export.csv）並與現有新書合併去重。"""
+        store_id = request.form.get("store_id") or "books"
+        category = request.form.get("category") or "輕小說"
+        uploaded = request.files.get("file")
+        if not uploaded:
+            return jsonify({"ok": False, "error": "請選擇要匯入的 .html 或 .csv 檔案"}), 400
+
+        filename = (uploaded.filename or "").lower()
+        raw_text = uploaded.read().decode("utf-8", errors="ignore")
+        cfg = load_config()
+        scrapers = load_external_scrapers(cfg.get("enabled_scrapers"))
+        target = next((s for s in scrapers if s.store_id == store_id and s.supports_html_import and s.module), None)
+        if not target:
+            return jsonify({"ok": False, "error": f"找不到支援匯入的模組：{store_id}"}), 400
+
+        if filename.endswith(".csv") and callable(getattr(target.module, "parse_local_csv", None)):
+            parsed_raw = target.module.parse_local_csv(raw_text, category_label=category)
+        else:
+            parsed_raw = target.module.parse_local_html(raw_text, category_label=category)
+        phys_pubs = cfg.get("physical_publishers") or ["東立"]
+        new_items = [
+            BookItem.from_raw(b, default_store=target.store_name, physical_publishers=phys_pubs)
+            for b in parsed_raw if not b.get("is_ebook")
+        ]
+
+        latest = storage.get_kv("latest_fetch") or {"fetched_at": "", "books": [], "reports": [], "raw_count": 0}
+        existing_items = [BookItem.from_raw(b, physical_publishers=phys_pubs) for b in latest.get("books", [])]
+        merged = deduplicate_books(
+            existing_items + new_items,
+            store_priority=cfg.get("store_priority"),
+            physical_publishers=phys_pubs,
+            dedup_priority=cfg.get("dedup_priority"),
+        )
+
+        state = storage.get_kv("sheet_state", {}) or {}
+        index = build_sheet_index(state, storage.get_kv("legacy_data"))
+        annotated = annotate_new_books(merged, index)
+
+        latest["books"] = [b.to_dict() for b in annotated]
+        latest["deduped_count"] = len(annotated)
+        latest["fetched_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        storage.set_kv("latest_fetch", latest)
+        logger.success("抓書", "import_html.done", f"匯入本機檔案成功：{uploaded.filename}（新增 {len(new_items)} 筆，去重總計 {len(annotated)} 筆）")
+
+        return jsonify({
+            "ok": True,
+            "imported_count": len(new_items),
+            "total_count": len(annotated),
+        })
+
+    @app.route("/api/discord/test", methods=["POST"])
+    def api_discord_test():
+        """測試 Discord 官方唯讀 Bot Token 與頻道讀取權限。"""
+        data = request.get_json(silent=True) or {}
+        cfg = load_config()
+        token = data.get("discord_bot_token") if "discord_bot_token" in data else cfg.get("discord_bot_token", "")
+        cids = data.get("discord_channel_ids") if "discord_channel_ids" in data else cfg.get("discord_channel_ids", [])
+        scrapers = load_external_scrapers(cfg.get("enabled_scrapers"))
+        dsc = next((s for s in scrapers if s.store_id == "discord_books" and s.module), None)
+        if not dsc or not callable(getattr(dsc.module, "test_connection", None)):
+            logger.error("Discord", "discord.test.missing", "找不到外部模組 scrapers/discord_books.py")
+            return jsonify({"ok": False, "error": "找不到外部模組 scrapers/discord_books.py"}), 404
+        logger.info("Discord", "discord.test.start", f"開始測試 Discord Bot 連線與 {len(cids) if isinstance(cids, list) else 1} 個頻道權限")
+        res = dsc.module.test_connection(token, cids)
+        if res.get("ok"):
+            logger.success("Discord", "discord.test.ok", f"Discord Bot 連線測試成功（Bot：{res.get('bot_user', '')}）", json.dumps(res.get("channels", []), ensure_ascii=False))
+        else:
+            logger.error("Discord", "discord.test.fail", f"Discord Bot 連線測試失敗：{res.get('error', '')}")
+        return jsonify(res), (200 if res.get("ok") else 400)
+
+    @app.route("/api/discord/sync", methods=["POST"])
+    def api_discord_sync():
+        """單獨同步 Discord 速報頻道的博客來新書，補齊 ISBN 後與目前新書列表合併去重。"""
+        t0 = time.monotonic()
+        cfg = load_config()
+        phys_pubs = cfg.get("physical_publishers") or ["東立"]
+        scrapers = load_external_scrapers(cfg.get("enabled_scrapers"))
+        dsc = next((s for s in scrapers if s.store_id == "discord_books" and s.module and not s.load_error), None)
+        if not dsc:
+            logger.error("Discord", "discord.sync.missing", "找不到可用的 scrapers/discord_books.py 模組")
+            return jsonify({"ok": False, "error": "找不到可用的 scrapers/discord_books.py 模組"}), 404
+        logger.info("Discord", "discord.sync.start", "開始單獨同步 Discord 博客來速報頻道")
+        res = dsc.module.fetch_new_books(
+            categories=cfg.get("categories") or ["輕小說", "漫畫"],
+            limit_per_category=int(cfg.get("limit_per_category") or 60),
+            config=cfg,
+        )
+        books_raw = res.get("books") or [] if isinstance(res, dict) else (res or [])
+        warn = res.get("warning") or "" if isinstance(res, dict) else ""
+        if not books_raw and warn:
+            logger.warn("Discord", "discord.sync.empty", f"Discord 同步無資料：{warn}")
+            return jsonify({"ok": False, "error": warn}), 400
+
+        new_items = [BookItem.from_raw(b, default_store="博客來", physical_publishers=phys_pubs) for b in books_raw]
+        for item in new_items:
+            if not item.isbn:
+                try:
+                    enrich_single_book(
+                        item,
+                        scrapers,
+                        storage,
+                        use_cache=True,
+                        physical_publishers=phys_pubs,
+                        require_isbn=True,
+                        weights=cfg.get("enrich_weights"),
+                        config=cfg,
+                        preserve_primary_store=True,
+                    )
+                except Exception:
+                    pass
+
+        latest = storage.get_kv("latest_fetch") or {"fetched_at": "", "books": [], "reports": [], "raw_count": 0}
+        existing_items = [BookItem.from_raw(b, physical_publishers=phys_pubs) for b in latest.get("books", [])]
+        merged = deduplicate_books(
+            existing_items + new_items,
+            store_priority=cfg.get("store_priority"),
+            physical_publishers=phys_pubs,
+            dedup_priority=cfg.get("dedup_priority"),
+        )
+        try:
+            resolve_missing_covers(merged, scrapers, config=cfg)
+        except Exception:
+            pass
+
+        state = refresh_sheet_state_safe()
+        legacy_cache = storage.get_kv("legacy_data")
+        series_pub_map = build_series_publisher_map(state, legacy_cache, extra_books=merged)
+        apply_series_publisher_inference(merged, series_pub_map, physical_publishers=phys_pubs)
+        index = build_sheet_index(
+            state,
+            legacy_cache,
+            include_extra_for_tracking=bool(cfg.get("include_legacy_missing_for_tracking", True)),
+        )
+        annotated = annotate_new_books(merged, index)
+
+        latest["books"] = [b.to_dict() for b in annotated]
+        latest["deduped_count"] = len(annotated)
+        latest["fetched_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        storage.set_kv("latest_fetch", latest)
+        logger.success(
+            "Discord",
+            "discord.sync.done",
+            f"Discord 博客來同步完成：讀取 {len(new_items)} 筆，合併去重後共 {len(annotated)} 筆（{time.monotonic() - t0:.1f}s）",
+            warn,
+        )
+
+        return jsonify({
+            "ok": True,
+            "synced_count": len(new_items),
+            "total_count": len(annotated),
+            "warning": warn,
+        })
+
+    @app.route("/api/books/preflight", methods=["POST"])
+    def api_preflight_books():
+        """
+        寫入前即時連線 Google 試算表抓取最新狀態，
+        優先以 ISBN-13、其次以正規化書名與集數比對已購買與待購買分頁，回傳重複衝突清單與安全書單。
+        """
+        data = request.get_json(force=True) or {}
+        selected = data.get("books") or []
+        if not selected:
+            return jsonify({"ok": False, "error": "尚未勾選任何書籍"}), 400
+        try:
+            gas = get_gas()
+            if not gas.is_configured():
+                return jsonify({"ok": False, "error": "尚未設定 Google Apps Script 網址"}), 400
+            state = gas.get_state()
+            storage.set_kv("sheet_state", state)
+            index = build_sheet_index(state, storage.get_kv("legacy_data"))
+            checked = check_submit_conflicts(selected, index)
+            if checked["conflicts"]:
+                c_titles = "、".join(c.get("title", "")[:24] for c in checked["conflicts"][:5])
+                logger.warn(
+                    "試算表",
+                    "books.preflight.conflicts",
+                    f"寫入前即時防重複核對：送檢 {len(selected)} 本，發現 {len(checked['conflicts'])} 本重複衝突",
+                    c_titles,
+                )
+            else:
+                logger.info("試算表", "books.preflight.clean", f"寫入前即時防重複核對通過：送檢 {len(selected)} 本皆無重複")
+            return jsonify({
+                "ok": True,
+                "conflicts": checked["conflicts"],
+                "safe_books": checked["safe_books"],
+                "checked_at": datetime.now().strftime("%H:%M:%S"),
+            })
+        except GasClientError as exc:
+            logger.error("試算表", "books.preflight.error", f"寫入前即時核對試算表失敗：{exc}")
+            return jsonify({"ok": False, "error": f"即時核對試算表失敗：{exc}"}), 400
+
+    @app.route("/api/books/submit", methods=["POST"])
+    def api_submit_books():
+        """將勾選的新書依實體／電子書分流（或指定目標）批次寫入 Google 試算表並依集數排序。"""
+        data = request.get_json(force=True) or {}
+        selected = data.get("books") or []
+        target_sheet = str(data.get("target_sheet") or "auto")
+        force_allow_duplicates = bool(data.get("force_allow_duplicates", False))
+        if not selected:
+            return jsonify({"ok": False, "error": "尚未勾選任何書籍"}), 400
+        logger.info(
+            "試算表",
+            "books.submit.start",
+            f"準備寫入 {len(selected)} 本書籍至試算表（分流：{target_sheet}｜強制含重複：{force_allow_duplicates}）",
+        )
+        try:
+            cfg = load_config()
+            phys_pubs = cfg.get("physical_publishers") or ["東立"]
+            # 寫入前統一出版社名稱、清理 ISBN 並確認分流目標
+            for b in selected:
+                b["publisher"] = normalize_publisher(b.get("publisher", ""))
+                b["isbn"] = normalize_isbn(str(b.get("isbn") or ""))
+                if b.get("target_sheet") not in ("physical", "ebook"):
+                    b["target_sheet"] = classify_purchase_target(b["publisher"], phys_pubs)
+            gas = get_gas()
+            res = gas.add_books(
+                selected,
+                target_sheet=target_sheet,
+                force_allow_duplicates=force_allow_duplicates,
+            )
+            state = gas.get_state()
+            storage.set_kv("sheet_state", state)
+            latest = storage.get_kv("latest_fetch")
+            if latest and latest.get("books"):
+                items = [BookItem.from_raw(b, physical_publishers=phys_pubs) for b in latest["books"]]
+                index = build_sheet_index(state, storage.get_kv("legacy_data"))
+                latest["books"] = [b.to_dict() for b in annotate_new_books(items, index)]
+                storage.set_kv("latest_fetch", latest)
+            logger.success(
+                "試算表",
+                "books.submit.done",
+                f"寫入試算表完成：新增 {res.get('added', 0)} 本（實體 {res.get('physical_added', 0)}／電子書 {res.get('ebook_added', 0)}），略過重複 {res.get('skipped', 0)} 本",
+            )
+            return jsonify({"ok": True, "result": res})
+        except GasClientError as exc:
+            logger.error("試算表", "books.submit.error", f"寫入試算表失敗：{exc}")
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    @app.route("/api/books/dismiss", methods=["POST"])
+    def api_dismiss_books():
+        data = request.get_json(force=True) or {}
+        items = data.get("items") or []
+        count = storage.dismiss_books(items)
+        return jsonify({"ok": True, "dismissed": count})
+
+    @app.route("/api/books/clear_dismissed", methods=["POST"])
+    def api_clear_dismissed():
+        storage.clear_dismissed()
+        return jsonify({"ok": True})
+
+    # ==================== 試算表整理、轉移、舊表匯入與追蹤系列 ====================
+    @app.route("/api/sheet/cached_state", methods=["GET"])
+    def api_sheet_cached_state():
+        """毫秒級回傳本機 SQLite 試算表快取，讓「待購買清單」與「已購買清單」一開啟就能立即顯示。"""
+        gas = get_gas()
+        state = storage.get_kv("sheet_state") or {}
+        tracked_summary = []
+        if state:
+            try:
+                index = build_sheet_index(state, storage.get_kv("legacy_data"))
+                tracked_summary = index["tracked_list"]
+            except Exception:
+                tracked_summary = []
+        return jsonify({
+            "ok": True,
+            "configured": gas.is_configured(),
+            "cached": bool(state),
+            "state": state,
+            "tracked_summary": tracked_summary,
+        })
+
+    @app.route("/api/sheet/state", methods=["GET"])
+    def api_sheet_state():
+        gas = get_gas()
+        if not gas.is_configured():
+            return jsonify({"ok": True, "configured": False, "state": storage.get_kv("sheet_state") or {}})
+        try:
+            state = gas.get_state()
+            storage.set_kv("sheet_state", state)
+            index = build_sheet_index(state, storage.get_kv("legacy_data"))
+            return jsonify({
+                "ok": True,
+                "configured": True,
+                "state": state,
+                "tracked_summary": index["tracked_list"],
+            })
+        except GasClientError as exc:
+            return jsonify({"ok": False, "configured": True, "error": str(exc)}), 400
+
+    @app.route("/api/sheet/revert_purchased", methods=["POST"])
+    def api_sheet_revert_purchased():
+        """v2.6.0：將誤刷／誤移入「已購買清單(新)」的書籍一鍵退回原本的「待購買清單」或「電子書待購買清單」。"""
+        data = request.get_json(force=True) or {}
+        book_key = str(data.get("book_key") or "").strip()
+        title = str(data.get("title") or "").strip()
+        isbn = normalize_isbn(str(data.get("isbn") or ""))
+        target_sheet = str(data.get("target_sheet") or "auto").strip().lower()
+        scan_id = str(data.get("scan_id") or "").strip()
+        if not (book_key or title or isbn):
+            return jsonify({"ok": False, "error": "缺少書籍辨識資訊（book_key / title / isbn）"}), 400
+        try:
+            cfg = load_config()
+            phys_pubs = cfg.get("physical_publishers") or ["東立"]
+            gas = get_gas()
+            res = gas.revert_purchased(
+                book_keys=[book_key] if book_key else [],
+                title=title,
+                isbn=isbn,
+                target_sheet=target_sheet if target_sheet in ("physical", "ebook", "auto") else "auto",
+                physical_publishers=phys_pubs,
+            )
+            if not res.get("reverted"):
+                return jsonify({"ok": False, "error": "在「已購買清單(新)」中找不到這本書（可能已退回或刪除，請重新同步試算表）"}), 404
+
+            # 立即更新本機 SQLite 快取並背景校對雲端
+            state = storage.get_kv("sheet_state") or {}
+            pur_rows = state.get("purchased") or []
+            kept_pur = []
+            reverted_row = None
+            for r in pur_rows:
+                rk = str(r.get("辨識鍵") or r.get("書名") or "").strip()
+                ri = normalize_isbn(str(r.get("ISBN") or ""))
+                rt = str(r.get("書名") or "").strip()
+                is_match = (
+                    (book_key and rk == book_key)
+                    or (not reverted_row and isbn and ri == isbn)
+                    or (not reverted_row and title and rt == title)
+                )
+                if is_match and reverted_row is None:
+                    reverted_row = dict(r)
+                else:
+                    kept_pur.append(r)
+            state["purchased"] = kept_pur
+            dest_name = str(res.get("destination") or "")
+            if reverted_row is not None:
+                wl_row = dict(reverted_row)
+                wl_row.pop("購買日期", None)
+                wl_row["已購買"] = False
+                is_phys = (target_sheet == "physical") or ("待購買清單" in dest_name and "電子書" not in dest_name)
+                if is_phys:
+                    wl_row["備註"] = re.sub(r"^\[電子書\]\s*", "", str(wl_row.get("備註") or "")).strip()
+                    state.setdefault("wishlist", []).append(wl_row)
+                else:
+                    state.setdefault("ebook_wishlist", []).append(wl_row)
+            storage.set_kv("sheet_state", state)
+            threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
+
+            if scan_id:
+                barcode_scanner.patch_scan_result(
+                    scan_id,
+                    {
+                        "status": "reverted",
+                        "reverted": True,
+                        "message": f"↩️ 已誤刷復原！退回「{dest_name or '待購買清單'}」",
+                    },
+                )
+            logger.success(
+                "條碼槍",
+                "sheet.revert_purchased",
+                f"已將《{title or book_key}》從「已購買清單(新)」退回「{dest_name or '待購買清單'}」",
+            )
+            return jsonify({"ok": True, "result": res, "destination": dest_name or "待購買清單"})
+        except GasClientError as exc:
+            logger.error("條碼槍", "sheet.revert_fail", f"退回待購失敗：{exc}")
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    @app.route("/api/sheet/delete_book", methods=["POST"])
+    def api_sheet_delete_book():
+        """v2.6.0：從待購買清單、電子書待購買清單或已購買清單(新)安全刪除指定書籍。"""
+        data = request.get_json(force=True) or {}
+        sheet_type = str(data.get("sheet_type") or "").strip().lower()
+        if sheet_type not in ("physical", "ebook", "purchased"):
+            return jsonify({"ok": False, "error": f"無效的分頁類型：{sheet_type}"}), 400
+        book_key = str(data.get("book_key") or "").strip()
+        title = str(data.get("title") or "").strip()
+        isbn = normalize_isbn(str(data.get("isbn") or ""))
+        if not (book_key or title or isbn):
+            return jsonify({"ok": False, "error": "缺少書籍辨識資訊"}), 400
+        try:
+            gas = get_gas()
+            res = gas.delete_books(
+                sheet_type=sheet_type,
+                book_keys=[book_key] if book_key else [],
+                titles=[title] if title else [],
+                isbns=[isbn] if isbn else [],
+            )
+            if not res.get("deleted"):
+                return jsonify({"ok": False, "error": "在目標分頁找不到這本書（可能已移除，請重新同步試算表）"}), 404
+
+            # 立即更新本機 SQLite 快取並背景校對雲端
+            state = storage.get_kv("sheet_state") or {}
+            list_field = "wishlist" if sheet_type == "physical" else ("ebook_wishlist" if sheet_type == "ebook" else "purchased")
+            removed_once = False
+            kept = []
+            for r in (state.get(list_field) or []):
+                rk = str(r.get("辨識鍵") or r.get("書名") or "").strip()
+                ri = normalize_isbn(str(r.get("ISBN") or ""))
+                rt = str(r.get("書名") or "").strip()
+                is_match = (
+                    (book_key and rk == book_key)
+                    or (isbn and ri == isbn)
+                    or (title and rt == title)
+                )
+                if is_match and not removed_once:
+                    removed_once = True
+                    continue
+                kept.append(r)
+            state[list_field] = kept
+            storage.set_kv("sheet_state", state)
+            threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
+
+            sheet_label = res.get("sheet") or sheet_type
+            logger.warn("試算表", "sheet.delete_book", f"已從「{sheet_label}」移除：《{title or book_key}》")
+            return jsonify({"ok": True, "result": res, "sheet": sheet_label})
+        except GasClientError as exc:
+            logger.error("試算表", "sheet.delete_fail", f"移除書籍失敗：{exc}")
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    @app.route("/api/sheet/init", methods=["POST"])
+    def api_sheet_init():
+        try:
+            res = get_gas().init_sheets()
+            logger.success("試算表", "sheet.init.done", "初始化標準 15 欄分頁完成", json.dumps(res, ensure_ascii=False))
+            return jsonify({"ok": True, "result": res})
+        except GasClientError as exc:
+            logger.error("試算表", "sheet.init.error", f"初始化標準分頁失敗：{exc}")
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    @app.route("/api/sheet/sort", methods=["POST"])
+    def api_sheet_sort():
+        try:
+            res = get_gas().sort_sheets()
+            logger.success("試算表", "sheet.sort.done", "已完成所有書單分頁依集數由小至大排序")
+            return jsonify({"ok": True, "result": res})
+        except GasClientError as exc:
+            logger.error("試算表", "sheet.sort.error", f"表單重新排序失敗：{exc}")
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    @app.route("/api/sheet/refresh_fix", methods=["POST"])
+    def api_sheet_refresh_fix():
+        """
+        一鍵刷新並修正現有表單：
+        1. 移除「系列名」欄位（對齊 15 欄含 ISBN）
+        2. 統一所有出版社名稱
+        3. 依東立／其他自動分流至實體與電子書分頁並排序
+        4. 一併將舊「已購買」歷史書單去重整理後合併寫入「已購買清單(新)」（舊分頁保留備份）
+        """
+        logger.info("試算表", "sheet.refresh_fix.start", "開始一鍵刷新並修正試算表（15 欄對齊・統一出版社・分流・合併舊已購）")
+        try:
+            cfg = load_config()
+            phys_pubs = cfg.get("physical_publishers") or ["東立"]
+            gas = get_gas()
+            res = gas.refresh_and_fix_sheets(physical_publishers=phys_pubs)
+
+            # 一併把舊「已購買」歷史藏書合併轉移至「已購買清單(新)」
+            legacy = gas.get_legacy_data()
+            state = gas.get_state()
+            storage.set_kv("legacy_data", legacy)
+            pur_plan = prepare_legacy_purchased_migration(legacy, state)
+            pur_res = gas.merge_purchased(pur_plan["books"])
+
+            state = gas.get_state()
+            storage.set_kv("sheet_state", state)
+            res["purchased_merged"] = pur_res
+            logger.success(
+                "試算表",
+                "sheet.refresh_fix.done",
+                f"刷新修正表單完成：實體待購 {res.get('physical_count', 0)} 本、電子書待購 {res.get('ebook_count', 0)} 本",
+            )
+            return jsonify({"ok": True, "result": res})
+        except GasClientError as exc:
+            logger.error("試算表", "sheet.refresh_fix.error", f"刷新修正表單失敗：{exc}")
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    @app.route("/api/sheet/migrate/purchased", methods=["POST"])
+    def api_migrate_purchased_only():
+        """單獨一鍵將舊「已購買」歷史書單整理、去重、統一出版社並依集數排序合併至「已購買清單(新)」。"""
+        try:
+            gas = get_gas()
+            gas.init_sheets()
+            legacy = gas.get_legacy_data()
+            state = gas.get_state()
+            storage.set_kv("legacy_data", legacy)
+            pur_plan = prepare_legacy_purchased_migration(legacy, state)
+            pur_res = gas.merge_purchased(pur_plan["books"])
+            state = gas.get_state()
+            storage.set_kv("sheet_state", state)
+            return jsonify({"ok": True, "result": pur_res, "stats": pur_plan["stats"]})
+        except GasClientError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    @app.route("/api/sheet/enrich_all", methods=["POST"])
+    def api_sheet_enrich_all():
+        """
+        統一全表單缺漏資訊補齊中心（背景任務）：
+        - sheets: ["physical", "ebook", "purchased"]（可任選 1~3 個分頁）
+        - mode: "all"（全部缺漏含 ISBN） | "isbn"（僅補缺 ISBN） | "publisher"（僅補缺出版社）
+        完成或手動暫停時會自動將最新補齊結果寫回 Google 試算表對應分頁。
+        """
+        data = request.get_json(silent=True) or {}
+        raw_sheets = data.get("sheets") or ["physical", "ebook", "purchased"]
+        valid_sheets = [s for s in raw_sheets if s in ("physical", "ebook", "purchased")]
+        if not valid_sheets:
+            return jsonify({"ok": False, "error": "請至少勾選一個要補齊的分頁"}), 400
+
+        mode = str(data.get("mode") or "all").strip().lower()
+        if mode not in ("all", "isbn", "publisher"):
+            return jsonify({"ok": False, "error": f"不支援的補齊模式：{mode}"}), 400
+        max_books = int(data.get("max_books") or 0)
+
+        gas = get_gas()
+        if not gas.is_configured():
+            return jsonify({"ok": False, "error": "尚未設定 Google Apps Script 網址"}), 400
+
+        job_id = "all-" + str(uuid.uuid4())[:6]
+        with JOBS_LOCK:
+            JOBS[job_id] = {
+                "job_id": job_id,
+                "status": "running",
+                "total": 0,
+                "processed": 0,
+                "enriched": 0,
+                "inferred_publishers": 0,
+                "current_sheet": "初始化中",
+                "current_title": "正在連線讀取 Google 試算表並進行同系列推斷...",
+                "summary": "",
+                "error": "",
+                "stop_requested": False,
+                "commit_result": None,
+            }
+
+        def row_to_book(r: Dict[str, Any], phys_pubs: List[str]) -> BookItem:
+            return BookItem.from_raw(
+                {
+                    "title": str(r.get("書名") or "").strip(),
+                    "author": r.get("作者", ""),
+                    "publisher": r.get("出版社", ""),
+                    "publish_date": r.get("出版日", ""),
+                    "list_price": r.get("定價", ""),
+                    "sale_price": r.get("優惠價", ""),
+                    "store": r.get("書店來源", ""),
+                    "url": r.get("連結", ""),
+                    "added_date": r.get("加入日期", ""),
+                    "note": r.get("備註", ""),
+                    "isbn": r.get("ISBN", ""),
+                },
+                physical_publishers=phys_pubs,
+            )
+
+        def needs_enrich(b: BookItem) -> bool:
+            if mode == "isbn":
+                return not bool(b.isbn)
+            if mode == "publisher":
+                return not bool(b.publisher)
+            return not (b.publisher and b.author and b.publish_date and b.url and b.sale_price and b.isbn)
+
+        def worker():
+            t_job = time.monotonic()
+            logger.info("補齊", "enrich_all.start", f"啟動全表單統一補齊（任務 {job_id}｜分頁：{','.join(valid_sheets)}｜模式：{mode}）")
+            try:
+                cfg = load_config()
+                phys_pubs = cfg.get("physical_publishers") or ["東立"]
+                scrapers = load_external_scrapers(cfg.get("enabled_scrapers"))
+                require_isbn = mode in ("all", "isbn")
+
+                state = gas.get_state()
+                legacy = storage.get_kv("legacy_data") or gas.get_legacy_data()
+                storage.set_kv("legacy_data", legacy)
+
+                phys_items = [row_to_book(r, phys_pubs) for r in (state.get("wishlist") or []) if str(r.get("書名") or "").strip()]
+                ebook_items = [row_to_book(r, phys_pubs) for r in (state.get("ebook_wishlist") or []) if str(r.get("書名") or "").strip()]
+                pur_items: List[BookItem] = []
+                pur_dates: List[str] = []
+                for r in state.get("purchased") or []:
+                    if not str(r.get("書名") or "").strip():
+                        continue
+                    pur_items.append(row_to_book(r, phys_pubs))
+                    pur_dates.append(str(r.get("購買日期") or "").strip() or "舊表匯入")
+
+                # 階段 A：免上網 1 秒同系列出版社／作者推斷
+                series_pub_map = build_series_publisher_map(
+                    state, legacy, extra_books=phys_items + ebook_items + pur_items
+                )
+                inferred = 0
+                if "physical" in valid_sheets:
+                    inferred += apply_series_publisher_inference(phys_items, series_pub_map, physical_publishers=phys_pubs)
+                if "ebook" in valid_sheets:
+                    inferred += apply_series_publisher_inference(ebook_items, series_pub_map, physical_publishers=phys_pubs)
+                if "purchased" in valid_sheets:
+                    inferred += apply_series_publisher_inference(pur_items, series_pub_map, physical_publishers=phys_pubs)
+
+                with JOBS_LOCK:
+                    JOBS[job_id]["inferred_publishers"] = inferred
+
+                # 階段 B：建立跨分頁待補齊佇列
+                queue: List[tuple[str, BookItem]] = []
+                if "physical" in valid_sheets:
+                    queue.extend(("待購買清單（實體）", b) for b in phys_items if needs_enrich(b))
+                if "ebook" in valid_sheets:
+                    queue.extend(("電子書待購買清單", b) for b in ebook_items if needs_enrich(b))
+                if "purchased" in valid_sheets:
+                    queue.extend(("已購買清單(新)", b) for b in pur_items if needs_enrich(b))
+
+                if max_books > 0:
+                    queue = queue[:max_books]
+
+                with JOBS_LOCK:
+                    JOBS[job_id]["total"] = len(queue)
+
+                enriched_count = 0
+                for idx, (sheet_label, book) in enumerate(queue, start=1):
+                    with JOBS_LOCK:
+                        if JOBS[job_id].get("stop_requested"):
+                            JOBS[job_id]["status"] = "stopped"
+                            break
+                        JOBS[job_id]["current_sheet"] = sheet_label
+                        JOBS[job_id]["current_title"] = book.title
+
+                    if mode == "publisher" and not book.publisher and book.series_key in series_pub_map:
+                        book.publisher = series_pub_map[book.series_key]
+                        book.target_sheet = classify_purchase_target(book.publisher, phys_pubs)
+                        enriched_count += 1
+                    else:
+                        t0 = time.monotonic()
+                        _, updated = enrich_single_book(
+                            book,
+                            scrapers,
+                            storage,
+                            use_cache=True,
+                            physical_publishers=phys_pubs,
+                            require_isbn=require_isbn,
+                            weights=cfg.get("enrich_weights"),
+                            config=cfg,
+                        )
+                        elapsed = time.monotonic() - t0
+                        if updated:
+                            enriched_count += 1
+                            if book.publisher and book.series_key:
+                                series_pub_map.setdefault(book.series_key, book.publisher)
+                        if elapsed > 0.05:
+                            time.sleep(0.15)
+
+                    with JOBS_LOCK:
+                        JOBS[job_id]["processed"] = idx
+                        JOBS[job_id]["enriched"] = enriched_count
+
+                # 階段 C：結束前再執行一次同系列推斷，讓新查到的出版社同步嘉惠同系列其他集數
+                inferred2 = 0
+                if "physical" in valid_sheets:
+                    inferred2 += apply_series_publisher_inference(phys_items, series_pub_map, physical_publishers=phys_pubs)
+                if "ebook" in valid_sheets:
+                    inferred2 += apply_series_publisher_inference(ebook_items, series_pub_map, physical_publishers=phys_pubs)
+                if "purchased" in valid_sheets:
+                    inferred2 += apply_series_publisher_inference(pur_items, series_pub_map, physical_publishers=phys_pubs)
+
+                with JOBS_LOCK:
+                    JOBS[job_id]["inferred_publishers"] = inferred + inferred2
+
+                # 階段 D：自動將更新寫回對應分頁
+                commit_result: Dict[str, Any] = {}
+                summary_parts: List[str] = []
+
+                if "physical" in valid_sheets or "ebook" in valid_sheets:
+                    with JOBS_LOCK:
+                        JOBS[job_id]["current_sheet"] = "寫回試算表"
+                        JOBS[job_id]["current_title"] = "正在將待購買清單補齊結果寫回 Google 試算表..."
+                    final_phys: List[BookItem] = []
+                    final_ebook: List[BookItem] = []
+                    if "physical" in valid_sheets:
+                        for b in phys_items:
+                            (final_phys if b.target_sheet == "physical" else final_ebook).append(b)
+                    else:
+                        final_phys.extend(phys_items)
+                    if "ebook" in valid_sheets:
+                        for b in ebook_items:
+                            (final_phys if b.target_sheet == "physical" else final_ebook).append(b)
+                    else:
+                        final_ebook.extend(ebook_items)
+
+                    wl_res = gas.replace_wishlist(
+                        [b.to_dict() for b in final_phys],
+                        [b.to_dict() for b in final_ebook],
+                    )
+                    commit_result["wishlist"] = wl_res
+                    summary_parts.append(f"實體待購 {len(final_phys)} 本、電子書待購 {len(final_ebook)} 本")
+
+                if "purchased" in valid_sheets:
+                    with JOBS_LOCK:
+                        JOBS[job_id]["current_sheet"] = "寫回試算表"
+                        JOBS[job_id]["current_title"] = "正在將「已購買清單(新)」補齊結果寫回 Google 試算表..."
+                    payload_purchased = []
+                    for b, pdate in zip(pur_items, pur_dates):
+                        d = b.to_dict()
+                        d["purchased_date"] = pdate
+                        payload_purchased.append(d)
+                    pur_res = gas.merge_purchased(payload_purchased)
+                    commit_result["purchased"] = pur_res
+                    summary_parts.append(f"已購買清單(新) {len(payload_purchased)} 本")
+
+                new_state = gas.get_state()
+                storage.set_kv("sheet_state", new_state)
+
+                with JOBS_LOCK:
+                    JOBS[job_id]["commit_result"] = commit_result
+                    JOBS[job_id]["summary"] = "；".join(summary_parts)
+                    JOBS[job_id]["current_sheet"] = "完成"
+                    JOBS[job_id]["current_title"] = "全部已寫回試算表！"
+                    if JOBS[job_id]["status"] == "running":
+                        JOBS[job_id]["status"] = "done"
+                    final_status = JOBS[job_id]["status"]
+                logger.success(
+                    "補齊",
+                    f"enrich_all.{final_status}",
+                    f"統一補齊結束（{final_status}｜耗時 {time.monotonic() - t_job:.1f}s）：處理 {len(queue)} 筆、補齊 {enriched_count} 筆、同系列推斷 {inferred + inferred2} 筆",
+                    "；".join(summary_parts),
+                )
+            except Exception as exc:
+                logger.error("補齊", "enrich_all.error", f"統一補齊發生錯誤（任務 {job_id}）：{exc}", traceback.format_exc())
+                with JOBS_LOCK:
+                    JOBS[job_id]["status"] = "error"
+                    JOBS[job_id]["error"] = str(exc)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return jsonify({"ok": True, "job_id": job_id})
+
+    @app.route("/api/sheet/purchased/enrich", methods=["POST"])
+    def api_purchased_enrich():
+        """
+        啟動背景任務：為「已購買清單(新)」補齊缺漏資訊（先免上網同系列推斷出版社，再逐本上網查詢，
+        完成或暫停時自動將最新結果寫回 Google 試算表的「已購買清單(新)」）。
+        """
+        data = request.get_json(silent=True) or {}
+        only_missing_pub = bool(data.get("only_missing_publisher", False))
+        max_books = int(data.get("max_books") or 0)
+
+        gas = get_gas()
+        if not gas.is_configured():
+            return jsonify({"ok": False, "error": "尚未設定 Google Apps Script 網址"}), 400
+
+        job_id = "pur-" + str(uuid.uuid4())[:6]
+        with JOBS_LOCK:
+            JOBS[job_id] = {
+                "job_id": job_id,
+                "status": "running",
+                "total": 0,
+                "processed": 0,
+                "enriched": 0,
+                "inferred_publishers": 0,
+                "current_title": "正在讀取試算表並進行同系列出版社推斷...",
+                "error": "",
+                "stop_requested": False,
+                "commit_result": None,
+            }
+
+        def worker():
+            t_job = time.monotonic()
+            logger.info("補齊", "enrich_all.start", f"啟動全表單統一補齊（任務 {job_id}｜分頁：{','.join(valid_sheets)}｜模式：{mode}）")
+            try:
+                cfg = load_config()
+                phys_pubs = cfg.get("physical_publishers") or ["東立"]
+                scrapers = load_external_scrapers(cfg.get("enabled_scrapers"))
+                state = gas.get_state()
+                legacy = storage.get_kv("legacy_data") or gas.get_legacy_data()
+                storage.set_kv("legacy_data", legacy)
+
+                # 先將現行「已購買清單(新)」轉成 BookItem 並保留原本購買日期
+                raw_rows = state.get("purchased") or []
+                items: List[BookItem] = []
+                purchased_dates: List[str] = []
+                for r in raw_rows:
+                    t = str(r.get("書名") or "").strip()
+                    if not t:
+                        continue
+                    items.append(
+                        BookItem.from_raw(
+                            {
+                                "title": t,
+                                "author": r.get("作者", ""),
+                                "publisher": r.get("出版社", ""),
+                                "publish_date": r.get("出版日", ""),
+                                "list_price": r.get("定價", ""),
+                                "sale_price": r.get("優惠價", ""),
+                                "store": r.get("書店來源", ""),
+                                "url": r.get("連結", ""),
+                                "added_date": r.get("加入日期", ""),
+                                "note": r.get("備註", ""),
+                                "isbn": r.get("ISBN", ""),
+                            },
+                            physical_publishers=phys_pubs,
+                        )
+                    )
+                    purchased_dates.append(str(r.get("購買日期") or "").strip() or "舊表匯入")
+
+                # 階段 A：免上網 1 秒同系列推斷出版社
+                series_pub_map = build_series_publisher_map(state, legacy, extra_books=items)
+                inferred = apply_series_publisher_inference(items, series_pub_map, physical_publishers=phys_pubs)
+                with JOBS_LOCK:
+                    JOBS[job_id]["inferred_publishers"] = inferred
+
+                # 階段 B：挑選待上網補齊的目標
+                if only_missing_pub:
+                    targets = [b for b in items if not b.publisher]
+                else:
+                    targets = [
+                        b for b in items
+                        if not (b.publisher and b.author and b.publish_date and b.url and b.sale_price)
+                    ]
+                if max_books > 0:
+                    targets = targets[:max_books]
+
+                with JOBS_LOCK:
+                    JOBS[job_id]["total"] = len(targets)
+
+                enriched_count = 0
+                for idx, book in enumerate(targets, start=1):
+                    with JOBS_LOCK:
+                        if JOBS[job_id].get("stop_requested"):
+                            JOBS[job_id]["status"] = "stopped"
+                            break
+                        JOBS[job_id]["current_title"] = book.title
+
+                    # 若「只補缺出版社」模式下，同系列剛在前面集數查出出版社，直接秒繼承免重查網路！
+                    if only_missing_pub and not book.publisher and book.series_key in series_pub_map:
+                        book.publisher = series_pub_map[book.series_key]
+                        enriched_count += 1
+                    else:
+                        _, updated = enrich_single_book(
+                            book,
+                            scrapers,
+                            storage,
+                            use_cache=True,
+                            physical_publishers=phys_pubs,
+                            weights=cfg.get("enrich_weights"),
+                            config=cfg,
+                        )
+                        if updated:
+                            enriched_count += 1
+                            if book.publisher and book.series_key:
+                                series_pub_map.setdefault(book.series_key, book.publisher)
+                        time.sleep(0.15)
+
+                    with JOBS_LOCK:
+                        JOBS[job_id]["processed"] = idx
+                        JOBS[job_id]["enriched"] = enriched_count
+
+                # 結束前再跑一次同系列推斷，讓新查到的出版社嘉惠同系列其他空白集數！
+                inferred2 = apply_series_publisher_inference(items, series_pub_map, physical_publishers=phys_pubs)
+                with JOBS_LOCK:
+                    JOBS[job_id]["inferred_publishers"] = inferred + inferred2
+                    JOBS[job_id]["current_title"] = "正在將補齊結果寫回 Google 試算表「已購買清單(新)」..."
+
+                payload_books = []
+                for b, pdate in zip(items, purchased_dates):
+                    d = b.to_dict()
+                    d["purchased_date"] = pdate
+                    payload_books.append(d)
+
+                commit_res = gas.merge_purchased(payload_books)
+                new_state = gas.get_state()
+                storage.set_kv("sheet_state", new_state)
+
+                with JOBS_LOCK:
+                    JOBS[job_id]["commit_result"] = commit_res
+                    if JOBS[job_id]["status"] == "running":
+                        JOBS[job_id]["status"] = "done"
+            except Exception as exc:
+                with JOBS_LOCK:
+                    JOBS[job_id]["status"] = "error"
+                    JOBS[job_id]["error"] = str(exc)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return jsonify({"ok": True, "job_id": job_id})
+
+    @app.route("/api/sheet/transfer", methods=["POST"])
+    def api_sheet_transfer():
+        """將勾選已購買的書籍轉移至「已購買清單(新)」（支援實體／電子書單獨或同時轉移）。"""
+        data = request.get_json(silent=True) or {}
+        book_keys = data.get("book_keys") or []
+        source_sheet = str(data.get("source_sheet") or "both")
+        try:
+            gas = get_gas()
+            res = gas.transfer_purchased(book_keys, source_sheet=source_sheet)
+            state = gas.get_state()
+            storage.set_kv("sheet_state", state)
+            logger.success("試算表", "sheet.transfer.done", f"已將 {res.get('transferred', 0)} 本已購書籍轉移至「已購買清單(新)」（來源：{source_sheet}）")
+            return jsonify({"ok": True, "result": res})
+        except GasClientError as exc:
+            logger.error("試算表", "sheet.transfer.error", f"轉移已購買書籍失敗：{exc}")
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    @app.route("/api/sheet/sync_tracked", methods=["POST"])
+    def api_sheet_sync_tracked():
+        """彙整待購買清單、已購買清單(新)、舊已購買（與選配舊分頁）同步至「追蹤系列」分頁。"""
+        try:
+            cfg = load_config()
+            gas = get_gas()
+            state = gas.get_state()
+            legacy = gas.get_legacy_data()
+            storage.set_kv("sheet_state", state)
+            storage.set_kv("legacy_data", legacy)
+            index = build_sheet_index(
+                state,
+                legacy,
+                include_extra_for_tracking=bool(cfg.get("include_legacy_missing_for_tracking", True)),
+            )
+            res = gas.sync_tracked_series(index["tracked_list"])
+            logger.success("試算表", "tracked.sync.done", f"已重新彙整並同步 {len(index['tracked_list'])} 個追蹤系列至試算表")
+            return jsonify({"ok": True, "result": res, "tracked_list": index["tracked_list"]})
+        except GasClientError as exc:
+            logger.error("試算表", "tracked.sync.error", f"同步追蹤系列失敗：{exc}")
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    @app.route("/api/sheet/tracked/update", methods=["POST"])
+    def api_sheet_tracked_update():
+        """更新追蹤系列的啟用／停追狀態並同步到試算表。"""
+        data = request.get_json(force=True) or {}
+        series_list = data.get("series_list") or []
+        try:
+            res = get_gas().sync_tracked_series(series_list)
+            logger.success("試算表", "tracked.update.done", f"已儲存 {len(series_list)} 筆追蹤系列開關變更至試算表")
+            return jsonify({"ok": True, "result": res})
+        except GasClientError as exc:
+            logger.error("試算表", "tracked.update.error", f"儲存追蹤系列開關失敗：{exc}")
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    @app.route("/api/sheet/migrate/preview", methods=["POST"])
+    def api_migrate_preview():
+        """
+        讀取舊「未購買」與舊「已購買」，執行比對去重、統一出版社、實體／電子書分流與排序預覽（不動原分頁！）。
+        """
+        try:
+            cfg = load_config()
+            phys_pubs = cfg.get("physical_publishers") or ["東立"]
+            gas = get_gas()
+            legacy = gas.get_legacy_data()
+            state = gas.get_state()
+            storage.set_kv("legacy_data", legacy)
+            storage.set_kv("sheet_state", state)
+
+            plan = prepare_legacy_migration(legacy, state, physical_publishers=phys_pubs)
+            plan_serialized = {
+                "books": [b.to_dict() for b in plan["books"]],
+                "stats": plan["stats"],
+                "excluded_already_bought": plan["excluded_already_bought"],
+                "internal_duplicates": plan["internal_duplicates"],
+            }
+            storage.set_kv("migration_plan", plan_serialized)
+            return jsonify({"ok": True, **plan_serialized})
+        except GasClientError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    @app.route("/api/sheet/migrate/plan", methods=["GET"])
+    def api_migrate_get_plan():
+        plan = storage.get_kv("migration_plan")
+        if plan and plan.get("books"):
+            cfg = load_config()
+            phys_pubs = cfg.get("physical_publishers") or ["東立"]
+            for b in plan["books"]:
+                b["publisher"] = normalize_publisher(b.get("publisher", ""))
+                b["target_sheet"] = classify_purchase_target(b["publisher"], phys_pubs)
+            st = plan.setdefault("stats", {})
+            st["physical_count"] = sum(1 for b in plan["books"] if b["target_sheet"] == "physical")
+            st["ebook_count"] = sum(1 for b in plan["books"] if b["target_sheet"] == "ebook")
+        return jsonify({"ok": True, "plan": plan})
+
+    @app.route("/api/sheet/migrate/enrich", methods=["POST"])
+    def api_migrate_enrich():
+        """啟動背景工作：透過誠品／金石堂搜尋模組，替舊表匯入書單自動補齊缺少的欄位！"""
+        data = request.get_json(silent=True) or {}
+        max_books = int(data.get("max_books") or 0)  # 0 表示全部缺漏書籍
+        plan = storage.get_kv("migration_plan")
+        if not plan or not plan.get("books"):
+            return jsonify({"ok": False, "error": "請先執行「步驟 1：讀取並比對舊表單」"}), 400
+
+        job_id = str(uuid.uuid4())[:8]
+        with JOBS_LOCK:
+            JOBS[job_id] = {
+                "job_id": job_id,
+                "status": "running",
+                "total": 0,
+                "processed": 0,
+                "enriched": 0,
+                "current_title": "",
+                "error": "",
+                "stop_requested": False,
+            }
+
+        def worker():
+            t_job = time.monotonic()
+            logger.info("補齊", "enrich_all.start", f"啟動全表單統一補齊（任務 {job_id}｜分頁：{','.join(valid_sheets)}｜模式：{mode}）")
+            try:
+                cfg = load_config()
+                phys_pubs = cfg.get("physical_publishers") or ["東立"]
+                scrapers = load_external_scrapers(cfg.get("enabled_scrapers"))
+                books = [BookItem.from_raw(b, physical_publishers=phys_pubs) for b in plan["books"]]
+                targets = [
+                    b for b in books
+                    if not (b.author and b.publish_date and b.url and b.sale_price and b.publisher)
+                ]
+                if max_books > 0:
+                    targets = targets[:max_books]
+
+                with JOBS_LOCK:
+                    JOBS[job_id]["total"] = len(targets)
+
+                enriched_count = 0
+                for idx, book in enumerate(targets, start=1):
+                    with JOBS_LOCK:
+                        if JOBS[job_id].get("stop_requested"):
+                            JOBS[job_id]["status"] = "stopped"
+                            break
+                        JOBS[job_id]["current_title"] = book.title
+
+                    _, updated = enrich_single_book(
+                        book,
+                        scrapers,
+                        storage,
+                        use_cache=True,
+                        physical_publishers=phys_pubs,
+                        weights=cfg.get("enrich_weights"),
+                        config=cfg,
+                    )
+                    if updated:
+                        enriched_count += 1
+
+                    with JOBS_LOCK:
+                        JOBS[job_id]["processed"] = idx
+                        JOBS[job_id]["enriched"] = enriched_count
+
+                    if idx % 10 == 0 or idx == len(targets):
+                        plan["books"] = [b.to_dict() for b in books]
+                        plan["stats"]["missing_info_count"] = sum(
+                            1 for b in books if not (b.author and b.publish_date and b.url)
+                        )
+                        plan["stats"]["physical_count"] = sum(1 for b in books if b.target_sheet == "physical")
+                        plan["stats"]["ebook_count"] = sum(1 for b in books if b.target_sheet == "ebook")
+                        storage.set_kv("migration_plan", plan)
+                    time.sleep(0.15)
+
+                plan["books"] = [b.to_dict() for b in books]
+                plan["stats"]["missing_info_count"] = sum(
+                    1 for b in books if not (b.author and b.publish_date and b.url)
+                )
+                plan["stats"]["physical_count"] = sum(1 for b in books if b.target_sheet == "physical")
+                plan["stats"]["ebook_count"] = sum(1 for b in books if b.target_sheet == "ebook")
+                storage.set_kv("migration_plan", plan)
+                with JOBS_LOCK:
+                    if JOBS[job_id]["status"] == "running":
+                        JOBS[job_id]["status"] = "done"
+            except Exception as exc:
+                with JOBS_LOCK:
+                    JOBS[job_id]["status"] = "error"
+                    JOBS[job_id]["error"] = str(exc)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return jsonify({"ok": True, "job_id": job_id})
+
+    @app.route("/api/jobs/<job_id>", methods=["GET"])
+    def api_job_status(job_id: str):
+        with JOBS_LOCK:
+            job = JOBS.get(job_id)
+        if not job:
+            return jsonify({"ok": False, "error": "找不到任務"}), 404
+        return jsonify({"ok": True, "job": dict(job)})
+
+    @app.route("/api/jobs/<job_id>/stop", methods=["POST"])
+    def api_job_stop(job_id: str):
+        with JOBS_LOCK:
+            if job_id in JOBS:
+                JOBS[job_id]["stop_requested"] = True
+        return jsonify({"ok": True})
+
+    @app.route("/api/sheet/migrate/commit", methods=["POST"])
+    def api_migrate_commit():
+        """將整理＋補齊後的書單依出版社分流正式寫入「待購買清單」(東立) 與「電子書待購買清單」(其餘)，並同步「追蹤系列」。"""
+        plan = storage.get_kv("migration_plan")
+        if not plan or not plan.get("books"):
+            return jsonify({"ok": False, "error": "沒有可寫入的整理書單，請先執行預覽分析"}), 400
+        try:
+            cfg = load_config()
+            phys_pubs = cfg.get("physical_publishers") or ["東立"]
+            physical_books = []
+            ebook_books = []
+            for b in plan["books"]:
+                b["publisher"] = normalize_publisher(b.get("publisher", ""))
+                t = classify_purchase_target(b["publisher"], phys_pubs)
+                b["target_sheet"] = t
+                if t == "physical":
+                    physical_books.append(b)
+                else:
+                    ebook_books.append(b)
+
+            gas = get_gas()
+            gas.init_sheets()
+            res = gas.replace_wishlist(physical_books, ebook_books)
+
+            # 一併把舊「已購買」歷史藏書合併轉移至「已購買清單(新)」（舊分頁原樣保留）
+            legacy = storage.get_kv("legacy_data") or gas.get_legacy_data()
+            storage.set_kv("legacy_data", legacy)
+            state = gas.get_state()
+            pur_plan = prepare_legacy_purchased_migration(legacy, state)
+            pur_res = gas.merge_purchased(pur_plan["books"])
+
+            state = gas.get_state()
+            storage.set_kv("sheet_state", state)
+            index = build_sheet_index(
+                state,
+                legacy,
+                include_extra_for_tracking=bool(cfg.get("include_legacy_missing_for_tracking", True)),
+            )
+            tracked_res = gas.sync_tracked_series(index["tracked_list"])
+            return jsonify({"ok": True, "wishlist": res, "purchased": pur_res, "tracked": tracked_res})
+        except GasClientError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    # ==================== 系統設定、自動排程（A/B/C）、動作 LOG & GAS 程式碼 ====================
+    @app.route("/api/config", methods=["GET"])
+    def api_get_config():
+        return jsonify({"ok": True, "config": load_config()})
+
+    @app.route("/api/config", methods=["POST"])
+    def api_save_config():
+        data = request.get_json(force=True) or {}
+        saved = save_config(data)
+        max_e = (saved.get("logging") or {}).get("max_entries", 1000)
+        applied_max = logger.set_max_entries(max_e)
+        if applied_max != max_e:
+            saved.setdefault("logging", {})["max_entries"] = applied_max
+            save_config({"logging": {"max_entries": applied_max}})
+        changed_keys = [k for k in data.keys() if k not in ("discord_bot_token", "gas_token", "google_books_api_key")]
+        if any(k in data for k in ("discord_bot_token", "gas_token", "google_books_api_key")):
+            changed_keys.append("金鑰欄位(已遮罩)")
+        logger.success("設定", "config.save", f"已儲存系統設定（更新項目：{', '.join(changed_keys) or '全部'}）")
+        return jsonify({"ok": True, "config": saved})
+
+    @app.route("/api/config/test_gas", methods=["POST"])
+    def api_test_gas():
+        data = request.get_json(silent=True) or {}
+        cfg = load_config()
+        url = data.get("gas_url") if "gas_url" in data else cfg.get("gas_url", "")
+        token = data.get("gas_token") if "gas_token" in data else cfg.get("gas_token", "")
+        try:
+            res = GasClient(url, token).ping()
+            logger.success("試算表", "gas.ping.ok", f"Google 試算表連線成功：{res.get('spreadsheet_name', '')}（GAS v{res.get('version', '?')}）")
+            return jsonify({"ok": True, "info": res})
+        except GasClientError as exc:
+            logger.error("試算表", "gas.ping.fail", f"Google 試算表連線失敗：{exc}")
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    @app.route("/api/scheduler/status", methods=["GET"])
+    def api_scheduler_status():
+        cfg = load_config()
+        ar = cfg.get("auto_refresh") or {}
+        task_name = ar.get("win_task_name") or "BookTracker每日抓書"
+        force_ref = request.args.get("force") == "1"
+        return jsonify({
+            "ok": True,
+            "scheduler": scheduler.get_status(),
+            "win_task": get_windows_task_status(task_name, force_refresh=force_ref),
+        })
+
+    @app.route("/api/scheduler/win_task/register", methods=["POST"])
+    def api_win_task_register():
+        data = request.get_json(silent=True) or {}
+        cfg = load_config()
+        ar = cfg.get("auto_refresh") or {}
+        task_name = str(data.get("win_task_name") or ar.get("win_task_name") or "BookTracker每日抓書").strip()
+        daily_time = str(data.get("win_task_time") or ar.get("win_task_time") or "20:00").strip()
+        res = register_windows_task(task_name=task_name, daily_time=daily_time, logger=logger)
+        if res.get("ok"):
+            save_config({"auto_refresh": {"win_task_name": task_name, "win_task_time": daily_time}})
+            return jsonify(res)
+        return jsonify(res), 400
+
+    @app.route("/api/scheduler/win_task/remove", methods=["POST"])
+    def api_win_task_remove():
+        data = request.get_json(silent=True) or {}
+        cfg = load_config()
+        ar = cfg.get("auto_refresh") or {}
+        task_name = str(data.get("win_task_name") or ar.get("win_task_name") or "BookTracker每日抓書").strip()
+        res = remove_windows_task(task_name=task_name, logger=logger)
+        return jsonify(res), (200 if res.get("ok") else 400)
+
+    @app.route("/api/logs", methods=["GET"])
+    def api_get_logs():
+        level = request.args.get("level", "")
+        category = request.args.get("category", "")
+        keyword = request.args.get("keyword", "")
+        try:
+            limit = int(request.args.get("limit", "300"))
+        except Exception:
+            limit = 300
+        return jsonify({"ok": True, **logger.query(level=level, category=category, keyword=keyword, limit=limit)})
+
+    @app.route("/api/logs/clear", methods=["POST"])
+    def api_clear_logs():
+        return jsonify({"ok": True, **logger.clear()})
+
+    @app.route("/api/logs/config", methods=["POST"])
+    def api_logs_config():
+        data = request.get_json(force=True) or {}
+        applied = logger.set_max_entries(data.get("max_entries", 1000))
+        save_config({"logging": {"max_entries": applied}})
+        logger.success("設定", "logs.max_entries", f"已將 LOG 紀錄上限調整為最新 {applied} 筆（超過自動裁切舊紀錄）")
+        return jsonify({"ok": True, "max_entries": applied, **logger.query(limit=200)})
+
+    @app.route("/api/logs/open_folder", methods=["POST"])
+    def api_open_logs_folder():
+        d = get_logs_dir()
+        try:
+            if os.name == "nt":
+                os.startfile(str(d))  # type: ignore[attr-defined]
+            return jsonify({"ok": True, "path": str(d)})
+        except Exception as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    # ==================== v2.5 特別關注 / 黑名單 / 條碼槍 / 統計 / 分享包 / Excel 備份 ====================
+    def _mutate_rule(section: str, data: Dict[str, Any]):
+        action = str(data.get("action") or "add").lower()
+        field = str(data.get("field") or "series").lower()
+        value = str(data.get("value") or "").strip()
+        if field not in ("series", "authors", "keywords") or not value:
+            return jsonify({"ok": False, "error": "規則類型或內容不可為空"}), 400
+        cfg = load_config()
+        sec = dict(cfg.get(section) or {"series": [], "authors": [], "keywords": []})
+        lst = list(sec.get(field) or [])
+        if action == "remove":
+            lst = [x for x in lst if str(x).strip().lower() != value.lower()]
+        else:
+            if not any(str(x).strip().lower() == value.lower() for x in lst):
+                lst.append(value)
+        sec[field] = lst
+        saved = save_config({section: sec})
+        label = "特別關注" if section == "vip_watch" else "黑名單"
+        op_label = "移除" if action == "remove" else "新增"
+        logger.success("設定", f"rules.{section}.{action}", f"{label}{op_label}（{field}）：{value}")
+        return jsonify({"ok": True, section: saved.get(section)})
+
+    @app.route("/api/rules/vip", methods=["POST"])
+    def api_rules_vip():
+        return _mutate_rule("vip_watch", request.get_json(force=True) or {})
+
+    @app.route("/api/rules/blacklist", methods=["POST"])
+    def api_rules_blacklist():
+        return _mutate_rule("blacklist", request.get_json(force=True) or {})
+
+    @app.route("/api/barcode/status", methods=["GET"])
+    def api_barcode_status():
+        cfg = load_config()
+        gas_url = (cfg.get("gas_url") or "").strip()
+        gas_tok = (cfg.get("gas_token") or "").strip()
+        mobile_url = ""
+        if gas_url:
+            sep = "&" if "?" in gas_url else "?"
+            mobile_url = f"{gas_url}{sep}page=mobile" + (f"&token={gas_tok}" if gas_tok else "")
+        return jsonify({
+            "ok": True,
+            "hardware": barcode_scanner.get_status(),
+            "recent_scans": barcode_scanner.get_recent_scans(30),
+            "config": cfg.get("barcode_scanner") or {},
+            "mobile_url": mobile_url,
+        })
+
+    @app.route("/api/barcode/mode", methods=["POST"])
+    def api_barcode_mode():
+        """即時切換並將條碼槍掃描模式（confirm/auto/test）與自動彈窗偏好寫入主程式 config.json。"""
+        data = request.get_json(force=True) or {}
+        patch: Dict[str, Any] = {}
+        if "scan_mode" in data:
+            sm = str(data.get("scan_mode") or "").strip().lower()
+            if sm not in ("confirm", "auto", "test"):
+                return jsonify({"ok": False, "error": f"不支援的條碼掃描模式：{sm}"}), 400
+            patch["scan_mode"] = sm
+            patch["auto_transfer_on_scan"] = (sm == "auto")
+        if "auto_popup_verify" in data:
+            patch["auto_popup_verify"] = bool(data.get("auto_popup_verify"))
+        if not patch:
+            return jsonify({"ok": False, "error": "沒有可更新的條碼設定欄位"}), 400
+        saved = save_config({"barcode_scanner": patch})
+        bs_saved = saved.get("barcode_scanner") or {}
+        mode_labels = {"confirm": "🟡 手動確認模式", "auto": "🟢 自動入庫模式", "test": "🧪 測試／純查詢模式"}
+        if "scan_mode" in patch:
+            logger.info("條碼槍", "barcode.mode_change", f"條碼掃描模式已切換為：{mode_labels.get(patch['scan_mode'], patch['scan_mode'])}（已寫入 config.json）")
+        return jsonify({"ok": True, "barcode_scanner": bs_saved})
+
+    @app.route("/api/ui_prefs", methods=["POST"])
+    def api_ui_prefs():
+        """將介面篩選偏好（如多選出版社）直接記憶在主程式目錄 config.json，不再依賴瀏覽器。"""
+        data = request.get_json(force=True) or {}
+        patch: Dict[str, Any] = {}
+        if "selected_publishers" in data and isinstance(data["selected_publishers"], list):
+            patch["selected_publishers"] = [str(x) for x in data["selected_publishers"] if str(x).strip()]
+        saved = save_config({"ui_prefs": patch}) if patch else load_config()
+        return jsonify({"ok": True, "ui_prefs": saved.get("ui_prefs") or {}})
+
+    @app.route("/api/barcode/scan", methods=["POST"])
+    def api_barcode_scan():
+        data = request.get_json(force=True) or {}
+        code = str(data.get("barcode") or "").strip()
+        scan_mode = data.get("scan_mode") if "scan_mode" in data else None
+        auto_tr = data.get("auto_transfer") if "auto_transfer" in data else None
+        res = handle_scanned_barcode(
+            code,
+            source="manual_ui",
+            auto_transfer_override=auto_tr,
+            scan_mode_override=scan_mode,
+        )
+        barcode_scanner.record_scan_result(res)
+        return jsonify(res), (200 if res.get("ok") else 400)
+
+    @app.route("/api/barcode/lookup_keyword", methods=["POST"])
+    def api_barcode_lookup_keyword():
+        """手動錄入／核對視窗跨全來源搜尋範本（誠品・金石堂・博客來快取・Google Books・openBD 日本・我的書單），不合併來源供逐店比對資料量。"""
+        data = request.get_json(force=True) or {}
+        keyword = str(data.get("keyword") or "").strip()
+        isbn = normalize_isbn(str(data.get("isbn") or ""))
+        if not keyword:
+            return jsonify({"ok": False, "error": "請輸入要搜尋的書名或 ISBN 關鍵字"}), 400
+        cfg = load_config()
+        res = lookup_barcode_online(keyword, isbn, cfg, compare_all=True)
+        cands = res.get("candidates") or []
+        per_src = res.get("per_source_counts") or {}
+        summary_str = "｜".join(f"{k}:{v}" for k, v in per_src.items() if v > 0) or "0 筆"
+        logger.info(
+            "條碼槍",
+            "barcode.lookup_keyword",
+            f"多書店範本搜尋「{keyword}」（原條碼 {isbn or '無'}）：共 {len(cands)} 筆（{summary_str}）",
+        )
+        return jsonify({
+            "ok": True,
+            "best": res.get("best"),
+            "candidates": cands,
+            "sources_tried": res.get("sources_tried") or [],
+            "per_source_counts": per_src,
+        })
+
+    @app.route("/api/barcode/commit_new", methods=["POST"])
+    def api_barcode_commit_new():
+        """將核對完成的清單外新書錄入「已購買清單(新)（實體／電子書）」或「待購買清單／電子書待購」，或確認轉移待購命中書。"""
+        data = request.get_json(force=True) or {}
+        mode = str(data.get("mode") or "new_purchased")
+        try:
+            gas = get_gas()
+            state = storage.get_kv("sheet_state") or {}
+            if mode == "transfer_wishlist":
+                bk = str(data.get("book_key") or "").strip()
+                src = str(data.get("source_sheet") or "both")
+                scan_id = str(data.get("scan_id") or "").strip()
+                res = gas.transfer_purchased([bk], source_sheet=src)
+                # 立即更新本機快取並背景刷新
+                for lf in ("wishlist", "ebook_wishlist"):
+                    if src in ("both", "physical" if lf == "wishlist" else "ebook"):
+                        kept = []
+                        for x in (state.get(lf) or []):
+                            if str(x.get("辨識鍵") or x.get("書名") or "").strip() == bk:
+                                mv = dict(x)
+                                mv["購買日期"] = datetime.now().strftime("%Y-%m-%d")
+                                state.setdefault("purchased", []).append(mv)
+                            else:
+                                kept.append(x)
+                        state[lf] = kept
+                storage.set_kv("sheet_state", state)
+                threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
+                if scan_id:
+                    barcode_scanner.patch_scan_result(
+                        scan_id,
+                        {
+                            "status": "transferred",
+                            "reverted": False,
+                            "message": "已確認轉移至「已購買清單(新)」（若為誤刷可按右側「↩️ 誤刷復原」一鍵退回）",
+                        },
+                    )
+                logger.success("條碼槍", "barcode.confirm_transfer", f"手動確認轉移至已購買：{data.get('title', bk)}")
+                return jsonify({"ok": True, "result": res, "destination": "已購買清單(新)"})
+
+            book = data.get("book") or {}
+            title = str(book.get("title") or data.get("title") or "").strip()
+            if not title:
+                return jsonify({"ok": False, "error": "請填寫書名"}), 400
+            cfg = load_config()
+            phys_pubs = cfg.get("physical_publishers") or ["東立"]
+            raw_note = str(book.get("note") or data.get("note") or "").strip()
+            if mode == "new_purchased_ebook":
+                if "電子書" not in raw_note:
+                    raw_note = f"[電子書] {raw_note}".strip()
+            elif not raw_note:
+                raw_note = "條碼掃描核對入庫"
+
+            item = BookItem.from_raw(
+                {
+                    "title": title,
+                    "author": book.get("author") or "",
+                    "publisher": book.get("publisher") or data.get("publisher") or "",
+                    "publish_date": book.get("publish_date") or "",
+                    "list_price": book.get("list_price") or data.get("price") or "",
+                    "sale_price": book.get("sale_price") or data.get("price") or "",
+                    "store": book.get("store") or "實體條碼入庫",
+                    "url": book.get("url") or "",
+                    "image_url": book.get("image_url") or "",
+                    "note": raw_note,
+                    "edition": book.get("edition") or "",
+                    "isbn": normalize_isbn(str(book.get("isbn") or data.get("isbn") or "")),
+                    "is_ebook": (mode == "new_purchased_ebook"),
+                },
+                physical_publishers=phys_pubs,
+            )
+            # 尊重使用者於核對視窗手動調整的集數與版本
+            manual_vol = str(book.get("volume_label") if book.get("volume_label") is not None else data.get("volume_label") or "").strip()
+            if manual_vol:
+                item.volume_label = manual_vol
+                try:
+                    item.volume_num = float(manual_vol)
+                except ValueError:
+                    pass
+            manual_ed = str(book.get("edition") or "").strip()
+            if manual_ed:
+                item.edition = manual_ed
+                item.is_special = manual_ed != "普通版"
+                ed_tag = "special" if item.is_special else "normal"
+                vol_tag = f"v{item.volume_label}" if item.volume_label else "v0"
+                item.book_key = f"{item.series_key}::{vol_tag}::{ed_tag}"
+
+            payload = item.to_dict()
+            today_str = datetime.now().strftime("%Y-%m-%d")
+
+            if mode == "new_wishlist":
+                target_sheet = str(data.get("target_sheet") or "auto").strip()
+                res = gas.add_books(
+                    [payload],
+                    target_sheet=target_sheet,
+                    force_allow_duplicates=bool(data.get("force_allow_duplicates", False)),
+                )
+                actual_target = target_sheet if target_sheet in ("physical", "ebook") else item.target_sheet
+                dest_label = "待購買清單" if actual_target == "physical" else "電子書待購買清單"
+                cache_key = "wishlist" if actual_target == "physical" else "ebook_wishlist"
+                state.setdefault(cache_key, []).append({
+                    "書名": item.title,
+                    "集數": item.volume_label,
+                    "版本": item.edition,
+                    "作者": item.author,
+                    "出版社": item.publisher,
+                    "出版日": item.publish_date,
+                    "定價": item.list_price or "",
+                    "優惠價": item.sale_price or "",
+                    "書店來源": item.store,
+                    "連結": item.url,
+                    "加入日期": today_str,
+                    "備註": item.note,
+                    "ISBN": item.isbn,
+                    "辨識鍵": item.book_key,
+                })
+                storage.set_kv("sheet_state", state)
+                threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
+                logger.success("條碼槍", "barcode.commit_wishlist", f"核對後加入「{dest_label}」：《{item.title}》（ISBN {item.isbn}）")
+                return jsonify({"ok": True, "result": res, "book": payload, "destination": dest_label})
+
+            # new_purchased 或 new_purchased_ebook -> 寫入「已購買清單(新)」
+            payload["purchased_date"] = today_str
+            res = gas.merge_purchased([payload])
+            state.setdefault("purchased", []).append({
+                "購買日期": today_str,
+                "書名": item.title,
+                "集數": item.volume_label,
+                "版本": item.edition,
+                "作者": item.author,
+                "出版社": item.publisher,
+                "出版日": item.publish_date,
+                "定價": item.list_price or "",
+                "優惠價": item.sale_price or "",
+                "書店來源": item.store,
+                "連結": item.url,
+                "加入日期": today_str,
+                "備註": item.note,
+                "ISBN": item.isbn,
+                "辨識鍵": item.book_key,
+            })
+            storage.set_kv("sheet_state", state)
+            threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
+            kind_label = "已購買清單(新)（電子書）" if mode == "new_purchased_ebook" else "已購買清單(新)（實體書）"
+            logger.success("條碼槍", "barcode.commit_new", f"核對後錄入「{kind_label}」：《{item.title}》（ISBN {item.isbn}）")
+            return jsonify({"ok": True, "result": res, "book": payload, "destination": kind_label})
+        except GasClientError as exc:
+            logger.error("條碼槍", "barcode.commit_fail", f"條碼入庫寫入試算表失敗：{exc}")
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    @app.route("/api/barcode/clear", methods=["POST"])
+    def api_barcode_clear():
+        barcode_scanner.clear_recent_scans()
+        return jsonify({"ok": True})
+
+    @app.route("/api/analytics/overview", methods=["GET"])
+    def api_analytics_overview():
+        state = storage.get_kv("sheet_state", {}) or {}
+        legacy = storage.get_kv("legacy_data")
+        stats = compute_collection_stats(state)
+        gaps = detect_volume_gaps(state, legacy)
+        health = storage.get_scraper_health()
+        return jsonify({"ok": True, "stats": stats, "gaps": gaps, "scraper_health": health})
+
+    @app.route("/api/export/excel", methods=["GET"])
+    def api_export_excel():
+        state = storage.get_kv("sheet_state", {}) or {}
+        if not state:
+            try:
+                gas = get_gas()
+                if gas.is_configured():
+                    state = gas.get_state()
+                    storage.set_kv("sheet_state", state)
+            except Exception:
+                pass
+        out_name = f"BookTracker_藏書備份_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
+        out_path = get_app_root() / "exports" / out_name
+        export_sheets_to_xlsx(state, out_path)
+        logger.success("試算表", "export.excel", f"已匯出本機 Excel 離線備份：{out_name}")
+        return send_file(str(out_path), as_attachment=True, download_name=out_name)
+
+    @app.route("/api/export/share_zip", methods=["POST"])
+    def api_export_share_zip():
+        out_name = f"BookTracker_分享版_{datetime.now().strftime('%Y%m%d')}.zip"
+        out_path = get_app_root() / "exports" / out_name
+        try:
+            res = build_clean_share_zip(get_app_root(), out_path)
+            logger.success(
+                "系統",
+                "export.share_zip",
+                f"已打包去識別化分享壓縮包：{out_name}（{res['file_count']} 檔，{res['size_bytes']/1024/1024:.1f} MB）",
+                f"已安全排除個人項目：{', '.join(res['excluded'])}",
+            )
+            return jsonify({"ok": True, **res, "filename": out_name})
+        except Exception as exc:
+            logger.error("系統", "export.share_zip.error", f"匯出分享壓縮包失敗：{exc}")
+            return jsonify({"ok": False, "error": str(exc)}), 500
+
+    @app.route("/api/export/share_zip/download", methods=["GET"])
+    def api_download_share_zip():
+        exp_dir = get_app_root() / "exports"
+        zips = sorted(exp_dir.glob("BookTracker_分享版_*.zip"), key=lambda p: p.stat().st_mtime, reverse=True) if exp_dir.exists() else []
+        if not zips:
+            return jsonify({"ok": False, "error": "尚未產出分享包，請先按匯出"}), 404
+        return send_file(str(zips[0]), as_attachment=True, download_name=zips[0].name)
+
+    @app.route("/api/export/diagnostics", methods=["GET"])
+    def api_export_diagnostics():
+        report = {
+            "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "app_version": "2.6.0",
+            "sanitized_config": get_sanitized_config(),
+            "scraper_health": storage.get_scraper_health(),
+            "barcode_hardware": barcode_scanner.get_status(),
+            "recent_logs": logger.query(limit=200).get("entries", []),
+        }
+        body = json.dumps(report, ensure_ascii=False, indent=2)
+        fname = f"BookTracker_診斷報告_去識別化_{datetime.now().strftime('%Y%m%d_%H%M')}.json"
+        return Response(
+            body,
+            mimetype="application/json; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+        )
+
+    @app.route("/api/notify/test", methods=["POST"])
+    def api_notify_test():
+        data = request.get_json(silent=True) or {}
+        cfg = load_config()
+        if "discord_webhook_url" in data:
+            cfg.setdefault("notifications", {})["discord_webhook_url"] = data["discord_webhook_url"]
+        res = dispatch_notification(
+            cfg,
+            "📚 BookTracker v2.5 通知測試成功！",
+            "當偵測到特別關注新書、追蹤續集或書店異常時，系統就會像這樣主動提醒你。",
+            color=0x10B981,
+            force_test=True,
+        )
+        return jsonify({"ok": True, **res})
+
+    @app.route("/api/gas_code", methods=["GET"])
+    def api_gas_code():
+        # 優先讀外部 gas/Code.gs，再讀內建 bundle
+        for base in (get_app_root(), get_bundle_root()):
+            p = base / "gas" / "Code.gs"
+            if p.exists():
+                return jsonify({"ok": True, "code": p.read_text(encoding="utf-8")})
+        return jsonify({"ok": False, "error": "找不到 gas/Code.gs"}), 404
+
+    app.run_fetch_books = run_fetch_books  # type: ignore[attr-defined]
+    app.scheduler = scheduler  # type: ignore[attr-defined]
+    app.action_logger = logger  # type: ignore[attr-defined]
+    app.barcode_scanner = barcode_scanner  # type: ignore[attr-defined]
+    return app
+
+
+def _check_existing_instance(port: int) -> bool:
+    """偵測本機是否已有 BookTracker 正在該 Port 運行（單一實例防呆）。"""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config", timeout=1.2) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="BookTracker 追書小幫手")
+    parser.add_argument("--fetch-only", action="store_true", help="僅抓取最新書單並存檔（適合 Windows 每日排程）")
+    parser.add_argument("--no-browser", action="store_true", help="啟動伺服器但不自動開啟瀏覽器")
+    parser.add_argument("--no-tray", action="store_true", help="不啟動 Windows 系統匣常駐圖示")
+    parser.add_argument("--port", type=int, default=0, help="指定本機連接埠")
+    args = parser.parse_args()
+
+    cfg = load_config()
+    port = args.port or int(cfg.get("port") or 8765)
+    url = f"http://127.0.0.1:{port}"
+
+    # 單一實例防呆：若已經開著 BookTracker，直接幫使用者開網頁並優雅退出，不再閃退！
+    if not args.fetch_only and _check_existing_instance(port):
+        if not args.no_browser:
+            webbrowser.open(url)
+        return
+
+    app = create_app()
+    logger = app.action_logger  # type: ignore[attr-defined]
+
+    if args.fetch_only:
+        logger.info("系統", "app.fetch_only.start", "以 Windows 排程靜默模式（--fetch-only）啟動抓書")
+        res = app.scheduler.run_fetch_exclusive("win_task")  # type: ignore[attr-defined]
+        if res.get("busy"):
+            return
+        return
+
+    logger.info(
+        "系統",
+        "app.start",
+        f"BookTracker v2.6.0 本機伺服器啟動：{url}",
+        f"爬蟲目錄：{get_app_root() / 'scrapers'}\n紀錄目錄：{get_logs_dir()}",
+    )
+    app.scheduler.start()  # type: ignore[attr-defined]
+    app.barcode_scanner.start()  # type: ignore[attr-defined]
+
+    if not args.no_tray:
+        start_system_tray(
+            base_url=url,
+            on_fetch_now=lambda: app.scheduler.run_fetch_exclusive("manual"),  # type: ignore[attr-defined]
+            on_quit=lambda: os._exit(0),
+        )
+
+    if not args.no_browser and cfg.get("auto_open_browser", True):
+        threading.Timer(0.9, lambda: webbrowser.open(url)).start()
+
+    try:
+        from waitress import serve
+
+        serve(app, host="127.0.0.1", port=port, threads=8)
+    except ImportError:
+        app.run(host="127.0.0.1", port=port, debug=False, use_reloader=False)
+
+
+if __name__ == "__main__":
+    main()

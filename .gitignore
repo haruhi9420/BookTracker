@@ -1,0 +1,37 @@
+# ===== 個人機密設定與本機資料（嚴格禁止上傳至 GitHub）=====
+config.json
+config.json.bak
+config.json.tmp
+data/
+logs/
+exports/
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.jsonl
+*.xlsx
+*.zip
+
+# ===== Python 虛擬環境與編譯快取 =====
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+
+# ===== PyInstaller 打包產出 =====
+build/
+dist/
+*.spec
+
+# ===== 作業系統與編輯器暫存檔 =====
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
