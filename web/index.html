@@ -1611,7 +1611,7 @@
     <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:8px;">
       <div class="brand" style="margin-bottom:0;">
         📚 BookTracker 追書小幫手
-        <span id="header-version-badge" class="badge badge-blue" style="font-size:0.74rem;vertical-align:middle;">v3.0.4</span>
+        <span id="header-version-badge" class="badge badge-blue" style="font-size:0.74rem;vertical-align:middle;">v3.0.5</span>
         <small>9 大書源｜漫畫 & 輕小說藏書管家</small>
       </div>
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -1910,6 +1910,7 @@
             <option value="_custom" hidden>自訂欄位排序中...</option>
           </select>
           <div class="spacer"></div>
+          <button type="button" class="btn btn-sm" onclick="openUndoHistoryModal()" title="檢視最近 15 筆更動快照，一鍵救回誤刪書籍或還原修改">♻️ 還原最近操作</button>
           <button type="button" class="btn btn-warn btn-sm" onclick="openManualBookModal()">✍️ 手動錄入（會場／同人）</button>
           <button id="btn-refresh-wishlist" class="btn btn-primary btn-sm">🔄 同步試算表</button>
         </div>
@@ -1984,6 +1985,7 @@
           </select>
           <div class="spacer"></div>
           <button type="button" id="btn-open-normalize-wizard" class="btn btn-accent btn-sm" title="手動整理相近書名與集數格式（系列名 (01)），一次寫回並自動縮減追蹤系列">🧹 書名／集數一致化整理</button>
+          <button type="button" class="btn btn-sm" onclick="openUndoHistoryModal()" title="檢視最近 15 筆更動快照，一鍵救回誤刪書籍或還原改名／編輯">♻️ 還原最近操作</button>
           <button type="button" class="btn btn-warn btn-sm" onclick="openManualBookModal()">✍️ 手動錄入（會場／同人）</button>
           <button id="btn-refresh-purchased" class="btn btn-primary btn-sm">🔄 同步試算表</button>
         </div>
@@ -2815,7 +2817,10 @@
     <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:min(96vw, 1140px);width:96%;max-height:92vh;overflow-y:auto;border-color:#60a5fa;padding:18px 22px;">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;flex-wrap:wrap;">
         <h3 style="margin:0;color:#93c5fd;">🧹 書名與集數一致化整理精靈（含重複書安全刪除）</h3>
-        <button type="button" id="btn-nb-close" class="btn btn-sm">關閉</button>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <button type="button" class="btn btn-sm" onclick="openUndoHistoryModal()" title="救回先前刪除的書籍或還原上次整理">♻️ 還原最近操作</button>
+          <button type="button" id="btn-nb-close" class="btn btn-sm">關閉</button>
+        </div>
       </div>
       <div style="font-size:0.82rem;color:var(--muted);margin-bottom:10px;">
         直接從 Google 試算表源頭將相近書名與集數格式統一（預設 <code>系列名 (01)</code>），同時支援<strong>自動標示疑似重複錄入並一併標記刪除</strong>（精準單列刪除絕不誤傷保留本）；寫入後自動縮減追蹤系列並清理冗餘別名規則。
@@ -2956,6 +2961,23 @@
           <button type="button" id="btn-nb-back2" class="btn">← 返回步驟 2 微調</button>
           <button type="button" id="btn-nb-commit" class="btn btn-success">✅ 確認寫入 Google 試算表</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- v3.0.5 本機操作還原中心（最近 15 筆表單更動快照／誤刪救回回收筒） -->
+  <div id="undo-history-modal" class="modal-backdrop">
+    <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:780px;width:95%;max-height:90vh;overflow-y:auto;border-color:#22c55e;padding:18px 22px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+        <h3 style="margin:0;color:#86efac;">♻️ 操作還原中心（最近 15 筆表單更動快照）</h3>
+        <button type="button" id="btn-undo-close" class="btn btn-sm">關閉</button>
+      </div>
+      <div style="font-size:0.82rem;color:var(--muted);margin-bottom:10px;line-height:1.5;">
+        凡是透過電腦端執行的 <strong>整理精靈（改名／刪除）、單筆刪除、即時編輯、批次改標籤、待購互轉</strong>，系統都會在寫入前自動保存完整 15 欄原始快照。誤刪或改錯時，點下方 <strong>♻️ 一鍵還原</strong> 即可把原資料補回 Google 試算表！
+      </div>
+      <div id="undo-history-list" style="display:flex;flex-direction:column;gap:8px;max-height:56vh;overflow-y:auto;"></div>
+      <div style="margin-top:12px;padding:8px 10px;border-radius:8px;background:rgba(30,58,138,0.22);border:1px solid rgba(96,165,250,0.35);font-size:0.78rem;color:#bfdbfe;">
+        💡 <strong>終極保底：</strong>若需還原更早之前或整份試算表的歷史狀態，也可開啟 Google 試算表按 <strong>檔案（File）→ 版本紀錄（Version history）</strong>（快捷鍵 <code>Ctrl + Alt + Shift + H</code>）還原任意時間點。
       </div>
     </div>
   </div>
@@ -3161,9 +3183,30 @@
       const resp = await fetch(url, opts);
       const data = await resp.json();
       if (!resp.ok || data.ok === false) {
-        throw new Error(data.error || `HTTP ${resp.status}`);
+        const err = new Error(data.error || `HTTP ${resp.status}`);
+        err.payload = data;
+        throw err;
       }
       return data;
+    }
+
+    async function handleSheetWriteError(actionLabel, err, showAlert = false) {
+      const rec = err && err.payload && err.payload.reconcile;
+      if (rec && rec.cloud_applied) {
+        await loadCachedSheetState();
+        await loadCachedBooks(false);
+        showToast(rec.message, false);
+        alert(`⚠️ ${actionLabel}回應逾時，但系統已完成雲端自動對帳：\n\n${rec.message}`);
+        return true;
+      }
+      const msg = rec && rec.message
+        ? `${actionLabel}失敗：${err.message}\n\n${rec.message}`
+        : `${actionLabel}失敗：${err.message}`;
+      showToast(`${actionLabel}失敗：${err.message}`, true);
+      if (showAlert || (rec && rec.message)) {
+        alert(msg);
+      }
+      return false;
     }
 
     // ==================== Tab Switching ====================
@@ -4635,7 +4678,9 @@
         showToast(`🗑️ 已從「${sheetLabel}」移除：《${title}》`);
         await loadCachedSheetState();
         await loadCachedBooks(false);
-      } catch (e) { showToast("移除失敗：" + e.message, true); }
+      } catch (e) {
+        await handleSheetWriteError("移除待購書籍", e, false);
+      }
     };
 
     function applySheetStatePayload(res) {
@@ -5350,7 +5395,9 @@
         showToast(`🗑️ 已從「已購買清單(新)」刪除：《${title}》`);
         await loadCachedSheetState();
         await loadCachedBooks(false);
-      } catch (e) { showToast("刪除失敗：" + e.message, true); }
+      } catch (e) {
+        await handleSheetWriteError("刪除已購書籍", e, false);
+      }
     };
 
     window.openPurchasedVipPicker = (idx) => {
@@ -6241,7 +6288,9 @@
       try {
         await mutateSeriesTargetRule({ action: "remove", series: seriesName });
         showToast(`↩️ 已取消《${seriesName}》的系列分流釘選`);
-      } catch (e) { showToast("移除失敗：" + e.message, true); }
+      } catch (e) {
+        await handleSheetWriteError("移除待購書籍", e, false);
+      }
     };
 
     document.getElementById("btn-cfg-st-add").addEventListener("click", async () => {
@@ -8699,10 +8748,94 @@
         await loadCachedBooks(false);
         await openNormalizeBooksWizard("");
       } catch (e) {
-        showToast("寫入失敗：" + e.message, true);
+        const cloudApplied = await handleSheetWriteError("整理精靈寫入", e, true);
+        if (cloudApplied) {
+          await openNormalizeBooksWizard("");
+        }
       } finally {
         _nbRefreshCommitBtnState();
       }
+    });
+
+    // ==================== v3.0.5 本機操作還原中心（Undo 回收筒） ====================
+    window.openUndoHistoryModal = async () => {
+      const modal = document.getElementById("undo-history-modal");
+      const box = document.getElementById("undo-history-list");
+      box.innerHTML = `<div style="padding:12px;color:var(--muted);">⏳ 載入最近 15 筆操作還原紀錄中...</div>`;
+      modal.classList.add("open");
+      try {
+        const res = await api("/api/sheet/undo_history");
+        const list = res.history || [];
+        if (!list.length) {
+          box.innerHTML = `<div style="padding:16px;text-align:center;color:var(--muted);">目前尚無表單更動還原紀錄（往後每次刪除、改名、編輯或互轉都會自動留存於此）。</div>`;
+          return;
+        }
+        box.innerHTML = list.map(h => {
+          const delHtml = (h.deleted_titles || []).length
+            ? `<div style="margin-top:4px;font-size:0.76rem;color:#fecaca;">🗑️ 可救回刪除（${h.restore_rows_count} 本）：${h.deleted_titles.map(t => `<span class="badge" style="background:rgba(220,38,38,0.25);border:1px solid #f87171;color:#fecaca;margin:1px 2px;">${esc(t)}</span>`).join("")}</div>`
+            : "";
+          const updHtml = (h.updated_titles || []).length
+            ? `<div style="margin-top:4px;font-size:0.76rem;color:#bfdbfe;">✏️ 可還原修改（${h.revert_updates_count} 本）：${h.updated_titles.slice(0, 4).map(t => `<span class="badge badge-blue" style="margin:1px 2px;">${esc(t)}</span>`).join("")}${h.revert_updates_count > 4 ? ` 等共 ${h.revert_updates_count} 本` : ""}</div>`
+            : "";
+          const mvHtml = h.revert_moves_count > 0
+            ? `<div style="margin-top:4px;font-size:0.76rem;color:#99f6e4;">⇄ 可搬回原分頁：${h.revert_moves_count} 本（${esc(h.summary)}）</div>`
+            : "";
+          const actBtn = h.restored
+            ? `<span class="badge badge-green">✅ 已於 ${esc(h.restored_at)} 還原</span>`
+            : `<button type="button" class="btn btn-sm btn-success" onclick="executeUndoRestore('${esc(h.id)}', this)">♻️ 一鍵還原此筆操作</button>`;
+          return `
+            <div style="padding:10px 12px;border-radius:10px;border:1px solid ${h.restored ? "rgba(100,116,139,0.4)" : "rgba(34,197,94,0.45)"};background:${h.restored ? "rgba(15,23,42,0.4)" : "rgba(15,23,42,0.72)"};opacity:${h.restored ? "0.68" : "1"};">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                <div>
+                  <strong style="color:#f8fafc;font-size:0.88rem;">${esc(h.label)}</strong>
+                  <span style="font-size:0.75rem;color:var(--muted);margin-left:6px;">${esc(h.created_at)}</span>
+                </div>
+                ${actBtn}
+              </div>
+              ${(!delHtml && !updHtml && !mvHtml && h.summary) ? `<div style="font-size:0.77rem;color:#cbd5e1;margin-top:4px;">${esc(h.summary)}</div>` : ""}
+              ${delHtml}${updHtml}${mvHtml}
+            </div>
+          `;
+        }).join("");
+      } catch (e) {
+        box.innerHTML = `<div style="color:#fca5a5;">載入還原紀錄失敗：${esc(e.message)}</div>`;
+      }
+    };
+
+    window.executeUndoRestore = async (snapId, btnEl) => {
+      if (!confirm("確定要執行「♻️ 一鍵還原」嗎？\n系統會把先前刪除的完整 15 欄書籍補回 Google 試算表，並將修改過的書名／欄位／分頁還原回操作前狀態！")) return;
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = "⏳ 還原寫回中...";
+      }
+      try {
+        const res = await api("/api/sheet/undo_restore", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: snapId }),
+        });
+        const parts = [];
+        if (res.restored) parts.push(`救回刪除 ${res.restored} 本`);
+        if (res.reverted_updates) parts.push(`還原欄位 ${res.reverted_updates} 本`);
+        if (res.reverted_moves) parts.push(`搬回分頁 ${res.reverted_moves} 本`);
+        showToast(`♻️ 還原完成！${parts.join("、")}，已同步最新書單！`);
+        await loadCachedSheetState();
+        await loadCachedBooks(false);
+        await openUndoHistoryModal();
+        if (document.getElementById("normalize-books-modal")?.classList.contains("open")) {
+          await openNormalizeBooksWizard("");
+        }
+      } catch (e) {
+        await handleSheetWriteError("還原操作", e, true);
+        if (btnEl) {
+          btnEl.disabled = false;
+          btnEl.textContent = "♻️ 一鍵還原此筆操作";
+        }
+      }
+    };
+
+    document.getElementById("btn-undo-close")?.addEventListener("click", () => {
+      document.getElementById("undo-history-modal")?.classList.remove("open");
     });
 
     // 規則 JSON 匯出／匯入 ＋ 試算表雲端備份／還原
@@ -8801,6 +8934,7 @@
         document.getElementById("global-search-modal")?.classList.remove("open");
         document.getElementById("merge-series-modal")?.classList.remove("open");
         document.getElementById("normalize-books-modal")?.classList.remove("open");
+        document.getElementById("undo-history-modal")?.classList.remove("open");
       }
     });
 

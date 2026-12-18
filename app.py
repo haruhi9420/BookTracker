@@ -84,7 +84,7 @@ from core.scraper_loader import load_external_scrapers
 from core.storage import LocalStorage
 from core.tray import start_system_tray
 
-APP_VERSION = "3.0.4"
+APP_VERSION = "3.0.5"
 
 # 背景長任務狀態（例如批量補齊舊書資訊）
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -117,6 +117,86 @@ def create_app() -> Flask:
         storage.set_kv("sheet_state_synced_at", now_str)
         last_rev_check_ts[0] = time.monotonic()
         return state_obj
+
+    def _push_undo_snapshot(
+        op_type: str,
+        label: str,
+        summary: str,
+        restore_rows: List[Dict[str, Any]] | None = None,
+        revert_updates: List[Dict[str, Any]] | None = None,
+        revert_moves: List[Dict[str, Any]] | None = None,
+    ) -> Dict[str, Any]:
+        """v3.0.5：將受影響書籍的完整原始資料寫入本機 SQLite 還原點（保留最近 15 筆操作）。"""
+        r_rows = list(restore_rows or [])
+        r_upds = list(revert_updates or [])
+        r_mvs = list(revert_moves or [])
+        entry = {
+            "id": str(uuid.uuid4())[:8],
+            "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "op_type": op_type,
+            "label": label,
+            "summary": summary[:220],
+            "count": len(r_rows) + len(r_upds) + sum(len(m.get("items") or []) for m in r_mvs),
+            "restored": False,
+            "restored_at": "",
+            "restore_rows": r_rows,
+            "revert_updates": r_upds,
+            "revert_moves": r_mvs,
+        }
+        hist = list(storage.get_kv("sheet_undo_history") or [])
+        hist.insert(0, entry)
+        storage.set_kv("sheet_undo_history", hist[:15])
+        return entry
+
+    def _backup_sheet_state_json(tag: str) -> str:
+        """v3.0.5：執行全表重寫型操作（如刷新修正）前，於 data/sheet_backups/ 自動保留本機 JSON 快照（最多留 5 份）。"""
+        try:
+            cur = storage.get_kv("sheet_state") or {}
+            if not cur:
+                return ""
+            bdir = get_app_root() / "data" / "sheet_backups"
+            bdir.mkdir(parents=True, exist_ok=True)
+            fname = f"sheet_backup_{tag}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
+            fpath = bdir / fname
+            fpath.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
+            old_files = sorted(bdir.glob("sheet_backup_*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+            for old_p in old_files[5:]:
+                try:
+                    old_p.unlink()
+                except OSError:
+                    pass
+            return str(fpath)
+        except Exception:
+            return ""
+
+    def _reconcile_after_write_error(gas: GasClient, pre_rev: int, op_label: str) -> Dict[str, Any]:
+        """v3.0.5：寫入失敗／逾時後自動與雲端版本戳對帳，防止逾時其實已成功卻盲目重送導致重複刪除。"""
+        try:
+            if not gas.is_configured():
+                return {"reconciled": False, "cloud_applied": False, "message": "尚未設定 GAS 網址"}
+            rev_info = gas.check_revision()
+            cloud_rev = int((rev_info or {}).get("revision") or 0)
+            if pre_rev > 0 and cloud_rev > pre_rev:
+                fresh = gas.get_state()
+                if isinstance(fresh, dict):
+                    _save_sheet_state_with_meta(fresh)
+                msg = (
+                    f"✅ 雲端自動對帳結果：試算表版本戳已前進（v#{pre_rev} → v#{cloud_rev}），"
+                    f"代表「{op_label}」其實已在雲端完成！系統已自動同步最新書單，請勿重複送出。"
+                )
+                logger.warn("試算表", "sheet.reconcile.applied", msg)
+                return {"reconciled": True, "cloud_applied": True, "cloud_revision": cloud_rev, "message": msg}
+            msg = (
+                f"🛡️ 雲端自動對帳結果：試算表版本戳維持 v#{cloud_rev or pre_rev}（完全未變動），"
+                f"「{op_label}」尚未寫入，請確認網路／GAS 版本後可安心重試。"
+            )
+            return {"reconciled": True, "cloud_applied": False, "cloud_revision": cloud_rev, "message": msg}
+        except Exception as rec_exc:
+            return {
+                "reconciled": False,
+                "cloud_applied": False,
+                "message": f"⚠️ 目前仍無法連線雲端對帳（{rec_exc}）；待網路恢復後請先按「🔄 重新同步試算表」確認狀態，再決定是否重試。",
+            }
 
     def refresh_sheet_state_safe() -> Dict[str, Any]:
         gas = get_gas()
@@ -2230,6 +2310,39 @@ def create_app() -> Flask:
         orig_note = str(data.get("orig_note") or "").strip()
         if not (book_key or title or isbn or row_num):
             return jsonify({"ok": False, "error": "缺少書籍辨識資訊"}), 400
+        state = storage.get_kv("sheet_state") or {}
+        pre_rev = int(state.get("revision") or 0)
+        list_field = "wishlist" if sheet_type == "physical" else ("ebook_wishlist" if sheet_type == "ebook" else "purchased")
+        cur_rows = list(state.get(list_field) or [])
+        del_idx = -1
+        if row_num >= 2:
+            for i_r, r in enumerate(cur_rows):
+                if int(r.get("_row") or 0) == row_num and (not title or str(r.get("書名") or "").strip() == title):
+                    del_idx = i_r
+                    break
+        if del_idx < 0 and title and (orig_date or orig_note or isbn):
+            for i_r, r in enumerate(cur_rows):
+                if str(r.get("書名") or "").strip() != title:
+                    continue
+                r_date = str(r.get("購買日期" if sheet_type == "purchased" else "出版日") or "").strip()
+                if orig_date and r_date != orig_date:
+                    continue
+                if isbn and normalize_isbn(str(r.get("ISBN") or "")) != isbn:
+                    continue
+                if orig_note and str(r.get("備註") or "").strip() != orig_note:
+                    continue
+                del_idx = i_r
+                break
+        if del_idx < 0:
+            for i_r, r in enumerate(cur_rows):
+                rk = str(r.get("辨識鍵") or r.get("書名") or "").strip()
+                ri = normalize_isbn(str(r.get("ISBN") or ""))
+                rt = str(r.get("書名") or "").strip()
+                if (book_key and rk == book_key) or (isbn and ri == isbn) or (title and rt == title):
+                    del_idx = i_r
+                    break
+        deleted_row_snap = dict(cur_rows[del_idx]) if del_idx >= 0 else None
+
         try:
             gas = get_gas()
             res = gas.delete_books(
@@ -2246,51 +2359,31 @@ def create_app() -> Flask:
             if not res.get("deleted"):
                 return jsonify({"ok": False, "error": "在目標分頁找不到這本書（可能已移除，請重新同步試算表）"}), 404
 
-            # 立即更新本機 SQLite 快取（優先以 _row / 完整指紋精準移除單筆）並背景校對雲端
-            state = storage.get_kv("sheet_state") or {}
-            list_field = "wishlist" if sheet_type == "physical" else ("ebook_wishlist" if sheet_type == "ebook" else "purchased")
-            cur_rows = list(state.get(list_field) or [])
-            del_idx = -1
-            if row_num >= 2:
-                for i_r, r in enumerate(cur_rows):
-                    if int(r.get("_row") or 0) == row_num and (not title or str(r.get("書名") or "").strip() == title):
-                        del_idx = i_r
-                        break
-            if del_idx < 0 and title and (orig_date or orig_note or isbn):
-                for i_r, r in enumerate(cur_rows):
-                    if str(r.get("書名") or "").strip() != title:
-                        continue
-                    r_date = str(r.get("購買日期" if sheet_type == "purchased" else "出版日") or "").strip()
-                    if orig_date and r_date != orig_date:
-                        continue
-                    if isbn and normalize_isbn(str(r.get("ISBN") or "")) != isbn:
-                        continue
-                    if orig_note and str(r.get("備註") or "").strip() != orig_note:
-                        continue
-                    del_idx = i_r
-                    break
-            if del_idx < 0:
-                for i_r, r in enumerate(cur_rows):
-                    rk = str(r.get("辨識鍵") or r.get("書名") or "").strip()
-                    ri = normalize_isbn(str(r.get("ISBN") or ""))
-                    rt = str(r.get("書名") or "").strip()
-                    if (book_key and rk == book_key) or (isbn and ri == isbn) or (title and rt == title):
-                        del_idx = i_r
-                        break
+            # 立即更新本機 SQLite 快取並寫入還原點（可一鍵救回誤刪書籍）
             if del_idx >= 0:
                 cur_rows.pop(del_idx)
             state[list_field] = cur_rows
             if isinstance(res, dict) and res.get("revision"):
                 state["revision"] = res["revision"]
             _save_sheet_state_with_meta(state)
+            undo_id = ""
+            if deleted_row_snap:
+                u_rec = _push_undo_snapshot(
+                    op_type="delete",
+                    label=f"🗑️ 刪除單筆書籍（{res.get('sheet') or sheet_type}）",
+                    summary=f"《{title or book_key}》",
+                    restore_rows=[{"sheet_type": sheet_type, "row": deleted_row_snap}],
+                )
+                undo_id = u_rec["id"]
             threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
 
             sheet_label = res.get("sheet") or sheet_type
-            logger.warn("試算表", "sheet.delete_book", f"已從「{sheet_label}」精準移除單筆：《{title or book_key}》")
-            return jsonify({"ok": True, "result": res, "sheet": sheet_label})
+            logger.warn("試算表", "sheet.delete_book", f"已從「{sheet_label}」精準移除單筆：《{title or book_key}》（可透過還原中心救回）")
+            return jsonify({"ok": True, "result": res, "sheet": sheet_label, "undo_id": undo_id})
         except GasClientError as exc:
-            logger.error("試算表", "sheet.delete_fail", f"移除書籍失敗：{exc}")
-            return jsonify({"ok": False, "error": str(exc)}), 400
+            reconcile = _reconcile_after_write_error(get_gas(), pre_rev, f"刪除《{title or book_key}》")
+            logger.error("試算表", "sheet.delete_fail", f"移除書籍失敗：{exc}", reconcile.get("message", ""))
+            return jsonify({"ok": False, "error": str(exc), "reconcile": reconcile}), 400
 
     @app.route("/api/sheet/update_book", methods=["POST"])
     def api_sheet_update_book():
@@ -2305,6 +2398,33 @@ def create_app() -> Flask:
         updates = data.get("updates") or {}
         if not isinstance(updates, dict) or not (book_key or orig_title or orig_isbn):
             return jsonify({"ok": False, "error": "缺少書籍辨識資訊或更新欄位"}), 400
+        state = storage.get_kv("sheet_state") or {}
+        pre_rev = int(state.get("revision") or 0)
+        list_field = "wishlist" if sheet_type == "physical" else ("ebook_wishlist" if sheet_type == "ebook" else "purchased")
+        col_map = {
+            "purchased_date": "購買日期",
+            "title": "書名",
+            "volume_label": "集數",
+            "edition": "版本",
+            "author": "作者",
+            "publisher": "出版社",
+            "publish_date": "出版日",
+            "list_price": "定價",
+            "sale_price": "優惠價",
+            "store": "書店來源",
+            "url": "連結",
+            "note": "備註",
+            "isbn": "ISBN",
+            "book_key": "辨識鍵",
+        }
+        orig_row_snap = None
+        for r in (state.get(list_field) or []):
+            rk = str(r.get("辨識鍵") or r.get("書名") or "").strip()
+            ri = normalize_isbn(str(r.get("ISBN") or ""))
+            rt = str(r.get("書名") or "").strip()
+            if (book_key and rk == book_key) or (orig_isbn and ri == orig_isbn) or (orig_title and rt == orig_title):
+                orig_row_snap = dict(r)
+                break
         try:
             gas = get_gas()
             res = gas.update_book(
@@ -2317,25 +2437,7 @@ def create_app() -> Flask:
             if not res.get("updated"):
                 return jsonify({"ok": False, "error": "找不到該筆書籍（請先重新同步試算表）"}), 404
 
-            # 立即更新本機快取
-            state = storage.get_kv("sheet_state") or {}
-            list_field = "wishlist" if sheet_type == "physical" else ("ebook_wishlist" if sheet_type == "ebook" else "purchased")
-            col_map = {
-                "purchased_date": "購買日期",
-                "title": "書名",
-                "volume_label": "集數",
-                "edition": "版本",
-                "author": "作者",
-                "publisher": "出版社",
-                "publish_date": "出版日",
-                "list_price": "定價",
-                "sale_price": "優惠價",
-                "store": "書店來源",
-                "url": "連結",
-                "note": "備註",
-                "isbn": "ISBN",
-                "book_key": "辨識鍵",
-            }
+            # 立即更新本機快取並建立還原點
             for r in (state.get(list_field) or []):
                 rk = str(r.get("辨識鍵") or r.get("書名") or "").strip()
                 ri = normalize_isbn(str(r.get("ISBN") or ""))
@@ -2345,13 +2447,31 @@ def create_app() -> Flask:
                         if k in updates:
                             r[cname] = updates[k]
                     break
-            storage.set_kv("sheet_state", state)
+            if isinstance(res, dict) and res.get("revision"):
+                state["revision"] = res["revision"]
+            _save_sheet_state_with_meta(state)
+            if orig_row_snap:
+                rev_fields = {k: orig_row_snap.get(cname, "") for k, cname in col_map.items() if k in updates}
+                if rev_fields:
+                    _push_undo_snapshot(
+                        op_type="edit",
+                        label="✏️ 單筆編輯書籍",
+                        summary=f"《{orig_title or book_key}》",
+                        revert_updates=[{
+                            "sheet_type": sheet_type,
+                            "book_key": str(updates.get("book_key") or book_key),
+                            "orig_title": str(updates.get("title") or orig_title),
+                            "orig_isbn": normalize_isbn(str(updates.get("isbn") if "isbn" in updates else orig_isbn)),
+                            "updates": rev_fields,
+                        }],
+                    )
             threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
             logger.success("試算表", "sheet.update_book", f"已更新書籍資料：《{updates.get('title') or orig_title or book_key}》")
             return jsonify({"ok": True, "result": res})
         except GasClientError as exc:
-            logger.error("試算表", "sheet.update_fail", f"更新書籍失敗：{exc}")
-            return jsonify({"ok": False, "error": str(exc)}), 400
+            reconcile = _reconcile_after_write_error(get_gas(), pre_rev, f"編輯《{orig_title or book_key}》")
+            logger.error("試算表", "sheet.update_fail", f"更新書籍失敗：{exc}", reconcile.get("message", ""))
+            return jsonify({"ok": False, "error": str(exc), "reconcile": reconcile}), 400
 
     @app.route("/api/sheet/lend_book", methods=["POST"])
     def api_sheet_lend_book():
@@ -2366,6 +2486,16 @@ def create_app() -> Flask:
         if not (book_key or title or isbn):
             return jsonify({"ok": False, "error": "缺少書籍辨識資訊"}), 400
         new_note = set_lending_tag(current_note, borrower, lend_date)
+        state = storage.get_kv("sheet_state") or {}
+        pre_rev = int(state.get("revision") or 0)
+        orig_note_snap = current_note
+        for r in (state.get("purchased") or []):
+            rk = str(r.get("辨識鍵") or r.get("書名") or "").strip()
+            ri = normalize_isbn(str(r.get("ISBN") or ""))
+            rt = str(r.get("書名") or "").strip()
+            if (book_key and rk == book_key) or (isbn and ri == isbn) or (title and rt == title):
+                orig_note_snap = str(r.get("備註") or "")
+                break
         try:
             gas = get_gas()
             res = gas.update_book(
@@ -2377,7 +2507,6 @@ def create_app() -> Flask:
             )
             if not res.get("updated"):
                 return jsonify({"ok": False, "error": "在「已購買清單(新)」中找不到這本書"}), 404
-            state = storage.get_kv("sheet_state") or {}
             for r in (state.get("purchased") or []):
                 rk = str(r.get("辨識鍵") or r.get("書名") or "").strip()
                 ri = normalize_isbn(str(r.get("ISBN") or ""))
@@ -2385,14 +2514,29 @@ def create_app() -> Flask:
                 if (book_key and rk == book_key) or (isbn and ri == isbn) or (title and rt == title):
                     r["備註"] = new_note
                     break
-            storage.set_kv("sheet_state", state)
+            if isinstance(res, dict) and res.get("revision"):
+                state["revision"] = res["revision"]
+            _save_sheet_state_with_meta(state)
+            _push_undo_snapshot(
+                op_type="edit",
+                label="🤝 借出／歸還狀態更新",
+                summary=f"《{title or book_key}》",
+                revert_updates=[{
+                    "sheet_type": "purchased",
+                    "book_key": book_key,
+                    "orig_title": title,
+                    "orig_isbn": isbn,
+                    "updates": {"note": orig_note_snap},
+                }],
+            )
             threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
             action_desc = f"借出給「{borrower}」（{lend_date}）" if borrower else "已標記歸還"
             logger.success("試算表", "sheet.lend_book", f"借閱紀錄更新：《{title or book_key}》{action_desc}")
             return jsonify({"ok": True, "note": new_note, "borrower": borrower, "lend_date": lend_date})
         except GasClientError as exc:
-            logger.error("試算表", "sheet.lend_fail", f"更新借閱紀錄失敗：{exc}")
-            return jsonify({"ok": False, "error": str(exc)}), 400
+            reconcile = _reconcile_after_write_error(get_gas(), pre_rev, f"更新借閱《{title or book_key}》")
+            logger.error("試算表", "sheet.lend_fail", f"更新借閱紀錄失敗：{exc}", reconcile.get("message", ""))
+            return jsonify({"ok": False, "error": str(exc), "reconcile": reconcile}), 400
 
     @app.route("/api/sheet/move_wishlist", methods=["POST"])
     def api_sheet_move_wishlist():
@@ -2405,6 +2549,8 @@ def create_app() -> Flask:
         book_key = str(data.get("book_key") or "").strip()
         title = str(data.get("title") or "").strip()
         isbn = normalize_isbn(str(data.get("isbn") or ""))
+        state = storage.get_kv("sheet_state") or {}
+        pre_rev = int(state.get("revision") or 0)
         try:
             gas = get_gas()
             res = gas.move_wishlist_target(
@@ -2417,7 +2563,6 @@ def create_app() -> Flask:
             if not res.get("moved"):
                 return jsonify({"ok": False, "error": "找不到該筆待購書籍（請先重新同步試算表）"}), 404
 
-            state = storage.get_kv("sheet_state") or {}
             src_field = "wishlist" if from_sheet == "physical" else "ebook_wishlist"
             dst_field = "wishlist" if to_sheet == "physical" else "ebook_wishlist"
             moved_row = None
@@ -2433,7 +2578,19 @@ def create_app() -> Flask:
             state[src_field] = kept
             if moved_row is not None:
                 state.setdefault(dst_field, []).append(moved_row)
-            storage.set_kv("sheet_state", state)
+            if isinstance(res, dict) and res.get("revision"):
+                state["revision"] = res["revision"]
+            _save_sheet_state_with_meta(state)
+            _push_undo_snapshot(
+                op_type="move",
+                label="⇄ 單筆待購互轉分頁",
+                summary=f"《{title or book_key}》→ {'電子書待購' if to_sheet == 'ebook' else '實體待購'}",
+                revert_moves=[{
+                    "from_sheet": to_sheet,
+                    "to_sheet": from_sheet,
+                    "items": [{"book_key": book_key, "title": title, "isbn": isbn}],
+                }],
+            )
             remember_series = bool(data.get("remember_series", False))
             saved_overrides = None
             if remember_series:
@@ -2459,8 +2616,9 @@ def create_app() -> Flask:
                 resp_payload["series_target_overrides"] = saved_overrides
             return jsonify(resp_payload)
         except GasClientError as exc:
-            logger.error("試算表", "sheet.move_wishlist_fail", f"待購分頁搬移失敗：{exc}")
-            return jsonify({"ok": False, "error": str(exc)}), 400
+            reconcile = _reconcile_after_write_error(get_gas(), pre_rev, f"搬移《{title or book_key}》")
+            logger.error("試算表", "sheet.move_wishlist_fail", f"待購分頁搬移失敗：{exc}", reconcile.get("message", ""))
+            return jsonify({"ok": False, "error": str(exc), "reconcile": reconcile}), 400
 
     @app.route("/api/sheet/batch_update_books", methods=["POST"])
     def api_sheet_batch_update_books():
@@ -2476,9 +2634,11 @@ def create_app() -> Flask:
             return jsonify({"ok": False, "error": "請先勾選至少一本書籍"}), 400
 
         state = storage.get_kv("sheet_state") or {}
+        pre_rev = int(state.get("revision") or 0)
         list_key = "purchased" if sheet_type == "purchased" else ("ebook_wishlist" if sheet_type == "ebook" else "wishlist")
         rows = state.get(list_key) or []
         gas_items: List[Dict[str, Any]] = []
+        revert_updates: List[Dict[str, Any]] = []
 
         for it in items:
             if not isinstance(it, dict):
@@ -2518,19 +2678,37 @@ def create_app() -> Flask:
                 "updates": updates,
             })
             if matched_row is not None and "note" in updates:
+                revert_updates.append({
+                    "sheet_type": sheet_type,
+                    "book_key": bk,
+                    "orig_title": ot,
+                    "orig_isbn": oi,
+                    "updates": {"note": str(matched_row.get("備註") or "")},
+                })
                 matched_row["備註"] = updates["note"]
 
         if not gas_items:
             return jsonify({"ok": False, "error": "沒有可更新的欄位"}), 400
         try:
             res = get_gas().batch_update_books(gas_items)
-            storage.set_kv("sheet_state", state)
+            if isinstance(res, dict) and res.get("revision"):
+                state["revision"] = res["revision"]
+            _save_sheet_state_with_meta(state)
+            if revert_updates:
+                sample_names = "、".join(x["orig_title"] for x in revert_updates[:3] if x.get("orig_title"))
+                _push_undo_snapshot(
+                    op_type="batch_update",
+                    label=f"☑️ 批次更新 {len(revert_updates)} 本書籍標籤",
+                    summary=sample_names + ("…" if len(revert_updates) > 3 else ""),
+                    revert_updates=revert_updates,
+                )
             threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
             logger.success("試算表", "sheet.batch_update", f"批次更新完成：{res.get('updated', len(gas_items))} 本書籍")
             return jsonify({"ok": True, "result": res, "updated": res.get("updated", len(gas_items))})
         except GasClientError as exc:
-            logger.error("試算表", "sheet.batch_update_fail", f"批次更新失敗：{exc}")
-            return jsonify({"ok": False, "error": str(exc)}), 400
+            reconcile = _reconcile_after_write_error(get_gas(), pre_rev, f"批次更新 {len(gas_items)} 本書籍")
+            logger.error("試算表", "sheet.batch_update_fail", f"批次更新失敗：{exc}", reconcile.get("message", ""))
+            return jsonify({"ok": False, "error": str(exc), "reconcile": reconcile}), 400
 
     @app.route("/api/sheet/batch_move_wishlist", methods=["POST"])
     def api_sheet_batch_move_wishlist():
@@ -2544,9 +2722,10 @@ def create_app() -> Flask:
             return jsonify({"ok": False, "error": "來源與目標待購分頁參數無效"}), 400
         if not items or not isinstance(items, list):
             return jsonify({"ok": False, "error": "請先勾選至少一本待購書籍"}), 400
+        state = storage.get_kv("sheet_state") or {}
+        pre_rev = int(state.get("revision") or 0)
         try:
             res = get_gas().batch_move_wishlist(from_sheet, to_sheet, items)
-            state = storage.get_kv("sheet_state") or {}
             src_field = "wishlist" if from_sheet == "physical" else "ebook_wishlist"
             dst_field = "wishlist" if to_sheet == "physical" else "ebook_wishlist"
             target_keys = {str(x.get("book_key") or "").strip() for x in items if x.get("book_key")}
@@ -2560,7 +2739,16 @@ def create_app() -> Flask:
                 else:
                     kept.append(r)
             state[src_field] = kept
-            storage.set_kv("sheet_state", state)
+            if isinstance(res, dict) and res.get("revision"):
+                state["revision"] = res["revision"]
+            _save_sheet_state_with_meta(state)
+            sample_t = "、".join(str(x.get("title") or "") for x in items[:3] if x.get("title"))
+            _push_undo_snapshot(
+                op_type="move",
+                label=f"⇄ 批次互轉 {len(items)} 本待購書籍",
+                summary=sample_t + ("…" if len(items) > 3 else ""),
+                revert_moves=[{"from_sheet": to_sheet, "to_sheet": from_sheet, "items": list(items)}],
+            )
             saved_overrides = None
             if remember_series:
                 cfg_now = load_config()
@@ -2578,8 +2766,9 @@ def create_app() -> Flask:
                 out_p["series_target_overrides"] = saved_overrides
             return jsonify(out_p)
         except GasClientError as exc:
-            logger.error("試算表", "sheet.batch_move_fail", f"批次搬移失敗：{exc}")
-            return jsonify({"ok": False, "error": str(exc)}), 400
+            reconcile = _reconcile_after_write_error(get_gas(), pre_rev, f"批次搬移 {len(items)} 本待購書籍")
+            logger.error("試算表", "sheet.batch_move_fail", f"批次搬移失敗：{exc}", reconcile.get("message", ""))
+            return jsonify({"ok": False, "error": str(exc), "reconcile": reconcile}), 400
 
     @app.route("/api/sheet/init", methods=["POST"])
     def api_sheet_init():
@@ -2611,6 +2800,7 @@ def create_app() -> Flask:
         4. 一併將舊「已購買」歷史書單去重整理後合併寫入「已購買清單(新)」（舊分頁保留備份）
         """
         logger.info("試算表", "sheet.refresh_fix.start", "開始一鍵刷新並修正試算表（15 欄對齊・統一出版社・分流・合併舊已購）")
+        _backup_sheet_state_json("refresh_fix")
         try:
             cfg = load_config()
             phys_pubs, ebook_pubs, def_target = _routing_cfg(cfg)
@@ -4158,10 +4348,10 @@ def create_app() -> Flask:
                 "edition": tmp_item.edition or "普通版",
                 "book_key": new_book_key,
             }
-            # 若該分頁稍早已執行刪除（列號會位移），則讓更新改以完整指紋比對避免舊列號錯位
+            # v3.0.5：採單次原子請求 batch_normalize_and_delete，於記憶體同時定位刪除與更新，保留精準 row_num！
             gas_items.append({
                 "sheet_type": stype,
-                "row_num": 0 if stype in deleted_sheets else row_num,
+                "row_num": row_num,
                 "book_key": orig_key,
                 "orig_title": orig_title,
                 "orig_isbn": orig_isbn,
@@ -4231,27 +4421,60 @@ def create_app() -> Flask:
                         return idx_r
             return -1
 
+        pre_rev = int(state.get("revision") or 0)
+        field_map = {"purchased": "purchased", "physical": "wishlist", "ebook": "ebook_wishlist"}
+
+        # 預先於寫入前擷取完整原始 15 欄與修改前原值，供成功後寫入「♻️ 操作還原中心」
+        snap_restore_rows: List[Dict[str, Any]] = []
+        snap_revert_updates: List[Dict[str, Any]] = []
+        pre_del_indices: Dict[str, set] = {"purchased": set(), "physical": set(), "ebook": set()}
+        for dspec in gas_delete_items:
+            st_k = dspec["sheet_type"]
+            rows = state.get(field_map[st_k]) or []
+            hit_d = _find_local_row_idx(rows, st_k, dspec, pre_del_indices[st_k])
+            if hit_d >= 0:
+                pre_del_indices[st_k].add(hit_d)
+                snap_restore_rows.append({"sheet_type": st_k, "row": dict(rows[hit_d])})
+        pre_upd_indices: Dict[str, set] = {k: set(v) for k, v in pre_del_indices.items()}
+        for pspec in local_patches:
+            st_k = pspec["sheet_type"]
+            rows = state.get(field_map[st_k]) or []
+            hit_u = _find_local_row_idx(rows, st_k, pspec, pre_upd_indices[st_k])
+            if hit_u >= 0:
+                pre_upd_indices[st_k].add(hit_u)
+                r_orig = rows[hit_u]
+                upd = pspec["updates"]
+                snap_revert_updates.append({
+                    "sheet_type": st_k,
+                    "book_key": upd["book_key"],
+                    "orig_title": upd["title"],
+                    "orig_isbn": normalize_isbn(str(r_orig.get("ISBN") or pspec.get("orig_isbn") or "")),
+                    "updates": {
+                        "title": str(r_orig.get("書名") or pspec.get("orig_title") or ""),
+                        "volume_label": str(r_orig.get("集數") or ""),
+                        "edition": str(r_orig.get("版本") or "普通版"),
+                        "book_key": str(r_orig.get("辨識鍵") or pspec.get("book_key") or ""),
+                    },
+                })
+
         try:
             gas = get_gas()
             del_res: Dict[str, Any] = {"deleted": 0}
             upd_res: Dict[str, Any] = {"updated": 0}
 
-            if gas_delete_items:
+            if gas_delete_items and gas_items:
+                # v3.0.5 單次原子合併：同一次 HTTP 完成刪除＋改名，徹底杜絕半套狀態
+                combo_res = gas.batch_normalize_and_delete(gas_items, gas_delete_items) or {}
+                upd_res = {"updated": combo_res.get("updated", len(gas_items)), "revision": combo_res.get("revision")}
+                del_res = {"deleted": combo_res.get("deleted", len(gas_delete_items)), "revision": combo_res.get("revision")}
+            elif gas_delete_items:
                 del_res = gas.batch_delete_books(gas_delete_items) or {"deleted": 0}
-            if gas_items:
+            elif gas_items:
                 upd_res = gas.batch_update_books(gas_items) or {"updated": 0}
 
             # 立即更新本機 sheet_state 快取（同樣先精準刪除、再套用更新）
-            field_map = {"purchased": "purchased", "physical": "wishlist", "ebook": "ebook_wishlist"}
             if gas_delete_items:
-                del_indices: Dict[str, set] = {"purchased": set(), "physical": set(), "ebook": set()}
-                for dspec in gas_delete_items:
-                    st_k = dspec["sheet_type"]
-                    rows = state.get(field_map[st_k]) or []
-                    hit_d = _find_local_row_idx(rows, st_k, dspec, del_indices[st_k])
-                    if hit_d >= 0:
-                        del_indices[st_k].add(hit_d)
-                for st_k, dset in del_indices.items():
+                for st_k, dset in pre_del_indices.items():
                     if dset:
                         rows = state.get(field_map[st_k]) or []
                         state[field_map[st_k]] = [r for idx_r, r in enumerate(rows) if idx_r not in dset]
@@ -4274,6 +4497,27 @@ def create_app() -> Flask:
             if latest_rev:
                 state["revision"] = latest_rev
             _save_sheet_state_with_meta(state)
+
+            undo_id = ""
+            if snap_restore_rows or snap_revert_updates:
+                lbl_parts = []
+                if snap_revert_updates:
+                    lbl_parts.append(f"改名 {len(snap_revert_updates)} 本")
+                if snap_restore_rows:
+                    lbl_parts.append(f"刪除 {len(snap_restore_rows)} 本")
+                sample_names = [
+                    str(x["row"].get("書名") or "") for x in snap_restore_rows[:2]
+                ] + [
+                    str(x["updates"].get("title") or "") for x in snap_revert_updates[:2]
+                ]
+                u_rec = _push_undo_snapshot(
+                    op_type="normalize",
+                    label=f"🧹 整理精靈（{'・'.join(lbl_parts)}）",
+                    summary="、".join([s for s in sample_names if s][:3]),
+                    restore_rows=snap_restore_rows,
+                    revert_updates=snap_revert_updates,
+                )
+                undo_id = u_rec["id"]
 
             # 自動檢查並清除已不再存在於任何書單內的冗餘 series_aliases 轉換規則！
             cleaned_aliases: List[str] = []
@@ -4325,13 +4569,14 @@ def create_app() -> Flask:
             logger.success(
                 "試算表",
                 "sheet.normalize_books.done",
-                f"書名／集數整理完成：更新 {updated_cnt} 本、永久刪除 {deleted_cnt} 本、清除 {len(cleaned_aliases)} 條冗餘別名，追蹤系列現為 {len(idx['tracked_list'])} 個",
+                f"書名／集數整理完成：更新 {updated_cnt} 本、刪除 {deleted_cnt} 本、清除 {len(cleaned_aliases)} 條冗餘別名，追蹤系列現為 {len(idx['tracked_list'])} 個",
                 "\n".join(detail_parts),
             )
             return jsonify({
                 "ok": True,
                 "updated": updated_cnt,
                 "deleted": deleted_cnt,
+                "undo_id": undo_id,
                 "cleaned_aliases": cleaned_aliases,
                 "series_aliases": cfg.get("series_aliases") or {},
                 "tracked_count": len(idx["tracked_list"]),
@@ -4339,8 +4584,117 @@ def create_app() -> Flask:
                 "tracked_summary": idx["tracked_list"],
             })
         except GasClientError as exc:
-            logger.error("試算表", "sheet.normalize_books.error", f"書名／集數整理寫入失敗：{exc}")
-            return jsonify({"ok": False, "error": str(exc)}), 400
+            reconcile = _reconcile_after_write_error(get_gas(), pre_rev, "整理精靈寫入")
+            logger.error("試算表", "sheet.normalize_books.error", f"書名／集數整理寫入失敗：{exc}", reconcile.get("message", ""))
+            return jsonify({"ok": False, "error": str(exc), "reconcile": reconcile}), 400
+
+    @app.route("/api/sheet/undo_history", methods=["GET"])
+    def api_sheet_undo_history():
+        """v3.0.5：列出本機最近 15 筆表單更動還原點（Undo 回收筒）。"""
+        hist = list(storage.get_kv("sheet_undo_history") or [])
+        items_out = []
+        for h in hist:
+            items_out.append({
+                "id": h.get("id", ""),
+                "created_at": h.get("created_at", ""),
+                "op_type": h.get("op_type", ""),
+                "label": h.get("label", ""),
+                "summary": h.get("summary", ""),
+                "count": int(h.get("count") or 0),
+                "restored": bool(h.get("restored", False)),
+                "restored_at": h.get("restored_at", ""),
+                "restore_rows_count": len(h.get("restore_rows") or []),
+                "revert_updates_count": len(h.get("revert_updates") or []),
+                "revert_moves_count": sum(len(m.get("items") or []) for m in (h.get("revert_moves") or [])),
+                "deleted_titles": [
+                    str((x.get("row") or {}).get("書名") or "")
+                    for x in (h.get("restore_rows") or [])[:8]
+                ],
+                "updated_titles": [
+                    f"{x.get('orig_title', '')} ↩️ {(x.get('updates') or {}).get('title', '')}"
+                    for x in (h.get("revert_updates") or [])[:8]
+                    if (x.get("updates") or {}).get("title")
+                ],
+            })
+        return jsonify({"ok": True, "history": items_out})
+
+    @app.route("/api/sheet/undo_restore", methods=["POST"])
+    def api_sheet_undo_restore():
+        """v3.0.5：從本機還原點一鍵救回誤刪書籍（補回完整 15 欄）或還原修改前的書名／欄位／分頁。"""
+        data = request.get_json(force=True) or {}
+        snap_id = str(data.get("id") or "").strip()
+        hist = list(storage.get_kv("sheet_undo_history") or [])
+        target = next((h for h in hist if h.get("id") == snap_id), None)
+        if not target:
+            return jsonify({"ok": False, "error": "找不到該筆還原紀錄（可能已被較新操作取代）"}), 404
+        if target.get("restored"):
+            return jsonify({"ok": False, "error": "這筆紀錄已經還原過囉，避免重複補回！"}), 400
+
+        restore_rows = list(target.get("restore_rows") or [])
+        revert_updates = list(target.get("revert_updates") or [])
+        revert_moves = list(target.get("revert_moves") or [])
+        if not (restore_rows or revert_updates or revert_moves):
+            return jsonify({"ok": False, "error": "此紀錄沒有可還原的項目"}), 400
+
+        state = storage.get_kv("sheet_state") or {}
+        pre_rev = int(state.get("revision") or 0)
+        try:
+            gas = get_gas()
+            restored_cnt = 0
+            reverted_upd_cnt = 0
+            reverted_mv_cnt = 0
+            latest_rev = 0
+
+            if restore_rows:
+                r1 = gas.restore_rows(restore_rows) or {}
+                restored_cnt = int(r1.get("restored", len(restore_rows)))
+                latest_rev = max(latest_rev, int(r1.get("revision") or 0))
+            if revert_updates:
+                r2 = gas.batch_update_books(revert_updates) or {}
+                reverted_upd_cnt = int(r2.get("updated", len(revert_updates)))
+                latest_rev = max(latest_rev, int(r2.get("revision") or 0))
+            for mv in revert_moves:
+                if mv.get("items"):
+                    r3 = gas.batch_move_wishlist(mv["from_sheet"], mv["to_sheet"], mv["items"]) or {}
+                    reverted_mv_cnt += int(r3.get("moved", len(mv["items"])))
+                    latest_rev = max(latest_rev, int(r3.get("revision") or 0))
+
+            target["restored"] = True
+            target["restored_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            storage.set_kv("sheet_undo_history", hist)
+
+            # 嘗試向雲端重抓最新完整表單狀態（確保列號 _row 與備註 100% 同步）
+            try:
+                fresh = gas.get_state()
+                if isinstance(fresh, dict):
+                    _save_sheet_state_with_meta(fresh)
+                    state = fresh
+            except Exception:
+                # 離線或 mock 測試時就地補回快取
+                fmap = {"purchased": "purchased", "physical": "wishlist", "ebook": "ebook_wishlist"}
+                for rr in restore_rows:
+                    lf = fmap.get(rr.get("sheet_type", "purchased"), "purchased")
+                    state.setdefault(lf, []).append(dict(rr.get("row") or {}))
+                if latest_rev:
+                    state["revision"] = latest_rev
+                _save_sheet_state_with_meta(state)
+
+            logger.success(
+                "試算表",
+                "sheet.undo_restore.done",
+                f"♻️ 已完成一鍵還原「{target.get('label', '')}」：救回刪除 {restored_cnt} 本、還原欄位 {reverted_upd_cnt} 本、搬回分頁 {reverted_mv_cnt} 本",
+            )
+            return jsonify({
+                "ok": True,
+                "restored": restored_cnt,
+                "reverted_updates": reverted_upd_cnt,
+                "reverted_moves": reverted_mv_cnt,
+                "label": target.get("label", ""),
+            })
+        except GasClientError as exc:
+            reconcile = _reconcile_after_write_error(get_gas(), pre_rev, f"還原「{target.get('label', '')}」")
+            logger.error("試算表", "sheet.undo_restore.error", f"還原失敗：{exc}", reconcile.get("message", ""))
+            return jsonify({"ok": False, "error": str(exc), "reconcile": reconcile}), 400
 
     @app.route("/api/search/global", methods=["GET"])
     def api_search_global():

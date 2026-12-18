@@ -209,6 +209,21 @@ class GasClient:
         """v3.0.4：單次請求跨分頁批次精準刪除指定單列書籍（每筆嚴格最多刪 1 列）。"""
         return self._post("batch_delete_books", {"items": items or []}).get("result", {})
 
+    def batch_normalize_and_delete(
+        self,
+        update_items: List[Dict[str, Any]],
+        delete_items: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """v3.0.5：單次原子請求同時執行精準單列刪除與書名集數規格化改名，杜絕半套寫入風險。"""
+        return self._post(
+            "batch_normalize_and_delete",
+            {"update_items": update_items or [], "delete_items": delete_items or []},
+        ).get("result", {})
+
+    def restore_rows(self, items: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """v3.0.5：一鍵補回先前刪除的完整 15 欄原始資料列（Undo 還原中心專用）。"""
+        return self._post("restore_rows", {"items": items or []}).get("result", {})
+
     def update_book(
         self,
         sheet_type: str,

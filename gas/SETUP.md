@@ -1,4 +1,4 @@
-# Google 試算表 Apps Script（v3.0.4）部署與手機 3 分頁零消耗查書教學
+# Google 試算表 Apps Script（v3.0.5）部署與手機 3 分頁零消耗查書教學
 
 只需設定一次，免安裝任何瀏覽器外掛，同時啟用 **「雲端版本戳零浪費自動同步（`sheet_revision`）／跨 7 大書庫 ISBN 反查（含國圖 ISBN・三民・讀冊・金石堂詳情頁・Google Books・openBD 與 Google CSE 預留接口）／單次批次寫入／雲端規則備份」** 與 **「📱 手機 3 排直覺操作列（`⚡ 純查表單` ＋ `🌐 查無即搜外部`）＋ 待購購物籃 ＋ 已購買總表 ＋ ✈️ 展場離線快查模式」**。
 
@@ -8,7 +8,7 @@
 
 1. 打開你的 Google 試算表（沒有舊資料的話，直接新建一份空白試算表即可，免手動建分頁）。
 2. 點選上方選單：**擴充功能（Extensions）→ Apps Script**。
-3. 將本資料夾中的 `Code.gs`（v3.0.4）全部內容複製貼上，覆蓋編輯器原本的內容，按 `Ctrl + S` 儲存。
+3. 將本資料夾中的 `Code.gs`（v3.0.5）全部內容複製貼上，覆蓋編輯器原本的內容，按 `Ctrl + S` 儲存。
 4. （選填）若想加設存取密碼，可在上方 `const API_TOKEN = "";` 的引號內填入自訂密鑰（例如 `"my-book-2026"`），並於 `BookTracker.exe` 設定頁填入相同密鑰；若日後想啟用 Google Custom Search API 作為冷門 ISBN 最後一層備援，亦可於 `GOOGLE_CSE_API_KEY`／`GOOGLE_CSE_CX` 填入（預設留空不啟用）。
 5. 點選右上角藍色按鈕：**部署（Deploy）→ 新增部署作業（New deployment）**。
 6. 點選左側齒輪圖示，類型選擇 **網頁應用程式（Web app）**：
@@ -19,9 +19,9 @@
 
 ---
 
-## 二、舊版升級至 v3.0.4（原本 `/exec` 網址完全不變！）
+## 二、舊版升級至 v3.0.5（原本 `/exec` 網址完全不變！）
 
-1. 打開原本的 Apps Script 編輯器，全選貼上最新版 `Code.gs`（v3.0.4：新增單列指紋精準刪除 `findSingleRowIndex_` 與跨分頁批次刪除 `batchDeleteBooks_`，徹底防範同辨識鍵重複書籍誤刪兩本，搭配電腦端「🧹 書名／集數一致化整理精靈」三道防呆一併刪除重複書，並完整保留 v3.0.3 高效批次改名與 v3.0.2 雲端版本戳／7 大 ISBN 書庫／手機 3 排查無即搜外部）並按 `Ctrl + S` 儲存。
+1. 打開原本的 Apps Script 編輯器，全選貼上最新版 `Code.gs`（v3.0.5：全面加入 `LockService` 全域文件鎖防電腦／手機同時寫撞、所有重寫分頁統一升級 `safeRewriteSheetRows_` 先寫後清尾永不整表清空、新增單次原子合併 `batch_normalize_and_delete` 杜絕半套狀態，以及完整 15 欄原列補回 `restore_rows` 配合電腦端「♻️ 操作還原中心」一鍵救回誤刪書籍！）並按 `Ctrl + S` 儲存。
 2. 點選右上角 **部署（Deploy）→ 管理部署作業（Manage deployments）**。
 3. 點選現有部署右上角的 **鉛筆圖示（編輯 / Edit）** →「版本（Version）」改選 **新版本（New version）** → 點 **部署（Deploy）**。
 4. **首次從 v2.3 以下升級時**：Google 會請你再確認授權一次「連線至外部服務（`UrlFetchApp`）」，核准後即生效，且原本的 `/exec` 與手機查書網址完全不需更改！

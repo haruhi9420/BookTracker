@@ -1,19 +1,18 @@
 /**
- * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v3.0.4）
+ * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v3.0.5）
  * ============================================================
- * v3.0.4 升級重點：
- * 1. 精準單列指紋刪除防護（`findSingleRowIndex_` + `batchDeleteBooks_`）：
- *    刪除重複錄入書籍時，以「列號 `_row` ＋ 原書名 ＋ 購買日 ＋ 價格 ＋ ISBN ＋ 備註 ＋ 辨識鍵」嚴格鎖定只刪除您指定的該 1 列，
- *    徹底根治「兩筆同辨識鍵重複書一次被刪光」的風險！
- * 2. 支援電腦端「🧹 書名／集數一致化整理精靈」於同一次確認流程內一併批次刪除重複書籍與改名規格化。
- * 3. 完整保留 v3.0.3／v3.0.2：單次高效 `batchUpdateBooks_`、雲端版本戳（sheet_revision）、跨 7 大書庫 ISBN 反查與手機 3 排直覺操作列。
+ * v3.0.5 升級重點（全系統表單更動零遺失與一鍵補救防護）：
+ * 1. 全域文件鎖（`LockService.getDocumentLock()`）：所有寫入型 action 皆自動排隊依序執行，杜絕電腦與手機同時寫入互相覆蓋。
+ * 2. 安全覆寫引擎（`safeRewriteSheetRows_`）：全面改為「先寫入新資料列、最後只清除尾巴多餘列」，絕不再先把整張表清空！
+ * 3. 單次原子合併（`batch_normalize_and_delete`）：整理精靈「精準單列刪除＋改名規格化」改為單次 HTTP 請求在記憶體內一次完成，徹底消滅半套寫入風險。
+ * 4. 完整原列補回（`restore_rows`）：配合電腦端「♻️ 操作還原中心（最近 15 筆 Undo 回收筒）」，誤刪書籍或改錯欄位可一鍵以原本完整 15 欄補回試算表！
  *
  * 更新部署方式：
  * 1. 全選貼上覆蓋 Code.gs 並按 Ctrl+S 儲存。
  * 2. 右上角「部署」->「管理部署作業」-> 鉛筆編輯 -> 版本選「新版本」->「部署」（原 /exec 網址不變！）。
  */
 
-const GAS_VERSION = "3.0.4";
+const GAS_VERSION = "3.0.5";
 const API_TOKEN = "";
 // （選填）若需啟用 Google Custom Search API 作為最後一層搜尋備援，請填入 API Key 與搜尋引擎 ID（留空即不啟用）
 const GOOGLE_CSE_API_KEY = "";
@@ -225,6 +224,32 @@ function apply15ColFormats_(sheet, numRows, isPurchased) {
 }
 
 
+/**
+ * v3.0.5：安全覆寫分頁資料列（「先寫入新資料、最後只清除尾巴多餘列」— 永遠不先把整張表清空！）
+ */
+function safeRewriteSheetRows_(sheet, colCount, rows, isWishlist, apply15Col) {
+  const oldNum = Math.max(0, sheet.getLastRow() - 1);
+  const newNum = Array.isArray(rows) ? rows.length : 0;
+  if (newNum > 0) {
+    if (apply15Col !== false) {
+      apply15ColFormats_(sheet, newNum, !isWishlist);
+    }
+    sheet.getRange(2, 1, newNum, colCount).setValues(rows);
+    if (isWishlist) {
+      sheet.getRange(2, 1, newNum, 1).insertCheckboxes();
+    }
+  }
+  if (oldNum > newNum) {
+    const tailStart = 2 + newNum;
+    const tailCount = oldNum - newNum;
+    sheet.getRange(tailStart, 1, tailCount, colCount).clearContent();
+    if (isWishlist) {
+      sheet.getRange(tailStart, 1, tailCount, 1).removeCheckboxes();
+    }
+  }
+}
+
+
 function isPhysicalPublisherJs_(pub, physicalPublishers, ebookPublishers, defaultTarget) {
   const list = Array.isArray(physicalPublishers) ? physicalPublishers : DEFAULT_PHYSICAL_PUBLISHERS;
   const ebList = Array.isArray(ebookPublishers) ? ebookPublishers : [];
@@ -369,7 +394,30 @@ function doGet(e) {
 }
 
 
+const WRITE_ACTIONS_MAP_ = {
+  init_sheets: true,
+  add_books: true,
+  replace_wishlist: true,
+  transfer_purchased: true,
+  sync_tracked_series: true,
+  sort_sheets: true,
+  refresh_and_fix_sheets: true,
+  merge_purchased: true,
+  revert_purchased: true,
+  delete_books: true,
+  batch_delete_books: true,
+  batch_normalize_and_delete: true,
+  restore_rows: true,
+  update_book: true,
+  move_wishlist_target: true,
+  batch_update_books: true,
+  batch_move_wishlist: true,
+  save_settings_backup: true
+};
+
+
 function doPost(e) {
+  let docLock = null;
   try {
     const body = JSON.parse((e && e.postData && e.postData.contents) ? e.postData.contents : "{}");
     if (API_TOKEN && body.token !== API_TOKEN) {
@@ -377,6 +425,16 @@ function doPost(e) {
     }
 
     const action = body.action || "";
+    if (WRITE_ACTIONS_MAP_[action]) {
+      try {
+        docLock = LockService.getDocumentLock();
+        if (!docLock.tryLock(25000)) {
+          return jsonResponse_({ ok: false, error: "試算表正忙於處理另一筆寫入（可能是手機端或另一視窗），請稍候 3 秒再試" });
+        }
+      } catch (lockErr) {
+        docLock = null;
+      }
+    }
     if (action === "ping") {
       return doGet({ parameter: { token: body.token || "" } });
     }
@@ -476,6 +534,19 @@ function doPost(e) {
       res.revision = (res.deleted > 0) ? bumpSheetRevision_() : getSheetRevision_();
       return jsonResponse_({ ok: true, result: res });
     }
+    if (action === "batch_normalize_and_delete") {
+      const res = batchNormalizeAndDelete_(
+        Array.isArray(body.update_items) ? body.update_items : [],
+        Array.isArray(body.delete_items) ? body.delete_items : []
+      );
+      res.revision = (res.updated > 0 || res.deleted > 0) ? bumpSheetRevision_() : getSheetRevision_();
+      return jsonResponse_({ ok: true, result: res });
+    }
+    if (action === "restore_rows") {
+      const res = restoreRowsToSheets_(Array.isArray(body.items) ? body.items : []);
+      res.revision = (res.restored > 0) ? bumpSheetRevision_() : getSheetRevision_();
+      return jsonResponse_({ ok: true, result: res });
+    }
     if (action === "update_book") {
       const res = updateBookRow_(
         body.sheet_type || "purchased",
@@ -528,6 +599,10 @@ function doPost(e) {
     return jsonResponse_({ ok: false, error: "未知的 action: " + action });
   } catch (err) {
     return jsonResponse_({ ok: false, error: String(err), stack: err.stack || "" });
+  } finally {
+    if (docLock) {
+      try { docLock.releaseLock(); } catch (_) {}
+    }
   }
 }
 
@@ -986,20 +1061,9 @@ function writeWishlistRows_(ss, sheetName, headerBg, books) {
   const sheet = ensureSheet_(ss, sheetName, WISHLIST_HEADERS, headerBg);
   migrateSheetSchemaIfNeeded_(sheet, WISHLIST_HEADERS, true);
 
-  if (sheet.getLastRow() > 1) {
-    const oldNum = sheet.getLastRow() - 1;
-    sheet.getRange(2, 1, oldNum, WISHLIST_HEADERS.length).clearContent();
-    sheet.getRange(2, 1, oldNum, 1).removeCheckboxes();
-  }
-
   const rows = books.map(bookObjToWishlistRow_);
   sort15ColRows_(rows);
-
-  if (rows.length > 0) {
-    apply15ColFormats_(sheet, rows.length, false);
-    sheet.getRange(2, 1, rows.length, WISHLIST_HEADERS.length).setValues(rows);
-    sheet.getRange(2, 1, rows.length, 1).insertCheckboxes();
-  }
+  safeRewriteSheetRows_(sheet, WISHLIST_HEADERS.length, rows, true, true);
   return rows.length;
 }
 
@@ -1144,27 +1208,8 @@ function refreshAndFixSheets_(physicalPublishers, ebookPublishers, defaultTarget
   sort15ColRows_(newPhys);
   sort15ColRows_(newEbook);
 
-  if (sPhys.getLastRow() > 1) {
-    const n = sPhys.getLastRow() - 1;
-    sPhys.getRange(2, 1, n, WISHLIST_HEADERS.length).clearContent();
-    sPhys.getRange(2, 1, n, 1).removeCheckboxes();
-  }
-  if (newPhys.length > 0) {
-    apply15ColFormats_(sPhys, newPhys.length, false);
-    sPhys.getRange(2, 1, newPhys.length, WISHLIST_HEADERS.length).setValues(newPhys);
-    sPhys.getRange(2, 1, newPhys.length, 1).insertCheckboxes();
-  }
-
-  if (sEbook.getLastRow() > 1) {
-    const n = sEbook.getLastRow() - 1;
-    sEbook.getRange(2, 1, n, WISHLIST_HEADERS.length).clearContent();
-    sEbook.getRange(2, 1, n, 1).removeCheckboxes();
-  }
-  if (newEbook.length > 0) {
-    apply15ColFormats_(sEbook, newEbook.length, false);
-    sEbook.getRange(2, 1, newEbook.length, WISHLIST_HEADERS.length).setValues(newEbook);
-    sEbook.getRange(2, 1, newEbook.length, 1).insertCheckboxes();
-  }
+  safeRewriteSheetRows_(sPhys, WISHLIST_HEADERS.length, newPhys, true, true);
+  safeRewriteSheetRows_(sEbook, WISHLIST_HEADERS.length, newEbook, true, true);
 
   let inferredPurchased = 0;
   for (let i = 0; i < purRows.length; i++) {
@@ -1244,14 +1289,7 @@ function transferFromSingleSheet_(ss, sheetName, purchasedSheet, bookKeys) {
   if (moved.length > 0) {
     const pStart = purchasedSheet.getLastRow() + 1;
     purchasedSheet.getRange(pStart, 1, moved.length, PURCHASED_HEADERS.length).setValues(moved);
-
-    sheet.getRange(2, 1, numRows, WISHLIST_HEADERS.length).clearContent();
-    sheet.getRange(2, 1, numRows, 1).removeCheckboxes();
-    if (remain.length > 0) {
-      apply15ColFormats_(sheet, remain.length, false);
-      sheet.getRange(2, 1, remain.length, WISHLIST_HEADERS.length).setValues(remain);
-      sheet.getRange(2, 1, remain.length, 1).insertCheckboxes();
-    }
+    safeRewriteSheetRows_(sheet, WISHLIST_HEADERS.length, remain, true, true);
   }
   return moved.length;
 }
@@ -1369,12 +1407,8 @@ function revertPurchasedBooks_(bookKeys, title, isbn, targetSheet, physicalPubli
     }
   }
 
-  purchasedSheet.getRange(2, 1, numRows, PURCHASED_HEADERS.length).clearContent();
-  if (remain.length > 0) {
-    apply15ColFormats_(purchasedSheet, remain.length, true);
-    purchasedSheet.getRange(2, 1, remain.length, PURCHASED_HEADERS.length).setValues(remain);
-    sortPurchasedSheet_();
-  }
+  sort15ColRows_(remain);
+  safeRewriteSheetRows_(purchasedSheet, PURCHASED_HEADERS.length, remain, false, true);
 
   const destNames = [];
   if (toPhys.length > 0) {
@@ -1571,27 +1605,15 @@ function deleteBooksFromSheet_(sheetType, bookKeys, titles, isbns, rowSpec) {
     if (!matchedIdx[i]) remain.push(rows[i]);
   }
 
-  sheet.getRange(2, 1, numRows, headers.length).clearContent();
-  if (isWishlist) {
-    sheet.getRange(2, 1, numRows, 1).removeCheckboxes();
-  }
-  if (remain.length > 0) {
-    apply15ColFormats_(sheet, remain.length, !isWishlist);
-    sheet.getRange(2, 1, remain.length, headers.length).setValues(remain);
-    if (isWishlist) {
-      sheet.getRange(2, 1, remain.length, 1).insertCheckboxes();
-      sortWishlistSheetByName_(sheetName);
-    } else {
-      sortPurchasedSheet_();
-    }
-  }
+  sort15ColRows_(remain);
+  safeRewriteSheetRows_(sheet, headers.length, remain, isWishlist, true);
 
   return { deleted: deleted, sheet: sheetName, remaining: remain.length };
 }
 
 
 /**
- * v3.0.4：單次請求跨分頁批次精準刪除指定單列（每筆刪除指令嚴格最多刪除 1 列，絕不誤傷同名保留列）
+ * v3.0.4 / v3.0.5：單次請求跨分頁批次精準刪除指定單列（採先寫後清尾，絕不清空整張表）
  */
 function batchDeleteBooks_(items) {
   if (!Array.isArray(items) || items.length === 0) return { deleted: 0, by_sheet: {} };
@@ -1638,25 +1660,188 @@ function batchDeleteBooks_(items) {
       for (let r = 0; r < rows.length; r++) {
         if (!matchedIdx[r]) remain.push(rows[r]);
       }
-      sheet.getRange(2, 1, numRows, headers.length).clearContent();
-      if (isWishlist) {
-        sheet.getRange(2, 1, numRows, 1).removeCheckboxes();
-      }
-      if (remain.length > 0) {
-        apply15ColFormats_(sheet, remain.length, !isWishlist);
-        sheet.getRange(2, 1, remain.length, headers.length).setValues(remain);
-        if (isWishlist) {
-          sheet.getRange(2, 1, remain.length, 1).insertCheckboxes();
-          sortWishlistSheetByName_(sheetName);
-        } else {
-          sortPurchasedSheet_();
-        }
-      }
+      sort15ColRows_(remain);
+      safeRewriteSheetRows_(sheet, headers.length, remain, isWishlist, true);
       bySheet[st] = groupDeleted;
     }
   }
 
   return { deleted: totalDeleted, by_sheet: bySheet };
+}
+
+
+/**
+ * v3.0.5：單次原子請求同時完成「精準單列刪除 ＋ 書名集數規格化改名」，
+ * 同一張分頁只讀一次、記憶體內完成全部刪除與更新後以 safeRewriteSheetRows_ 一次安全寫回（杜絕半套狀態）！
+ */
+function batchNormalizeAndDelete_(updateItems, deleteItems) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const updByType = { purchased: [], physical: [], ebook: [] };
+  const delByType = { purchased: [], physical: [], ebook: [] };
+  (updateItems || []).forEach(function (it) {
+    if (!it) return;
+    const st = (it.sheet_type === "physical" || it.sheet_type === "ebook") ? it.sheet_type : "purchased";
+    updByType[st].push(it);
+  });
+  (deleteItems || []).forEach(function (it) {
+    if (!it) return;
+    const st = (it.sheet_type === "physical" || it.sheet_type === "ebook") ? it.sheet_type : "purchased";
+    delByType[st].push(it);
+  });
+
+  let totalUpdated = 0;
+  let totalDeleted = 0;
+  const bySheet = {};
+  const types = ["purchased", "physical", "ebook"];
+
+  for (let ti = 0; ti < types.length; ti++) {
+    const st = types[ti];
+    const uGroup = updByType[st];
+    const dGroup = delByType[st];
+    if (!uGroup.length && !dGroup.length) continue;
+
+    const isWishlist = (st !== "purchased");
+    const sheetName = st === "physical" ? SHEET_WISHLIST : (st === "ebook" ? SHEET_EBOOK_WISHLIST : SHEET_PURCHASED);
+    const sheet = ss.getSheetByName(sheetName);
+    if (!sheet || sheet.getLastRow() <= 1) continue;
+    const headers = isWishlist ? WISHLIST_HEADERS : PURCHASED_HEADERS;
+    migrateSheetSchemaIfNeeded_(sheet, headers, isWishlist);
+
+    const numRows = sheet.getLastRow() - 1;
+    const rows = sheet.getRange(2, 1, numRows, headers.length).getValues();
+    const deletedIdx = {};
+    const touchedIdx = {};
+    let gDel = 0;
+    let gUpd = 0;
+
+    // 1. 先精準標記刪除列（此時 _row 100% 尚未位移）
+    for (let di = 0; di < dGroup.length; di++) {
+      const hitD = findSingleRowIndex_(rows, isWishlist, dGroup[di], deletedIdx);
+      if (hitD >= 0) {
+        deletedIdx[hitD] = true;
+        touchedIdx[hitD] = true;
+        gDel++;
+        totalDeleted++;
+      }
+    }
+
+    // 2. 再對未刪除列套用欄位更新（已排除 deletedIdx 絕不誤改到即將刪除的列）
+    for (let ui = 0; ui < uGroup.length; ui++) {
+      const it = uGroup[ui];
+      const hitU = findSingleRowIndex_(rows, isWishlist, it, touchedIdx);
+      if (hitU < 0) continue;
+      touchedIdx[hitU] = true;
+      const u = it.updates || {};
+      const row = rows[hitU].slice();
+      if (!isWishlist && u.purchased_date !== undefined) row[0] = normalizeDateJs_(u.purchased_date) || String(u.purchased_date || "");
+      if (u.title !== undefined && String(u.title).trim()) row[1] = String(u.title).trim();
+      if (u.volume_label !== undefined) row[2] = String(u.volume_label || "").trim();
+      if (u.edition !== undefined) row[3] = String(u.edition || "普通版").trim() || "普通版";
+      if (u.author !== undefined) row[4] = String(u.author || "").trim();
+      if (u.publisher !== undefined) row[5] = normalizePublisherJs_(u.publisher);
+      if (u.publish_date !== undefined) row[6] = normalizeDateJs_(u.publish_date);
+      if (u.list_price !== undefined) row[7] = normalizePriceJs_(u.list_price);
+      if (u.sale_price !== undefined) row[8] = normalizePriceJs_(u.sale_price);
+      if (u.store !== undefined) row[9] = String(u.store || "").trim();
+      if (u.url !== undefined) row[10] = String(u.url || "").trim();
+      if (u.note !== undefined) row[12] = String(u.note || "").trim();
+      if (u.isbn !== undefined) row[COL_ISBN] = normalizeIsbnJs_(u.isbn);
+      if (u.book_key !== undefined && String(u.book_key).trim()) row[COL_KEY] = String(u.book_key).trim();
+      rows[hitU] = row;
+      gUpd++;
+      totalUpdated++;
+    }
+
+    if (gDel > 0 || gUpd > 0) {
+      const remain = [];
+      for (let r = 0; r < rows.length; r++) {
+        if (deletedIdx[r]) continue;
+        const row = rows[r];
+        if (!isWishlist) row[0] = normalizeDateJs_(row[0]) || row[0];
+        row[5] = normalizePublisherJs_(row[5]);
+        row[6] = normalizeDateJs_(row[6]);
+        row[7] = normalizePriceJs_(row[7]);
+        row[8] = normalizePriceJs_(row[8]);
+        row[11] = normalizeDateJs_(row[11]);
+        row[COL_ISBN] = normalizeIsbnJs_(row[COL_ISBN]);
+        remain.push(row);
+      }
+      sort15ColRows_(remain);
+      safeRewriteSheetRows_(sheet, headers.length, remain, isWishlist, true);
+      bySheet[st] = { updated: gUpd, deleted: gDel };
+    }
+  }
+
+  return { updated: totalUpdated, deleted: totalDeleted, by_sheet: bySheet };
+}
+
+
+/**
+ * v3.0.5：一鍵補回先前刪除的完整 15 欄原始資料列（供電腦端「♻️ 操作還原中心」救回誤刪書籍）
+ */
+function restoreRowsToSheets_(items) {
+  if (!Array.isArray(items) || !items.length) return { restored: 0, by_sheet: {} };
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const grouped = { purchased: [], physical: [], ebook: [] };
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    if (!it || !it.row) continue;
+    const st = (it.sheet_type === "physical" || it.sheet_type === "ebook") ? it.sheet_type : "purchased";
+    grouped[st].push(it.row);
+  }
+
+  let restored = 0;
+  const bySheet = {};
+  const types = ["purchased", "physical", "ebook"];
+  for (let ti = 0; ti < types.length; ti++) {
+    const st = types[ti];
+    const list = grouped[st];
+    if (!list.length) continue;
+
+    const isWishlist = (st !== "purchased");
+    const sheetName = st === "physical" ? SHEET_WISHLIST : (st === "ebook" ? SHEET_EBOOK_WISHLIST : SHEET_PURCHASED);
+    const bg = st === "physical" ? "#1e3a8a" : (st === "ebook" ? "#0f766e" : "#14532d");
+    const headers = isWishlist ? WISHLIST_HEADERS : PURCHASED_HEADERS;
+    const sheet = ensureSheet_(ss, sheetName, headers, bg);
+    migrateSheetSchemaIfNeeded_(sheet, headers, isWishlist);
+
+    const existing = (sheet.getLastRow() > 1)
+      ? sheet.getRange(2, 1, sheet.getLastRow() - 1, headers.length).getValues()
+      : [];
+
+    for (let j = 0; j < list.length; j++) {
+      const r = list[j] || {};
+      const title = String(r["書名"] || r.title || "").trim();
+      if (!title) continue;
+      const firstCol = isWishlist
+        ? false
+        : (normalizeDateJs_(r["購買日期"] || r.purchased_date || "") || String(r["購買日期"] || ""));
+      existing.push([
+        firstCol,
+        title,
+        String(r["集數"] !== undefined ? r["集數"] : (r.volume_label || "")),
+        String(r["版本"] || r.edition || "普通版"),
+        String(r["作者"] || r.author || ""),
+        normalizePublisherJs_(r["出版社"] || r.publisher || ""),
+        normalizeDateJs_(r["出版日"] || r.publish_date || ""),
+        normalizePriceJs_(r["定價"] !== undefined ? r["定價"] : r.list_price),
+        normalizePriceJs_(r["優惠價"] !== undefined ? r["優惠價"] : r.sale_price),
+        String(r["書店來源"] || r.store || ""),
+        String(r["連結"] || r.url || ""),
+        normalizeDateJs_(r["加入日期"] || r.added_date || ""),
+        String(r["備註"] || r.note || ""),
+        normalizeIsbnJs_(r["ISBN"] || r.isbn || ""),
+        String(r["辨識鍵"] || r.book_key || title)
+      ]);
+      restored++;
+    }
+
+    sort15ColRows_(existing);
+    safeRewriteSheetRows_(sheet, headers.length, existing, isWishlist, true);
+    bySheet[st] = list.length;
+  }
+
+  return { restored: restored, by_sheet: bySheet };
 }
 
 
@@ -1777,13 +1962,7 @@ function moveWishlistTarget_(fromSheet, toSheet, bookKey, title, isbn) {
     if (i !== hitIdx) remain.push(rows[i]);
   }
 
-  srcSheet.getRange(2, 1, numRows, WISHLIST_HEADERS.length).clearContent();
-  srcSheet.getRange(2, 1, numRows, 1).removeCheckboxes();
-  if (remain.length > 0) {
-    apply15ColFormats_(srcSheet, remain.length, false);
-    srcSheet.getRange(2, 1, remain.length, WISHLIST_HEADERS.length).setValues(remain);
-    srcSheet.getRange(2, 1, remain.length, 1).insertCheckboxes();
-  }
+  safeRewriteSheetRows_(srcSheet, WISHLIST_HEADERS.length, remain, true, true);
 
   const dstSheet = ensureSheet_(ss, dstName, WISHLIST_HEADERS, dstBg);
   migrateSheetSchemaIfNeeded_(dstSheet, WISHLIST_HEADERS, true);
@@ -2075,14 +2254,7 @@ function mergePurchasedBooks_(books) {
     allRows.push(byKey[k]);
   }
   sort15ColRows_(allRows);
-
-  if (sheet.getLastRow() > 1) {
-    sheet.getRange(2, 1, sheet.getLastRow() - 1, PURCHASED_HEADERS.length).clearContent();
-  }
-  if (allRows.length > 0) {
-    apply15ColFormats_(sheet, allRows.length, true);
-    sheet.getRange(2, 1, allRows.length, PURCHASED_HEADERS.length).setValues(allRows);
-  }
+  safeRewriteSheetRows_(sheet, PURCHASED_HEADERS.length, allRows, false, true);
   return { added: added, skipped: skipped, total_purchased: allRows.length };
 }
 
@@ -2125,16 +2297,7 @@ function syncTrackedSeries_(seriesList) {
   }
 
   rows.sort(function (a, b) { return String(a[1]).localeCompare(String(b[1])); });
-
-  const oldNum = sheet.getLastRow() - 1;
-  if (oldNum > 0) {
-    sheet.getRange(2, 1, oldNum, TRACKED_HEADERS.length).clearContent();
-    sheet.getRange(2, 1, oldNum, 1).removeCheckboxes();
-  }
-  if (rows.length > 0) {
-    sheet.getRange(2, 1, rows.length, TRACKED_HEADERS.length).setValues(rows);
-    sheet.getRange(2, 1, rows.length, 1).insertCheckboxes();
-  }
+  safeRewriteSheetRows_(sheet, TRACKED_HEADERS.length, rows, true, false);
   return { total_series: rows.length };
 }
 

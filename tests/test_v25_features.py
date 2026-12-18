@@ -1255,10 +1255,10 @@ def test_v301_mobile_zero_cost_local_lookup_and_purchased_tab():
     ):
         assert marker in html, f"missing marker in mobile HTML: {marker}"
 
-    # 驗證 syncTrackedSeries_ 已修正 clearContent 後重叫 getLastRow 導致列數 0 的 Bug
+    # 驗證 syncTrackedSeries_ 已透過 safeRewriteSheetRows_ 徹底杜絕 clearContent 後列數 0 的 Bug
     sync_fn = code.split("function syncTrackedSeries_(seriesList)")[1].split("return { total_series")[0]
-    assert "const oldNum = sheet.getLastRow() - 1;" in sync_fn
-    assert "sheet.getRange(2, 1, oldNum, 1).removeCheckboxes();" in sync_fn
+    assert "safeRewriteSheetRows_(" in sync_fn
+    assert "if (oldNum > newNum)" in code and "const tailCount = oldNum - newNum;" in code
 
 
 def test_v301_tongli_calendar_ics_and_merge_wizard_batch_ignore_rollback(tmp_path, monkeypatch):
@@ -1374,7 +1374,7 @@ def test_v302_all_features(tmp_path, monkeypatch):
     monkeypatch.setattr(log_mod, "_GLOBAL_LOGGER", log_mod.ActionLogger(logs_dir=tmp_path / "logs"))
 
     # 1. 檢查版本一致與 GAS Code.gs 包含 v3.0.2+ 全部新功能
-    assert app_mod.APP_VERSION == "3.0.4"
+    assert app_mod.APP_VERSION == "3.0.5"
     gas_text = (Path(__file__).resolve().parents[1] / "gas" / "Code.gs").read_text(encoding="utf-8")
     for token in (
         f'const GAS_VERSION = "{app_mod.APP_VERSION}"',
@@ -1711,6 +1711,10 @@ def test_v304_normalize_duplicate_delete_and_single_row_safety(tmp_path, monkeyp
             call_log.append(("batch_update_books", list(items)))
             return {"updated": len(items), "revision": 11}
 
+        def batch_normalize_and_delete(self, update_items, delete_items):
+            call_log.append(("batch_normalize_and_delete", list(update_items), list(delete_items)))
+            return {"updated": len(update_items), "deleted": len(delete_items), "revision": 11}
+
         def delete_books(self, **kwargs):
             call_log.append(("delete_books", dict(kwargs)))
             return {"deleted": 1, "sheet": "已購買清單(新)", "revision": 12}
@@ -1748,8 +1752,9 @@ def test_v304_normalize_duplicate_delete_and_single_row_safety(tmp_path, monkeyp
         "sync_tracked": True,
     }).get_json()
     assert r_combo["ok"] is True and r_combo["updated"] == 1 and r_combo["deleted"] == 1
-    assert call_log[0][0] == "batch_delete_books" and call_log[0][1][0]["row_num"] == 3
-    assert call_log[1][0] == "batch_update_books" and call_log[1][1][0]["row_num"] == 0  # 同分頁有刪除時改以完整指紋比對避免舊列號位移
+    # v3.0.5：同時改名＋刪除升級為單次原子呼叫 batch_normalize_and_delete，保留雙方精準 row_num！
+    assert call_log[0][0] == "batch_normalize_and_delete"
+    assert call_log[0][1][0]["row_num"] == 2 and call_log[0][2][0]["row_num"] == 3
 
     # 驗證本機快取：只刪了 Row 3，Row 2 完整保留並成功改名為「星辰魔導師 (01)」！
     pur_after = st.get_kv("sheet_state")["purchased"]
@@ -1788,14 +1793,186 @@ def test_v304_normalize_duplicate_delete_and_single_row_safety(tmp_path, monkeyp
     root = Path(__file__).resolve().parents[1]
     gas_src = (root / "gas" / "Code.gs").read_text(encoding="utf-8")
     html_src = (root / "web" / "index.html").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "3.0.4";' in gas_src
+    assert 'const GAS_VERSION = "3.0.5";' in gas_src
     assert "function findSingleRowIndex_(" in gas_src
     assert "function batchDeleteBooks_(" in gas_src
     assert 'action === "batch_delete_books"' in gas_src
     assert 'id="nb-del-warning-box"' in html_src
     assert 'id="chk-nb-confirm-delete"' in html_src
     assert "toggleNbRowDelete" in html_src
-    assert app_mod.APP_VERSION == "3.0.4"
+    assert app_mod.APP_VERSION == "3.0.5"
+
+
+def test_v305_atomic_undo_reconcile_and_safe_rewrite(tmp_path, monkeypatch):
+    """v3.0.5 測試：操作還原中心（Undo 一鍵救回刪除與改名）、逾時雲端自動對帳（已套用 vs 未套用）與 GAS 全域鎖／安全寫回。"""
+    from pathlib import Path
+    import app as app_mod
+    import core.config as cfg_mod
+    import core.paths as paths_mod
+    from core.gas_client import GasClientError
+    from core.storage import LocalStorage
+
+    monkeypatch.setattr(app_mod, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(app_mod, "get_bundle_root", lambda: tmp_path)
+    monkeypatch.setattr(paths_mod, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(paths_mod, "get_bundle_root", lambda: tmp_path)
+    monkeypatch.setattr(cfg_mod, "get_config_path", lambda: tmp_path / "config.json")
+
+    (tmp_path / "data").mkdir(parents=True, exist_ok=True)
+    st = LocalStorage(tmp_path / "data" / "booktracker.db")
+    st.set_kv("sheet_state", {
+        "revision": 20,
+        "purchased": [
+            {
+                "_row": 2, "購買日期": "2026-10-01", "書名": "蒼藍騎士 1", "集數": "1", "版本": "普通版",
+                "優惠價": 210, "ISBN": "9786260003001", "備註": "[已讀] 博客來", "辨識鍵": "蒼藍騎士::v1::normal",
+            },
+            {
+                "_row": 3, "購買日期": "2026-10-05", "書名": "蒼藍騎士 1", "集數": "1", "版本": "普通版",
+                "優惠價": "", "ISBN": "", "備註": "重複錄入", "辨識鍵": "蒼藍騎士::v1::normal",
+            },
+        ],
+        "wishlist": [],
+        "ebook_wishlist": [],
+        "tracked": [],
+    })
+    cfg_mod.save_config({"gas_url": "https://example.invalid/exec"})
+
+    calls = []
+    sim = {"fail_mode": "", "cloud_rev": 20}
+
+    class _FakeGas305:
+        def is_configured(self):
+            return True
+
+        def batch_normalize_and_delete(self, upd, dels):
+            calls.append(("batch_normalize_and_delete", upd, dels))
+            if sim["fail_mode"] == "timeout_applied":
+                sim["cloud_rev"] = 21
+                raise GasClientError("Read timed out")
+            if sim["fail_mode"] == "timeout_not_applied":
+                raise GasClientError("Connection aborted")
+            sim["cloud_rev"] = 21
+            return {"updated": len(upd), "deleted": len(dels), "revision": 21}
+
+        def restore_rows(self, items):
+            calls.append(("restore_rows", list(items)))
+            sim["cloud_rev"] = 22
+            return {"restored": len(items), "revision": 22}
+
+        def batch_update_books(self, items):
+            calls.append(("batch_update_books", list(items)))
+            sim["cloud_rev"] = 23
+            return {"updated": len(items), "revision": 23}
+
+        def check_revision(self):
+            return {"revision": sim["cloud_rev"], "version": "3.0.5"}
+
+        def get_state(self):
+            return {
+                "revision": sim["cloud_rev"],
+                "purchased": [{
+                    "_row": 2, "購買日期": "2026-10-01", "書名": "蒼藍騎士 (01)", "集數": "1", "版本": "普通版",
+                    "優惠價": 210, "ISBN": "9786260003001", "備註": "[已讀] 博客來", "辨識鍵": "蒼藍騎士::v1::normal",
+                }],
+                "wishlist": [],
+                "ebook_wishlist": [],
+                "tracked": [],
+            }
+
+        def sync_tracked_series(self, sl):
+            return {"total_series": len(sl), "revision": sim["cloud_rev"]}
+
+    monkeypatch.setattr(app_mod, "GasClient", lambda *a, **kw: _FakeGas305())
+    monkeypatch.setattr(app_mod, "threading", type("_NoBg305", (), {
+        "Thread": staticmethod(lambda target=None, daemon=True, **kw: type("_T", (), {"start": lambda self: None})()),
+        "Lock": __import__("threading").Lock,
+        "RLock": __import__("threading").RLock,
+        "Event": __import__("threading").Event,
+        "Timer": __import__("threading").Timer,
+    }))
+
+    flask_app = app_mod.create_app()
+    client = flask_app.test_client()
+
+    payload = {
+        "items": [{
+            "sheet_type": "purchased", "row_num": 2, "orig_title": "蒼藍騎士 1",
+            "orig_isbn": "9786260003001", "orig_date": "2026-10-01", "orig_note": "[已讀] 博客來",
+            "book_key": "蒼藍騎士::v1::normal", "new_title": "蒼藍騎士 (01)", "new_volume_label": "1", "new_edition": "普通版",
+        }],
+        "delete_items": [{
+            "sheet_type": "purchased", "row_num": 3, "orig_title": "蒼藍騎士 1",
+            "orig_isbn": "", "orig_date": "2026-10-05", "orig_note": "重複錄入",
+            "book_key": "蒼藍騎士::v1::normal",
+        }],
+        "sync_tracked": False,
+    }
+
+    # 1. 情境 A：連線斷線且雲端版本戳未動 -> reconcile.cloud_applied == False（可安全重試）
+    sim["fail_mode"] = "timeout_not_applied"
+    r_fail1 = client.post("/api/sheet/normalize_books", json=payload)
+    assert r_fail1.status_code == 400
+    j_f1 = r_fail1.get_json()
+    assert j_f1["reconcile"]["reconciled"] is True and j_f1["reconcile"]["cloud_applied"] is False
+
+    # 2. 情境 B：回應逾時但雲端其實已跑完（revision 20 -> 21）-> reconcile.cloud_applied == True 並自動刷新本機快取！
+    sim["fail_mode"] = "timeout_applied"
+    r_fail2 = client.post("/api/sheet/normalize_books", json=payload)
+    assert r_fail2.status_code == 400
+    j_f2 = r_fail2.get_json()
+    assert j_f2["reconcile"]["reconciled"] is True and j_f2["reconcile"]["cloud_applied"] is True
+    assert st.get_kv("sheet_state")["revision"] == 21
+    assert len(st.get_kv("sheet_state")["purchased"]) == 1
+
+    # 3. 正常執行 -> 自動留存本機 Undo 快照，並可透過 /api/sheet/undo_restore 一鍵救回刪除列＋還原書名！
+    sim["fail_mode"] = ""
+    st.set_kv("sheet_state", {
+        "revision": 20,
+        "purchased": [
+            {
+                "_row": 2, "購買日期": "2026-10-01", "書名": "蒼藍騎士 1", "集數": "1", "版本": "普通版",
+                "優惠價": 210, "ISBN": "9786260003001", "備註": "[已讀] 博客來", "辨識鍵": "蒼藍騎士::v1::normal",
+            },
+            {
+                "_row": 3, "購買日期": "2026-10-05", "書名": "蒼藍騎士 1", "集數": "1", "版本": "普通版",
+                "優惠價": "", "ISBN": "", "備註": "重複錄入", "辨識鍵": "蒼藍騎士::v1::normal",
+            },
+        ],
+        "wishlist": [],
+        "ebook_wishlist": [],
+        "tracked": [],
+    })
+    r_ok = client.post("/api/sheet/normalize_books", json=payload).get_json()
+    assert r_ok["ok"] is True and r_ok["undo_id"]
+
+    hist = client.get("/api/sheet/undo_history").get_json()["history"]
+    assert len(hist) == 1 and hist[0]["id"] == r_ok["undo_id"]
+    assert hist[0]["restore_rows_count"] == 1 and hist[0]["revert_updates_count"] == 1
+
+    r_undo = client.post("/api/sheet/undo_restore", json={"id": r_ok["undo_id"]}).get_json()
+    assert r_undo["ok"] is True and r_undo["restored"] == 1 and r_undo["reverted_updates"] == 1
+    assert any(c[0] == "restore_rows" and c[1][0]["row"]["備註"] == "重複錄入" for c in calls)
+    assert any(c[0] == "batch_update_books" and c[1][0]["updates"]["title"] == "蒼藍騎士 1" for c in calls)
+
+    # 重複還原同一筆應被擋下，避免重複補回
+    r_dup_undo = client.post("/api/sheet/undo_restore", json={"id": r_ok["undo_id"]})
+    assert r_dup_undo.status_code == 400
+
+    # 4. 靜態確認 GAS v3.0.5 全域文件鎖、安全先寫後清尾函式、原子整理刪除與還原 API 皆就位
+    root = Path(__file__).resolve().parents[1]
+    gas_src = (root / "gas" / "Code.gs").read_text(encoding="utf-8")
+    html_src = (root / "web" / "index.html").read_text(encoding="utf-8")
+    assert "LockService.getDocumentLock()" in gas_src
+    assert "function safeRewriteSheetRows_(" in gas_src
+    assert "function batchNormalizeAndDelete_(" in gas_src
+    assert "function restoreRowsToSheets_(" in gas_src
+    assert 'action === "batch_normalize_and_delete"' in gas_src
+    assert 'action === "restore_rows"' in gas_src
+    assert 'id="undo-history-modal"' in html_src
+    assert "openUndoHistoryModal" in html_src
+    assert "handleSheetWriteError" in html_src
+
 
 
 
