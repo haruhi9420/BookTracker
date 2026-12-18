@@ -17,6 +17,7 @@ from core.normalizer import (
     normalize_isbn,
     normalize_publisher,
     parse_book_title,
+    resolve_series_alias,
     sort_key_for_book,
 )
 from core.scraper_loader import LoadedScraper
@@ -27,15 +28,12 @@ def build_sheet_index(
     state: Dict[str, Any],
     legacy_data: Optional[Dict[str, Any]] = None,
     include_extra_for_tracking: bool = True,
+    extra_sheet_roles: Optional[Dict[str, str]] = None,
+    series_aliases: Optional[Dict[str, str]] = None,
+    series_statuses: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """
-    建立已購買、待購買與追蹤系列的完整比對索引。
-    回傳：
-      - bought_volume_keys: Set[str]   (不分版本的 系列+集數 鍵，用於排除已購買)
-      - bought_book_keys: Set[str]
-      - wishlist_book_keys: Set[str]
-      - wishlist_volume_keys: Set[str]
-      - tracked_series: Dict[series_key, dict]
+    建立已購買、待購買與追蹤系列的完整比對索引（v3.0.0 支援動態額外分頁歸類、系列別名合併與追更狀態）。
     """
     bought_volume_keys: Set[str] = set()
     bought_book_keys: Set[str] = set()
@@ -52,29 +50,41 @@ def build_sheet_index(
     ebook_isbns: Dict[str, Dict[str, Any]] = {}
     ebook_vol_details: Dict[str, Dict[str, Any]] = {}
 
+    roles_map: Dict[str, str] = dict(extra_sheet_roles or {})
+    status_lookup: Dict[str, str] = {}
+    for k, v in (series_statuses or {}).items():
+        canon_k = resolve_series_alias(str(k), series_aliases)
+        sk_k = parse_book_title(canon_k).series_key
+        if sk_k:
+            status_lookup[sk_k] = str(v or "").strip().lower()
+
     # series_key -> 統計與來源資訊
     series_map: Dict[str, Dict[str, Any]] = {}
 
     def touch_series(parsed, source_label: str, is_bought: bool = False, is_wishlist: bool = False):
-        sk = parsed.series_key
+        canon_name = resolve_series_alias(parsed.series_name, series_aliases)
+        sk = parse_book_title(canon_name).series_key if canon_name != parsed.series_name else parsed.series_key
         if not sk or len(sk) < 2:
             return
         entry = series_map.get(sk)
         if not entry:
+            st_val = status_lookup.get(sk, "ongoing")
             entry = {
                 "series_key": sk,
-                "series_name": parsed.series_name,
+                "series_name": canon_name or parsed.series_name,
                 "max_volume_num": -1.0,
                 "max_volume_label": "",
                 "sources": set(),
                 "wishlist_count": 0,
                 "bought_count": 0,
-                "enabled": True,
+                "enabled": st_val not in ("dropped", "paused"),
+                "status": st_val,
                 "note": "",
             }
             series_map[sk] = entry
-        # 選較乾淨完整的系列名
-        if len(parsed.series_name) > len(entry["series_name"]) and len(parsed.series_name) <= 45:
+        if canon_name != parsed.series_name:
+            entry["series_name"] = canon_name
+        elif len(parsed.series_name) > len(entry["series_name"]) and len(parsed.series_name) <= 45:
             entry["series_name"] = parsed.series_name
         entry["sources"].add(source_label)
         if is_bought:
@@ -106,28 +116,29 @@ def build_sheet_index(
             bought_vol_details.setdefault(p.base_volume_key, detail)
             touch_series(p, "已購買清單(新)", is_bought=True)
 
-    # 2. 舊「已購買」分頁
-    legacy_bought_titles = list(state.get("legacy_bought_titles") or [])
-    if legacy_data:
-        for item in legacy_data.get("legacy_bought") or []:
-            t = str(item.get("title") or "").strip()
-            if t:
-                legacy_bought_titles.append(t)
-    for title in legacy_bought_titles:
-        for p in expand_history_title_keys(title):
-            bought_volume_keys.add(p.base_volume_key)
-            bought_book_keys.add(p.book_key)
-            bought_vol_details.setdefault(
-                p.base_volume_key,
-                {
-                    "sheet": "舊已購買",
-                    "title": title,
-                    "edition": p.edition,
-                    "date": "歷史紀錄",
-                    "isbn": "",
-                },
-            )
-            touch_series(p, "舊已購買", is_bought=True)
+    # 2. 舊「已購買」分頁（若使用者在 extra_sheet_roles 明確設為 ignore 則尊重忽略）
+    if roles_map.get("已購買", "purchased") != "ignore":
+        legacy_bought_titles = list(state.get("legacy_bought_titles") or [])
+        if legacy_data:
+            for item in legacy_data.get("legacy_bought") or []:
+                t = str(item.get("title") or "").strip()
+                if t:
+                    legacy_bought_titles.append(t)
+        for title in legacy_bought_titles:
+            for p in expand_history_title_keys(title):
+                bought_volume_keys.add(p.base_volume_key)
+                bought_book_keys.add(p.book_key)
+                bought_vol_details.setdefault(
+                    p.base_volume_key,
+                    {
+                        "sheet": "舊已購買",
+                        "title": title,
+                        "edition": p.edition,
+                        "date": "歷史紀錄",
+                        "isbn": "",
+                    },
+                )
+                touch_series(p, "舊已購買", is_bought=True)
 
     # 3. 新「待購買清單」（實體）
     for row in state.get("wishlist") or []:
@@ -171,40 +182,73 @@ def build_sheet_index(
         ebook_vol_details.setdefault(p.base_volume_key, detail)
         touch_series(p, "電子書待購買清單", is_wishlist=True)
 
-    # 4. 額外舊分頁（沒買待補、工作表9）納入追蹤來源
-    if include_extra_for_tracking and legacy_data:
+    # 4. v3.0.0 通用「自動偵測額外試算表分頁歸類」（支援 ignore / tracking_only / wishlist / purchased）
+    if legacy_data and isinstance(legacy_data.get("extra_sheets"), dict) and roles_map:
+        for s_name, rows_list in legacy_data["extra_sheets"].items():
+            role = roles_map.get(s_name, "ignore")
+            if role == "ignore":
+                continue
+            for item in (rows_list or []):
+                t = str((item.get("title") if isinstance(item, dict) else item) or "").strip()
+                if not t:
+                    continue
+                for p in expand_history_title_keys(t):
+                    if role == "purchased":
+                        bought_volume_keys.add(p.base_volume_key)
+                        bought_book_keys.add(p.book_key)
+                        bought_vol_details.setdefault(
+                            p.base_volume_key,
+                            {"sheet": s_name, "title": t, "edition": p.edition, "date": "額外分頁", "isbn": ""},
+                        )
+                        touch_series(p, s_name, is_bought=True)
+                    elif role == "wishlist":
+                        wishlist_book_keys.add(p.book_key)
+                        wishlist_volume_keys.add(p.base_volume_key)
+                        wishlist_vol_details.setdefault(
+                            p.base_volume_key,
+                            {"sheet": s_name, "title": t, "edition": p.edition, "date": "額外分頁", "isbn": ""},
+                        )
+                        touch_series(p, s_name, is_wishlist=True)
+                    elif role == "tracking_only":
+                        touch_series(p, s_name)
+    elif include_extra_for_tracking and legacy_data:
         for item in legacy_data.get("extra_titles") or []:
             t = str(item.get("title") or "").strip()
             src = str(item.get("source_sheet") or "其他分頁")
-            if not t:
+            if not t or roles_map.get(src) == "ignore":
                 continue
             p = parse_book_title(t)
             touch_series(p, src)
 
-    # 5. 套用使用者在「追蹤系列」分頁中手動設定的啟用／停追與備註
+    # 5. 套用使用者在「追蹤系列」分頁中手動設定的啟用／停追、狀態與備註
     for row in state.get("tracked") or []:
         s_name = str(row.get("系列名") or "").strip()
         if not s_name:
             continue
-        p = parse_book_title(s_name)
+        canon_s = resolve_series_alias(s_name, series_aliases)
+        p = parse_book_title(canon_s)
         sk = p.series_key
+        st_val = status_lookup.get(sk, "ongoing")
         enabled = row.get("啟用追蹤") not in (False, "FALSE", "false", 0, "0")
+        if st_val in ("dropped", "paused"):
+            enabled = False
         note = str(row.get("備註") or "")
         if sk in series_map:
             series_map[sk]["enabled"] = enabled
+            series_map[sk]["status"] = st_val
             if note:
                 series_map[sk]["note"] = note
         else:
-            # 使用者手動新增到「追蹤系列」的作品
             series_map[sk] = {
                 "series_key": sk,
-                "series_name": s_name,
+                "series_name": canon_s,
                 "max_volume_num": -1.0,
                 "max_volume_label": str(row.get("目前最高集數") or ""),
                 "sources": {str(row.get("追蹤來源") or "手動新增")},
                 "wishlist_count": 0,
                 "bought_count": 0,
                 "enabled": enabled,
+                "status": st_val,
                 "note": note,
             }
 
@@ -230,6 +274,7 @@ def build_sheet_index(
         "ebook_vol_details": ebook_vol_details,
         "tracked_series": series_map,
         "tracked_list": tracked_list,
+        "series_aliases": dict(series_aliases or {}),
     }
 
 
@@ -320,7 +365,10 @@ def annotate_new_books(books: List[BookItem], index: Dict[str, Any]) -> List[Boo
             b.already_in_sheet = False
             b.existing_status = ""
             b.existing_detail = {}
-            tr = tracked_map.get(b.series_key)
+            aliases_map = index.get("series_aliases") or {}
+            canon_n = resolve_series_alias(b.series_name, aliases_map)
+            lookup_sk = parse_book_title(canon_n).series_key if canon_n != b.series_name else b.series_key
+            tr = tracked_map.get(lookup_sk) or tracked_map.get(b.series_key)
             if tr and tr.get("enabled", True):
                 b.is_tracked = True
                 b.tracked_source = tr.get("sources") or "追蹤系列"
@@ -360,8 +408,11 @@ def reannotate_book_dicts(books: List[Dict[str, Any]], index: Dict[str, Any]) ->
             b["already_in_sheet"] = False
             b["existing_status"] = ""
             b["existing_detail"] = {}
+            aliases_map = index.get("series_aliases") or {}
+            canon_n = resolve_series_alias(item.series_name, aliases_map)
             sk = b.get("series_key") or item.series_key
-            tr = tracked_map.get(sk)
+            lookup_sk = parse_book_title(canon_n).series_key if canon_n != item.series_name else sk
+            tr = tracked_map.get(lookup_sk) or tracked_map.get(sk)
             if tr and tr.get("enabled", True):
                 b["is_tracked"] = True
                 b["tracked_source"] = tr.get("sources") or "追蹤系列"
@@ -667,7 +718,7 @@ def _match_candidate(
 ) -> Tuple[bool, int]:
     """
     比對網路搜尋候選書是否確實為同一本書，避免補錯欄位。
-    v2.3 升級：
+    智慧網路查詢策略：
       - 支援第 1 集與 (全) 單行本匹配未印「1」的書店標題（如「快跟超可愛的我交往吧!(01)」↔「快跟超可愛的我交往吧!」）
       - 採用可自訂權重（ISBN 與出版日顯著加分，避免空資料候選蓋過完整資料）
     回傳 (是否匹配, 分數)。
@@ -807,7 +858,7 @@ def enrich_single_book(
     preserve_primary_store: bool = False,
 ) -> Tuple[BookItem, bool]:
     """
-    v2.3 強化版缺漏欄位補齊引擎：
+    強化版缺漏欄位補齊引擎：
       - 階段 0（URL 直讀）：已有誠品或金石堂網址但缺 ISBN／出版日時，直接呼叫詳情頁 API 一發補齊！
       - 階段 1（多階段搜尋＋羅馬數字 fallback＋跨書店欄位互補合併）：
         誠品與金石堂各自命中的最佳候選會合併互補欄位，不再互相覆蓋丟失 ISBN 或出版日。

@@ -1,28 +1,32 @@
 /**
- * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v2.9.0）
+ * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v3.0.0）
  * ============================================================
- * v2.9.0 升級重點：
- * 1. 「刷新並修正現有表單」支援系列專屬分流釘選（series_target_overrides），手動指定改走實體／電子書的系列絕不被出版社規則蓋回。
- * 2. 完整保留 v2.8 手機端「🛒 我的待購總表」已發售／未發售分流、雙向出版社分流、單筆即時編輯、實體⇄電子互轉、借出標籤與 ZXing-C++ WASM 條碼辨識。
+ * v3.0.0 升級重點：
+ * 1. 單一常數 GAS_VERSION 統一全站與手機端版號；自動回傳試算表網址與各分頁 gid（支援網頁一鍵直達分頁）。
+ * 2. 支援動態讀取任意自訂額外分頁（read_extra_sheets）、單次請求批次編輯／搬移（batch_update_books / batch_move_wishlist）。
+ * 3. 支援隱藏系統分頁雲端規則快照備份／還原（save_settings_backup / load_settings_backup，不含密鑰）。
+ * 4. 手機端（?page=mobile）內建「✈️ 展場離線快取模式」，漫博／FF／地下室斷網時仍可秒查已買／待購清單！
  *
  * 更新部署方式：
  * 1. 全選貼上覆蓋 Code.gs 並按 Ctrl+S 儲存。
  * 2. 右上角「部署」->「管理部署作業」-> 鉛筆編輯 -> 版本選「新版本」->「部署」（原 /exec 網址不變！）。
  */
 
+const GAS_VERSION = "3.0.0";
 const API_TOKEN = "";
 
 const SHEET_WISHLIST = "待購買清單";
 const SHEET_EBOOK_WISHLIST = "電子書待購買清單";
 const SHEET_PURCHASED = "已購買清單(新)";
 const SHEET_TRACKED = "追蹤系列";
+const SHEET_SETTINGS_BACKUP = "_BookTracker設定備份";
 
 const LEGACY_UNBOUGHT_SHEET = "未購買";
 const LEGACY_BOUGHT_SHEET = "已購買";
 const LEGACY_MISSING_SHEET = "沒買待補，缺太多";
 const LEGACY_EXTRA_SHEET = "工作表9";
 
-// v2.2.0 標準 15 欄（無「系列名」，新增「ISBN」於第 14 欄，「辨識鍵」於第 15 欄）
+// 標準 15 欄結構（含「ISBN」於第 14 欄，「辨識鍵」於第 15 欄）
 const WISHLIST_HEADERS = [
   "已購買", "書名", "集數", "版本",
   "作者", "出版社", "出版日", "定價", "優惠價",
@@ -310,14 +314,17 @@ function doGet(e) {
       .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
   }
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sheets = ss.getSheets().map(function (s) {
-    return { name: s.getName(), rows: s.getLastRow(), cols: s.getLastColumn() };
+  const sheets = ss.getSheets().filter(function (s) {
+    return s.getName() !== SHEET_SETTINGS_BACKUP;
+  }).map(function (s) {
+    return { name: s.getName(), gid: s.getSheetId(), rows: Math.max(0, s.getLastRow() - 1), cols: s.getLastColumn() };
   });
   return jsonResponse_({
     ok: true,
     spreadsheet_name: ss.getName(),
+    spreadsheet_url: ss.getUrl(),
     sheets: sheets,
-    version: "2.9.0"
+    version: GAS_VERSION
   });
 }
 
@@ -420,6 +427,30 @@ function doPost(e) {
         body.title || "",
         body.isbn || ""
       );
+      return jsonResponse_({ ok: true, result: res });
+    }
+    if (action === "read_extra_sheets") {
+      const res = readExtraSheetsDynamic_(Array.isArray(body.sheet_names) ? body.sheet_names : []);
+      return jsonResponse_({ ok: true, result: res });
+    }
+    if (action === "batch_update_books") {
+      const res = batchUpdateBooks_(Array.isArray(body.items) ? body.items : []);
+      return jsonResponse_({ ok: true, result: res });
+    }
+    if (action === "batch_move_wishlist") {
+      const res = batchMoveWishlist_(
+        body.from_sheet || "physical",
+        body.to_sheet || "ebook",
+        Array.isArray(body.items) ? body.items : []
+      );
+      return jsonResponse_({ ok: true, result: res });
+    }
+    if (action === "save_settings_backup") {
+      const res = saveSettingsBackup_(body.snapshot || {});
+      return jsonResponse_({ ok: true, result: res });
+    }
+    if (action === "load_settings_backup") {
+      const res = loadSettingsBackup_();
       return jsonResponse_({ ok: true, result: res });
     }
 
@@ -669,7 +700,14 @@ function readCurrentState_() {
   }
 
   return {
-    sheets: ss.getSheets().map(function (s) { return { name: s.getName(), rows: Math.max(0, s.getLastRow() - 1) }; }),
+    version: GAS_VERSION,
+    spreadsheet_name: ss.getName(),
+    spreadsheet_url: ss.getUrl(),
+    sheets: ss.getSheets().filter(function (s) {
+      return s.getName() !== SHEET_SETTINGS_BACKUP;
+    }).map(function (s) {
+      return { name: s.getName(), gid: s.getSheetId(), rows: Math.max(0, s.getLastRow() - 1) };
+    }),
     wishlist: wishlist,
     ebook_wishlist: ebookWishlist,
     purchased: purchased,
@@ -1167,7 +1205,7 @@ function transferCheckedPurchased_(bookKeys, sourceSheet) {
 
 
 /**
- * v2.6.0：將誤移入「已購買清單(新)」的書籍退回「待購買清單」或「電子書待購買清單」（三段精準比對防誤刪）
+ * 將誤移入「已購買清單(新)」的書籍退回「待購買清單」或「電子書待購買清單」（三段精準比對防誤刪）
  */
 function revertPurchasedBooks_(bookKeys, title, isbn, targetSheet, physicalPublishers, ebookPublishers, defaultTarget) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -1294,7 +1332,7 @@ function revertPurchasedBooks_(bookKeys, title, isbn, targetSheet, physicalPubli
 
 
 /**
- * v2.6.0：從指定分頁（待購買清單／電子書待購買清單／已購買清單(新)）移除指定書籍並維持 15 欄格式與排序
+ * 從指定分頁（待購買清單／電子書待購買清單／已購買清單(新)）移除指定書籍並維持 15 欄格式與排序
  */
 function deleteBooksFromSheet_(sheetType, bookKeys, titles, isbns) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -1374,7 +1412,7 @@ function deleteBooksFromSheet_(sheetType, bookKeys, titles, isbns) {
 
 
 /**
- * v2.7.0：單筆即時編輯（支援待購買清單／電子書待購買清單／已購買清單(新) 與借出備註）
+ * 單筆即時編輯（支援待購買清單／電子書待購買清單／已購買清單(新) 與結構化備註標籤）
  */
 function updateBookRow_(sheetType, bookKey, origTitle, origIsbn, updates) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -1446,7 +1484,7 @@ function updateBookRow_(sheetType, bookKey, origTitle, origIsbn, updates) {
 
 
 /**
- * v2.7.0：將待購書籍在「待購買清單（實體）」⇄「電子書待購買清單」間安全搬移
+ * 將待購書籍在「待購買清單（實體）」⇄「電子書待購買清單」間安全搬移
  */
 function moveWishlistTarget_(fromSheet, toSheet, bookKey, title, isbn) {
   if (fromSheet === toSheet) return { moved: 0, destination: "" };
@@ -1504,6 +1542,160 @@ function moveWishlistTarget_(fromSheet, toSheet, bookKey, title, isbn) {
   sortWishlistSheetByName_(dstName);
 
   return { moved: 1, from: srcName, destination: dstName, title: String(movedRow[1] || "") };
+}
+
+
+/**
+ * v3.0.0：動態讀取使用者在設定頁勾選的任意額外自訂分頁（相容 15 欄標準表與單欄／多欄自訂表）
+ */
+function readExtraSheetsDynamic_(sheetNames) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const extraSheets = {};
+  const stdSet = {};
+  stdSet[SHEET_WISHLIST] = true;
+  stdSet[SHEET_EBOOK_WISHLIST] = true;
+  stdSet[SHEET_PURCHASED] = true;
+  stdSet[SHEET_TRACKED] = true;
+  stdSet[SHEET_SETTINGS_BACKUP] = true;
+
+  for (let i = 0; i < sheetNames.length; i++) {
+    const name = String(sheetNames[i] || "").trim();
+    if (!name || stdSet[name]) continue;
+    const sh = ss.getSheetByName(name);
+    if (!sh || sh.getLastRow() < 1) {
+      extraSheets[name] = [];
+      continue;
+    }
+    const lastRow = sh.getLastRow();
+    const lastCol = Math.min(Math.max(1, sh.getLastColumn()), 20);
+    const values = sh.getRange(1, 1, lastRow, lastCol).getValues();
+    const header = values[0].map(function (x) { return String(x || "").trim(); });
+    let titleCol = header.indexOf("書名");
+    let startRow = 1;
+    if (titleCol < 0) {
+      titleCol = header.indexOf("作品名");
+    }
+    if (titleCol < 0) {
+      // 若無「書名」表頭，自動偵測首列是否像標題列，並掃描第 1 欄（多欄舊表如未購買則掃描非空儲存格）
+      const looksHeader = header.some(function (h) { return h === "集數" || h === "作者" || h === "出版社" || h === "已購買"; });
+      startRow = looksHeader ? 1 : 0;
+      titleCol = 0;
+    }
+    const items = [];
+    for (let r = startRow; r < values.length; r++) {
+      const row = values[r];
+      if (header.indexOf("書名") >= 0 || header.indexOf("作品名") >= 0) {
+        const t = String(row[titleCol] || "").trim();
+        if (t) items.push({ title: t, source_sheet: name });
+      } else {
+        // 多欄簡易書單：收集該列中看似書名的儲存格（排除純數字與日期）
+        let foundInRow = false;
+        for (let c = 0; c < row.length; c++) {
+          const v = String(row[c] || "").trim();
+          if (!v || v.length < 2 || /^\d+(\.\d+)?$/.test(v) || /^20\d{2}[/-]\d{1,2}[/-]\d{1,2}/.test(v)) continue;
+          if (c === 0 || lastCol <= 6) {
+            items.push({ title: v, source_sheet: name });
+            foundInRow = true;
+            if (lastCol > 6) break;
+          }
+        }
+        if (!foundInRow) {
+          const v0 = String(row[0] || "").trim();
+          if (v0 && v0.length >= 2) items.push({ title: v0, source_sheet: name });
+        }
+      }
+    }
+    extraSheets[name] = items;
+  }
+  return { extra_sheets: extraSheets };
+}
+
+
+/**
+ * v3.0.0：單次請求批次更新多筆書籍欄位（避免前端逐筆呼叫觸發 GAS 限流）
+ */
+function batchUpdateBooks_(items) {
+  let updated = 0;
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i] || {};
+    const res = updateBookRow_(
+      it.sheet_type || "purchased",
+      it.book_key || "",
+      it.orig_title || "",
+      it.orig_isbn || "",
+      it.updates || {}
+    );
+    if (res && res.updated) updated += Number(res.updated || 0);
+  }
+  return { updated: updated, total: items.length };
+}
+
+
+/**
+ * v3.0.0：單次請求批次將多筆待購書籍在「實體待購買清單」⇄「電子書待購買清單」間互轉
+ */
+function batchMoveWishlist_(fromSheet, toSheet, items) {
+  let moved = 0;
+  let destination = (toSheet === "ebook") ? SHEET_EBOOK_WISHLIST : SHEET_WISHLIST;
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i] || {};
+    const res = moveWishlistTarget_(
+      fromSheet,
+      toSheet,
+      it.book_key || "",
+      it.title || "",
+      it.isbn || ""
+    );
+    if (res && res.moved) {
+      moved += Number(res.moved || 0);
+      if (res.destination) destination = res.destination;
+    }
+  }
+  return { moved: moved, total: items.length, destination: destination };
+}
+
+
+/**
+ * v3.0.0：將不含密鑰的個人規則快照安全備份至隱藏分頁 _BookTracker設定備份
+ */
+function saveSettingsBackup_(snapshot) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sh = ss.getSheetByName(SHEET_SETTINGS_BACKUP);
+  if (!sh) {
+    sh = ss.insertSheet(SHEET_SETTINGS_BACKUP);
+    sh.hideSheet();
+  }
+  const nowStr = Utilities.formatDate(new Date(), Session.getScriptTimeZone() || "Asia/Taipei", "yyyy-MM-dd HH:mm:ss");
+  const jsonStr = JSON.stringify(snapshot || {});
+  sh.clearContents();
+  sh.getRange(1, 1, 2, 3).setValues([
+    ["備份時間", "版本", "JSON內容"],
+    [nowStr, GAS_VERSION, jsonStr]
+  ]);
+  try { sh.hideSheet(); } catch (_) {}
+  return { saved: true, updated_at: nowStr, bytes: jsonStr.length };
+}
+
+
+function loadSettingsBackup_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sh = ss.getSheetByName(SHEET_SETTINGS_BACKUP);
+  if (!sh || sh.getLastRow() < 2) {
+    return { found: false, snapshot: null };
+  }
+  const row = sh.getRange(2, 1, 1, 3).getValues()[0];
+  const raw = String(row[2] || "").trim();
+  if (!raw) return { found: false, snapshot: null };
+  try {
+    return {
+      found: true,
+      updated_at: String(row[0] || ""),
+      version: String(row[1] || ""),
+      snapshot: JSON.parse(raw)
+    };
+  } catch (err) {
+    return { found: false, error: "備份 JSON 解析失敗：" + err };
+  }
 }
 
 
@@ -1637,7 +1829,7 @@ function syncTrackedSeries_(seriesList) {
 }
 
 
-/* ==================== v2.5.0 手機現場掃碼查書・會場手動錄入・多書店資料量比對 ==================== */
+/* ==================== v3.0.0 手機現場掃碼查書・會場手動錄入・待購購物籃・展場離線快查 ==================== */
 
 function parseVolAndEditionGas_(title) {
   const t = String(title || "").trim();
@@ -2246,7 +2438,7 @@ function mobileQuickAddPurchased(title, isbn, publisher, price) {
 
 
 /**
- * v2.7.0：手機端讀取「實體待購買清單」與「電子書待購買清單」總表（現場採購清單＋購物籃預算試算）
+ * 手機端讀取「實體待購買清單」「電子書待購買清單」與「已購買清單(新)」索引（購物籃試算＋展場離線快取）
  */
 function mobileGetWishlists() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -2271,16 +2463,34 @@ function mobileGetWishlists() {
       };
     }).filter(function (x) { return !!x.title; });
   }
+  function readPur_() {
+    const sh = ss.getSheetByName(SHEET_PURCHASED);
+    if (!sh || sh.getLastRow() <= 1) return [];
+    const rows = rowsToObjectsDynamic_(sh);
+    return rows.map(function (r) {
+      return {
+        sheet: SHEET_PURCHASED,
+        title: String(r["書名"] || "").trim(),
+        publisher: normalizePublisherJs_(r["出版社"] || ""),
+        date: normalizeDateJs_(r["購買日期"] || r["出版日"] || ""),
+        isbn: normalizeIsbnJs_(r["ISBN"] || ""),
+        note: String(r["備註"] || "").trim()
+      };
+    }).filter(function (x) { return !!x.title; });
+  }
   return {
     ok: true,
+    version: GAS_VERSION,
+    synced_at: Utilities.formatDate(new Date(), Session.getScriptTimeZone() || "Asia/Taipei", "yyyy-MM-dd HH:mm"),
     physical: readWl_(SHEET_WISHLIST),
-    ebook: readWl_(SHEET_EBOOK_WISHLIST)
+    ebook: readWl_(SHEET_EBOOK_WISHLIST),
+    purchased: readPur_()
   };
 }
 
 
 /**
- * v2.7.0：手機端購物籃批次將已勾選待購書籍轉入「已購買清單(新)」
+ * 手機端購物籃批次將已勾選待購書籍轉入「已購買清單(新)」
  */
 function mobileBatchTransferPurchased(items) {
   const arr = Array.isArray(items) ? items : [];
@@ -2357,8 +2567,12 @@ function buildMobileScannerHtml_() {
     "<script src='https://cdn.jsdelivr.net/npm/zxing-wasm@2.2.4/dist/iife/reader/index.js'></script>",
     "</head><body>",
     "<div class='card' style='padding-bottom:10px;'>",
-    "<h1>📚 BookTracker 手機現場查書 v2.8</h1>",
-    "<p class='sub'>純查詢不自動寫入・ZXing-C++ 掃碼 ＋ 會場錄入 ＋ 已發售待購購物籃試算</p>",
+    "<h1>📚 BookTracker 手機現場查書 v" + GAS_VERSION + "</h1>",
+    "<p class='sub'>純查詢不自動寫入・ZXing-C++ 掃碼 ＋ 會場錄入 ＋ 已發售購物籃 ＋ ✈️ 展場離線快查</p>",
+    "<div id='offlineBar' style='display:flex;align-items:center;justify-content:space-between;gap:6px;padding:5px 8px;margin-bottom:8px;border-radius:8px;background:#0b1220;border:1px solid #334155;font-size:.73rem;color:#93c5fd;'>",
+    "<span id='offlineStatus'>☁️ 正在背景同步離線快取...</span>",
+    "<button type='button' class='btn btn-sm btn-gray' style='padding:4px 8px;font-size:.7rem;' onclick='syncOfflineCache(true)'>🔄 同步快取</button>",
+    "</div>",
     "<div class='mtabs'>",
     "<button type='button' id='mtab-scan' class='mtab on' onclick=\"switchMobileTab('scan')\">🔍 掃碼查書／會場錄入</button>",
     "<button type='button' id='mtab-wl' class='mtab' onclick=\"switchMobileTab('wl')\">🛒 我的待購總表</button>",
@@ -2420,12 +2634,51 @@ function buildMobileScannerHtml_() {
     "  document.getElementById('mwl-ebook').className='btn btn-sm '+(k==='ebook'?'btn-teal':'btn-gray');",
     "  renderMobileWishlists();",
     "}",
+    "const OFFLINE_KEY='bt_mobile_offline_v3';",
+    "let _offlineSnap=null; try{_offlineSnap=JSON.parse(localStorage.getItem(OFFLINE_KEY)||'null');}catch(_){}",
+    "function updateOfflineBar(modeText){",
+    "  const el=document.getElementById('offlineStatus'); if(!el)return;",
+    "  if(modeText){el.textContent=modeText; return;}",
+    "  if(_offlineSnap){",
+    "    const cnt=(_offlineSnap.physical||[]).length+(_offlineSnap.ebook||[]).length+(_offlineSnap.purchased||[]).length;",
+    "    el.textContent=(navigator.onLine?'🟢 雲端連線':'✈️ 離線模式')+'｜快取 '+cnt+' 本（'+(_offlineSnap.synced_at||'')+'）';",
+    "  }else{el.textContent=navigator.onLine?'🟢 雲端連線（尚未同步離線快取）':'✈️ 離線模式（尚無快取）';}",
+    "}",
+    "function saveOfflineSnap(r){",
+    "  if(!r||!r.ok)return;",
+    "  _offlineSnap={synced_at:r.synced_at||_mTodayStr(),physical:r.physical||[],ebook:r.ebook||[],purchased:r.purchased||[]};",
+    "  try{localStorage.setItem(OFFLINE_KEY,JSON.stringify(_offlineSnap));}catch(_){}",
+    "  updateOfflineBar();",
+    "}",
+    "function syncOfflineCache(showAlert){",
+    "  updateOfflineBar('⏳ 同步離線快取中...');",
+    "  google.script.run.withSuccessHandler(function(r){",
+    "    if(r&&r.ok){_wlData={physical:r.physical||[],ebook:r.ebook||[]}; _wlLoaded=true; saveOfflineSnap(r); if(_mTab==='wl')renderMobileWishlists(); if(showAlert)alert('✅ 已更新離線快取！斷網也可秒查已買／待購書單。');}",
+    "  }).withFailureHandler(function(){updateOfflineBar('✈️ 離線模式（改用本機快取）');}).mobileGetWishlists();",
+    "}",
+    "function offlineLookup(q){",
+    "  if(!_offlineSnap)return null;",
+    "  const ql=String(q||'').trim().toLowerCase();",
+    "  const qd=ql.replace(/[^0-9x]/g,'');",
+    "  const hit=function(b){",
+    "    const bi=String(b.isbn||'').replace(/[^0-9x]/g,'').toLowerCase();",
+    "    if(qd.length>=10 && bi && bi===qd)return true;",
+    "    return (String(b.title||'')+' '+String(b.publisher||'')).toLowerCase().indexOf(ql)>=0;",
+    "  };",
+    "  const pur=(_offlineSnap.purchased||[]).filter(hit).slice(0,20);",
+    "  const wl=(_offlineSnap.physical||[]).concat(_offlineSnap.ebook||[]).filter(hit).slice(0,20);",
+    "  return {ok:true,offline:true,query:q,isbn:(qd.length===13||qd.length===10)?qd:'',purchased:pur,wishlist:wl,online_candidates:[]};",
+    "}",
+    "updateOfflineBar(); if(navigator.onLine){setTimeout(function(){syncOfflineCache(false);},400);}",
     "function loadMobileWishlists(force){",
     "  document.getElementById('mwl-list').innerHTML=\"<div class='card'>⏳ 正在讀取試算表待購買清單...</div>\";",
     "  google.script.run.withSuccessHandler(function(r){",
-    "    if(r&&r.ok){_wlData={physical:r.physical||[],ebook:r.ebook||[]}; _wlLoaded=true; renderMobileWishlists();}",
+    "    if(r&&r.ok){_wlData={physical:r.physical||[],ebook:r.ebook||[]}; _wlLoaded=true; saveOfflineSnap(r); renderMobileWishlists();}",
     "    else{document.getElementById('mwl-list').innerHTML=\"<div class='res-box res-red'>讀取失敗</div>\";}",
-    "  }).withFailureHandler(function(e){document.getElementById('mwl-list').innerHTML=\"<div class='res-box res-red'>\"+esc(e)+\"</div>\";}).mobileGetWishlists();",
+    "  }).withFailureHandler(function(e){",
+    "    if(_offlineSnap){_wlData={physical:_offlineSnap.physical||[],ebook:_offlineSnap.ebook||[]}; _wlLoaded=true; updateOfflineBar('✈️ 離線快取瀏覽中'); renderMobileWishlists();}",
+    "    else{document.getElementById('mwl-list').innerHTML=\"<div class='res-box res-red'>\"+esc(e)+\"</div>\";}",
+    "  }).mobileGetWishlists();",
     "}",
     "function toggleBasketItem(uid,encItem){",
     "  if(_basket[uid])delete _basket[uid]; else _basket[uid]=JSON.parse(decodeURIComponent(encItem));",
@@ -2509,9 +2762,12 @@ function buildMobileScannerHtml_() {
     "function doSearch(val){",
     "  const q=(val!==undefined?String(val):document.getElementById('q').value).trim();",
     "  if(!q)return; document.getElementById('q').value=q;",
+    "  if(!navigator.onLine && _offlineSnap){renderRes(offlineLookup(q)); return;}",
     "  document.getElementById('out').innerHTML=\"<div class='card'>⏳ 正在比對試算表（若不在清單內將自動反查誠品／金石堂／Google Books／openBD）...</div>\";",
     "  google.script.run.withSuccessHandler(renderRes).withFailureHandler(function(err){",
-    "    document.getElementById('out').innerHTML=\"<div class='res-box res-red'>❌ 查詢失敗：\"+esc(err)+\"</div>\";",
+    "    const off=offlineLookup(q);",
+    "    if(off){updateOfflineBar('✈️ 離線快查模式（連線失敗自動切換）'); renderRes(off);}",
+    "    else{document.getElementById('out').innerHTML=\"<div class='res-box res-red'>❌ 查詢失敗：\"+esc(err)+\"</div>\";}",
     "  }).mobileLookupBook(q);",
     "}",
     "function buildChipsHtml(id,list){return \"<div class='chips'>\"+list.map(function(v){return \"<button type='button' class='chip' onclick=\\\"setChip('\"+id+\"','\"+v+\"')\\\">\"+v+\"</button>\";}).join('')+'</div>';}",
@@ -2606,6 +2862,7 @@ function buildMobileScannerHtml_() {
     "function renderRes(res){",
     "  if(!res||!res.ok){document.getElementById('out').innerHTML=\"<div class='res-box res-red'>\"+esc(res&&res.error||'查詢失敗')+\"</div>\";return;}",
     "  let html='';",
+    "  if(res.offline){html+=\"<div class='card' style='padding:8px 10px;border-color:#f59e0b;color:#fde68a;font-size:.8rem;'>✈️ <strong>展場離線快查模式</strong>：目前使用本機快取比對（\"+esc((_offlineSnap&&_offlineSnap.synced_at)||'')+\"），恢復連線後再寫入試算表。</div>\";}",
     "  if(res.purchased&&res.purchased.length){",
     "    html+=\"<div class='res-box res-red'><strong>⚠️ 警告：這本書你已經買過了！（共 \"+res.purchased.length+\" 筆）</strong>\";",
     "    res.purchased.forEach(function(b){html+=\"<div class='item'><strong>\"+esc(b.title)+\"</strong><div class='meta'>分頁：\"+esc(b.sheet)+\"｜購買日：\"+esc(b.date)+\"｜\"+esc(b.publisher)+\"｜ISBN \"+esc(b.isbn)+\"</div></div>\";});",

@@ -113,10 +113,12 @@ def _fetch_cid(cid: int, count: int) -> List[Dict[str, Any]]:
 
 def fetch_new_books(
     categories: List[str],
-    limit: int = 40,
+    limit_per_category: int = 40,
     config: Optional[Dict[str, Any]] = None,
+    limit: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
-    per_cat = max(12, min(limit, 50))
+    eff_limit = limit if limit is not None else limit_per_category
+    per_cat = max(12, min(eff_limit, 50))
     plan: List[Tuple[int, str, List[str], str, int]] = []
     if not categories or "輕小說" in categories:
         for cid, cat, tags, label in _NOVEL_CIDS:

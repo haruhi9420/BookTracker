@@ -26,6 +26,7 @@ def start_system_tray(
     base_url: str,
     on_fetch_now: Callable[[], None],
     on_quit: Callable[[], None],
+    app_version: str = "3.0.0",
 ) -> Optional[object]:
     """在獨立背景執行緒啟動 Windows 右下角系統匣常駐圖示，失敗時優雅略過不影響主程式。"""
     if os.name != "nt":
@@ -69,7 +70,7 @@ def start_system_tray(
         pystray.MenuItem("❌ 結束 BookTracker", _exit_app),
     )
 
-    icon = pystray.Icon("BookTracker", _create_tray_image(), "BookTracker 追書小幫手 v2.5", menu)
+    icon = pystray.Icon("BookTracker", _create_tray_image(), f"BookTracker 追書小幫手 v{app_version}", menu)
     icon_holder["icon"] = icon
     threading.Thread(target=icon.run, daemon=True, name="BT-SystemTray").start()
     return icon

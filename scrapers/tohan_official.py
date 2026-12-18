@@ -187,10 +187,12 @@ def _collect_listing_ids(url: str, cid: int, max_items: int) -> List[str]:
 
 def fetch_new_books(
     categories: List[str],
-    limit: int = 40,
+    limit_per_category: int = 40,
     config: Optional[Dict[str, Any]] = None,
+    limit: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
-    per_cid = max(10, min(limit // 2, 24))
+    eff_limit = limit if limit is not None else limit_per_category
+    per_cid = max(10, min(eff_limit // 2, 24))
     pid_meta: Dict[str, Tuple[str, List[str], str]] = {}
     pid_order: List[str] = []
 
@@ -229,7 +231,7 @@ def fetch_new_books(
             continue
 
     # 3. 並發補抓詳情頁（上限 65 筆，維持快速回應）
-    targets = pid_order[: min(len(pid_order), max(limit, 65))]
+    targets = pid_order[: min(len(pid_order), max(eff_limit, 65))]
     results_map: Dict[str, Dict[str, Any]] = {}
     if targets:
         with ThreadPoolExecutor(max_workers=8) as ex:

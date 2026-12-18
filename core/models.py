@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 
 from core.normalizer import (
     classify_purchase_target,
+    is_final_volume_title,
     normalize_isbn,
     normalize_publisher,
     parse_book_title,
@@ -69,6 +70,8 @@ class BookItem:
     genre_tags: List[str] = field(default_factory=list)
     target_sheet: str = "ebook"   # "physical" (待購買清單) 或 "ebook" (電子書待購買清單)
     alt_stores: List[Dict[str, Any]] = field(default_factory=list)
+    price_savings: int = 0
+    is_final_volume: bool = False
     is_tracked: bool = False
     tracked_source: str = ""
     already_in_sheet: bool = False
@@ -299,7 +302,7 @@ def deduplicate_books(
                     "list_price": other.list_price,
                     "url": other.url,
                 })
-        # 補齊出版社後重新計算實體／電子書分流目標
+        # 補齊出版社後重新計算實體／電子書分流目標與跨店價差
         best.target_sheet = classify_purchase_target(
             best.publisher,
             physical_publishers=physical_publishers,
@@ -307,6 +310,12 @@ def deduplicate_books(
             default_target_sheet=default_target_sheet,
         )
         best.alt_stores = alts
+        best.is_final_volume = is_final_volume_title(best.title)
+        if best.sale_price and alts:
+            alt_prices = [a["sale_price"] for a in alts if a.get("sale_price") and a["sale_price"] > best.sale_price]
+            best.price_savings = (max(alt_prices) - best.sale_price) if alt_prices else 0
+        else:
+            best.price_savings = 0
         result.append(best)
 
     result.sort(key=lambda b: sort_key_for_book(parse_book_title(b.title)))

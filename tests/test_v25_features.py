@@ -706,7 +706,7 @@ def test_v270_edit_move_lend_release_webhook_and_update_check(monkeypatch, tmp_p
         status_code = 204
         def raise_for_status(self): pass
         def json(self):
-            return {"tag_name": "v2.10.0", "name": "BookTracker v2.10.0", "html_url": "https://github.com/haruhi9420/BookTracker/releases/tag/v2.10.0", "published_at": "2026-12-20T00:00:00Z", "body": "New"}
+            return {"tag_name": "v3.1.0", "name": "BookTracker v3.1.0", "html_url": "https://github.com/haruhi9420/BookTracker/releases/tag/v3.1.0", "published_at": "2026-12-20T00:00:00Z", "body": "New"}
 
     monkeypatch.setattr(notif_mod.requests, "post", lambda url, **kw: (posted_urls.append(url), _OkResp())[1])
     monkeypatch.setattr(notif_mod, "send_windows_toast", lambda *a, **kw: False)
@@ -788,7 +788,7 @@ def test_v270_edit_move_lend_release_webhook_and_update_check(monkeypatch, tmp_p
     # GitHub 版本檢查
     r_chk = client.get("/api/system/check_update")
     j_chk = r_chk.get_json()
-    assert r_chk.status_code == 200 and j_chk["has_update"] is True and j_chk["latest_version"] == "2.10.0"
+    assert r_chk.status_code == 200 and j_chk["has_update"] is True and j_chk["latest_version"] == "3.1.0"
 
 
 def test_v280_universal_routing_genre_blacklist_and_release_split(tmp_path, monkeypatch):
@@ -1032,6 +1032,174 @@ def test_v290_series_target_override_and_auto_inherit(tmp_path, monkeypatch):
     # 5. 移除釘選 -> 恢復自動規則
     r_rm = client.post("/api/rules/series_target", json={"action": "remove", "series": "新釘選示範作"})
     assert r_rm.status_code == 200 and "新釘選示範作" not in r_rm.get_json()["series_target_overrides"]
+
+
+def test_v300_all_14_features(tmp_path, monkeypatch):
+    """v3.0.0 全 14 項功能與優化完整測試：結構化標籤、預算警戒、積書與久借、年度回顧、系列狀態與別名合併、動態分頁歸類、批次寫入、雲端備份、全域速查與統一版號。"""
+    import app as app_mod
+    import core.config as cfg_mod
+    import core.paths as paths_mod
+    from core.analytics import compute_collection_stats, detect_volume_gaps, find_similar_series_pairs
+    from core.models import BookItem, deduplicate_books
+    from core.normalizer import is_final_volume_title, parse_book_note_tags, update_book_note_tags
+    from core.organizer import build_sheet_index
+
+    # 1. 結構化備註標籤（保留 [電子書] 與 [借出:...] 零破壞！）
+    base_note = "漫博購入 [電子書] [借出:小華|2026-11-01]"
+    upd = update_book_note_tags(base_note, read_status="read", rating=5, location="A櫃-3層", condition="全新未拆")
+    assert "[電子書]" in upd and "[借出:小華|2026-11-01]" in upd
+    pt = parse_book_note_tags(upd)
+    assert pt["is_ebook"] is True and pt["loan"]["borrower"] == "小華"
+    assert pt["read_status"] == "read" and pt["rating"] == 5 and pt["location"] == "A櫃-3層" and pt["condition"] == "全新未拆"
+
+    # 2. 完結卷辨識與跨店價差省 $XX
+    assert is_final_volume_title("魔女之旅(13)完") is True
+    assert is_final_volume_title("奇幻世界冒險(08)END") is True
+    assert is_final_volume_title("奇幻世界冒險(01)") is False
+    b1 = BookItem.from_raw({"title": "跨店比價示範作(05)", "publisher": "東立", "store": "博客來", "isbn": "9786260299999", "sale_price": 180})
+    b2 = BookItem.from_raw({"title": "跨店比價示範作(05)", "publisher": "東立", "store": "誠品線上", "isbn": "9786260299999", "sale_price": 215})
+    dedup = deduplicate_books([b1, b2], dedup_priority=["price", "store", "completeness"])
+    assert len(dedup) == 1 and dedup[0].price_savings == 35
+
+    # 3. 預算警戒、積書率、久借超過30天、特裝統計與年度藏書回顧
+    st_data = {
+        "wishlist": [{"書名": "本月可買待購(01)", "出版社": "東立", "出版日": "2026-12-10", "定價": 250, "優惠價": 200}],
+        "ebook_wishlist": [],
+        "purchased": [
+            {"購買日期": "2026-12-05", "書名": "已讀特裝作(01)", "版本": "首刷特裝版", "作者": "作者甲", "出版社": "台灣角川", "定價": 680, "優惠價": 580, "備註": "[已讀] [★5]"},
+            {"購買日期": "2026-01-10", "書名": "久借積書作(02)", "版本": "普通版", "作者": "作者乙", "出版社": "東立", "定價": 150, "優惠價": 135, "備註": "[未看] [櫃:B櫃-2] [借出:小明|2026-11-01]"},
+        ],
+    }
+    stats = compute_collection_stats(st_data, today_str="2026-12-18", monthly_budget_limit=700)
+    assert stats["monthly_budget"]["projected"] == 780 and stats["monthly_budget"]["status"] == "over"
+    assert stats["reading_stats"]["read_count"] == 1 and stats["reading_stats"]["unread_count"] == 1
+    assert len(stats["reading_stats"]["old_unread_books"]) == 1
+    assert len(stats["overdue_loans"]) == 1 and stats["overdue_loans"][0]["days_lent"] >= 45
+    assert stats["special_edition_stats"]["special_count"] == 1
+    assert "2026" in stats["yearly_recap"] and stats["yearly_recap"]["2026"]["total_books"] == 2
+
+    # 4. 斷集排除「已棄坑」＋「系列別名合併」＋ 疑似同名精靈
+    gap_state = {
+        "wishlist": [],
+        "ebook_wishlist": [],
+        "purchased": [
+            {"書名": "棄坑漫畫(01)", "出版社": "東立"},
+            {"書名": "棄坑漫畫(03)", "出版社": "東立"},
+            {"書名": "異世界魔法師(01)", "出版社": "青文"},
+            {"書名": "異世界魔法師～轉生冒險譚～(02)", "出版社": "青文"},
+            {"書名": "異世界魔法師(03)", "出版社": "青文"},
+        ],
+    }
+    gaps_no_rules = detect_volume_gaps(gap_state)
+    assert any(g["series_name"] == "棄坑漫畫" for g in gaps_no_rules)
+    gaps_with_rules = detect_volume_gaps(
+        gap_state,
+        series_statuses={"棄坑漫畫": "dropped"},
+        series_aliases={"異世界魔法師～轉生冒險譚～": "異世界魔法師"},
+    )
+    assert not any(g["series_name"] == "棄坑漫畫" for g in gaps_with_rules)
+    assert not any(g["series_name"] == "異世界魔法師" for g in gaps_with_rules)
+
+    sim_pairs = find_similar_series_pairs([
+        {"series_name": "異世界魔法師", "series_key": "異世界魔法師", "bought_count": 2, "wishlist_count": 0},
+        {"series_name": "異世界魔法師～轉生冒險譚～", "series_key": "異世界魔法師轉生冒險譚", "bought_count": 1, "wishlist_count": 0},
+    ])
+    assert len(sim_pairs) == 1 and sim_pairs[0]["canonical"] == "異世界魔法師"
+
+    # 5. 自動偵測額外試算表分頁歸類（ignore / tracking_only / wishlist / purchased）
+    idx = build_sheet_index(
+        {"wishlist": [], "ebook_wishlist": [], "purchased": [], "tracked": []},
+        legacy_data={
+            "extra_sheets": {
+                "歷屆書單": [{"title": "應忽略舊書(01)"}],
+                "缺書追蹤頁": [{"title": "僅追蹤系列(05)"}],
+                "自訂想買頁": [{"title": "併入待購書(02)"}],
+                "自訂已買頁": [{"title": "併入已買書(03)"}],
+            }
+        },
+        extra_sheet_roles={
+            "歷屆書單": "ignore",
+            "缺書追蹤頁": "tracking_only",
+            "自訂想買頁": "wishlist",
+            "自訂已買頁": "purchased",
+        },
+    )
+    assert "應忽略舊書" not in idx["tracked_series"]
+    assert "僅追蹤系列" in idx["tracked_series"] and "僅追蹤系列::v5" not in idx["bought_volume_keys"]
+    assert "併入待購書::v2" in idx["wishlist_volume_keys"]
+    assert "併入已買書::v3" in idx["bought_volume_keys"]
+
+    # 6. Flask v3.0.0 全套端點整合測試
+    monkeypatch.setattr(app_mod, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(app_mod, "get_bundle_root", lambda: tmp_path)
+    monkeypatch.setattr(paths_mod, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(paths_mod, "get_bundle_root", lambda: tmp_path)
+    monkeypatch.setattr(cfg_mod, "get_config_path", lambda: tmp_path / "config.json")
+
+    cloud_store = {}
+
+    class _FakeGas30:
+        def is_configured(self): return True
+        def read_extra_sheets(self, names): return {"extra_sheets": {n: [{"title": f"{n}示範書(01)"}] for n in names}}
+        def batch_update_books(self, items): return {"updated": len(items), "total": len(items)}
+        def batch_move_wishlist(self, fr, to, items): return {"moved": len(items), "destination": "電子書待購買清單"}
+        def save_settings_backup(self, snap):
+            cloud_store["snap"] = snap
+            return {"saved": True, "updated_at": "2026-12-18 16:00:00"}
+        def load_settings_backup(self):
+            return {"found": bool(cloud_store), "updated_at": "2026-12-18 16:00:00", "version": "3.0.0", "snapshot": cloud_store.get("snap")}
+        def get_state(self): return st_data
+
+    monkeypatch.setattr(app_mod, "GasClient", lambda *a, **kw: _FakeGas30())
+    monkeypatch.setattr(app_mod, "threading", type("_NoBg30", (), {
+        "Thread": staticmethod(lambda target=None, daemon=True, **kw: type("_T", (), {"start": lambda self: None})()),
+        "Lock": __import__("threading").Lock,
+        "RLock": __import__("threading").RLock,
+        "Event": __import__("threading").Event,
+        "Timer": __import__("threading").Timer,
+    }))
+
+    flask_app = app_mod.create_app()
+    client = flask_app.test_client()
+
+    from core.storage import LocalStorage
+    st = LocalStorage(tmp_path / "data" / "booktracker.db")
+    st.set_kv("sheet_state", st_data)
+
+    r_cfg = client.get("/api/config").get_json()
+    assert r_cfg["app_version"] == "3.0.0"
+
+    # 批次更新閱讀狀態與書櫃位置
+    r_bu = client.post("/api/sheet/batch_update_books", json={
+        "sheet_type": "purchased", "read_status": "read", "location": "A櫃-1層",
+        "items": [{"orig_title": "久借積書作(02)"}],
+    })
+    assert r_bu.status_code == 200 and "[已讀]" in st.get_kv("sheet_state")["purchased"][1]["備註"] and "[櫃:A櫃-1層]" in st.get_kv("sheet_state")["purchased"][1]["備註"]
+
+    # 批次待購互轉
+    r_bm = client.post("/api/sheet/batch_move_wishlist", json={
+        "from_sheet": "physical", "to_sheet": "ebook",
+        "items": [{"title": "本月可買待購(01)"}],
+    })
+    assert r_bm.status_code == 200 and r_bm.get_json()["moved"] == 1
+
+    # 額外分頁歸類 + 系列狀態 + 別名合併 + 全域速查 + 雲端備份還原
+    assert client.post("/api/rules/extra_sheets", json={"extra_sheet_roles": {"自訂頁": "tracking_only"}}).get_json()["fetched_counts"]["自訂頁"] == 1
+    assert client.post("/api/rules/series_status", json={"series": "棄坑漫畫", "status": "dropped"}).get_json()["series_statuses"]["棄坑漫畫"] == "dropped"
+    assert client.post("/api/rules/series_alias", json={"action": "add", "alias": "異名A", "canonical": "主名A"}).get_json()["series_aliases"]["異名A"] == "主名A"
+
+    r_gs = client.get("/api/search/global?q=A櫃").get_json()
+    assert r_gs["ok"] is True and len(r_gs["purchased"]) == 1 and r_gs["purchased"][0]["location"] == "A櫃-1層"
+
+    # 雲端規則備份不含密鑰 + 還原驗證
+    cfg_mod.save_config({"gas_token": "SUPER_SECRET_TOKEN", "monthly_budget_limit": 3500})
+    r_cb = client.post("/api/config/cloud_backup")
+    assert r_cb.status_code == 200 and "SUPER_SECRET_TOKEN" not in str(cloud_store["snap"])
+    cfg_mod.save_config({"monthly_budget_limit": 0})
+    r_cr = client.post("/api/config/cloud_restore")
+    assert r_cr.status_code == 200 and r_cr.get_json()["config"]["monthly_budget_limit"] == 3500
+    assert r_cr.get_json()["config"]["gas_token"] == "SUPER_SECRET_TOKEN"
+
 
 
 

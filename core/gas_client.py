@@ -228,3 +228,31 @@ class GasClient:
                 "isbn": isbn or "",
             },
         ).get("result", {})
+
+    def read_extra_sheets(self, sheet_names: List[str]) -> Dict[str, Any]:
+        """v3.0.0：動態讀取使用者在設定頁勾選歸類的任意額外自訂分頁。"""
+        return self._post("read_extra_sheets", {"sheet_names": sheet_names or []}).get("result", {})
+
+    def batch_update_books(self, items: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """v3.0.0：單次請求批次更新多筆書籍欄位（閱讀狀態／評分／書櫃位置／備註等）。"""
+        return self._post("batch_update_books", {"items": items or []}).get("result", {})
+
+    def batch_move_wishlist(
+        self,
+        from_sheet: str,
+        to_sheet: str,
+        items: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """v3.0.0：單次請求批次互轉多筆實體⇄電子待購書籍。"""
+        return self._post(
+            "batch_move_wishlist",
+            {"from_sheet": from_sheet, "to_sheet": to_sheet, "items": items or []},
+        ).get("result", {})
+
+    def save_settings_backup(self, snapshot: Dict[str, Any]) -> Dict[str, Any]:
+        """v3.0.0：將不含密鑰的個人規則快照備份至試算表隱藏分頁。"""
+        return self._post("save_settings_backup", {"snapshot": snapshot or {}}).get("result", {})
+
+    def load_settings_backup(self) -> Dict[str, Any]:
+        """v3.0.0：從試算表隱藏分頁還原個人規則快照。"""
+        return self._post("load_settings_backup").get("result", {})

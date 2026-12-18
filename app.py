@@ -36,12 +36,13 @@ from core.analytics import (
     compute_upcoming_releases,
     detect_volume_gaps,
     export_sheets_to_xlsx,
+    find_similar_series_pairs,
     match_blacklist,
     match_vip_watch,
     set_lending_tag,
 )
 from core.barcode_scanner import HardwareBarcodeScanner, extract_barcode_digits
-from core.config import get_sanitized_config, load_config, save_config
+from core.config import export_portable_rules, get_sanitized_config, load_config, save_config
 from core.cover_resolver import resolve_missing_covers
 from core.gas_client import GasClient, GasClientError
 from core.logger import get_action_logger
@@ -49,9 +50,13 @@ from core.models import BookItem, deduplicate_books
 from core.normalizer import (
     build_series_history_targets,
     classify_purchase_target,
+    is_final_volume_title,
     normalize_isbn,
     normalize_publisher,
+    parse_book_note_tags,
     parse_book_title,
+    resolve_series_alias,
+    update_book_note_tags,
 )
 from core.notifier import dispatch_notification, dispatch_release_countdown_notification, play_scan_sound
 from core.organizer import (
@@ -76,7 +81,7 @@ from core.scraper_loader import load_external_scrapers
 from core.storage import LocalStorage
 from core.tray import start_system_tray
 
-APP_VERSION = "2.9.0"
+APP_VERSION = "3.0.0"
 
 # 背景長任務狀態（例如批量補齊舊書資訊）
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -129,6 +134,16 @@ def create_app() -> Flask:
             def_t = "ebook"
         return phys, ebook, def_t
 
+    def _build_index_for_cfg(cfg_obj: Dict[str, Any], state_obj: Dict[str, Any], legacy_obj: Optional[Dict[str, Any]] = None):
+        return build_sheet_index(
+            state_obj or {},
+            legacy_obj,
+            include_extra_for_tracking=bool(cfg_obj.get("include_legacy_missing_for_tracking", True)),
+            extra_sheet_roles=cfg_obj.get("extra_sheet_roles") or {},
+            series_aliases=cfg_obj.get("series_aliases") or {},
+            series_statuses=cfg_obj.get("series_statuses") or {},
+        )
+
     def _resolve_book_target(
         cfg_obj: Dict[str, Any],
         publisher: str,
@@ -139,8 +154,10 @@ def create_app() -> Flask:
         history_targets: Optional[Dict[str, str]] = None,
     ):
         phys, ebook, def_t = _routing_cfg(cfg_obj)
-        s_name = series_name or (parse_book_title(title).series_name if title else "")
-        s_key = series_key or (parse_book_title(title or s_name).series_key if (title or s_name) else "")
+        aliases = cfg_obj.get("series_aliases") or {}
+        raw_sn = series_name or (parse_book_title(title).series_name if title else "")
+        s_name = resolve_series_alias(raw_sn, aliases) if raw_sn else ""
+        s_key = parse_book_title(s_name).series_key if s_name else (series_key or (parse_book_title(title).series_key if title else ""))
         return classify_purchase_target(
             publisher,
             physical_publishers=phys,
@@ -171,6 +188,7 @@ def create_app() -> Flask:
 
         raw_items: List[BookItem] = []
         store_reports: List[Dict[str, Any]] = []
+        runnable_scrapers = []
 
         for sc in scrapers:
             if not sc.enabled:
@@ -192,9 +210,12 @@ def create_app() -> Flask:
                     "warning": sc.load_error,
                 })
                 continue
+            runnable_scrapers.append(sc)
+
+        def _run_one_scraper(sc_obj):
             t_sc = time.monotonic()
             try:
-                res = sc.module.fetch_new_books(
+                res = sc_obj.module.fetch_new_books(
                     categories=categories,
                     limit_per_category=limit,
                     config=cfg,
@@ -208,56 +229,75 @@ def create_app() -> Flask:
                 parsed_list = [
                     BookItem.from_raw(
                         b,
-                        default_store=sc.store_name,
+                        default_store=sc_obj.store_name,
                         physical_publishers=phys_pubs,
                         ebook_publishers=ebook_pubs,
                         default_target_sheet=def_target,
                     )
                     for b in books_raw
                 ]
-                raw_items.extend(parsed_list)
-                dt_sc = time.monotonic() - t_sc
-                if warn:
-                    logger.warn(
-                        "抓書",
-                        f"scraper.{sc.store_id}.warn",
-                        f"{sc.store_name} 抓取完成：{len(parsed_list)} 筆（{dt_sc:.1f}s，含提示）",
-                        warn,
-                    )
-                else:
-                    logger.info(
-                        "抓書",
-                        f"scraper.{sc.store_id}.ok",
-                        f"{sc.store_name} 抓取成功：{len(parsed_list)} 筆（{dt_sc:.1f}s）",
-                    )
-                store_reports.append({
-                    "store_id": sc.store_id,
-                    "store_name": sc.store_name,
-                    "status": "warning" if warn else "ok",
-                    "count": len(parsed_list),
-                    "warning": warn,
-                })
-                if sc.store_id != "books":  # 博客來改由 discord_books 負責健康監控
-                    storage.record_scraper_health(
-                        sc.store_id, sc.store_name, "warning" if warn else "ok", len(parsed_list), dt_sc, warn
-                    )
+                return sc_obj, parsed_list, warn, time.monotonic() - t_sc, None, ""
             except Exception as exc:
-                dt_sc = time.monotonic() - t_sc
-                logger.error(
-                    "抓書",
-                    f"scraper.{sc.store_id}.error",
-                    f"{sc.store_name} 執行模組發生例外（{dt_sc:.1f}s）：{exc}",
-                    traceback.format_exc(),
+                return sc_obj, [], "", time.monotonic() - t_sc, exc, traceback.format_exc()
+
+        # v3.0.0：多執行緒並行抓取 9 大書源（限流 max_workers=5 + 單家逾時保護 45s，總耗時壓縮至 ~10-12 秒）
+        if runnable_scrapers:
+            with ThreadPoolExecutor(max_workers=min(5, len(runnable_scrapers))) as ex:
+                fut_map = {ex.submit(_run_one_scraper, sc): sc for sc in runnable_scrapers}
+                results_by_id: Dict[str, Any] = {}
+                for fut in as_completed(fut_map):
+                    sc_ref = fut_map[fut]
+                    try:
+                        results_by_id[sc_ref.store_id] = fut.result(timeout=45)
+                    except Exception as exc:
+                        results_by_id[sc_ref.store_id] = (sc_ref, [], "", 45.0, exc, "")
+
+            for sc in runnable_scrapers:
+                sc_obj, parsed_list, warn, dt_sc, err, tb_txt = results_by_id.get(
+                    sc.store_id, (sc, [], "", 0.0, RuntimeError("未知執行錯誤"), "")
                 )
-                store_reports.append({
-                    "store_id": sc.store_id,
-                    "store_name": sc.store_name,
-                    "status": "error",
-                    "count": 0,
-                    "warning": f"執行模組時發生錯誤：{exc}",
-                })
-                if sc.store_id != "books":
-                    storage.record_scraper_health(sc.store_id, sc.store_name, "error", 0, dt_sc, str(exc))
+                if err is not None:
+                    logger.error(
+                        "抓書",
+                        f"scraper.{sc_obj.store_id}.error",
+                        f"{sc_obj.store_name} 執行模組發生例外（{dt_sc:.1f}s）：{err}",
+                        tb_txt,
+                    )
+                    store_reports.append({
+                        "store_id": sc_obj.store_id,
+                        "store_name": sc_obj.store_name,
+                        "status": "error",
+                        "count": 0,
+                        "warning": f"執行模組時發生錯誤：{err}",
+                    })
+                    if sc_obj.store_id != "books":
+                        storage.record_scraper_health(sc_obj.store_id, sc_obj.store_name, "error", 0, dt_sc, str(err))
+                else:
+                    raw_items.extend(parsed_list)
+                    if warn:
+                        logger.warn(
+                            "抓書",
+                            f"scraper.{sc_obj.store_id}.warn",
+                            f"{sc_obj.store_name} 抓取完成：{len(parsed_list)} 筆（{dt_sc:.1f}s，含提示）",
+                            warn,
+                        )
+                    else:
+                        logger.info(
+                            "抓書",
+                            f"scraper.{sc_obj.store_id}.ok",
+                            f"{sc_obj.store_name} 抓取成功：{len(parsed_list)} 筆（{dt_sc:.1f}s）",
+                        )
+                    store_reports.append({
+                        "store_id": sc_obj.store_id,
+                        "store_name": sc_obj.store_name,
+                        "status": "warning" if warn else "ok",
+                        "count": len(parsed_list),
+                        "warning": warn,
+                    })
+                    if sc_obj.store_id != "books":
+                        storage.record_scraper_health(
+                            sc_obj.store_id, sc_obj.store_name, "warning" if warn else "ok", len(parsed_list), dt_sc, warn
+                        )
 
         # 若有從 Discord 速報讀取的博客來書籍，先透過誠品／金石堂快取反查補上 ISBN 與日文原名（保留博客來原連結與優惠價）
         discord_need_isbn = 0
@@ -320,11 +360,7 @@ def create_app() -> Flask:
             default_target_sheet=def_target,
         )
 
-        index = build_sheet_index(
-            state,
-            legacy_cache,
-            include_extra_for_tracking=bool(cfg.get("include_legacy_missing_for_tracking", True)),
-        )
+        index = _build_index_for_cfg(cfg, state, legacy_cache)
         annotated = annotate_new_books(deduped, index)
         books_dicts = [b.to_dict() for b in annotated]
         series_history_targets = build_series_history_targets(state)
@@ -1297,11 +1333,7 @@ def create_app() -> Flask:
         state_cache = storage.get_kv("sheet_state", {}) or {}
         legacy_cache = storage.get_kv("legacy_data")
         if state_cache or legacy_cache:
-            live_index = build_sheet_index(
-                state_cache,
-                legacy_cache,
-                include_extra_for_tracking=bool(cfg.get("include_legacy_missing_for_tracking", True)),
-            )
+            live_index = _build_index_for_cfg(cfg, state_cache, legacy_cache)
             reannotate_book_dicts(latest.get("books", []), live_index)
         series_pub_map = build_series_publisher_map(state_cache, legacy_cache)
         series_history_targets = build_series_history_targets(state_cache)
@@ -1323,6 +1355,7 @@ def create_app() -> Flask:
             )
             b["target_sheet"] = tgt
             b["target_source"] = tgt_src
+            b["is_final_volume"] = is_final_volume_title(b.get("title", ""))
             b["dismissed"] = b.get("book_key") in dismissed
             is_vip, vip_reasons = match_vip_watch(b, vip_cfg)
             is_bl, bl_reasons = match_blacklist(
@@ -1383,7 +1416,7 @@ def create_app() -> Flask:
         )
 
         state = storage.get_kv("sheet_state", {}) or {}
-        index = build_sheet_index(state, storage.get_kv("legacy_data"))
+        index = _build_index_for_cfg(cfg, state, storage.get_kv("legacy_data"))
         annotated = annotate_new_books(merged, index)
 
         latest["books"] = [b.to_dict() for b in annotated]
@@ -1476,11 +1509,7 @@ def create_app() -> Flask:
         legacy_cache = storage.get_kv("legacy_data")
         series_pub_map = build_series_publisher_map(state, legacy_cache, extra_books=merged)
         apply_series_publisher_inference(merged, series_pub_map, physical_publishers=phys_pubs)
-        index = build_sheet_index(
-            state,
-            legacy_cache,
-            include_extra_for_tracking=bool(cfg.get("include_legacy_missing_for_tracking", True)),
-        )
+        index = _build_index_for_cfg(cfg, state, legacy_cache)
         annotated = annotate_new_books(merged, index)
 
         latest["books"] = [b.to_dict() for b in annotated]
@@ -1517,7 +1546,20 @@ def create_app() -> Flask:
                 return jsonify({"ok": False, "error": "尚未設定 Google Apps Script 網址"}), 400
             state = gas.get_state()
             storage.set_kv("sheet_state", state)
-            index = build_sheet_index(state, storage.get_kv("legacy_data"))
+            cfg_cur = load_config()
+            # 若設定了額外分頁歸類，同步背景抓取動態額外分頁內容
+            extra_roles = cfg_cur.get("extra_sheet_roles") or {}
+            need_extra = [k for k, v in extra_roles.items() if v in ("tracking_only", "wishlist", "purchased")]
+            legacy_now = storage.get_kv("legacy_data") or {}
+            if need_extra:
+                try:
+                    ex_res = gas.read_extra_sheets(need_extra)
+                    if isinstance(ex_res, dict) and isinstance(ex_res.get("extra_sheets"), dict):
+                        legacy_now["extra_sheets"] = ex_res["extra_sheets"]
+                        storage.set_kv("legacy_data", legacy_now)
+                except Exception:
+                    pass
+            index = _build_index_for_cfg(cfg_cur, state, legacy_now)
             checked = check_submit_conflicts(selected, index)
             if checked["conflicts"]:
                 c_titles = "、".join(c.get("title", "")[:24] for c in checked["conflicts"][:5])
@@ -1582,7 +1624,7 @@ def create_app() -> Flask:
             latest = storage.get_kv("latest_fetch")
             if latest and latest.get("books"):
                 items = [BookItem.from_raw(b, physical_publishers=phys_pubs) for b in latest["books"]]
-                index = build_sheet_index(state, storage.get_kv("legacy_data"))
+                index = _build_index_for_cfg(cfg, state, storage.get_kv("legacy_data"))
                 latest["books"] = [b.to_dict() for b in annotate_new_books(items, index)]
                 storage.set_kv("latest_fetch", latest)
             logger.success(
@@ -1616,7 +1658,7 @@ def create_app() -> Flask:
         tracked_summary = []
         if state:
             try:
-                index = build_sheet_index(state, storage.get_kv("legacy_data"))
+                index = _build_index_for_cfg(load_config(), state, storage.get_kv("legacy_data"))
                 tracked_summary = index["tracked_list"]
             except Exception:
                 tracked_summary = []
@@ -1643,7 +1685,20 @@ def create_app() -> Flask:
         try:
             state = gas.get_state()
             storage.set_kv("sheet_state", state)
-            index = build_sheet_index(state, storage.get_kv("legacy_data"))
+            cfg_cur = load_config()
+            # 若設定了額外分頁歸類，同步背景抓取動態額外分頁內容
+            extra_roles = cfg_cur.get("extra_sheet_roles") or {}
+            need_extra = [k for k, v in extra_roles.items() if v in ("tracking_only", "wishlist", "purchased")]
+            legacy_now = storage.get_kv("legacy_data") or {}
+            if need_extra:
+                try:
+                    ex_res = gas.read_extra_sheets(need_extra)
+                    if isinstance(ex_res, dict) and isinstance(ex_res.get("extra_sheets"), dict):
+                        legacy_now["extra_sheets"] = ex_res["extra_sheets"]
+                        storage.set_kv("legacy_data", legacy_now)
+                except Exception:
+                    pass
+            index = _build_index_for_cfg(cfg_cur, state, legacy_now)
             return jsonify({
                 "ok": True,
                 "configured": True,
@@ -1656,7 +1711,7 @@ def create_app() -> Flask:
 
     @app.route("/api/sheet/revert_purchased", methods=["POST"])
     def api_sheet_revert_purchased():
-        """v2.6.0：將誤刷／誤移入「已購買清單(新)」的書籍一鍵退回原本的「待購買清單」或「電子書待購買清單」。"""
+        """將誤刷／誤移入「已購買清單(新)」的書籍一鍵退回原本的「待購買清單」或「電子書待購買清單」。"""
         data = request.get_json(force=True) or {}
         book_key = str(data.get("book_key") or "").strip()
         title = str(data.get("title") or "").strip()
@@ -1735,7 +1790,7 @@ def create_app() -> Flask:
 
     @app.route("/api/sheet/delete_book", methods=["POST"])
     def api_sheet_delete_book():
-        """v2.6.0：從待購買清單、電子書待購買清單或已購買清單(新)安全刪除指定書籍。"""
+        """從待購買清單、電子書待購買清單或已購買清單(新)安全刪除指定書籍。"""
         data = request.get_json(force=True) or {}
         sheet_type = str(data.get("sheet_type") or "").strip().lower()
         if sheet_type not in ("physical", "ebook", "purchased"):
@@ -1787,7 +1842,7 @@ def create_app() -> Flask:
 
     @app.route("/api/sheet/update_book", methods=["POST"])
     def api_sheet_update_book():
-        """v2.7.0：單筆即時編輯待購買／電子書待購／已購買清單的任意欄位。"""
+        """單筆即時編輯待購買／電子書待購／已購買清單的任意欄位。"""
         data = request.get_json(force=True) or {}
         sheet_type = str(data.get("sheet_type") or "").strip().lower()
         if sheet_type not in ("physical", "ebook", "purchased"):
@@ -1848,7 +1903,7 @@ def create_app() -> Flask:
 
     @app.route("/api/sheet/lend_book", methods=["POST"])
     def api_sheet_lend_book():
-        """v2.7.0：標記已購買書籍「🤝 借出給誰」或「📥 已歸還」（以結構化標籤安全保存於備註欄，零破壞表結構）。"""
+        """標記已購買書籍「🤝 借出給誰」或「📥 已歸還」（以結構化標籤安全保存於備註欄，零破壞表結構）。"""
         data = request.get_json(force=True) or {}
         book_key = str(data.get("book_key") or "").strip()
         title = str(data.get("title") or "").strip()
@@ -1889,7 +1944,7 @@ def create_app() -> Flask:
 
     @app.route("/api/sheet/move_wishlist", methods=["POST"])
     def api_sheet_move_wishlist():
-        """v2.7.0：將待購書籍在「實體待購買清單」⇄「電子書待購買清單」間一鍵互轉。"""
+        """將待購書籍在「實體待購買清單」⇄「電子書待購買清單」間一鍵互轉。"""
         data = request.get_json(force=True) or {}
         from_sheet = str(data.get("from_sheet") or "").strip().lower()
         to_sheet = str(data.get("to_sheet") or "").strip().lower()
@@ -1953,6 +2008,125 @@ def create_app() -> Flask:
             return jsonify(resp_payload)
         except GasClientError as exc:
             logger.error("試算表", "sheet.move_wishlist_fail", f"待購分頁搬移失敗：{exc}")
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    @app.route("/api/sheet/batch_update_books", methods=["POST"])
+    def api_sheet_batch_update_books():
+        """v3.0.0：單次請求批次更新多筆書籍的閱讀狀態／評分／書櫃位置／書況或任意欄位。"""
+        data = request.get_json(force=True) or {}
+        sheet_type = str(data.get("sheet_type") or "purchased").strip().lower()
+        items = data.get("items") or []
+        read_status = data.get("read_status")
+        rating = data.get("rating")
+        location = data.get("location")
+        condition = data.get("condition")
+        if not items or not isinstance(items, list):
+            return jsonify({"ok": False, "error": "請先勾選至少一本書籍"}), 400
+
+        state = storage.get_kv("sheet_state") or {}
+        list_key = "purchased" if sheet_type == "purchased" else ("ebook_wishlist" if sheet_type == "ebook" else "wishlist")
+        rows = state.get(list_key) or []
+        gas_items: List[Dict[str, Any]] = []
+
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            bk = str(it.get("book_key") or "").strip()
+            ot = str(it.get("orig_title") or it.get("title") or "").strip()
+            oi = normalize_isbn(str(it.get("orig_isbn") or it.get("isbn") or ""))
+            cur_note = str(it.get("current_note") or "")
+            # 若前端未傳 current_note，從快取找到原本備註以確保保留 [電子書] 與 [借出:...]
+            matched_row = None
+            for r in rows:
+                rk = str(r.get("辨識鍵") or r.get("書名") or "").strip()
+                ri = normalize_isbn(str(r.get("ISBN") or ""))
+                rt = str(r.get("書名") or "").strip()
+                if (bk and rk == bk) or (oi and ri == oi) or (ot and rt == ot):
+                    matched_row = r
+                    if not cur_note:
+                        cur_note = str(r.get("備註") or "")
+                    break
+            updates = dict(it.get("updates") or {})
+            if any(x is not None for x in (read_status, rating, location, condition)):
+                new_note = update_book_note_tags(
+                    cur_note,
+                    read_status=read_status,
+                    rating=rating,
+                    location=location,
+                    condition=condition,
+                )
+                updates["note"] = new_note
+            if not updates:
+                continue
+            gas_items.append({
+                "sheet_type": sheet_type,
+                "book_key": bk,
+                "orig_title": ot,
+                "orig_isbn": oi,
+                "updates": updates,
+            })
+            if matched_row is not None and "note" in updates:
+                matched_row["備註"] = updates["note"]
+
+        if not gas_items:
+            return jsonify({"ok": False, "error": "沒有可更新的欄位"}), 400
+        try:
+            res = get_gas().batch_update_books(gas_items)
+            storage.set_kv("sheet_state", state)
+            threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
+            logger.success("試算表", "sheet.batch_update", f"批次更新完成：{res.get('updated', len(gas_items))} 本書籍")
+            return jsonify({"ok": True, "result": res, "updated": res.get("updated", len(gas_items))})
+        except GasClientError as exc:
+            logger.error("試算表", "sheet.batch_update_fail", f"批次更新失敗：{exc}")
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    @app.route("/api/sheet/batch_move_wishlist", methods=["POST"])
+    def api_sheet_batch_move_wishlist():
+        """v3.0.0：單次請求批次將多筆待購書籍於「實體待購買清單」⇄「電子書待購買清單」間互轉。"""
+        data = request.get_json(force=True) or {}
+        from_sheet = str(data.get("from_sheet") or "").strip().lower()
+        to_sheet = str(data.get("to_sheet") or "").strip().lower()
+        items = data.get("items") or []
+        remember_series = bool(data.get("remember_series", False))
+        if from_sheet not in ("physical", "ebook") or to_sheet not in ("physical", "ebook") or from_sheet == to_sheet:
+            return jsonify({"ok": False, "error": "來源與目標待購分頁參數無效"}), 400
+        if not items or not isinstance(items, list):
+            return jsonify({"ok": False, "error": "請先勾選至少一本待購書籍"}), 400
+        try:
+            res = get_gas().batch_move_wishlist(from_sheet, to_sheet, items)
+            state = storage.get_kv("sheet_state") or {}
+            src_field = "wishlist" if from_sheet == "physical" else "ebook_wishlist"
+            dst_field = "wishlist" if to_sheet == "physical" else "ebook_wishlist"
+            target_keys = {str(x.get("book_key") or "").strip() for x in items if x.get("book_key")}
+            target_titles = {str(x.get("title") or "").strip() for x in items if x.get("title")}
+            kept = []
+            for r in (state.get(src_field) or []):
+                rk = str(r.get("辨識鍵") or r.get("書名") or "").strip()
+                rt = str(r.get("書名") or "").strip()
+                if (rk and rk in target_keys) or (rt and rt in target_titles):
+                    state.setdefault(dst_field, []).append(dict(r))
+                else:
+                    kept.append(r)
+            state[src_field] = kept
+            storage.set_kv("sheet_state", state)
+            saved_overrides = None
+            if remember_series:
+                cfg_now = load_config()
+                ov_map = dict(cfg_now.get("series_target_overrides") or {})
+                for x in items:
+                    sn = parse_book_title(str(x.get("title") or "")).series_name
+                    if sn:
+                        ov_map[sn] = to_sheet
+                saved_overrides = save_config({"series_target_overrides": ov_map}).get("series_target_overrides")
+            threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
+            dest_label = res.get("destination") or ("電子書待購買清單" if to_sheet == "ebook" else "待購買清單")
+            logger.success("試算表", "sheet.batch_move_wishlist", f"已批次搬移 {res.get('moved', len(items))} 本至「{dest_label}」")
+            out_p = {"ok": True, "result": res, "moved": res.get("moved", len(items)), "destination": dest_label}
+            if saved_overrides is not None:
+                out_p["series_target_overrides"] = saved_overrides
+            return jsonify(out_p)
+        except GasClientError as exc:
+            logger.error("試算表", "sheet.batch_move_fail", f"批次搬移失敗：{exc}")
             return jsonify({"ok": False, "error": str(exc)}), 400
 
     @app.route("/api/sheet/init", methods=["POST"])
@@ -2440,13 +2614,18 @@ def create_app() -> Flask:
             gas = get_gas()
             state = gas.get_state()
             legacy = gas.get_legacy_data()
+            extra_roles = cfg.get("extra_sheet_roles") or {}
+            need_extra = [k for k, v in extra_roles.items() if v in ("tracking_only", "wishlist", "purchased")]
+            if need_extra:
+                try:
+                    ex_res = gas.read_extra_sheets(need_extra)
+                    if isinstance(ex_res, dict) and isinstance(ex_res.get("extra_sheets"), dict):
+                        legacy["extra_sheets"] = ex_res["extra_sheets"]
+                except Exception:
+                    pass
             storage.set_kv("sheet_state", state)
             storage.set_kv("legacy_data", legacy)
-            index = build_sheet_index(
-                state,
-                legacy,
-                include_extra_for_tracking=bool(cfg.get("include_legacy_missing_for_tracking", True)),
-            )
+            index = _build_index_for_cfg(cfg, state, legacy)
             res = gas.sync_tracked_series(index["tracked_list"])
             logger.success("試算表", "tracked.sync.done", f"已重新彙整並同步 {len(index['tracked_list'])} 個追蹤系列至試算表")
             return jsonify({"ok": True, "result": res, "tracked_list": index["tracked_list"]})
@@ -2647,11 +2826,7 @@ def create_app() -> Flask:
 
             state = gas.get_state()
             storage.set_kv("sheet_state", state)
-            index = build_sheet_index(
-                state,
-                legacy,
-                include_extra_for_tracking=bool(cfg.get("include_legacy_missing_for_tracking", True)),
-            )
+            index = _build_index_for_cfg(cfg, state, legacy)
             tracked_res = gas.sync_tracked_series(index["tracked_list"])
             return jsonify({"ok": True, "wishlist": res, "purchased": pur_res, "tracked": tracked_res})
         except GasClientError as exc:
@@ -2660,7 +2835,63 @@ def create_app() -> Flask:
     # ==================== 系統設定、自動排程（A/B/C）、動作 LOG & GAS 程式碼 ====================
     @app.route("/api/config", methods=["GET"])
     def api_get_config():
-        return jsonify({"ok": True, "config": load_config(), "genre_catalog": GENRE_CATALOG})
+        return jsonify({
+            "ok": True,
+            "app_version": APP_VERSION,
+            "config": load_config(),
+            "genre_catalog": GENRE_CATALOG,
+        })
+
+    @app.route("/api/config/export", methods=["GET"])
+    def api_config_export():
+        """v3.0.0：匯出不含密鑰的個人規則快照（或加 ?full=1 匯出完整移機備份）。"""
+        cfg = load_config()
+        full = request.args.get("full") == "1"
+        payload = cfg if full else export_portable_rules(cfg)
+        fname = "booktracker_config_full.json" if full else "booktracker_rules_backup.json"
+        return Response(
+            json.dumps(payload, ensure_ascii=False, indent=2),
+            mimetype="application/json",
+            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+        )
+
+    @app.route("/api/config/import", methods=["POST"])
+    def api_config_import():
+        """v3.0.0：匯入本機備份的設定／規則 JSON 並寫入主程式 config.json。"""
+        data = request.get_json(force=True) or {}
+        if not isinstance(data, dict) or not data:
+            return jsonify({"ok": False, "error": "匯入內容不是有效的 JSON 設定物件"}), 400
+        clean = {k: v for k, v in data.items() if k != "schema"}
+        saved = save_config(clean)
+        logger.success("設定", "config.import", f"已匯入設定檔（共 {len(clean)} 項欄位）")
+        return jsonify({"ok": True, "config": saved, "imported_keys": len(clean)})
+
+    @app.route("/api/config/cloud_backup", methods=["POST"])
+    def api_config_cloud_backup():
+        """v3.0.0：將不含密鑰的個人規則快照安全備份至 Google 試算表隱藏分頁。"""
+        try:
+            snap = export_portable_rules(load_config())
+            res = get_gas().save_settings_backup(snap)
+            logger.success("設定", "config.cloud_backup", f"已將個人規則備份至試算表隱藏分頁（{res.get('updated_at', '')}）")
+            return jsonify({"ok": True, "result": res})
+        except GasClientError as exc:
+            logger.error("設定", "config.cloud_backup_fail", f"雲端備份規則失敗：{exc}")
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    @app.route("/api/config/cloud_restore", methods=["POST"])
+    def api_config_cloud_restore():
+        """v3.0.0：從 Google 試算表隱藏分頁還原個人規則快照（保留本機密鑰不動）。"""
+        try:
+            res = get_gas().load_settings_backup()
+            if not res.get("found") or not isinstance(res.get("snapshot"), dict):
+                return jsonify({"ok": False, "error": "試算表內尚未找到規則備份紀錄，請先按「雲端備份規則」"}), 404
+            snap = {k: v for k, v in res["snapshot"].items() if k != "schema"}
+            saved = save_config(snap)
+            logger.success("設定", "config.cloud_restore", f"已從試算表還原個人規則（備份時間：{res.get('updated_at', '')}）")
+            return jsonify({"ok": True, "config": saved, "updated_at": res.get("updated_at", ""), "version": res.get("version", "")})
+        except GasClientError as exc:
+            logger.error("設定", "config.cloud_restore_fail", f"雲端還原規則失敗：{exc}")
+            return jsonify({"ok": False, "error": str(exc)}), 400
 
     @app.route("/api/config", methods=["POST"])
     def api_save_config():
@@ -2758,7 +2989,7 @@ def create_app() -> Flask:
         except Exception as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400
 
-    # ==================== v2.5 特別關注 / 黑名單 / 條碼槍 / 統計 / 分享包 / Excel 備份 ====================
+    # ==================== 特別關注 / 黑名單 / 系列分流 / 條碼槍 / 統計 / 分享包 / Excel 備份（v3.0.0） ====================
     def _mutate_rule(section: str, data: Dict[str, Any]):
         action = str(data.get("action") or "add").lower()
         cfg = load_config()
@@ -2818,7 +3049,7 @@ def create_app() -> Flask:
 
     @app.route("/api/rules/series_target", methods=["POST"])
     def api_rules_series_target():
-        """v2.9.0：管理單一系列專屬「實體／電子書」分流記憶（第 1 順位）與舊書習慣自動繼承開關（第 2 順位）。"""
+        """管理單一系列專屬「實體／電子書」分流記憶（第 1 順位）與舊書習慣自動繼承開關（第 2 順位）。"""
         data = request.get_json(force=True) or {}
         action = str(data.get("action") or "set").strip().lower()
         cfg_now = load_config()
@@ -3126,14 +3357,193 @@ def create_app() -> Flask:
         barcode_scanner.clear_recent_scans()
         return jsonify({"ok": True})
 
+    @app.route("/api/rules/extra_sheets", methods=["POST"])
+    def api_rules_extra_sheets():
+        """v3.0.0：儲存自動偵測到的額外試算表分頁歸類（ignore / tracking_only / wishlist / purchased）並同步讀取。"""
+        data = request.get_json(force=True) or {}
+        roles = data.get("extra_sheet_roles")
+        if not isinstance(roles, dict):
+            return jsonify({"ok": False, "error": "extra_sheet_roles 必須為字典"}), 400
+        saved = save_config({"extra_sheet_roles": roles})
+        clean_roles = saved.get("extra_sheet_roles") or {}
+        need_names = [k for k, v in clean_roles.items() if v in ("tracking_only", "wishlist", "purchased")]
+        fetched_counts: Dict[str, int] = {}
+        gas = get_gas()
+        if gas.is_configured() and need_names:
+            try:
+                ex_res = gas.read_extra_sheets(need_names)
+                ex_map = ex_res.get("extra_sheets") if isinstance(ex_res, dict) else {}
+                if isinstance(ex_map, dict):
+                    legacy_now = storage.get_kv("legacy_data") or {}
+                    legacy_now["extra_sheets"] = ex_map
+                    storage.set_kv("legacy_data", legacy_now)
+                    fetched_counts = {k: len(v or []) for k, v in ex_map.items()}
+            except GasClientError as exc:
+                logger.warn("設定", "rules.extra_sheets.fetch_warn", f"動態讀取額外分頁失敗（請確認 GAS 已升級至 v3.0.0）：{exc}")
+        logger.success("設定", "rules.extra_sheets.save", f"已更新額外試算表分頁歸類（啟用 {len(need_names)} 個分頁）")
+        return jsonify({"ok": True, "extra_sheet_roles": clean_roles, "fetched_counts": fetched_counts})
+
+    @app.route("/api/rules/series_status", methods=["POST"])
+    def api_rules_series_status():
+        """v3.0.0：設定追蹤系列狀態（ongoing / completed / paused / dropped）。"""
+        data = request.get_json(force=True) or {}
+        raw_series = str(data.get("series") or "").strip()
+        status = str(data.get("status") or "ongoing").strip().lower()
+        if not raw_series:
+            return jsonify({"ok": False, "error": "請提供系列名稱"}), 400
+        if status not in ("ongoing", "completed", "paused", "dropped"):
+            return jsonify({"ok": False, "error": "無效的系列狀態"}), 400
+        cfg_now = load_config()
+        st_map = dict(cfg_now.get("series_statuses") or {})
+        if status == "ongoing":
+            st_map.pop(raw_series, None)
+        else:
+            st_map[raw_series] = status
+        saved = save_config({"series_statuses": st_map})
+        lbl = {"ongoing": "🟢 追更中", "completed": "🏆 已完結", "paused": "⏸️ 暫緩補坑", "dropped": "🚫 已棄坑"}[status]
+        logger.info("追蹤系列", "rules.series_status", f"已將《{raw_series}》狀態設為「{lbl}」")
+        return jsonify({"ok": True, "series_statuses": saved.get("series_statuses") or {}})
+
+    @app.route("/api/rules/similar_series", methods=["GET"])
+    def api_rules_similar_series():
+        """v3.0.0：掃描疑似同名系列供合併精靈使用。"""
+        cfg = load_config()
+        state = storage.get_kv("sheet_state", {}) or {}
+        legacy = storage.get_kv("legacy_data")
+        idx = _build_index_for_cfg(cfg, state, legacy)
+        pairs = find_similar_series_pairs(idx.get("tracked_list") or [], cfg.get("series_aliases") or {})
+        return jsonify({"ok": True, "pairs": pairs, "series_aliases": cfg.get("series_aliases") or {}})
+
+    @app.route("/api/rules/series_alias", methods=["POST"])
+    def api_rules_series_alias():
+        """v3.0.0：新增或移除系列別名合併規則（將 alias 歸併至 canonical 主系列）。"""
+        data = request.get_json(force=True) or {}
+        action = str(data.get("action") or "add").strip().lower()
+        alias = str(data.get("alias") or "").strip()
+        canonical = str(data.get("canonical") or "").strip()
+        if not alias:
+            return jsonify({"ok": False, "error": "請提供要合併的系列名稱"}), 400
+        cfg_now = load_config()
+        amap = dict(cfg_now.get("series_aliases") or {})
+        if action == "remove":
+            amap.pop(alias, None)
+            saved = save_config({"series_aliases": amap})
+            logger.info("追蹤系列", "rules.series_alias.remove", f"已解除系列別名合併：《{alias}》")
+            return jsonify({"ok": True, "series_aliases": saved.get("series_aliases") or {}})
+        if not canonical or alias == canonical:
+            return jsonify({"ok": False, "error": "請提供不同的主系列名稱"}), 400
+        amap[alias] = canonical
+        saved = save_config({"series_aliases": amap})
+        logger.success("追蹤系列", "rules.series_alias.add", f"已建立系列合併規則：《{alias}》 → 《{canonical}》")
+        return jsonify({"ok": True, "series_aliases": saved.get("series_aliases") or {}})
+
+    @app.route("/api/search/global", methods=["GET"])
+    def api_search_global():
+        """v3.0.0：Ctrl+K 全域速查，毫秒級跨「已購買／實體待購／電子待購／本期新書／追蹤系列」一次搜尋。"""
+        q = str(request.args.get("q") or "").strip()
+        if not q:
+            return jsonify({"ok": True, "query": "", "purchased": [], "wishlist": [], "newbooks": [], "tracked": []})
+        ql = q.lower()
+        qd = re.sub(r"[^0-9x]", "", ql)
+        cfg = load_config()
+        state = storage.get_kv("sheet_state", {}) or {}
+        latest = storage.get_kv("latest_fetch", {}) or {}
+        legacy = storage.get_kv("legacy_data")
+
+        def _hit_row(r: Dict[str, Any]) -> bool:
+            isbn = normalize_isbn(str(r.get("ISBN") or r.get("isbn") or "")).lower()
+            if len(qd) >= 8 and isbn and qd in isbn:
+                return True
+            hay = " ".join(str(r.get(k) or "") for k in ("書名", "title", "作者", "author", "出版社", "publisher", "備註", "note", "ISBN", "isbn")).lower()
+            return ql in hay
+
+        pur_hits = []
+        for r in (state.get("purchased") or []):
+            if _hit_row(r):
+                tags = parse_book_note_tags(str(r.get("備註") or ""))
+                pur_hits.append({
+                    "title": r.get("書名", ""),
+                    "publisher": r.get("出版社", ""),
+                    "author": r.get("作者", ""),
+                    "date": r.get("購買日期", ""),
+                    "isbn": r.get("ISBN", ""),
+                    "is_ebook": tags["is_ebook"],
+                    "read_status": tags["read_status"],
+                    "rating": tags["rating"],
+                    "location": tags["location"],
+                    "condition": tags["condition"],
+                    "loan": tags["loan"],
+                })
+                if len(pur_hits) >= 20:
+                    break
+
+        wl_hits = []
+        for kind_lbl, arr in (("實體待購", state.get("wishlist") or []), ("電子書待購", state.get("ebook_wishlist") or [])):
+            for r in arr:
+                if _hit_row(r):
+                    wl_hits.append({
+                        "sheet": kind_lbl,
+                        "title": r.get("書名", ""),
+                        "publisher": r.get("出版社", ""),
+                        "publish_date": r.get("出版日", ""),
+                        "sale_price": r.get("優惠價") or r.get("定價") or "",
+                        "isbn": r.get("ISBN", ""),
+                    })
+                    if len(wl_hits) >= 20:
+                        break
+
+        nb_hits = []
+        for b in (latest.get("books") or []):
+            if _hit_row(b):
+                nb_hits.append({
+                    "title": b.get("title", ""),
+                    "publisher": b.get("publisher", ""),
+                    "publish_date": b.get("publish_date", ""),
+                    "sale_price": b.get("sale_price", ""),
+                    "store": b.get("store", ""),
+                    "url": b.get("url", ""),
+                })
+                if len(nb_hits) >= 15:
+                    break
+
+        idx = _build_index_for_cfg(cfg, state, legacy)
+        tr_hits = [
+            {
+                "series_name": t["series_name"],
+                "max_volume_label": t.get("max_volume_label", ""),
+                "bought_count": t.get("bought_count", 0),
+                "wishlist_count": t.get("wishlist_count", 0),
+                "status": t.get("status", "ongoing"),
+            }
+            for t in (idx.get("tracked_list") or [])
+            if ql in str(t.get("series_name") or "").lower()
+        ][:15]
+
+        return jsonify({
+            "ok": True,
+            "query": q,
+            "purchased": pur_hits,
+            "wishlist": wl_hits,
+            "newbooks": nb_hits,
+            "tracked": tr_hits,
+        })
+
     @app.route("/api/analytics/overview", methods=["GET"])
     def api_analytics_overview():
         cfg = load_config()
         state = storage.get_kv("sheet_state", {}) or {}
         legacy = storage.get_kv("legacy_data")
         latest = storage.get_kv("latest_fetch", {}) or {}
-        stats = compute_collection_stats(state)
-        gaps = detect_volume_gaps(state, legacy)
+        stats = compute_collection_stats(
+            state,
+            monthly_budget_limit=int(cfg.get("monthly_budget_limit") or 0),
+        )
+        gaps = detect_volume_gaps(
+            state,
+            legacy,
+            series_statuses=cfg.get("series_statuses") or {},
+            series_aliases=cfg.get("series_aliases") or {},
+        )
         upcoming = compute_upcoming_releases(state, latest.get("books") or [], days_ahead=14, vip_cfg=cfg.get("vip_watch"))
         health = storage.get_scraper_health()
         return jsonify({
@@ -3346,6 +3756,7 @@ def main() -> None:
             base_url=url,
             on_fetch_now=lambda: app.scheduler.run_fetch_exclusive("manual"),  # type: ignore[attr-defined]
             on_quit=lambda: os._exit(0),
+            app_version=APP_VERSION,
         )
 
     if not args.no_browser and cfg.get("auto_open_browser", True):

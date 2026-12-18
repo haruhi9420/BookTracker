@@ -1,24 +1,30 @@
 """
-進階書庫分析與工具引擎（core/analytics.py，v2.5.0）
+進階書庫分析與工具引擎（core/analytics.py，v3.0.0）
 ============================================================
 提供：
-  1. 👑 特別關注（VIP Watch）與 🚫 黑名單（Blacklist）精準匹配引擎
-  2. 💰 藏書預算與消費統計儀表板（實體／電子書／已購／出版社佔比／月度消費）
-  3. 🔍 斷集／漏集偵測器（Gap Detector，自動揪出系列漏收的中間集數）
-  4. 📥 雲端試算表一鍵離線備份為 Excel（.xlsx）
-  5. 📦 一鍵匯出「去識別化乾淨分享壓縮包（.zip）」（嚴格排除 config / data / logs）
+  1. 👑 特別關注（VIP Watch）與 🚫 黑名單（Blacklist，含統合書店官方分類排除）
+  2. 💰 藏書預算、每月警戒線、積書率、久借提醒與年度藏書回顧（Year in Books）
+  3. 🔍 斷集／漏集偵測器（Gap Detector，支援已棄坑／暫緩排除與系列別名合併）
+  4. 🧩 疑似同名系列合併精靈（SequenceMatcher 模糊健檢）
+  5. 📥 雲端試算表一鍵離線備份為 Excel（.xlsx）與去識別化乾淨分享包（.zip）
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
 from datetime import datetime
+from difflib import SequenceMatcher
 from pathlib import Path
 import re
 from typing import Any, Dict, List, Optional, Set, Tuple
 import zipfile
 
-from core.normalizer import normalize_publisher, parse_book_title
+from core.normalizer import (
+    normalize_publisher,
+    parse_book_title,
+    parse_book_note_tags,
+    resolve_series_alias,
+)
 
 
 def _norm_match_str(s: str) -> str:
@@ -80,7 +86,7 @@ def match_vip_watch(book: Dict[str, Any], vip_cfg: Optional[Dict[str, Any]]) -> 
     return bool(reasons), reasons
 
 
-# v2.8.0 統合各網路書店官方子分類的通用題材／受眾標準目錄（供全族群自由勾選排除）
+# 統合各網路書店官方子分類的通用題材／受眾標準目錄（供全族群自由勾選排除）
 GENRE_CATALOG: List[Dict[str, Any]] = [
     {
         "group": "受眾／取向",
@@ -259,14 +265,23 @@ def _is_unreleased_date(raw_date: Any, today_str: str) -> bool:
     return False
 
 
-def compute_collection_stats(sheet_state: Optional[Dict[str, Any]], today_str: Optional[str] = None) -> Dict[str, Any]:
-    """依據 Google 試算表目前狀態計算購書預算（含已發售／未發售預購拆解）、已購花費、折扣節省、出版社佔比與月度統計。"""
+def compute_collection_stats(
+    sheet_state: Optional[Dict[str, Any]],
+    today_str: Optional[str] = None,
+    monthly_budget_limit: int = 0,
+) -> Dict[str, Any]:
+    """依據 Google 試算表目前狀態計算購書預算（含已發售／未發售預購、每月警戒線）、積書率、久借提醒與年度藏書回顧。"""
     st = sheet_state or {}
     phys_rows = st.get("wishlist") or []
     ebook_rows = st.get("ebook_wishlist") or []
     pur_rows = st.get("purchased") or []
     today_ymd = today_str or datetime.now().strftime("%Y-%m-%d")
     this_year = today_ymd[:4]
+    this_ym = today_ymd[:7]
+    try:
+        today_dt = datetime.strptime(today_ymd[:10], "%Y-%m-%d").date()
+    except Exception:
+        today_dt = datetime.now().date()
 
     def _agg(rows: List[Dict[str, Any]]) -> Tuple[int, int, int, int, int, int, int, int]:
         cnt = 0
@@ -303,20 +318,127 @@ def compute_collection_stats(sheet_state: Optional[Dict[str, Any]], today_str: O
 
     year_cnt = 0
     year_cost = 0
+    cur_month_spent = 0
     month_map: Dict[str, Dict[str, int]] = defaultdict(lambda: {"count": 0, "cost": 0})
+
+    # v3.0.0：閱讀進度與積書率、久借未還、特裝 vs 普通版、年度藏書回顧
+    read_cnt = 0
+    reading_cnt = 0
+    unread_cnt = 0
+    old_unread_books: List[Dict[str, Any]] = []
+    overdue_loans: List[Dict[str, Any]] = []
+    special_cnt = 0
+    special_cost = 0
+    normal_cnt = 0
+    normal_cost = 0
+    yearly_raw: Dict[str, Dict[str, Any]] = {}
+
+    def _get_year_bucket(yr: str) -> Dict[str, Any]:
+        return yearly_raw.setdefault(
+            yr,
+            {
+                "year": yr,
+                "total_books": 0,
+                "physical_count": 0,
+                "ebook_count": 0,
+                "total_spent": 0,
+                "total_saved": 0,
+                "special_count": 0,
+                "pubs": defaultdict(int),
+                "authors": defaultdict(int),
+                "months": defaultdict(int),
+                "most_expensive": None,
+            },
+        )
+
     for r in pur_rows:
-        if not str(r.get("書名") or "").strip():
+        title = str(r.get("書名") or "").strip()
+        if not title:
             continue
         pdate = str(r.get("購買日期") or r.get("出版日") or "").strip()
-        sp = _to_price(r.get("優惠價")) or _to_price(r.get("定價"))
+        lp = _to_price(r.get("定價"))
+        sp = _to_price(r.get("優惠價"))
+        eff = sp or lp
+        list_eff = lp or sp
+        saved_one = (list_eff - eff) if (list_eff > eff > 0) else 0
+        note_tags = parse_book_note_tags(str(r.get("備註") or ""))
+
+        edition = str(r.get("版本") or "").strip()
+        is_spec = bool(edition and edition != "普通版")
+        if is_spec:
+            special_cnt += 1
+            special_cost += eff
+        else:
+            normal_cnt += 1
+            normal_cost += eff
+
+        rs = note_tags["read_status"]
+        if rs == "read":
+            read_cnt += 1
+        elif rs == "reading":
+            reading_cnt += 1
+        else:
+            unread_cnt += 1
+            if re.match(r"^20\d{2}-\d{2}-\d{2}$", pdate[:10]):
+                try:
+                    d_buy = datetime.strptime(pdate[:10], "%Y-%m-%d").date()
+                    days_held = (today_dt - d_buy).days
+                    if days_held >= 180:
+                        old_unread_books.append({
+                            "title": title,
+                            "purchase_date": pdate[:10],
+                            "days_held": days_held,
+                            "location": note_tags["location"],
+                        })
+                except Exception:
+                    pass
+
+        loan = note_tags["loan"]
+        if loan:
+            ld = str(loan.get("date") or "").strip()[:10]
+            days_lent = 0
+            if re.match(r"^20\d{2}-\d{2}-\d{2}$", ld):
+                try:
+                    days_lent = (today_dt - datetime.strptime(ld, "%Y-%m-%d").date()).days
+                except Exception:
+                    days_lent = 0
+            if days_lent >= 30:
+                overdue_loans.append({
+                    "title": title,
+                    "borrower": loan["borrower"],
+                    "lend_date": ld,
+                    "days_lent": days_lent,
+                })
+
         if pdate.startswith(this_year):
             year_cnt += 1
-            year_cost += sp
-        m = re.match(r"^(20\d{2}-\d{2})", pdate)
+            year_cost += eff
+        if pdate.startswith(this_ym):
+            cur_month_spent += eff
+        m = re.match(r"^(20\d{2})-(\d{2})", pdate)
         if m:
-            ym = m.group(1)
+            yr_s, mo_s = m.group(1), m.group(2)
+            ym = f"{yr_s}-{mo_s}"
             month_map[ym]["count"] += 1
-            month_map[ym]["cost"] += sp
+            month_map[ym]["cost"] += eff
+            yb = _get_year_bucket(yr_s)
+            yb["total_books"] += 1
+            if note_tags["is_ebook"]:
+                yb["ebook_count"] += 1
+            else:
+                yb["physical_count"] += 1
+            yb["total_spent"] += eff
+            yb["total_saved"] += saved_one
+            if is_spec:
+                yb["special_count"] += 1
+            pub_n = normalize_publisher(str(r.get("出版社") or "")) or "未標示"
+            yb["pubs"][pub_n] += 1
+            au_n = str(r.get("作者") or "").strip()
+            if au_n:
+                yb["authors"][au_n] += 1
+            yb["months"][ym] += 1
+            if eff > 0 and (not yb["most_expensive"] or eff > yb["most_expensive"]["price"]):
+                yb["most_expensive"] = {"title": title, "price": eff, "publisher": pub_n}
 
     pub_map: Dict[str, Dict[str, Any]] = {}
     for bucket, rows in (("physical", phys_rows), ("ebook", ebook_rows), ("purchased", pur_rows)):
@@ -334,6 +456,35 @@ def compute_collection_stats(sheet_state: Optional[Dict[str, Any]], today_str: O
         {"month": ym, "count": month_map[ym]["count"], "cost": month_map[ym]["cost"]}
         for ym in sorted(month_map.keys())[-12:]
     ]
+
+    # 整理年度藏書回顧（按年份新 -> 舊）
+    yearly_recap: Dict[str, Dict[str, Any]] = {}
+    for yr_k in sorted(yearly_raw.keys(), reverse=True):
+        yb = yearly_raw[yr_k]
+        peak_mo = max(yb["months"].items(), key=lambda kv: kv[1]) if yb["months"] else ("", 0)
+        yearly_recap[yr_k] = {
+            "year": yr_k,
+            "total_books": yb["total_books"],
+            "physical_count": yb["physical_count"],
+            "ebook_count": yb["ebook_count"],
+            "total_spent": yb["total_spent"],
+            "total_saved": yb["total_saved"],
+            "special_count": yb["special_count"],
+            "top_publishers": [{"name": k, "count": v} for k, v in sorted(yb["pubs"].items(), key=lambda kv: -kv[1])[:5]],
+            "top_authors": [{"name": k, "count": v} for k, v in sorted(yb["authors"].items(), key=lambda kv: -kv[1])[:5]],
+            "peak_month": {"month": peak_mo[0], "count": peak_mo[1]} if peak_mo[0] else None,
+            "most_expensive": yb["most_expensive"],
+        }
+
+    budget_lim = max(0, int(monthly_budget_limit or 0))
+    rel_wl_total = p_rel_sale + e_rel_sale
+    projected = cur_month_spent + rel_wl_total
+    budget_pct = int(round(projected * 100 / budget_lim)) if budget_lim > 0 else 0
+    budget_status = "disabled" if budget_lim <= 0 else ("over" if projected > budget_lim else ("warn" if budget_pct >= 80 else "ok"))
+
+    old_unread_books.sort(key=lambda x: -x["days_held"])
+    overdue_loans.sort(key=lambda x: -x["days_lent"])
+    backlog_pct = round(unread_cnt * 100.0 / b_cnt, 1) if b_cnt > 0 else 0.0
 
     return {
         "physical_wishlist_count": p_cnt,
@@ -362,6 +513,31 @@ def compute_collection_stats(sheet_state: Optional[Dict[str, Any]], today_str: O
         "total_books": p_cnt + e_cnt + b_cnt,
         "by_publisher": top_pubs,
         "by_month": recent_months,
+        "monthly_budget": {
+            "month": this_ym,
+            "limit": budget_lim,
+            "spent": cur_month_spent,
+            "released_wishlist": rel_wl_total,
+            "projected": projected,
+            "pct": budget_pct,
+            "status": budget_status,
+        },
+        "special_edition_stats": {
+            "special_count": special_cnt,
+            "special_cost": special_cost,
+            "normal_count": normal_cnt,
+            "normal_cost": normal_cost,
+        },
+        "reading_stats": {
+            "read_count": read_cnt,
+            "reading_count": reading_cnt,
+            "unread_count": unread_cnt,
+            "backlog_rate_pct": backlog_pct,
+            "old_unread_books": old_unread_books[:30],
+        },
+        "overdue_loans": overdue_loans,
+        "yearly_recap": yearly_recap,
+        "recap_years": list(yearly_recap.keys()),
     }
 
 
@@ -408,33 +584,42 @@ def _extract_int_vols(row: Dict[str, Any]) -> List[int]:
 def detect_volume_gaps(
     sheet_state: Optional[Dict[str, Any]],
     legacy_data: Optional[Dict[str, Any]] = None,
+    series_statuses: Optional[Dict[str, str]] = None,
+    series_aliases: Optional[Dict[str, str]] = None,
 ) -> List[Dict[str, Any]]:
     """
-    掃描所有藏書分頁（待購買清單、電子書待購買清單、已購買清單(新)、舊已購買），
-    自動歸併「主標題＋副標題」同系列分裂（排除外傳／短篇集等衍生作），
+    掃描所有藏書分頁，自動套用系列別名合併與「已棄坑／暫緩」排除，
     揪出同系列中「缺少的中間集數」（例如已收 1,2,3,5 -> 提示缺少第 4 集）。
     """
     st = sheet_state or {}
     series_data: Dict[str, Dict[str, Any]] = {}
+    status_lookup: Dict[str, str] = {}
+    for k, v in (series_statuses or {}).items():
+        ks = parse_book_title(str(k)).series_key
+        if ks:
+            status_lookup[ks] = str(v or "").strip().lower()
 
     def _add(title: str, vols: List[int], pub: str, bucket: str):
         if not title or not vols:
             return
         p = parse_book_title(title)
-        sk = p.series_key
+        canon_name = resolve_series_alias(p.series_name, series_aliases)
+        sk = parse_book_title(canon_name).series_key if canon_name != p.series_name else p.series_key
         if not sk or len(sk) < 2:
             return
         rec = series_data.setdefault(
             sk,
             {
                 "series_key": sk,
-                "series_name": p.series_name,
+                "series_name": canon_name or p.series_name,
                 "publisher": "",
                 "purchased_vols": set(),
                 "wishlist_vols": set(),
             },
         )
-        if len(p.series_name) > len(rec["series_name"]) and len(p.series_name) <= 40:
+        if canon_name != p.series_name:
+            rec["series_name"] = canon_name
+        elif len(p.series_name) > len(rec["series_name"]) and len(p.series_name) <= 40:
             rec["series_name"] = p.series_name
         if pub and not rec["publisher"]:
             rec["publisher"] = normalize_publisher(pub)
@@ -488,6 +673,9 @@ def detect_volume_gaps(
     for sk, rec in series_data.items():
         if sk in merged_into:
             continue
+        # 已棄坑／暫緩補坑系列自動排除斷集警報
+        if status_lookup.get(sk) in ("dropped", "paused"):
+            continue
         all_vols = rec["purchased_vols"] | rec["wishlist_vols"]
         if len(all_vols) < 2:
             continue
@@ -514,6 +702,59 @@ def detect_volume_gaps(
 
     gaps.sort(key=lambda x: (x["missing_count"], -x["owned_count"], x["series_name"]))
     return gaps
+
+
+def find_similar_series_pairs(
+    tracked_list: List[Dict[str, Any]],
+    series_aliases: Optional[Dict[str, str]] = None,
+    min_score: float = 0.76,
+    max_pairs: int = 30,
+) -> List[Dict[str, Any]]:
+    """
+    v3.0.0 疑似同名系列合併精靈：
+    掃描追蹤系列清單，找出高度相似（前綴含副標或字元相似度 >= 0.76）的成對系列供使用者確認合併。
+    """
+    items = [x for x in (tracked_list or []) if str(x.get("series_name") or "").strip()]
+    alias_keys = {parse_book_title(k).series_key for k in (series_aliases or {}).keys() if k}
+    pairs: List[Dict[str, Any]] = []
+    n = len(items)
+    for i in range(n):
+        a = items[i]
+        ka = str(a.get("series_key") or parse_book_title(a["series_name"]).series_key)
+        if not ka or len(ka) < 3 or ka in alias_keys:
+            continue
+        for j in range(i + 1, n):
+            b = items[j]
+            kb = str(b.get("series_key") or parse_book_title(b["series_name"]).series_key)
+            if not kb or len(kb) < 3 or kb == ka or kb in alias_keys:
+                continue
+            # 排除明顯外傳／番外差異
+            short_k, long_k = (ka, kb) if len(ka) <= len(kb) else (kb, ka)
+            is_prefix = long_k.startswith(short_k) and len(short_k) >= 4
+            if is_prefix and _SPINOFF_SUFFIX_RE.search(long_k[len(short_k):]):
+                continue
+            sim = SequenceMatcher(None, ka, kb).ratio()
+            if is_prefix:
+                sim = max(sim, 0.88)
+            if sim < min_score:
+                continue
+            # 建議保留較短乾淨或冊數較多的系列為主名稱
+            cnt_a = (a.get("bought_count") or 0) + (a.get("wishlist_count") or 0)
+            cnt_b = (b.get("bought_count") or 0) + (b.get("wishlist_count") or 0)
+            if (cnt_b > cnt_a) or (cnt_b == cnt_a and len(b["series_name"]) < len(a["series_name"])):
+                canonical, alias = b, a
+            else:
+                canonical, alias = a, b
+            pairs.append({
+                "canonical": canonical["series_name"],
+                "alias": alias["series_name"],
+                "canonical_count": (canonical.get("bought_count") or 0) + (canonical.get("wishlist_count") or 0),
+                "alias_count": (alias.get("bought_count") or 0) + (alias.get("wishlist_count") or 0),
+                "score": round(sim * 100),
+                "reason": "前綴含副標差異" if is_prefix else "字元高度相似",
+            })
+    pairs.sort(key=lambda x: (-x["score"], -(x["canonical_count"] + x["alias_count"])))
+    return pairs[:max_pairs]
 
 
 def export_sheets_to_xlsx(sheet_state: Dict[str, Any], output_path: Path) -> Path:

@@ -79,7 +79,7 @@ def test_ebook_wishlist_recognized_in_index_and_gas_v2():
     assert "merge_purchased" in code
     assert '"ISBN"' in code
     assert "force_allow_duplicates" in code
-    assert "2.2.0" in code
+    assert "3.0.0" in code
     assert '"系列名",' not in code.split("const TRACKED_HEADERS")[0]
 
 

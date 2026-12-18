@@ -156,6 +156,110 @@ def normalize_publisher(raw_publisher: str) -> str:
     return cleaned
 
 
+def is_final_volume_title(title: str) -> bool:
+    """判斷書名是否標示為完結卷（例如 (13)完、(12)END、完結篇、最終卷，排除單行本(全)以免混淆）。"""
+    s = unicodedata.normalize("NFKC", str(title or "")).strip()
+    if not s:
+        return False
+    if re.search(r"(?:\(\s*\d+\s*\)\s*完|\(\s*\d+\s*完\s*\)|\d+\s*完(?:\s|$|【|\[|\()|\(\s*完\s*\)|\bEND\b|完結篇|最終卷|最終回)", s, re.IGNORECASE):
+        return True
+    return False
+
+
+def resolve_series_alias(series_name: str, series_aliases: Optional[Dict[str, str]] = None) -> str:
+    """依使用者設定的 series_aliases 將異名／副標系列正規化為統一主系列名。"""
+    s = str(series_name or "").strip()
+    if not s or not isinstance(series_aliases, dict) or not series_aliases:
+        return s
+    s_low = s.lower()
+    s_sk = parse_book_title(s).series_key
+    for alias, canonical in series_aliases.items():
+        a = str(alias or "").strip()
+        c = str(canonical or "").strip()
+        if not a or not c:
+            continue
+        if a.lower() == s_low or (s_sk and parse_book_title(a).series_key == s_sk):
+            return c
+    return s
+
+
+_TAG_LOAN_RE = re.compile(r"\[借出:([^|\]]+)\|([^\]]*)\]")
+_TAG_READ_RE = re.compile(r"\[(未看|閱讀中|已讀)\]")
+_TAG_RATING_RE = re.compile(r"\[★([1-5])\]")
+_TAG_LOC_RE = re.compile(r"\[櫃:([^\]]+)\]")
+_TAG_COND_RE = re.compile(r"\[書況:([^\]]+)\]")
+_READ_CN_TO_CODE = {"未看": "unread", "閱讀中": "reading", "已讀": "read"}
+_READ_CODE_TO_CN = {"unread": "未看", "reading": "閱讀中", "read": "已讀"}
+
+
+def parse_book_note_tags(note: str) -> Dict[str, Any]:
+    """解析備註欄內的結構化標籤（零破壞 15 欄結構，與 [電子書]、[借出:對象|日期] 完美並存）。"""
+    raw = str(note or "")
+    is_ebook = "[電子書]" in raw
+    m_loan = _TAG_LOAN_RE.search(raw)
+    loan = {"borrower": m_loan.group(1).strip(), "date": m_loan.group(2).strip()} if m_loan else None
+    m_read = _TAG_READ_RE.search(raw)
+    read_status = _READ_CN_TO_CODE.get(m_read.group(1), "") if m_read else ""
+    m_rate = _TAG_RATING_RE.search(raw)
+    rating = int(m_rate.group(1)) if m_rate else 0
+    m_loc = _TAG_LOC_RE.search(raw)
+    location = m_loc.group(1).strip() if m_loc else ""
+    m_cond = _TAG_COND_RE.search(raw)
+    condition = m_cond.group(1).strip() if m_cond else ""
+
+    clean = raw
+    for pat in (_TAG_LOAN_RE, _TAG_READ_RE, _TAG_RATING_RE, _TAG_LOC_RE, _TAG_COND_RE):
+        clean = pat.sub("", clean)
+    clean = clean.replace("[電子書]", "")
+    clean = re.sub(r"\s+", " ", clean).strip()
+    return {
+        "is_ebook": is_ebook,
+        "loan": loan,
+        "read_status": read_status,
+        "rating": rating,
+        "location": location,
+        "condition": condition,
+        "clean_note": clean,
+    }
+
+
+def update_book_note_tags(
+    note: str,
+    *,
+    read_status: Optional[str] = None,
+    rating: Optional[int] = None,
+    location: Optional[str] = None,
+    condition: Optional[str] = None,
+) -> str:
+    """精準更新備註欄內的閱讀狀態／評分／書櫃位置／書況標籤，完整保留 [電子書]、[借出:...] 與自訂文字。"""
+    s = str(note or "").strip()
+    if read_status is not None:
+        s = _TAG_READ_RE.sub("", s)
+        rs = str(read_status).strip().lower()
+        cn = _READ_CODE_TO_CN.get(rs) or (rs if rs in _READ_CN_TO_CODE else "")
+        if cn:
+            s = f"{s} [{cn}]".strip()
+    if rating is not None:
+        s = _TAG_RATING_RE.sub("", s)
+        try:
+            rv = int(rating)
+        except Exception:
+            rv = 0
+        if 1 <= rv <= 5:
+            s = f"{s} [★{rv}]".strip()
+    if location is not None:
+        s = _TAG_LOC_RE.sub("", s)
+        loc = str(location).strip().replace("]", "").replace("[", "")
+        if loc:
+            s = f"{s} [櫃:{loc}]".strip()
+    if condition is not None:
+        s = _TAG_COND_RE.sub("", s)
+        cond = str(condition).strip().replace("]", "").replace("[", "")
+        if cond:
+            s = f"{s} [書況:{cond}]".strip()
+    return re.sub(r"\s+", " ", s).strip()
+
+
 def build_series_history_targets(sheet_state: Optional[Dict[str, Any]]) -> Dict[str, str]:
     """
     從試算表既有書單（待購買清單／電子書待購買清單／已購買清單(新)）歸納各系列的歷史購買版本：
@@ -241,7 +345,7 @@ def classify_purchase_target(
     return_reason: bool = False,
 ):
     """
-    v2.9.0 三層優先權待購分流引擎（100% 相容舊版 4 參數呼叫）：
+    三層優先權待購分流引擎（v3.0.0，100% 相容舊版 4 參數呼叫）：
     - 第 1 順位（最高）：series_target_overrides（使用者釘選記憶的系列專屬實體／電子書規則）
     - 第 2 順位（選配）：auto_inherit_series_target=True 且試算表舊書單該系列全為單一版本（不猜混買）
     - 第 3 順位（保底）：雙向出版社分流（physical_publishers -> ebook_publishers -> default_target_sheet）

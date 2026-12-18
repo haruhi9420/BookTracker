@@ -289,10 +289,12 @@ def _scrape_store_listing(path: str, category: str, limit: int) -> List[Dict[str
 
 def fetch_new_books(
     categories: List[str],
-    limit: int = 40,
+    limit_per_category: int = 40,
     config: Optional[Dict[str, Any]] = None,
+    limit: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
-    per_cat = max(12, min(limit, 40))
+    eff_limit = limit if limit is not None else limit_per_category
+    per_cat = max(12, min(eff_limit, 40))
     all_books: List[Dict[str, Any]] = []
     seen_keys = set()
 

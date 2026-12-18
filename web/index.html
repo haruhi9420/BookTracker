@@ -877,7 +877,7 @@
       .log-row { grid-template-columns: 1fr; gap: 4px; }
     }
 
-    /* ==================== v2.5 豪華特別關注 (VIP) 鎏金流光動畫 ==================== */
+    /* ==================== 豪華特別關注 (VIP) 鎏金流光動畫 ==================== */
     @keyframes vipGoldSweep {
       0% { transform: translateX(-120%) skewX(-22deg); }
       100% { transform: translateX(260%) skewX(-22deg); }
@@ -1468,9 +1468,16 @@
 </head>
 <body>
   <header>
-    <div class="brand">
-      📚 BookTracker 追書小幫手
-      <small>誠品・金石堂・博客來｜漫畫 & 輕小說</small>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:8px;">
+      <div class="brand" style="margin-bottom:0;">
+        📚 BookTracker 追書小幫手
+        <span id="header-version-badge" class="badge badge-blue" style="font-size:0.74rem;vertical-align:middle;">v3.0.0</span>
+        <small>9 大書源｜漫畫 & 輕小說藏書管家</small>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <button type="button" id="btn-global-search" class="btn btn-sm" title="快捷鍵 Ctrl+K：瞬間跨已購／待購／新書／追蹤一次搜尋">🔍 全域速查 (Ctrl+K)</button>
+        <button type="button" id="btn-open-sheet-top" class="btn btn-sm btn-success" onclick="openGoogleSheetTab()" title="於新分頁直接開啟 Google 試算表（自動跳至目前分頁）">📊 開啟 Google 試算表 ↗</button>
+      </div>
     </div>
     <nav>
       <button class="tab-btn active" data-tab="newbooks">🆕 每日新書勾選</button>
@@ -1754,10 +1761,14 @@
             <option value="_custom" hidden>自訂欄位排序中...</option>
           </select>
           <button id="btn-transfer-selected" class="btn btn-success">📦 將下方勾選轉移至「已購買清單(新)」</button>
+          <button type="button" id="btn-wl-batch-move" class="btn btn-sm" title="一次將勾選的待購書轉至實體／電子書分頁">⇄ 批次互轉</button>
+          <button type="button" id="btn-wl-batch-del" class="btn btn-sm btn-danger" title="一次移除勾選的待購書籍">🗑️ 批次移除</button>
           <div class="spacer"></div>
+          <button type="button" class="btn btn-sm btn-success" onclick="openGoogleSheetTab('wishlist')" title="於新分頁開啟此待購分頁">📊 開啟試算表 ↗</button>
           <button type="button" class="btn btn-warn btn-sm" onclick="openManualBookModal()">✍️ 手動錄入（會場／同人）</button>
           <button id="btn-refresh-wishlist" class="btn btn-primary btn-sm">🔄 重新同步試算表</button>
         </div>
+        <div id="wl-budget-strip" style="display:none;margin-bottom:8px;padding:7px 12px;border-radius:10px;border:1px solid var(--border);background:rgba(15,23,42,0.55);font-size:0.8rem;"></div>
         <div id="wl-release-bar" class="wl-rel-bar">
           <span style="font-size:0.8rem;color:var(--muted);font-weight:700;">發售狀態檢視：</span>
           <button type="button" class="wl-rel-pill active-released" data-rel="released">✅ 已發售可購買 (0)</button>
@@ -1821,20 +1832,34 @@
             <option value="_custom" hidden>自訂欄位排序中...</option>
           </select>
           <div class="spacer"></div>
+          <button type="button" class="btn btn-sm btn-success" onclick="openGoogleSheetTab('purchased')" title="於新分頁開啟「已購買清單(新)」">📊 開啟試算表 ↗</button>
           <button type="button" class="btn btn-warn btn-sm" onclick="openManualBookModal()">✍️ 手動錄入（會場／同人）</button>
           <button id="btn-refresh-purchased" class="btn btn-primary btn-sm">🔄 重新同步試算表</button>
+        </div>
+        <div class="toolbar" style="margin-bottom:8px;gap:6px;padding:7px 10px;border-radius:10px;border:1px solid var(--border);background:rgba(15,23,42,0.5);">
+          <span style="font-size:0.78rem;color:var(--muted);font-weight:700;">📖 閱讀狀態快篩：</span>
+          <button type="button" class="wl-rel-pill active-all pur-read-pill" data-read="all">全部</button>
+          <button type="button" class="wl-rel-pill pur-read-pill" data-read="unread">📕 未看</button>
+          <button type="button" class="wl-rel-pill pur-read-pill" data-read="reading">📖 閱讀中</button>
+          <button type="button" class="wl-rel-pill pur-read-pill" data-read="read">✅ 已讀</button>
+          <div class="spacer"></div>
+          <span style="font-size:0.78rem;color:var(--muted);">批次操作已勾選：</span>
+          <button type="button" class="btn btn-sm" onclick="batchSetPurchasedRead('read')">✅ 批次已讀</button>
+          <button type="button" class="btn btn-sm" onclick="batchSetPurchasedRead('unread')">📕 批次未看</button>
+          <button type="button" class="btn btn-sm" onclick="batchSetPurchasedLocation()">🗄️ 批次設書櫃</button>
         </div>
         <div id="purchased-count-label" style="font-size:0.82rem;color:var(--muted);margin-bottom:8px;"></div>
         <div class="table-wrap" style="max-height:64vh;">
           <table>
             <thead>
               <tr>
+                <th style="width:36px;"><input type="checkbox" id="pur-chk-all" title="全選／取消全選目前顯示列" /></th>
                 <th class="th-sort" data-sort-table="purchased" data-sort-col="vip">特別關注<span class="sort-ind">⇅</span></th>
                 <th class="th-sort" data-sort-table="purchased" data-sort-col="kind">類型<span class="sort-ind">⇅</span></th>
                 <th class="th-sort" data-sort-table="purchased" data-sort-col="buy_date">購買日期<span class="sort-ind">⇅</span></th>
                 <th class="th-sort" data-sort-table="purchased" data-sort-col="vol">集數<span class="sort-ind">⇅</span></th>
                 <th class="th-sort" data-sort-table="purchased" data-sort-col="edition">版本<span class="sort-ind">⇅</span></th>
-                <th class="th-sort" data-sort-table="purchased" data-sort-col="title">書名<span class="sort-ind">⇅</span></th>
+                <th class="th-sort" data-sort-table="purchased" data-sort-col="title">書名・閱讀／書櫃／借閱<span class="sort-ind">⇅</span></th>
                 <th class="th-sort" data-sort-table="purchased" data-sort-col="author">作者<span class="sort-ind">⇅</span></th>
                 <th class="th-sort" data-sort-table="purchased" data-sort-col="publisher">出版社<span class="sort-ind">⇅</span></th>
                 <th class="th-sort" data-sort-table="purchased" data-sort-col="publish_date">出版日<span class="sort-ind">⇅</span></th>
@@ -1844,7 +1869,7 @@
               </tr>
             </thead>
             <tbody id="purchased-body">
-              <tr><td colspan="12" style="color:var(--muted);text-align:center;">尚無資料，請按「重新同步試算表」</td></tr>
+              <tr><td colspan="13" style="color:var(--muted);text-align:center;">尚無資料，請按「重新同步試算表」</td></tr>
             </tbody>
           </table>
         </div>
@@ -1856,11 +1881,12 @@
       <div class="card">
         <h2>⭐ 追蹤系列來源管理</h2>
         <p style="margin:0 0 12px 0;font-size:0.88rem;color:var(--muted);">
-          系統會自動彙整你在 <strong>待購買清單</strong>、<strong>已購買清單(新)</strong>、<strong>舊已購買</strong>（及選配的 <strong>沒買待補</strong>、<strong>工作表9</strong>）裡的所有作品系列。勾選「啟用追蹤」的系列若出新集數，會在「每日新書勾選」頁面<strong>自動預設打勾並置頂高亮</strong>！
+          系統會自動彙整你在 <strong>待購買清單</strong>、<strong>電子書待購買清單</strong>、<strong>已購買清單(新)</strong> 及你在設定頁勾選納入的<strong>自訂額外分頁</strong>裡的所有作品系列。可隨時切換 <strong>🟢 追更中／🏆 已完結／⏸️ 暫緩／🚫 已棄坑</strong>（已棄坑／暫緩自動排除斷集警報與新書預設勾選），或使用「🧩 合併精靈」統一同名異寫系列！
         </p>
         <div class="toolbar" style="margin-bottom:12px;">
           <button id="btn-sync-tracked" class="btn btn-primary">🔄 重新從所有分頁彙整並同步「追蹤系列」</button>
           <button id="btn-save-tracked" class="btn btn-success">💾 儲存追蹤開關變更至試算表</button>
+          <button type="button" id="btn-open-merge-wizard" class="btn btn-warn">🧩 疑似同名系列合併精靈</button>
           <input type="text" id="tracked-search" placeholder="搜尋系列名或來源..." style="min-width:220px;" />
           <span id="tracked-count-label" style="font-size:0.86rem;color:var(--muted);"></span>
         </div>
@@ -1868,11 +1894,11 @@
           <table>
             <thead>
               <tr>
-                <th>啟用追蹤</th><th>特別關注</th><th>系列名</th><th>待購分流規則</th><th>目前最高集數</th><th>追蹤來源</th><th>待買冊數</th><th>已買冊數</th><th>備註</th>
+                <th>啟用追蹤</th><th>特別關注</th><th>系列名</th><th>系列狀態</th><th>待購分流規則</th><th>目前最高集數</th><th>追蹤來源</th><th>待買冊數</th><th>已買冊數</th><th>備註</th>
               </tr>
             </thead>
             <tbody id="tracked-body">
-              <tr><td colspan="9" style="color:var(--muted);text-align:center;">請先連線 Google 試算表並按「重新從所有分頁彙整」</td></tr>
+              <tr><td colspan="10" style="color:var(--muted);text-align:center;">請先連線 Google 試算表並按「重新從所有分頁彙整」</td></tr>
             </tbody>
           </table>
         </div>
@@ -1890,6 +1916,8 @@
           </div>
         </div>
         <div id="stats-kpi-grid" class="kpi-grid"></div>
+        <div id="stats-budget-card" style="display:none;margin-top:12px;padding:12px 14px;border-radius:12px;border:1px solid var(--border);background:rgba(15,23,42,0.55);"></div>
+        <div id="stats-alerts-box" style="margin-top:10px;"></div>
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin-top:16px;">
           <div>
             <h3>🏢 各出版社藏書佔比（前 12 名）</h3>
@@ -1900,6 +1928,14 @@
             <div id="stats-month-bars" style="margin-top:8px;"></div>
           </div>
         </div>
+      </div>
+
+      <div class="card" id="yearly-recap-card">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">
+          <h2 style="margin:0;">🏆 年度藏書回顧總結（Year in Books）</h2>
+          <select id="recap-year-select" style="min-width:120px;"></select>
+        </div>
+        <div id="yearly-recap-body" style="font-size:0.86rem;color:var(--muted);">載入中...</div>
       </div>
 
       <div class="card">
@@ -2012,10 +2048,22 @@
             <div id="cfg-fav-chips" class="pub-preset-wrap"></div>
           </div>
 
-          <label>追蹤來源納入舊缺書頁</label>
-          <label style="display:inline-flex;align-items:center;gap:6px;">
-            <input type="checkbox" id="cfg-inc-missing" checked /> 將「沒買待補，缺太多」與「工作表9」也納入追蹤系列
-          </label>
+          <label>💰 每月購書預算上限（NT$）</label>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <input type="number" id="cfg-monthly-budget" min="0" step="100" value="0" style="max-width:180px;" />
+            <span style="font-size:0.8rem;color:var(--muted);">設為 0 表示停用警戒條；大於 0 時，待購與統計頁將於達 80% 亮黃燈、超標亮紅燈提醒。</span>
+          </div>
+
+          <label>🗂️ 試算表額外分頁歸類（自動偵測）</label>
+          <div>
+            <div style="font-size:0.79rem;color:var(--muted);margin-bottom:6px;">
+              自動偵測 Google 試算表中除 4 張標準分頁外的<strong>所有自訂分頁</strong>，自由指派是否計入「僅追蹤／待購買／已購買／忽略」，不再寫死固定分頁名稱！
+            </div>
+            <div id="cfg-extra-sheets-box" style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px;">
+              <span style="font-size:0.8rem;color:var(--muted);">請先測試連線或同步一次試算表以自動偵測所有分頁。</span>
+            </div>
+            <button type="button" id="btn-save-extra-sheets" class="btn btn-sm btn-primary">💾 儲存額外分頁歸類並同步讀取</button>
+          </div>
         </div>
 
         <div class="toolbar" style="margin-top:16px;">
@@ -2198,14 +2246,20 @@
           </div>
 
           <div class="sched-box">
-            <h3>📦 分享給親友（去識別化乾淨壓縮包）</h3>
-            <div class="desc">一鍵打包 <code>BookTracker.exe</code>、外部爬蟲模組與說明書成 <code>.zip</code>，<strong>自動排除你的 <code>config.json</code>、<code>data/</code> 與 <code>logs/</code></strong>，絕不外洩任何個人資料！</div>
+            <h3>📦 分享給親友・☁️ 個人規則備份還原</h3>
+            <div class="desc">一鍵匯出不含個資的分享包 <code>.zip</code>，或將你的個人規則（關注／黑名單／系列釘選／分頁歸類／別名／狀態／預算）備份至本機或 Google 試算表隱藏分頁，換電腦一秒還原！</div>
             <div class="toolbar" style="gap:6px;">
-              <button id="btn-export-share-zip" class="btn btn-sm btn-accent">📦 一鍵匯出乾淨分享包（.zip）</button>
+              <button id="btn-export-share-zip" class="btn btn-sm btn-accent">📦 匯出乾淨分享包（.zip）</button>
               <button id="btn-check-update" class="btn btn-sm btn-primary">🔄 檢查 GitHub 新版本</button>
             </div>
+            <div class="toolbar" style="gap:6px;margin-top:4px;">
+              <button type="button" id="btn-cfg-export-json" class="btn btn-sm">💾 匯出規則 JSON</button>
+              <label class="btn btn-sm" style="margin:0;cursor:pointer;">📂 匯入規則 JSON<input type="file" id="inp-cfg-import-json" accept=".json" style="display:none;" /></label>
+              <button type="button" id="btn-cfg-cloud-backup" class="btn btn-sm btn-success">☁️ 雲端備份規則</button>
+              <button type="button" id="btn-cfg-cloud-restore" class="btn btn-sm btn-warn">☁️ 雲端還原規則</button>
+            </div>
             <div id="share-zip-result" style="font-size:0.78rem;color:#86efac;"></div>
-            <div id="update-check-result" style="font-size:0.78rem;color:#93c5fd;">目前版本：v2.7.0</div>
+            <div id="update-check-result" style="font-size:0.78rem;color:#93c5fd;">目前版本：載入中...</div>
             <div style="border-top:1px solid var(--border);padding-top:8px;margin-top:4px;">
               <strong style="font-size:0.82rem;color:#93c5fd;">🩺 書店模組近 7 次健康燈號</strong>
               <div id="scraper-health-box" style="margin-top:5px;font-size:0.78rem;color:var(--muted);">尚無抓取紀錄</div>
@@ -2454,6 +2508,31 @@
         <div class="bv-field"><label for="eb-store">書店／會場來源</label><input type="text" id="eb-store" /></div>
         <div class="bv-field"><label for="eb-isbn">ISBN / 條碼</label><input type="text" id="eb-isbn" /></div>
         <div class="bv-field full"><label for="eb-url">商品連結</label><input type="text" id="eb-url" /></div>
+        <div class="bv-field" id="eb-read-wrap">
+          <label for="eb-read-status">📖 閱讀進度（自動寫入備註標籤）</label>
+          <select id="eb-read-status">
+            <option value="">不標記</option>
+            <option value="unread">📕 未看（積書）</option>
+            <option value="reading">📖 閱讀中</option>
+            <option value="read">✅ 已讀完</option>
+          </select>
+        </div>
+        <div class="bv-field" id="eb-rating-wrap">
+          <label for="eb-rating">⭐ 個人評分</label>
+          <select id="eb-rating">
+            <option value="0">未評分</option>
+            <option value="5">★★★★★（5 星神作）</option>
+            <option value="4">★★★★☆（4 星推薦）</option>
+            <option value="3">★★★☆☆（3 星普通）</option>
+            <option value="2">★★☆☆☆（2 星偏弱）</option>
+            <option value="1">★☆☆☆☆（1 星不推）</option>
+          </select>
+        </div>
+        <div class="bv-field" id="eb-loc-wrap"><label for="eb-location">🗄️ 書櫃收納位置</label><input type="text" id="eb-location" placeholder="例：A櫃-3層 / 防潮箱2" /></div>
+        <div class="bv-field" id="eb-cond-wrap">
+          <label for="eb-condition">📦 書況／拆封狀態</label>
+          <input type="text" id="eb-condition" placeholder="例：全新未拆 / 已包書套 / 二手" />
+        </div>
         <div class="bv-field full"><label for="eb-note">備註（可保留 [電子書] 或 [借出:對象|日期] 標籤）</label><input type="text" id="eb-note" /></div>
       </div>
       <div class="modal-actions" style="margin-top:12px;display:flex;flex-direction:row;justify-content:flex-end;gap:8px;">
@@ -2463,7 +2542,39 @@
     </div>
   </div>
 
-  <!-- Unlisted Barcode / Manual Convention Book Verification & Multi-Store Comparison Modal (v2.5.3) -->
+  <!-- Ctrl+K 全域速查彈窗（跨已購／待購／新書／追蹤） -->
+  <div id="global-search-modal" class="modal-backdrop">
+    <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:740px;width:95%;max-height:88vh;display:flex;flex-direction:column;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">
+        <h3 style="margin:0;color:#93c5fd;">🔍 全域藏書速查（Ctrl + K）</h3>
+        <button type="button" id="btn-gs-close" class="btn btn-sm">ESC 關閉</button>
+      </div>
+      <input type="text" id="gs-input" placeholder="輸入書名、作者、出版社、ISBN 或書櫃位置（例：A櫃）..." style="width:100%;font-size:0.95rem;padding:10px 12px;margin-bottom:10px;" autocomplete="off" />
+      <div id="gs-results" style="overflow-y:auto;max-height:62vh;font-size:0.84rem;color:var(--muted);">
+        輸入關鍵字即可同時搜尋「已購買清單（含書櫃／閱讀／借出）」、「待購買清單」、「本期新書」與「追蹤系列」。
+      </div>
+    </div>
+  </div>
+
+  <!-- 疑似同名系列合併精靈彈窗 -->
+  <div id="merge-series-modal" class="modal-backdrop">
+    <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:760px;width:95%;max-height:88vh;overflow-y:auto;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+        <h3 style="margin:0;color:#fde68a;">🧩 疑似同名系列健檢與合併精靈</h3>
+        <button type="button" id="btn-ms-close" class="btn btn-sm">關閉</button>
+      </div>
+      <div style="font-size:0.83rem;color:var(--muted);margin-bottom:10px;">
+        當不同書店把同一套書寫成略微不同的名稱或副標時，可在此建立「別名合併規則」；合併後抓書、追蹤、斷集偵測與系列分流皆會自動認定為同一系列！
+      </div>
+      <div id="ms-pairs-box" style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px;"></div>
+      <div style="border-top:1px solid var(--border);padding-top:10px;">
+        <strong style="font-size:0.84rem;color:#93c5fd;">📌 已建立的系列合併別名規則</strong>
+        <div id="ms-aliases-box" class="rule-chips" style="margin-top:6px;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Unlisted Barcode / Manual Convention Book Verification & Multi-Store Comparison Modal (v3.0.0) -->
   <div id="barcode-verify-modal" class="modal-backdrop">
     <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="bv-modal-title" style="max-width:min(94vw, 1080px);width:96%;max-height:94vh;overflow-y:auto;border-color:#3b82f6;padding:18px 22px;">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px;flex-wrap:wrap;">
@@ -3046,11 +3157,13 @@
           ? "🔁 依既有書單習慣自動接續此分流；點擊可單次切換或永久釘選"
           : "點擊可單次切換實體／電子書，或釘選記憶此系列以後都照此分流");
       const targetBadge = `<span class="badge ${isPhys ? "badge-blue" : "badge-teal"} target-toggle" data-key="${esc(b.book_key)}" title="${esc(tgtTip)}">${isPhys ? "📦 實體待購" : "📱 電子書待購"}${tgtMark} ⇄</span>`;
+      const finalBadge = b.is_final_volume ? `<span class="badge" style="background:rgba(245,158,11,0.22);border:1px solid rgba(251,191,36,0.7);color:#fde68a;" title="此集為完結卷">🏁 完結卷</span>` : "";
+      const savingsBadge = (b.price_savings && b.price_savings > 0) ? `<span class="badge badge-green" title="比其他已抓取通路便宜 $${b.price_savings}">🏷️ 省 $${b.price_savings}</span>` : "";
       const pubName = (b.publisher || "").trim();
       const pubStyle = PUB_STYLE[pubName] || { wm: "#94a3b8", grad: "linear-gradient(135deg,#334155,#0f172a)" };
       const wmText = pubName || "未標示";
       const altInfo = (b.alt_stores && b.alt_stores.length)
-        ? `<div style="font-size:0.75rem;color:var(--muted);">另售：${b.alt_stores.map(a => `${esc(a.store)} $${a.sale_price ?? "?"}`).join(" / ")}</div>`
+        ? `<div style="font-size:0.75rem;color:var(--muted);">另售：${b.alt_stores.map(a => a.url ? `<a href="${esc(a.url)}" target="_blank" style="color:var(--muted);">${esc(a.store)} $${a.sale_price ?? "?"}</a>` : `${esc(a.store)} $${a.sale_price ?? "?"}`).join(" / ")}</div>`
         : "";
 
       return `
@@ -3061,7 +3174,7 @@
           ${buildCoverHtml(b, pubStyle)}
           <div>
             <div class="book-title">
-              ${vipBadge} ${blBadge} ${existBadge} ${trackedBadge} ${discordBadge} ${targetBadge} ${catBadge} ${genreBadges} ${editionBadge}
+              ${vipBadge} ${blBadge} ${existBadge} ${trackedBadge} ${discordBadge} ${targetBadge} ${catBadge} ${genreBadges} ${editionBadge} ${finalBadge} ${savingsBadge}
               ${b.url ? `<a href="${esc(b.url)}" target="_blank">${esc(b.title)}</a>` : esc(b.title)}
             </div>
             <div class="book-meta">
@@ -3932,6 +4045,70 @@
       modal.classList.add("open");
     };
 
+    function parseBookNoteTagsJs(note) {
+      const raw = String(note || "");
+      const mRead = raw.match(/\[(未看|閱讀中|已讀)\]/);
+      const readMap = { "未看": "unread", "閱讀中": "reading", "已讀": "read" };
+      const mRate = raw.match(/\[★([1-5])\]/);
+      const mLoc = raw.match(/\[櫃:([^\]]+)\]/);
+      const mCond = raw.match(/\[書況:([^\]]+)\]/);
+      return {
+        read_status: mRead ? (readMap[mRead[1]] || "") : "",
+        rating: mRate ? parseInt(mRate[1], 10) : 0,
+        location: mLoc ? mLoc[1].trim() : "",
+        condition: mCond ? mCond[1].trim() : "",
+      };
+    }
+
+    function updateBookNoteTagsJs(note, patch) {
+      let s = String(note || "").trim();
+      const cnMap = { unread: "未看", reading: "閱讀中", read: "已讀" };
+      if (patch.read_status !== undefined) {
+        s = s.replace(/\[(未看|閱讀中|已讀)\]/g, "");
+        const cn = cnMap[patch.read_status] || "";
+        if (cn) s = `${s} [${cn}]`.trim();
+      }
+      if (patch.rating !== undefined) {
+        s = s.replace(/\[★[1-5]\]/g, "");
+        const rv = parseInt(patch.rating, 10) || 0;
+        if (rv >= 1 && rv <= 5) s = `${s} [★${rv}]`.trim();
+      }
+      if (patch.location !== undefined) {
+        s = s.replace(/\[櫃:[^\]]+\]/g, "");
+        const loc = String(patch.location || "").replace(/[\[\]]/g, "").trim();
+        if (loc) s = `${s} [櫃:${loc}]`.trim();
+      }
+      if (patch.condition !== undefined) {
+        s = s.replace(/\[書況:[^\]]+\]/g, "");
+        const cond = String(patch.condition || "").replace(/[\[\]]/g, "").trim();
+        if (cond) s = `${s} [書況:${cond}]`.trim();
+      }
+      return s.replace(/\s+/g, " ").trim();
+    }
+
+    window.openGoogleSheetTab = (hint) => {
+      const baseUrl = String((state.sheetState && state.sheetState.spreadsheet_url) || "").trim();
+      if (!baseUrl) {
+        showToast("尚未取得 Google 試算表網址：請確認 GAS 已升級至 v" + (state.appVersion || "3.0.0") + " 並先同步一次試算表！", true);
+        return;
+      }
+      let targetName = "";
+      if (hint === "wishlist") targetName = (state.activeWishlistTab === "ebook") ? "電子書待購買清單" : "待購買清單";
+      else if (hint === "purchased") targetName = "已購買清單(新)";
+      else {
+        const activeTab = document.querySelector(".tab-btn.active")?.dataset?.tab || "";
+        if (activeTab === "wishlist") targetName = (state.activeWishlistTab === "ebook") ? "電子書待購買清單" : "待購買清單";
+        else if (activeTab === "purchased") targetName = "已購買清單(新)";
+        else if (activeTab === "tracked") targetName = "追蹤系列";
+      }
+      let finalUrl = baseUrl;
+      if (targetName && Array.isArray(state.sheetState.sheets)) {
+        const found = state.sheetState.sheets.find(s => s.name === targetName && s.gid !== undefined && s.gid !== null);
+        if (found) finalUrl = baseUrl.split("#")[0] + "#gid=" + found.gid;
+      }
+      window.open(finalUrl, "_blank", "noopener,noreferrer");
+    };
+
     window.openEditBookModal = (sheetType, idx) => {
       const list = (sheetType === "purchased") ? (state._purchasedRendered || []) : (state._wishlistRendered || []);
       const r = list[idx];
@@ -3951,7 +4128,17 @@
       document.getElementById("eb-pub").value = r["出版社"] || "";
       document.getElementById("eb-date").value = r["出版日"] || "";
       document.getElementById("eb-buydate").value = r["購買日期"] || "";
-      document.getElementById("eb-buydate-wrap").style.display = (sheetType === "purchased") ? "flex" : "none";
+      const isPur = (sheetType === "purchased");
+      document.getElementById("eb-buydate-wrap").style.display = isPur ? "flex" : "none";
+      ["eb-read-wrap", "eb-rating-wrap", "eb-loc-wrap", "eb-cond-wrap"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.style.display = isPur ? "flex" : "none";
+      });
+      const nt = parseBookNoteTagsJs(r["備註"] || "");
+      document.getElementById("eb-read-status").value = nt.read_status || "";
+      document.getElementById("eb-rating").value = String(nt.rating || 0);
+      document.getElementById("eb-location").value = nt.location || "";
+      document.getElementById("eb-condition").value = nt.condition || "";
       document.getElementById("eb-list-price").value = r["定價"] || "";
       document.getElementById("eb-sale-price").value = r["優惠價"] || "";
       document.getElementById("eb-store").value = r["書店來源"] || "";
@@ -3969,6 +4156,15 @@
       if (!ctx) return;
       const title = document.getElementById("eb-title").value.trim();
       if (!title) return showToast("書名不可為空", true);
+      let finalNote = document.getElementById("eb-note").value.trim();
+      if (ctx.sheetType === "purchased") {
+        finalNote = updateBookNoteTagsJs(finalNote, {
+          read_status: document.getElementById("eb-read-status").value,
+          rating: parseInt(document.getElementById("eb-rating").value || "0", 10),
+          location: document.getElementById("eb-location").value.trim(),
+          condition: document.getElementById("eb-condition").value.trim(),
+        });
+      }
       const updates = {
         title,
         volume_label: document.getElementById("eb-vol").value.trim(),
@@ -3981,7 +4177,7 @@
         store: document.getElementById("eb-store").value.trim(),
         isbn: document.getElementById("eb-isbn").value.trim(),
         url: document.getElementById("eb-url").value.trim(),
-        note: document.getElementById("eb-note").value.trim(),
+        note: finalNote,
       };
       if (ctx.sheetType === "purchased") {
         updates.purchased_date = document.getElementById("eb-buydate").value.trim();
@@ -4054,6 +4250,7 @@
       renderWishlistTable();
       renderPurchasedTable();
       renderTrackedTable();
+      renderExtraSheetsRolesUI();
     }
 
     async function loadCachedSheetState() {
@@ -4412,13 +4609,24 @@
     function renderPurchasedTable() {
       const tbody = document.getElementById("purchased-body");
       if (!tbody) return;
-      const allRows = (state.sheetState.purchased || []).map((r, idx) => ({
-        ...r,
-        _idx: idx,
-        _kind: classifyPurchasedRow(r),
-        _lend: parseLendingTagJs(r["備註"]),
-        _vipSort: isRowMatchedVip(r["書名"], r["作者"]).isVip,
-      }));
+      const todayMs = new Date(getLocalTodayStr() + "T00:00:00").getTime();
+      const allRows = (state.sheetState.purchased || []).map((r, idx) => {
+        const lend = parseLendingTagJs(r["備註"]);
+        let daysLent = 0;
+        if (lend && lend.date && /^\d{4}-\d{2}-\d{2}/.test(lend.date)) {
+          const dMs = new Date(lend.date.slice(0, 10) + "T00:00:00").getTime();
+          if (!isNaN(dMs)) daysLent = Math.floor((todayMs - dMs) / 86400000);
+        }
+        return {
+          ...r,
+          _idx: idx,
+          _kind: classifyPurchasedRow(r),
+          _lend: lend,
+          _daysLent: daysLent,
+          _tags: parseBookNoteTagsJs(r["備註"]),
+          _vipSort: isRowMatchedVip(r["書名"], r["作者"]).isVip,
+        };
+      });
       const physRows = allRows.filter(r => r._kind === "physical");
       const ebookRows = allRows.filter(r => r._kind === "ebook");
       const lentRows = allRows.filter(r => !!r._lend);
@@ -4433,6 +4641,14 @@
       else if (state.activePurchasedTab === "ebook") source = ebookRows;
       else if (state.activePurchasedTab === "lent") source = lentRows;
 
+      const readFilter = state.purchasedReadFilter || "all";
+      if (readFilter !== "all") {
+        source = source.filter(r => {
+          const rs = r._tags.read_status || "unread";
+          return rs === readFilter;
+        });
+      }
+
       const kw = (document.getElementById("purchased-search").value || "").trim().toLowerCase();
       let rows = source.filter(r => {
         if (!kw) return true;
@@ -4446,8 +4662,10 @@
         ? ` ｜ 排序：${_SORT_COL_LABELS[state.purchasedSort.col] || state.purchasedSort.col}${state.purchasedSort.dir === "desc" ? " ▼降冪" : " ▲升冪"}`
         : " ｜ 點擊任一欄位標題可切換升冪 ▲／降冪 ▼";
       document.getElementById("purchased-count-label").textContent = `顯示 ${Math.min(rows.length, 600)} / 共 ${rows.length} 本已購藏書（實體 ${physRows.length} 本 ｜ 電子書 ${ebookRows.length} 本 ｜ 借出中 ${lentRows.length} 本${pSortNote}）`;
+      const chkAll = document.getElementById("pur-chk-all");
+      if (chkAll) chkAll.checked = false;
       if (!rows.length) {
-        tbody.innerHTML = `<tr><td colspan="12" style="color:var(--muted);text-align:center;">目前沒有符合條件的已購買紀錄</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="13" style="color:var(--muted);text-align:center;">目前沒有符合條件的已購買紀錄</td></tr>`;
         return;
       }
 
@@ -4458,15 +4676,26 @@
           ? `<span class="badge badge-blue">📦 實體</span>`
           : `<span class="badge badge-teal">📱 電子書</span>`;
         const lendBadge = r._lend
-          ? ` <span class="badge badge-purple" title="借出日期：${esc(r._lend.date || "未記")}">🤝 借給 ${esc(r._lend.borrower)}${r._lend.date ? ` (${esc(r._lend.date.slice(5))})` : ""}</span>`
+          ? ` <span class="badge ${r._daysLent >= 30 ? "badge-warn-solid" : "badge-purple"}" title="借出日期：${esc(r._lend.date || "未記")}${r._daysLent >= 30 ? `（已借出 ${r._daysLent} 天，記得提醒歸還！）` : ""}">🤝 借給 ${esc(r._lend.borrower)}${r._lend.date ? ` (${esc(r._lend.date.slice(5))})` : ""}${r._daysLent >= 30 ? ` ⚠️${r._daysLent}天` : ""}</span>`
           : "";
-        const titleCell = (r["連結"] ? `<a href="${esc(r["連結"])}" target="_blank">${esc(r["書名"])}</a>` : esc(r["書名"])) + lendBadge;
+        const rs = r._tags.read_status || "unread";
+        const rsBadge = rs === "read"
+          ? `<button type="button" class="badge badge-green" style="cursor:pointer;border:none;" onclick="cyclePurchasedRead(${i})" title="點擊切換閱讀進度（已讀→未看→閱讀中）">✅ 已讀</button>`
+          : (rs === "reading"
+            ? `<button type="button" class="badge badge-blue" style="cursor:pointer;border:none;" onclick="cyclePurchasedRead(${i})" title="點擊切換閱讀進度">📖 閱讀中</button>`
+            : `<button type="button" class="badge" style="cursor:pointer;background:rgba(100,116,139,0.22);color:#cbd5e1;border:1px solid rgba(148,163,184,0.3);" onclick="cyclePurchasedRead(${i})" title="點擊切換閱讀進度">📕 未看</button>`);
+        const starBadge = r._tags.rating > 0 ? `<span class="badge" style="background:rgba(245,158,11,0.18);color:#fde047;">${"★".repeat(r._tags.rating)}</span>` : "";
+        const locBadge = r._tags.location ? `<span class="badge" style="background:rgba(56,189,248,0.15);color:#bae6fd;border:1px solid rgba(56,189,248,0.35);">🗄️ ${esc(r._tags.location)}</span>` : "";
+        const condBadge = r._tags.condition ? `<span class="badge" style="background:rgba(167,139,250,0.16);color:#ddd6fe;">📦 ${esc(r._tags.condition)}</span>` : "";
+        const metaRow = `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;align-items:center;">${rsBadge}${starBadge}${locBadge}${condBadge}${lendBadge}</div>`;
+        const titleCell = (r["連結"] ? `<a href="${esc(r["連結"])}" target="_blank">${esc(r["書名"])}</a>` : esc(r["書名"])) + metaRow;
         const vipBtn = `<button type="button" class="qa-btn qa-vip ${vipInfo.isVip ? "on" : ""}" onclick="openPurchasedVipPicker(${i})" title="將此已購書的系列或作者加入特別關注">${vipInfo.isVip ? "👑 已關注" : "👑 特別關注"}</button>`;
         const lendBtn = r._lend
           ? `<button type="button" class="row-act-btn act-lend on" onclick="toggleLendPurchasedRow(${i})" title="標記已歸還">📥 歸還</button>`
           : `<button type="button" class="row-act-btn act-lend" onclick="toggleLendPurchasedRow(${i})" title="登記借出對象與日期">🤝 借出</button>`;
         return `
           <tr>
+            <td><input type="checkbox" class="pur-row-chk" data-idx="${i}" /></td>
             <td>${vipBtn}</td>
             <td>${kindBadge}</td>
             <td>${esc(r["購買日期"] || "")}</td>
@@ -4480,7 +4709,7 @@
             <td><code>${esc(r["ISBN"] || "")}</code></td>
             <td>
               <div class="row-act-wrap">
-                <button type="button" class="row-act-btn act-edit" onclick="openEditBookModal('purchased', ${i})" title="即時編輯此書欄位">✏️ 編輯</button>
+                <button type="button" class="row-act-btn act-edit" onclick="openEditBookModal('purchased', ${i})" title="即時編輯此書欄位（含閱讀／評分／書櫃／書況）">✏️ 編輯</button>
                 ${lendBtn}
                 <button type="button" class="row-act-btn act-revert" onclick="revertPurchasedRow(${i})" title="誤刷救回：將這本書從已購買退回待購買清單">↩️ 退回待購</button>
                 <button type="button" class="row-act-btn act-del" onclick="deletePurchasedRow(${i})" title="從「已購買清單(新)」刪除此筆紀錄">🗑️ 刪除</button>
@@ -4490,6 +4719,121 @@
         `;
       }).join("");
     }
+
+    window.cyclePurchasedRead = async (idx) => {
+      const r = (state._purchasedRendered || [])[idx];
+      if (!r) return;
+      const cur = (r._tags && r._tags.read_status) || "unread";
+      const next = cur === "unread" ? "reading" : (cur === "reading" ? "read" : "unread");
+      const lbls = { unread: "📕 未看", reading: "📖 閱讀中", read: "✅ 已讀" };
+      try {
+        await api("/api/sheet/batch_update_books", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            sheet_type: "purchased",
+            read_status: next,
+            items: [{ book_key: String(r["辨識鍵"] || r["書名"] || ""), orig_title: String(r["書名"] || ""), orig_isbn: String(r["ISBN"] || ""), current_note: String(r["備註"] || "") }],
+          }),
+        });
+        showToast(`已將《${r["書名"]}》標記為「${lbls[next]}」`);
+        await loadCachedSheetState();
+      } catch (e) { showToast("更新閱讀狀態失敗：" + e.message, true); }
+    };
+
+    function _getCheckedPurchasedItems() {
+      const out = [];
+      document.querySelectorAll(".pur-row-chk:checked").forEach(chk => {
+        const r = (state._purchasedRendered || [])[parseInt(chk.dataset.idx, 10)];
+        if (r) out.push({ book_key: String(r["辨識鍵"] || r["書名"] || ""), orig_title: String(r["書名"] || ""), orig_isbn: String(r["ISBN"] || ""), current_note: String(r["備註"] || "") });
+      });
+      return out;
+    }
+
+    window.batchSetPurchasedRead = async (rs) => {
+      const items = _getCheckedPurchasedItems();
+      if (!items.length) return showToast("請先勾選要批次設定的已購書籍", true);
+      try {
+        await api("/api/sheet/batch_update_books", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sheet_type: "purchased", read_status: rs, items }),
+        });
+        showToast(`✅ 已批次更新 ${items.length} 本書的閱讀狀態！`);
+        await loadCachedSheetState();
+      } catch (e) { showToast("批次更新失敗：" + e.message, true); }
+    };
+
+    window.batchSetPurchasedLocation = async () => {
+      const items = _getCheckedPurchasedItems();
+      if (!items.length) return showToast("請先勾選要設定書櫃位置的已購書籍", true);
+      const loc = prompt(`一次為 ${items.length} 本已購書籍設定書櫃收納位置\n（例如：A櫃-3層、防潮箱2；輸入空白可清除位置）：`, "");
+      if (loc === null) return;
+      try {
+        await api("/api/sheet/batch_update_books", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sheet_type: "purchased", location: loc.trim(), items }),
+        });
+        showToast(`🗄️ 已批次更新 ${items.length} 本書的書櫃位置！`);
+        await loadCachedSheetState();
+      } catch (e) { showToast("批次設定書櫃失敗：" + e.message, true); }
+    };
+
+    document.getElementById("pur-chk-all")?.addEventListener("change", (e) => {
+      document.querySelectorAll(".pur-row-chk").forEach(c => { c.checked = e.target.checked; });
+    });
+    document.querySelectorAll(".pur-read-pill").forEach(btn => {
+      btn.addEventListener("click", () => {
+        state.purchasedReadFilter = btn.dataset.read || "all";
+        document.querySelectorAll(".pur-read-pill").forEach(b => b.classList.remove("active-all"));
+        btn.classList.add("active-all");
+        renderPurchasedTable();
+      });
+    });
+
+    document.getElementById("btn-wl-batch-move")?.addEventListener("click", async () => {
+      const chks = [...document.querySelectorAll(".wl-buy-chk:checked")];
+      if (!chks.length) return showToast("請先勾選要批次互轉的待購書籍", true);
+      const fromSheet = state.activeWishlistTab === "ebook" ? "ebook" : "physical";
+      const toSheet = fromSheet === "ebook" ? "physical" : "ebook";
+      const destLbl = toSheet === "ebook" ? "📱 電子書待購買清單" : "📦 實體待購買清單";
+      if (!confirm(`確定要將勾選的 ${chks.length} 本待購書籍一次互轉至「${destLbl}」嗎？`)) return;
+      const items = chks.map(c => {
+        const r = (state._wishlistRendered || []).find(x => String(x["辨識鍵"] || x["書名"]) === c.dataset.key);
+        return { book_key: c.dataset.key, title: r ? String(r["書名"] || "") : c.dataset.key, isbn: r ? String(r["ISBN"] || "") : "" };
+      });
+      try {
+        const res = await api("/api/sheet/batch_move_wishlist", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ from_sheet: fromSheet, to_sheet: toSheet, items }),
+        });
+        showToast(`⇄ 已批次互轉 ${res.moved || items.length} 本至「${destLbl}」！`);
+        await loadCachedSheetState();
+        await loadCachedBooks(false);
+      } catch (e) { showToast("批次互轉失敗：" + e.message, true); }
+    });
+
+    document.getElementById("btn-wl-batch-del")?.addEventListener("click", async () => {
+      const chks = [...document.querySelectorAll(".wl-buy-chk:checked")];
+      if (!chks.length) return showToast("請先勾選要批次移除的待購書籍", true);
+      const sheetType = state.activeWishlistTab === "ebook" ? "ebook" : "physical";
+      if (!confirm(`⚠️ 確定要從待購清單一次移除這 ${chks.length} 本書籍嗎？`)) return;
+      try {
+        for (const c of chks) {
+          const r = (state._wishlistRendered || []).find(x => String(x["辨識鍵"] || x["書名"]) === c.dataset.key);
+          await api("/api/sheet/delete_book", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ sheet_type: sheetType, book_key: c.dataset.key, title: r ? String(r["書名"] || "") : "", isbn: r ? String(r["ISBN"] || "") : "" }),
+          });
+        }
+        showToast(`🗑️ 已批次移除 ${chks.length} 本待購書籍`);
+        await loadCachedSheetState();
+        await loadCachedBooks(false);
+      } catch (e) { showToast("批次移除失敗：" + e.message, true); }
+    });
 
     window.toggleLendPurchasedRow = async (idx) => {
       const r = (state._purchasedRendered || [])[idx];
@@ -4615,16 +4959,18 @@
       });
       document.getElementById("tracked-count-label").textContent = `共 ${filtered.length} 個系列`;
       if (!filtered.length) {
-        tbody.innerHTML = `<tr><td colspan="9" style="color:var(--muted);text-align:center;">尚無追蹤系列資料</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="10" style="color:var(--muted);text-align:center;">尚無追蹤系列資料</td></tr>`;
         return;
       }
       const histMap = state.seriesHistoryTargets || {};
       const inheritOn = !state.config || state.config.auto_inherit_series_target !== false;
+      const stMap = (state.config && state.config.series_statuses) || {};
       tbody.innerHTML = filtered.slice(0, 500).map((s) => {
         const vipInfo = isRowMatchedVip(s.series_name, "");
         const vipBtn = `<button type="button" class="qa-btn qa-vip ${vipInfo.isVip ? "on" : ""}" data-series="${esc(s.series_name)}">${vipInfo.isVip ? "👑 已關注" : "👑 特別關注"}</button>`;
         const ov = findSeriesOverride(s.series_name, s.series_key);
         const curVal = ov ? ov.target : "auto";
+        const curStatus = stMap[s.series_name] || s.status || "ongoing";
         const histTgt = histMap[s.series_key] || "";
         const autoLabel = (inheritOn && histTgt)
           ? (histTgt === "physical" ? "🔁 自動（延續實體）" : "🔁 自動（延續電子書）")
@@ -4634,6 +4980,14 @@
             <td><input type="checkbox" class="tr-enable-chk" data-name="${esc(s.series_name)}" ${s.enabled ? "checked" : ""} /></td>
             <td>${vipBtn}</td>
             <td class="wrap"><strong>${esc(s.series_name)}</strong></td>
+            <td>
+              <select class="tr-status-sel" data-series="${esc(s.series_name)}" style="font-size:0.78rem;padding:4px 6px;min-width:118px;">
+                <option value="ongoing" ${curStatus === "ongoing" ? "selected" : ""}>🟢 追更中</option>
+                <option value="completed" ${curStatus === "completed" ? "selected" : ""}>🏆 已完結</option>
+                <option value="paused" ${curStatus === "paused" ? "selected" : ""}>⏸️ 暫緩補坑</option>
+                <option value="dropped" ${curStatus === "dropped" ? "selected" : ""}>🚫 已棄坑</option>
+              </select>
+            </td>
             <td>
               <select class="tr-route-sel" data-series="${esc(s.series_name)}" style="font-size:0.78rem;padding:4px 6px;min-width:142px;border-color:${curVal === "physical" ? "rgba(59,130,246,0.65)" : (curVal === "ebook" ? "rgba(20,184,166,0.65)" : "var(--border)")};">
                 <option value="auto" ${curVal === "auto" ? "selected" : ""}>${autoLabel}</option>
@@ -4654,6 +5008,22 @@
         chk.addEventListener("change", () => {
           const item = state.trackedList.find(x => x.series_name === chk.dataset.name);
           if (item) item.enabled = chk.checked;
+        });
+      });
+      tbody.querySelectorAll(".tr-status-sel").forEach(sel => {
+        sel.addEventListener("change", async () => {
+          const sName = sel.dataset.series;
+          const status = sel.value;
+          try {
+            const res = await api("/api/rules/series_status", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ series: sName, status }),
+            });
+            if (state.config) state.config.series_statuses = res.series_statuses || {};
+            showToast(`已更新《${sName}》狀態（已棄坑／暫緩將自動排除斷集與新書預設勾選）`);
+            await loadCachedSheetState();
+          } catch (e) { showToast("更新系列狀態失敗：" + e.message, true); }
         });
       });
       tbody.querySelectorAll(".tr-route-sel").forEach(sel => {
@@ -4799,6 +5169,11 @@
     async function loadConfigAndScrapers() {
       const [cfgRes, scRes] = await Promise.all([api("/api/config"), api("/api/scrapers")]);
       state.config = cfgRes.config;
+      state.appVersion = cfgRes.app_version || "3.0.0";
+      const hvb = document.getElementById("header-version-badge");
+      if (hvb) hvb.textContent = "v" + state.appVersion;
+      const ucr = document.getElementById("update-check-result");
+      if (ucr && ucr.textContent.includes("目前版本")) ucr.textContent = `目前版本：v${state.appVersion}`;
       state.genreCatalog = cfgRes.genre_catalog || [
         { group: "受眾／取向", items: ["BL／耽美", "GL／百合", "女性向／少女", "18禁／限制級"] },
         { group: "題材／風格", items: ["奇幻／穿越／科幻", "戀愛／校園", "懸疑／恐怖／推理", "動作／冒險／競技", "日常／搞笑／溫馨", "歷史／戰爭／社會"] },
@@ -4820,7 +5195,9 @@
       document.getElementById("cfg-fav-pubs").value = getPubListFromConfig("favorite_publishers", ["東立", "台灣角川", "青文", "台灣東販"]).join(", ");
       renderSettingsPublisherChips();
       syncPublisherQuickButtons();
-      document.getElementById("cfg-inc-missing").checked = state.config.include_legacy_missing_for_tracking !== false;
+      const mbEl = document.getElementById("cfg-monthly-budget");
+      if (mbEl) mbEl.value = state.config.monthly_budget_limit || 0;
+      renderExtraSheetsRolesUI();
 
       // 權重與優先順序
       state.dedupPriority = (state.config.dedup_priority && state.config.dedup_priority.length)
@@ -4960,7 +5337,8 @@
         auto_inherit_series_target: document.getElementById("cfg-auto-inherit-target").checked,
         series_target_overrides: (state.config && state.config.series_target_overrides) ? { ...state.config.series_target_overrides } : {},
         favorite_publishers: _parsePubCsv(document.getElementById("cfg-fav-pubs").value),
-        include_legacy_missing_for_tracking: document.getElementById("cfg-inc-missing").checked,
+        monthly_budget_limit: parseInt((document.getElementById("cfg-monthly-budget")?.value) || "0", 10) || 0,
+        extra_sheet_roles: collectExtraSheetsRolesFromUI(),
         discord_bot_token: document.getElementById("cfg-discord-token").value.trim(),
         discord_channel_ids,
         discord_lookback_days: parseInt(document.getElementById("cfg-discord-days").value || "14", 10),
@@ -5243,7 +5621,7 @@
       window.location.href = "/api/export/diagnostics";
     });
 
-    // ==================== v2.5/v2.8 特別關注 / 黑名單（含出版社＋統合書店官方分類排除） ====================
+    // ==================== 特別關注 / 黑名單（含出版社＋統合書店官方分類排除） ====================
     const RULE_FIELD_LBL = { series: "系列", authors: "作者", keywords: "關鍵字", publishers: "出版社", genres: "官方分類" };
 
     function renderGenreBlacklistUI() {
@@ -5457,7 +5835,7 @@
     });
     document.getElementById("btn-sp-close").addEventListener("click", () => document.getElementById("selected-preview-modal").classList.remove("open"));
 
-    // ==================== v2.6 條碼掃描槍（三模式切換記憶至 config.json + 誤刷復原 + 核對視窗） ====================
+    // ==================== 條碼掃描槍（三模式切換記憶至 config.json + 誤刷復原 + 核對視窗） ====================
     const SCAN_MODE_HINTS = {
       confirm: {
         color: "#fde68a",
@@ -6068,7 +6446,7 @@
     });
     document.getElementById("btn-copy-mobile-url").addEventListener("click", async () => {
       if (!state.mobileUrl) {
-        showToast("請先於「系統設定」填入 Google Apps Script /exec 網址並更新至 v2.4 Code.gs！", true);
+        showToast(`請先於「系統設定」填入 Google Apps Script /exec 網址並更新至 v${state.appVersion || "3.0.0"} Code.gs！`, true);
         return;
       }
       try {
@@ -6095,7 +6473,7 @@
       }
     });
 
-    // ==================== v2.5 統計儀表板・斷集偵測・發售月曆・Excel 備份・乾淨分享包 ====================
+    // ==================== 統計儀表板・斷集偵測・發售月曆・年度回顧・Excel 備份・乾淨分享包 ====================
     async function loadAnalyticsOverview() {
       try {
         const res = await api("/api/analytics/overview");
@@ -6110,6 +6488,8 @@
         const eRelTxt = (st.ebook_unreleased_count > 0)
           ? `✅ 已發售 $${fmt(st.ebook_released_cost)}（${fmt(st.ebook_released_count)}本）｜⏳ 預購 $${fmt(st.ebook_unreleased_cost)}（${fmt(st.ebook_unreleased_count)}本）`
           : `共 ${fmt(st.ebook_wishlist_count)} 本皆已發售可買`;
+        const rsObj = st.reading_stats || {};
+        const specObj = st.special_edition_stats || {};
         document.getElementById("stats-kpi-grid").innerHTML = `
           <div class="kpi-card">
             <div class="k-lbl">📦 實體待購預算</div>
@@ -6124,12 +6504,17 @@
           <div class="kpi-card">
             <div class="k-lbl">📚 累積已購藏書花費</div>
             <div class="k-val" style="color:#86efac;">$${fmt(st.purchased_total_cost)}</div>
-            <div class="k-sub">共 ${fmt(st.purchased_count)} 本（折扣省下 $${fmt(st.purchased_saved)}）</div>
+            <div class="k-sub">共 ${fmt(st.purchased_count)} 本（🏷️ 折扣省下 $${fmt(st.purchased_saved)}）</div>
           </div>
           <div class="kpi-card">
-            <div class="k-lbl">🗓️ ${esc(st.this_year || "")} 年度已購</div>
-            <div class="k-val" style="color:#93c5fd;">$${fmt(st.this_year_cost)}</div>
-            <div class="k-sub">今年入手 ${fmt(st.this_year_count)} 本</div>
+            <div class="k-lbl">📖 閱讀進度／積書率</div>
+            <div class="k-val" style="color:${(rsObj.backlog_rate_pct || 0) >= 60 ? "#fde047" : "#93c5fd"};">${rsObj.backlog_rate_pct ?? 0}% 未看</div>
+            <div class="k-sub">✅ 已讀 ${fmt(rsObj.read_count)} ｜ 📖 閱讀中 ${fmt(rsObj.reading_count)} ｜ 📕 未看 ${fmt(rsObj.unread_count)}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="k-lbl">✨ 特裝版 vs 普通版</div>
+            <div class="k-val" style="color:#c4b5fd;">${fmt(specObj.special_count)} 本</div>
+            <div class="k-sub">特裝 $${fmt(specObj.special_cost)} ｜ 普通 ${fmt(specObj.normal_count)} 本 ($${fmt(specObj.normal_cost)})</div>
           </div>
           <div class="kpi-card">
             <div class="k-lbl">🔍 偵測到斷集系列</div>
@@ -6137,6 +6522,58 @@
             <div class="k-sub">總藏書＋待購共 ${fmt(st.total_books)} 本</div>
           </div>
         `;
+
+        // 1B. 每月購書預算警戒條（同步更新統計頁與待購頁）
+        const mb = st.monthly_budget || {};
+        const renderBudgetHtml = () => {
+          if (!mb.limit || mb.limit <= 0) return "";
+          const barCol = mb.status === "over" ? "#ef4444" : (mb.status === "warn" ? "#f59e0b" : "#22c55e");
+          const tag = mb.status === "over" ? "🔴 已超標！" : (mb.status === "warn" ? "🟡 接近上限" : "🟢 預算充裕");
+          return `
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:5px;">
+              <strong>💰 ${esc(mb.month)} 每月購書預算進度：${tag}（${mb.pct}%）</strong>
+              <span style="color:#cbd5e1;">本月已買 $${fmt(mb.spent)} ＋ 已發售待購 $${fmt(mb.released_wishlist)} ＝ <strong>$${fmt(mb.projected)}</strong> ／ 上限 $${fmt(mb.limit)}</span>
+            </div>
+            <div class="bar-track" style="height:10px;"><div class="bar-fill" style="width:${Math.min(100, mb.pct)}%;background:${barCol};"></div></div>
+          `;
+        };
+        const bHtml = renderBudgetHtml();
+        const sbCard = document.getElementById("stats-budget-card");
+        const wlBStrip = document.getElementById("wl-budget-strip");
+        if (sbCard) { sbCard.style.display = bHtml ? "block" : "none"; sbCard.innerHTML = bHtml; }
+        if (wlBStrip) { wlBStrip.style.display = bHtml ? "block" : "none"; wlBStrip.innerHTML = bHtml; }
+
+        // 1C. 久借超過 30 天未還 ＋ 買超過半年未看積書提醒
+        const alertsBox = document.getElementById("stats-alerts-box");
+        if (alertsBox) {
+          const alertParts = [];
+          const ovLoans = st.overdue_loans || [];
+          if (ovLoans.length) {
+            alertParts.push(`<div style="padding:10px 12px;border-radius:10px;border:1px solid rgba(251,191,36,0.6);background:rgba(245,158,11,0.14);font-size:0.83rem;margin-bottom:8px;">
+              <strong style="color:#fde047;">⏰ 久借未還提醒（超過 30 天，共 ${ovLoans.length} 本）：</strong>
+              ${ovLoans.slice(0, 8).map(l => `<span class="badge badge-warn-solid" style="margin:2px;">🤝 ${esc(l.borrower)} 借《${esc(l.title)}》已 ${l.days_lent} 天</span>`).join("")}
+            </div>`);
+          }
+          const oldUnread = rsObj.old_unread_books || [];
+          if (oldUnread.length) {
+            alertParts.push(`<div style="padding:9px 12px;border-radius:10px;border:1px solid rgba(96,165,250,0.4);background:rgba(30,58,138,0.18);font-size:0.81rem;">
+              <strong style="color:#93c5fd;">📕 買超過半年還沒看的積書（共 ${oldUnread.length} 本）：</strong>
+              ${oldUnread.slice(0, 6).map(u => `<span class="badge" style="margin:2px;">《${esc(u.title)}》(${u.days_held}天${u.location ? `・${esc(u.location)}` : ""})</span>`).join("")}
+            </div>`);
+          }
+          alertsBox.innerHTML = alertParts.join("");
+        }
+
+        // 1D. 年度藏書回顧（Year in Books）
+        state._yearlyRecap = st.yearly_recap || {};
+        const yrSel = document.getElementById("recap-year-select");
+        if (yrSel) {
+          const yrs = st.recap_years || [];
+          yrSel.innerHTML = yrs.length
+            ? yrs.map(y => `<option value="${esc(y)}">${esc(y)} 年度</option>`).join("")
+            : `<option value="">尚無年度資料</option>`;
+          renderYearlyRecap();
+        }
 
         // 2. 出版社佔比
         const pubs = st.by_publisher || [];
@@ -6557,6 +6994,267 @@
         pre.style.display = "block";
       } else {
         pre.style.display = "none";
+      }
+    });
+
+    // ==================== v3.0.0 額外分頁自動偵測・年度回顧・合併精靈・雲端規則備份・Ctrl+K 全域速查 ====================
+    const _STD_SHEET_NAMES = new Set(["待購買清單", "電子書待購買清單", "已購買清單(新)", "追蹤系列", "_BookTracker設定備份"]);
+
+    function renderExtraSheetsRolesUI() {
+      const box = document.getElementById("cfg-extra-sheets-box");
+      if (!box) return;
+      const roles = (state.config && state.config.extra_sheet_roles) || {};
+      const detected = (state.sheetState && Array.isArray(state.sheetState.sheets))
+        ? state.sheetState.sheets.filter(s => s && s.name && !_STD_SHEET_NAMES.has(s.name))
+        : [];
+      const seen = new Set(detected.map(s => s.name));
+      Object.keys(roles).forEach(name => {
+        if (name && !_STD_SHEET_NAMES.has(name) && !seen.has(name)) {
+          detected.push({ name, rows: 0 });
+        }
+      });
+      if (!detected.length) {
+        box.innerHTML = `<span style="font-size:0.8rem;color:var(--muted);">目前試算表內沒有額外自訂分頁（或尚未同步試算表）。</span>`;
+        return;
+      }
+      box.innerHTML = detected.map(s => {
+        const cur = roles[s.name] || "ignore";
+        return `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:rgba(15,23,42,0.5);">
+            <div>
+              <strong>📄 ${esc(s.name)}</strong>
+              <span style="font-size:0.76rem;color:var(--muted);margin-left:6px;">(${s.rows ?? 0} 筆)</span>
+            </div>
+            <select class="extra-sheet-role-sel" data-sheet="${esc(s.name)}" style="font-size:0.8rem;padding:4px 8px;min-width:190px;">
+              <option value="ignore" ${cur === "ignore" ? "selected" : ""}>🚫 忽略（不計入）</option>
+              <option value="tracking_only" ${cur === "tracking_only" ? "selected" : ""}>⭐ 僅納入追蹤系列</option>
+              <option value="wishlist" ${cur === "wishlist" ? "selected" : ""}>🛒 一併計入待購買（含追蹤）</option>
+              <option value="purchased" ${cur === "purchased" ? "selected" : ""}>✅ 一併計入已購買（含追蹤）</option>
+            </select>
+          </div>
+        `;
+      }).join("");
+    }
+
+    function collectExtraSheetsRolesFromUI() {
+      const out = { ...((state.config && state.config.extra_sheet_roles) || {}) };
+      document.querySelectorAll(".extra-sheet-role-sel").forEach(sel => {
+        const name = sel.dataset.sheet;
+        if (name) out[name] = sel.value || "ignore";
+      });
+      return out;
+    }
+
+    document.getElementById("btn-save-extra-sheets")?.addEventListener("click", async () => {
+      const roles = collectExtraSheetsRolesFromUI();
+      try {
+        const res = await api("/api/rules/extra_sheets", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ extra_sheet_roles: roles }),
+        });
+        if (state.config) state.config.extra_sheet_roles = res.extra_sheet_roles || roles;
+        showToast("✅ 已儲存額外分頁歸類並同步讀取！");
+        await loadCachedSheetState();
+        await loadCachedBooks(false);
+      } catch (e) { showToast("儲存額外分頁歸類失敗：" + e.message, true); }
+    });
+
+    function renderYearlyRecap() {
+      const sel = document.getElementById("recap-year-select");
+      const body = document.getElementById("yearly-recap-body");
+      if (!sel || !body) return;
+      const yr = sel.value;
+      const rec = (state._yearlyRecap || {})[yr];
+      if (!rec) {
+        body.innerHTML = `<div style="color:var(--muted);">尚無含購買日期的藏書紀錄（移入已購買清單後即自動統計）。</div>`;
+        return;
+      }
+      const fmt = (n) => Number(n || 0).toLocaleString("zh-TW");
+      const topPubs = (rec.top_publishers || []).map((p, i) => `<span class="badge badge-blue" style="margin:2px;">#${i + 1} ${esc(p.name)}（${p.count}本）</span>`).join("") || "—";
+      const topAuthors = (rec.top_authors || []).map((a, i) => `<span class="badge badge-purple" style="margin:2px;">#${i + 1} ${esc(a.name)}（${a.count}本）</span>`).join("") || "—";
+      const mostExp = rec.most_expensive ? `《${esc(rec.most_expensive.title)}》（$${fmt(rec.most_expensive.price)}・${esc(rec.most_expensive.publisher)}）` : "—";
+      const peakMo = rec.peak_month ? `${esc(rec.peak_month.month)}（入手 ${rec.peak_month.count} 本）` : "—";
+      body.innerHTML = `
+        <div class="kpi-grid" style="margin-bottom:10px;">
+          <div class="kpi-card"><div class="k-lbl">📚 ${esc(rec.year)} 年總入手</div><div class="k-val">${fmt(rec.total_books)} 本</div><div class="k-sub">📦 實體 ${fmt(rec.physical_count)} ｜ 📱 電子 ${fmt(rec.ebook_count)} ｜ ✨ 特裝 ${fmt(rec.special_count)}</div></div>
+          <div class="kpi-card"><div class="k-lbl">💰 年度總花費</div><div class="k-val" style="color:#86efac;">$${fmt(rec.total_spent)}</div><div class="k-sub">🏷️ 累積折扣省下 $${fmt(rec.total_saved)}</div></div>
+          <div class="kpi-card"><div class="k-lbl">🔥 單月買最多</div><div class="k-val" style="font-size:1.15rem;color:#fde68a;">${peakMo}</div><div class="k-sub">💎 最貴單品：${mostExp}</div></div>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;font-size:0.82rem;">
+          <div><strong style="color:#93c5fd;">🏢 最常買出版社 Top 5：</strong><div style="margin-top:4px;">${topPubs}</div></div>
+          <div><strong style="color:#c4b5fd;">✍️ 最常買作者 Top 5：</strong><div style="margin-top:4px;">${topAuthors}</div></div>
+        </div>
+      `;
+    }
+    document.getElementById("recap-year-select")?.addEventListener("change", renderYearlyRecap);
+
+    // 疑似同名系列合併精靈
+    async function openMergeSeriesWizard() {
+      const modal = document.getElementById("merge-series-modal");
+      const pBox = document.getElementById("ms-pairs-box");
+      const aBox = document.getElementById("ms-aliases-box");
+      pBox.innerHTML = `<div style="color:var(--muted);">⏳ 正在掃描所有追蹤系列相似度...</div>`;
+      modal.classList.add("open");
+      try {
+        const res = await api("/api/rules/similar_series");
+        const pairs = res.pairs || [];
+        const aliases = res.series_aliases || {};
+        pBox.innerHTML = pairs.length
+          ? pairs.map(p => {
+              const aEsc = esc(p.alias).replace(/'/g, "\\'");
+              const cEsc = esc(p.canonical).replace(/'/g, "\\'");
+              return `
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:rgba(15,23,42,0.55);">
+                  <div>
+                    <span class="badge badge-amber">相似度 ${p.score}%・${esc(p.reason)}</span>
+                    <div style="margin-top:4px;font-size:0.86rem;">
+                      <code>${esc(p.alias)}</code> (${p.alias_count}本) <strong>➜ 合併至</strong> <strong style="color:#86efac;">${esc(p.canonical)}</strong> (${p.canonical_count}本)
+                    </div>
+                  </div>
+                  <div style="display:flex;gap:6px;">
+                    <button type="button" class="btn btn-sm btn-primary" onclick="applySeriesAlias('${aEsc}','${cEsc}')">🧩 確認合併</button>
+                    <button type="button" class="btn btn-sm" onclick="applySeriesAlias('${cEsc}','${aEsc}')" title="反方向合併">⇄ 反向</button>
+                  </div>
+                </div>
+              `;
+            }).join("")
+          : `<div style="color:#86efac;padding:8px 0;">🎉 恭喜！目前沒有偵測到疑似分裂的同名系列。</div>`;
+
+        const entries = Object.entries(aliases);
+        aBox.innerHTML = entries.length
+          ? entries.map(([al, can]) => `<span class="rule-chip" style="background:rgba(59,130,246,0.2);border-color:rgba(96,165,250,0.6);color:#dbeafe;">${esc(al)} ➜ ${esc(can)} <button type="button" onclick="removeSeriesAlias('${esc(al).replace(/'/g, "\\'")}')">×</button></span>`).join("")
+          : `<span style="font-size:0.8rem;color:var(--muted);">尚未建立任何別名合併規則</span>`;
+      } catch (e) { pBox.innerHTML = `<div style="color:#fca5a5;">掃描失敗：${esc(e.message)}</div>`; }
+    }
+
+    window.applySeriesAlias = async (alias, canonical) => {
+      try {
+        const res = await api("/api/rules/series_alias", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "add", alias, canonical }),
+        });
+        if (state.config) state.config.series_aliases = res.series_aliases || {};
+        showToast(`🧩 已合併：《${alias}》 ➜ 《${canonical}》`);
+        await loadCachedSheetState();
+        await loadCachedBooks(false);
+        await openMergeSeriesWizard();
+      } catch (e) { showToast("合併失敗：" + e.message, true); }
+    };
+
+    window.removeSeriesAlias = async (alias) => {
+      try {
+        const res = await api("/api/rules/series_alias", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "remove", alias }),
+        });
+        if (state.config) state.config.series_aliases = res.series_aliases || {};
+        showToast(`↩️ 已解除別名合併：《${alias}》`);
+        await loadCachedSheetState();
+        await openMergeSeriesWizard();
+      } catch (e) { showToast("解除失敗：" + e.message, true); }
+    };
+
+    document.getElementById("btn-open-merge-wizard")?.addEventListener("click", openMergeSeriesWizard);
+    document.getElementById("btn-ms-close")?.addEventListener("click", () => document.getElementById("merge-series-modal").classList.remove("open"));
+
+    // 規則 JSON 匯出／匯入 ＋ 試算表雲端備份／還原
+    document.getElementById("btn-cfg-export-json")?.addEventListener("click", () => {
+      window.location.href = "/api/config/export";
+      showToast("💾 已下載不含密鑰的個人規則備份檔（booktracker_rules_backup.json）");
+    });
+    document.getElementById("inp-cfg-import-json")?.addEventListener("change", async (ev) => {
+      const f = ev.target.files && ev.target.files[0];
+      ev.target.value = "";
+      if (!f) return;
+      try {
+        const obj = JSON.parse(await f.text());
+        const res = await api("/api/config/import", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(obj),
+        });
+        showToast(`📂 已匯入 ${res.imported_keys} 項設定與規則！`);
+        await loadConfigAndScrapers();
+        await loadCachedBooks(false);
+      } catch (e) { showToast("匯入失敗：" + e.message, true); }
+    });
+    document.getElementById("btn-cfg-cloud-backup")?.addEventListener("click", async () => {
+      try {
+        const res = await api("/api/config/cloud_backup", { method: "POST" });
+        showToast(`☁️ 已備份全部個人規則至試算表隱藏分頁（${(res.result && res.result.updated_at) || "完成"}）！`);
+      } catch (e) { showToast("雲端備份失敗：" + e.message, true); }
+    });
+    document.getElementById("btn-cfg-cloud-restore")?.addEventListener("click", async () => {
+      if (!confirm("確定從 Google 試算表還原先前備份的個人規則（關注／黑名單／系列釘選／分頁歸類／別名／狀態／預算）嗎？\n（你的 GAS 網址與 Discord Token 不會被覆蓋）")) return;
+      try {
+        const res = await api("/api/config/cloud_restore", { method: "POST" });
+        showToast(`☁️ 已還原雲端規則快照（備份時間：${res.updated_at || "已同步"}）！`);
+        await loadConfigAndScrapers();
+        await loadCachedBooks(false);
+      } catch (e) { showToast("雲端還原失敗：" + e.message, true); }
+    });
+
+    // Ctrl+K 全域藏書速查
+    let _gsTimer = null;
+    function openGlobalSearchModal() {
+      const modal = document.getElementById("global-search-modal");
+      modal.classList.add("open");
+      const inp = document.getElementById("gs-input");
+      setTimeout(() => { inp.focus(); inp.select(); }, 40);
+    }
+    async function runGlobalSearch(q) {
+      const box = document.getElementById("gs-results");
+      if (!q.trim()) {
+        box.innerHTML = `<div style="color:var(--muted);">輸入關鍵字即可同時搜尋「已購買清單（含書櫃／閱讀／借出）」、「待購買清單」、「本期新書」與「追蹤系列」。</div>`;
+        return;
+      }
+      try {
+        const res = await api(`/api/search/global?q=${encodeURIComponent(q.trim())}`);
+        const parts = [];
+        if ((res.purchased || []).length) {
+          parts.push(`<div style="margin-bottom:10px;"><strong style="color:#86efac;">📚 已購買清單（${res.purchased.length} 筆）</strong>` +
+            res.purchased.map(p => {
+              const tags = [
+                p.is_ebook ? "📱電子" : "📦實體",
+                p.read_status === "read" ? "✅已讀" : (p.read_status === "reading" ? "📖閱讀中" : "📕未看"),
+                p.rating ? "★".repeat(p.rating) : "",
+                p.location ? `🗄️${p.location}` : "",
+                p.loan ? `🤝借給${p.loan.borrower}` : "",
+              ].filter(Boolean).join("・");
+              return `<div style="padding:6px 8px;margin-top:4px;border-radius:8px;background:rgba(22,163,74,0.12);border:1px solid rgba(34,197,94,0.3);"><strong>${esc(p.title)}</strong> <span style="color:#cbd5e1;font-size:0.78rem;">${esc(p.publisher)}｜${esc(p.date)}｜${esc(tags)}</span></div>`;
+            }).join("") + `</div>`);
+        }
+        if ((res.wishlist || []).length) {
+          parts.push(`<div style="margin-bottom:10px;"><strong style="color:#93c5fd;">🛒 待購買清單（${res.wishlist.length} 筆）</strong>` +
+            res.wishlist.map(w => `<div style="padding:6px 8px;margin-top:4px;border-radius:8px;background:rgba(37,99,235,0.14);border:1px solid rgba(59,130,246,0.35);"><strong>${esc(w.title)}</strong> <span style="color:#cbd5e1;font-size:0.78rem;">[${esc(w.sheet)}] ${esc(w.publisher)}｜出版日 ${esc(w.publish_date || "未定")}｜$${esc(w.sale_price)}</span></div>`).join("") + `</div>`);
+        }
+        if ((res.newbooks || []).length) {
+          parts.push(`<div style="margin-bottom:10px;"><strong style="color:#fde68a;">🆕 本期新書（${res.newbooks.length} 筆）</strong>` +
+            res.newbooks.map(n => `<div style="padding:6px 8px;margin-top:4px;border-radius:8px;background:rgba(245,158,11,0.12);border:1px solid rgba(251,191,36,0.35);"><strong>${n.url ? `<a href="${esc(n.url)}" target="_blank">${esc(n.title)}</a>` : esc(n.title)}</strong> <span style="color:#cbd5e1;font-size:0.78rem;">${esc(n.publisher)}｜${esc(n.publish_date)}｜$${esc(n.sale_price)}｜${esc(n.store)}</span></div>`).join("") + `</div>`);
+        }
+        if ((res.tracked || []).length) {
+          parts.push(`<div style="margin-bottom:6px;"><strong style="color:#c4b5fd;">⭐ 追蹤系列（${res.tracked.length} 筆）</strong>` +
+            res.tracked.map(t => `<div style="padding:6px 8px;margin-top:4px;border-radius:8px;background:rgba(139,92,246,0.14);border:1px solid rgba(167,139,250,0.35);"><strong>${esc(t.series_name)}</strong> <span style="color:#cbd5e1;font-size:0.78rem;">最高第 ${esc(t.max_volume_label || "?")} 集｜已買 ${t.bought_count}・待買 ${t.wishlist_count}</span></div>`).join("") + `</div>`);
+        }
+        box.innerHTML = parts.length ? parts.join("") : `<div style="color:var(--muted);padding:12px 0;text-align:center;">找不到包含「${esc(q)}」的藏書或新書紀錄。</div>`;
+      } catch (e) { box.innerHTML = `<div style="color:#fca5a5;">搜尋失敗：${esc(e.message)}</div>`; }
+    }
+    document.getElementById("btn-global-search")?.addEventListener("click", openGlobalSearchModal);
+    document.getElementById("btn-gs-close")?.addEventListener("click", () => document.getElementById("global-search-modal").classList.remove("open"));
+    document.getElementById("gs-input")?.addEventListener("input", (e) => {
+      clearTimeout(_gsTimer);
+      _gsTimer = setTimeout(() => runGlobalSearch(e.target.value), 160);
+    });
+    document.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        openGlobalSearchModal();
+      } else if (e.key === "Escape") {
+        document.getElementById("global-search-modal")?.classList.remove("open");
+        document.getElementById("merge-series-modal")?.classList.remove("open");
       }
     });
 

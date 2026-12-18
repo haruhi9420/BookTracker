@@ -260,10 +260,12 @@ def _scrape_monthly_blog(categories: List[str], max_blogs: int = 1) -> List[Dict
 
 def fetch_new_books(
     categories: List[str],
-    limit: int = 40,
+    limit_per_category: int = 40,
     config: Optional[Dict[str, Any]] = None,
+    limit: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
-    per_col = max(8, min(limit // 2, 24))
+    eff_limit = limit if limit is not None else limit_per_category
+    per_col = max(8, min(eff_limit // 2, 24))
     plan: List[Tuple[str, str, List[str], str]] = [("預購商品", "", [], "長鴻:預購商品")]
     if not categories or "漫畫" in categories:
         plan.extend(_COMIC_COLLECTIONS)

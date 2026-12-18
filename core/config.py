@@ -37,6 +37,10 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "default_target_sheet": "ebook",
     "series_target_overrides": {},
     "auto_inherit_series_target": True,
+    "extra_sheet_roles": {},
+    "series_statuses": {},
+    "series_aliases": {},
+    "monthly_budget_limit": 0,
     "favorite_publishers": ["東立", "台灣角川", "青文", "台灣東販"],
     "enabled_scrapers": {
         "books": True,
@@ -165,7 +169,7 @@ def load_config() -> Dict[str, Any]:
                     break
             except Exception:
                 continue
-    # v2.6.0 升級保護：若舊版 config.json 尚未設定 scan_mode，一律切換為安全預設「confirm（手動確認）」
+    # 升級保護：若舊版 config.json 尚未設定 scan_mode，一律切換為安全預設「confirm（手動確認）」
     raw_bs = raw_user_cfg.get("barcode_scanner") if isinstance(raw_user_cfg, dict) else None
     bs = cfg.setdefault("barcode_scanner", {})
     if not isinstance(raw_bs, dict) or raw_bs.get("scan_mode") not in ("confirm", "auto", "test"):
@@ -182,6 +186,40 @@ def load_config() -> Dict[str, Any]:
     if not path.exists() and not loaded:
         save_config(cfg)
     return cfg
+
+
+PORTABLE_RULE_KEYS = (
+    "categories",
+    "limit_per_category",
+    "store_priority",
+    "dedup_priority",
+    "enrich_weights",
+    "default_sort_mode",
+    "physical_publishers",
+    "ebook_publishers",
+    "default_target_sheet",
+    "series_target_overrides",
+    "auto_inherit_series_target",
+    "extra_sheet_roles",
+    "series_statuses",
+    "series_aliases",
+    "monthly_budget_limit",
+    "favorite_publishers",
+    "enabled_scrapers",
+    "vip_watch",
+    "blacklist",
+    "barcode_scanner",
+    "ui_prefs",
+)
+
+
+def export_portable_rules(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """匯出不含任何密鑰／Token／Webhook／GAS 網址的純個人規則快照（可供雲端試算表備份與安全移機）。"""
+    out: Dict[str, Any] = {"schema": "booktracker_rules_v3"}
+    for k in PORTABLE_RULE_KEYS:
+        if k in cfg:
+            out[k] = json.loads(json.dumps(cfg[k], ensure_ascii=False))
+    return out
 
 
 def save_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
@@ -224,6 +262,39 @@ def save_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
     else:
         merged["series_target_overrides"] = {}
     merged["auto_inherit_series_target"] = bool(merged.get("auto_inherit_series_target", True))
+    # 確保 extra_sheet_roles / series_statuses / series_aliases / monthly_budget_limit 格式合法
+    raw_er = merged.get("extra_sheet_roles")
+    if isinstance(raw_er, dict):
+        merged["extra_sheet_roles"] = {
+            str(k).strip(): str(v).strip().lower()
+            for k, v in raw_er.items()
+            if str(k).strip() and str(v).strip().lower() in ("ignore", "tracking_only", "wishlist", "purchased")
+        }
+    else:
+        merged["extra_sheet_roles"] = {}
+    raw_ss = merged.get("series_statuses")
+    if isinstance(raw_ss, dict):
+        merged["series_statuses"] = {
+            str(k).strip(): str(v).strip().lower()
+            for k, v in raw_ss.items()
+            if str(k).strip() and str(v).strip().lower() in ("ongoing", "completed", "paused", "dropped")
+        }
+    else:
+        merged["series_statuses"] = {}
+    raw_sa = merged.get("series_aliases")
+    if isinstance(raw_sa, dict):
+        merged["series_aliases"] = {
+            str(k).strip(): str(v).strip()
+            for k, v in raw_sa.items()
+            if str(k).strip() and str(v).strip() and str(k).strip() != str(v).strip()
+        }
+    else:
+        merged["series_aliases"] = {}
+    try:
+        mbl = int(merged.get("monthly_budget_limit") or 0)
+        merged["monthly_budget_limit"] = max(0, min(mbl, 10000000))
+    except Exception:
+        merged["monthly_budget_limit"] = 0
     # 確保 blacklist 內新欄位永遠為 list
     bl = merged.setdefault("blacklist", {})
     for bk in ("series", "authors", "keywords", "publishers", "genres"):
@@ -261,3 +332,38 @@ def get_sanitized_config(cfg: Dict[str, Any] | None = None) -> Dict[str, Any]:
         if notif.get("release_discord_webhook_url"):
             notif["release_discord_webhook_url"] = "https://discord.com/api/webhooks/***REDACTED***"
     return c
+
+
+PORTABLE_RULE_KEYS = (
+    "categories",
+    "limit_per_category",
+    "store_priority",
+    "dedup_priority",
+    "enrich_weights",
+    "default_sort_mode",
+    "physical_publishers",
+    "ebook_publishers",
+    "default_target_sheet",
+    "series_target_overrides",
+    "auto_inherit_series_target",
+    "extra_sheet_roles",
+    "series_statuses",
+    "series_aliases",
+    "monthly_budget_limit",
+    "favorite_publishers",
+    "enabled_scrapers",
+    "vip_watch",
+    "blacklist",
+    "barcode_scanner",
+    "ui_prefs",
+)
+
+
+def export_portable_rules(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """匯出不含任何密鑰／Token／Webhook／GAS 網址的純個人規則快照（可供雲端試算表備份與安全移機）。"""
+    out: Dict[str, Any] = {"schema": "booktracker_rules_v3"}
+    for k in PORTABLE_RULE_KEYS:
+        if k in cfg:
+            out[k] = json.loads(json.dumps(cfg[k], ensure_ascii=False))
+    return out
+
