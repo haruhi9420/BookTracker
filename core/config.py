@@ -23,6 +23,9 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     },
     "default_sort_mode": "tracked_date_desc",
     "physical_publishers": ["東立"],
+    "ebook_publishers": ["台灣角川", "青文", "台灣東販"],
+    "default_target_sheet": "ebook",
+    "favorite_publishers": ["東立", "台灣角川", "青文", "台灣東販"],
     "enabled_scrapers": {
         "books": True,
         "discord_books": True,
@@ -74,6 +77,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "series": [],
         "authors": [],
         "keywords": [],
+        "publishers": [],
+        "genres": [],
     },
     "notifications": {
         "windows_toast_enabled": True,
@@ -184,6 +189,13 @@ def save_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
     if bs.get("scan_mode") not in ("confirm", "auto", "test"):
         bs["scan_mode"] = "confirm"
         bs["auto_transfer_on_scan"] = False
+    if merged.get("default_target_sheet") not in ("ebook", "physical"):
+        merged["default_target_sheet"] = "ebook"
+    # 確保 blacklist 內新欄位永遠為 list
+    bl = merged.setdefault("blacklist", {})
+    for bk in ("series", "authors", "keywords", "publishers", "genres"):
+        if not isinstance(bl.get(bk), list):
+            bl[bk] = []
 
     serialized = json.dumps(merged, ensure_ascii=False, indent=2)
     tmp_path.write_text(serialized, encoding="utf-8")

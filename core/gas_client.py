@@ -125,11 +125,20 @@ class GasClient:
     def sort_sheets(self) -> Dict[str, Any]:
         return self._post("sort_sheets").get("result", {})
 
-    def refresh_and_fix_sheets(self, physical_publishers: Optional[List[str]] = None) -> Dict[str, Any]:
-        """一鍵刷新並修正現有試算表：移除系列名欄位、統一出版社名稱、依規則將非東立搬移至電子書待購買清單並重排。"""
+    def refresh_and_fix_sheets(
+        self,
+        physical_publishers: Optional[List[str]] = None,
+        ebook_publishers: Optional[List[str]] = None,
+        default_target_sheet: str = "ebook",
+    ) -> Dict[str, Any]:
+        """一鍵刷新並修正現有試算表：移除系列名欄位、統一出版社名稱、依雙向出版社規則自動分流並重排。"""
         return self._post(
             "refresh_and_fix_sheets",
-            {"physical_publishers": physical_publishers or ["東立"]},
+            {
+                "physical_publishers": physical_publishers if physical_publishers is not None else ["東立"],
+                "ebook_publishers": ebook_publishers or [],
+                "default_target_sheet": default_target_sheet or "ebook",
+            },
         ).get("result", {})
 
     def merge_purchased(self, books: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -143,6 +152,8 @@ class GasClient:
         isbn: str = "",
         target_sheet: str = "auto",
         physical_publishers: Optional[List[str]] = None,
+        ebook_publishers: Optional[List[str]] = None,
+        default_target_sheet: str = "ebook",
     ) -> Dict[str, Any]:
         """將誤移入「已購買清單(新)」的書籍一鍵退回「待購買清單」或「電子書待購買清單」。"""
         return self._post(
@@ -152,7 +163,9 @@ class GasClient:
                 "title": title or "",
                 "isbn": isbn or "",
                 "target_sheet": target_sheet or "auto",
-                "physical_publishers": physical_publishers or ["東立"],
+                "physical_publishers": physical_publishers if physical_publishers is not None else ["東立"],
+                "ebook_publishers": ebook_publishers or [],
+                "default_target_sheet": default_target_sheet or "ebook",
             },
         ).get("result", {})
 

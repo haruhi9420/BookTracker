@@ -20,6 +20,7 @@ from typing import Any, Dict, List
 from urllib.parse import quote, urljoin
 import requests
 from bs4 import BeautifulSoup
+from core.analytics import extract_genre_tags
 
 STORE_ID = "kingstone"
 STORE_NAME = "金石堂"
@@ -125,6 +126,8 @@ def _fetch_product_detail(url: str) -> Dict[str, Any]:
         "author": "",
         "image_url": "",
         "original_name": "",
+        "raw_genre": "",
+        "genre_tags": [],
     }
     try:
         resp = requests.get(url, headers=HEADERS, timeout=10)
@@ -132,12 +135,19 @@ def _fetch_product_detail(url: str) -> Dict[str, Any]:
             return detail
         soup = BeautifulSoup(resp.text, "lxml")
 
-        # 0. og:image（自動忽略 restricted.jpg 遮罩圖）
+        # 0. og:image（自動忽略 restricted.jpg 遮罩圖）與 meta description 官方分類路徑（例：類別: 輕小說 ＞ BL /耽美 ＞ 韓國）
         og_img = soup.select_one('meta[property="og:image"]')
         if og_img and og_img.get("content"):
             img_u = str(og_img.get("content")).strip()
             if img_u and "restricted" not in img_u.lower():
                 detail["image_url"] = img_u
+        meta_desc = soup.select_one('meta[name="description"]')
+        if meta_desc and meta_desc.get("content"):
+            m_cat = re.search(r"類別[：:]\s*([^|]+)", str(meta_desc.get("content")))
+            if m_cat:
+                raw_g = m_cat.group(1).strip()
+                detail["raw_genre"] = raw_g
+                detail["genre_tags"] = extract_genre_tags(raw_genre_path=raw_g)
 
         # 1. 優先讀取標準 Schema.org JSON-LD（gtin13 / isbn / publisher / author / datePublished）
         for sc in soup.select('script[type="application/ld+json"]'):
@@ -225,9 +235,9 @@ def _enrich_with_details(items: List[Dict[str, Any]], max_workers: int = 6) -> N
         if not url:
             continue
         cached = cache.get(url)
-        if cached and (cached.get("isbn") or cached.get("publisher")):
+        if cached and (cached.get("isbn") or cached.get("publisher")) and "raw_genre" in cached:
             _merge_detail(it, cached)
-        elif not it.get("isbn") or not it.get("publisher") or not it.get("publish_date"):
+        elif not it.get("isbn") or not it.get("publisher") or not it.get("publish_date") or (cached and "raw_genre" not in cached):
             need_fetch.append(it)
 
     if not need_fetch:
@@ -262,6 +272,14 @@ def _merge_detail(item: Dict[str, Any], detail: Dict[str, Any]) -> None:
         item["author"] = detail["author"]
     if detail.get("original_name") and not item.get("original_name"):
         item["original_name"] = detail["original_name"]
+    if detail.get("raw_genre") and not item.get("raw_genre"):
+        item["raw_genre"] = detail["raw_genre"]
+    if detail.get("genre_tags"):
+        merged_tags = list(item.get("genre_tags") or [])
+        for gt in detail["genre_tags"]:
+            if gt and gt not in merged_tags:
+                merged_tags.append(gt)
+        item["genre_tags"] = merged_tags
     if detail.get("image_url") and (not item.get("image_url") or "restricted" in str(item.get("image_url")).lower()):
         item["image_url"] = detail["image_url"]
 

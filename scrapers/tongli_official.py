@@ -15,6 +15,7 @@ from urllib.parse import urljoin
 
 import requests
 from bs4 import BeautifulSoup
+from core.analytics import extract_genre_tags
 
 STORE_ID = "tongli_official"
 STORE_NAME = "東立官網"
@@ -60,6 +61,17 @@ def _fetch_detail_fields(url: str) -> Dict[str, Any]:
         m_price = re.search(r"(?:新台幣|定價|售價)[：:\s]*(\d{2,5})\s*元?", txt)
         if m_price:
             out["list_price"] = int(m_price.group(1))
+        m_ser = re.search(r"(?:系列|書系|分類)[：:]\s*([^\s｜|]{2,20})", txt)
+        is_restr = ("限制級" in txt) or ("18禁" in txt)
+        imprint = m_ser.group(1).strip() if m_ser else ""
+        if "紫界" in txt and "紫界" not in imprint:
+            imprint = f"{imprint} 紫界".strip()
+        tags = extract_genre_tags(series_imprint=imprint, is_restricted=is_restr)
+        if tags:
+            out["raw_genre"] = f"東立書系:{imprint}" if imprint else "東立官網"
+            out["genre_tags"] = tags
+            if is_restr:
+                out["is_restricted"] = True
     except Exception:
         pass
     return out
@@ -193,6 +205,11 @@ def fetch_new_books(
                     if info.get("list_price"):
                         b["list_price"] = info["list_price"]
                         b["sale_price"] = info["list_price"]
+                    if info.get("genre_tags"):
+                        b["genre_tags"] = info["genre_tags"]
+                        b["raw_genre"] = info.get("raw_genre", "")
+                    if info.get("is_restricted"):
+                        b["is_restricted"] = True
                 except Exception:
                     pass
 

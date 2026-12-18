@@ -65,6 +65,8 @@ class BookItem:
     cover_is_jp: bool = False
     is_restricted: bool = False
     from_discord: bool = False
+    raw_genre: str = ""
+    genre_tags: List[str] = field(default_factory=list)
     target_sheet: str = "ebook"   # "physical" (待購買清單) 或 "ebook" (電子書待購買清單)
     alt_stores: List[Dict[str, Any]] = field(default_factory=list)
     is_tracked: bool = False
@@ -82,6 +84,8 @@ class BookItem:
         raw: Dict[str, Any],
         default_store: str = "",
         physical_publishers: Optional[List[str]] = None,
+        ebook_publishers: Optional[List[str]] = None,
+        default_target_sheet: str = "ebook",
     ) -> "BookItem":
         title = str(raw.get("title") or "").strip()
         parsed = parse_book_title(title)
@@ -97,12 +101,22 @@ class BookItem:
         target_sheet = (
             explicit_target
             if explicit_target in ("physical", "ebook")
-            else classify_purchase_target(norm_pub, physical_publishers)
+            else classify_purchase_target(
+                norm_pub,
+                physical_publishers=physical_publishers,
+                ebook_publishers=ebook_publishers,
+                default_target_sheet=default_target_sheet,
+            )
         )
 
         img_url = str(raw.get("image_url") or "").strip()
         is_restricted = bool(raw.get("is_restricted")) or ("restricted" in img_url.lower())
         is_ebook = bool(raw.get("is_ebook")) or parsed.is_ebook
+        raw_genre = str(raw.get("raw_genre") or "").strip()
+        raw_tags = raw.get("genre_tags")
+        genre_tags = [str(x).strip() for x in raw_tags if str(x).strip()] if isinstance(raw_tags, list) else []
+        if is_restricted and "18禁／限制級" not in genre_tags:
+            genre_tags.append("18禁／限制級")
         return cls(
             title=parsed.clean_title,
             series_name=str(raw.get("series_name") or parsed.series_name),
@@ -130,6 +144,8 @@ class BookItem:
             cover_is_jp=bool(raw.get("cover_is_jp", False)),
             is_restricted=is_restricted,
             from_discord=bool(raw.get("from_discord", False)),
+            raw_genre=raw_genre,
+            genre_tags=genre_tags,
             target_sheet=target_sheet,
         )
 
@@ -171,6 +187,8 @@ def deduplicate_books(
     exclude_ebooks: bool = True,
     physical_publishers: Optional[List[str]] = None,
     dedup_priority: Optional[List[str]] = None,
+    ebook_publishers: Optional[List[str]] = None,
+    default_target_sheet: str = "ebook",
 ) -> List[BookItem]:
     """
     三層跨書店智慧去重：
@@ -257,6 +275,13 @@ def deduplicate_books(
                 best.original_name = other.original_name
             if other.is_restricted:
                 best.is_restricted = True
+                if "18禁／限制級" not in best.genre_tags:
+                    best.genre_tags.append("18禁／限制級")
+            if other.raw_genre and not best.raw_genre:
+                best.raw_genre = other.raw_genre
+            for gt in (other.genre_tags or []):
+                if gt and gt not in best.genre_tags:
+                    best.genre_tags.append(gt)
             if other.from_discord and best.store == "博客來":
                 best.from_discord = True
             # 若主筆封面為空白或 restricted.jpg，自動改採其他書店的真實封面
@@ -275,7 +300,12 @@ def deduplicate_books(
                     "url": other.url,
                 })
         # 補齊出版社後重新計算實體／電子書分流目標
-        best.target_sheet = classify_purchase_target(best.publisher, physical_publishers)
+        best.target_sheet = classify_purchase_target(
+            best.publisher,
+            physical_publishers=physical_publishers,
+            ebook_publishers=ebook_publishers,
+            default_target_sheet=default_target_sheet,
+        )
         best.alt_stores = alts
         result.append(best)
 

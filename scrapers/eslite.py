@@ -14,6 +14,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Dict, List
 import requests
+from core.analytics import extract_genre_tags
 
 STORE_ID = "eslite"
 STORE_NAME = "誠品線上"
@@ -88,6 +89,9 @@ def _parse_hit(hit: Dict[str, Any], category_label: str = "") -> Dict[str, Any]:
         photo = IMG_BASE + photo
 
     restricted_val = str(f.get("restricted") or "").strip().lower()
+    is_restricted = restricted_val in ("yes", "true", "1")
+    eslite_cats = f.get("categories") or []
+    genre_tags = extract_genre_tags(eslite_categories=eslite_cats, is_restricted=is_restricted)
     return {
         "title": str(f.get("name") or "").strip(),
         "author": author_str,
@@ -102,7 +106,9 @@ def _parse_hit(hit: Dict[str, Any], category_label: str = "") -> Dict[str, Any]:
         "is_ebook": bool(f.get("is_ebook")),
         "isbn": str(f.get("isbn") or "").strip(),
         "original_name": str(f.get("original_name") or "").strip(),
-        "is_restricted": restricted_val in ("yes", "true", "1"),
+        "is_restricted": is_restricted,
+        "raw_genre": f"誠品分類:{','.join(str(c) for c in eslite_cats)}" if genre_tags else "",
+        "genre_tags": genre_tags,
         "note": "",
     }
 

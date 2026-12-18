@@ -411,6 +411,8 @@ def apply_series_publisher_inference(
     books: List[BookItem],
     series_pub_map: Dict[str, str],
     physical_publishers: Optional[List[str]] = None,
+    ebook_publishers: Optional[List[str]] = None,
+    default_target_sheet: str = "ebook",
 ) -> int:
     """用同系列對照表自動補齊空白出版社與同系列空白作者，並同步重算實體／電子書分流目標。"""
     # 同時彙整同系列已知作者（例如第 12~19 集已有作者，自動補上空白的第 11 集）
@@ -428,7 +430,12 @@ def apply_series_publisher_inference(
             filled += 1
         if not b.author and b.series_key in series_author_map:
             b.author = series_author_map[b.series_key]
-        b.target_sheet = classify_purchase_target(b.publisher, physical_publishers)
+        b.target_sheet = classify_purchase_target(
+            b.publisher,
+            physical_publishers=physical_publishers,
+            ebook_publishers=ebook_publishers,
+            default_target_sheet=default_target_sheet,
+        )
     return filled
 
 
@@ -436,16 +443,20 @@ def prepare_legacy_migration(
     legacy_data: Dict[str, Any],
     current_state: Dict[str, Any],
     physical_publishers: Optional[List[str]] = None,
+    ebook_publishers: Optional[List[str]] = None,
+    default_target_sheet: str = "ebook",
 ) -> Dict[str, Any]:
     """
     執行舊表單整理匯入與出版社分流：
     1. 保留原本所有舊分頁不動
     2. 匯入舊「未購買」四欄區塊資料＋現行實體／電子書待購買清單，清除多餘空白／Tab，統一出版社名稱
     3. 比對舊「已購買」＋新「已購買清單(新)」，排除已購買重複書籍（含全形／半形集數辨識）
-    4. 依出版社自動分流：僅「東立」-> 待購買清單（physical）；其餘（台灣角川、青文、台灣東販、尖端等）-> 電子書待購買清單（ebook）
+    4. 依雙向出版社規則自動分流至實體／電子書待購買清單
     5. 依同作品＋集數由小至大、由上往下排序
     """
-    phys_pubs = physical_publishers or ["東立"]
+    phys_pubs = physical_publishers if physical_publishers is not None else ["東立"]
+    ebook_pubs = ebook_publishers or []
+    def_target = default_target_sheet or "ebook"
     index = build_sheet_index(current_state, legacy_data)
     bought_vols = index["bought_volume_keys"]
 
@@ -477,6 +488,8 @@ def prepare_legacy_migration(
                 "isbn": row.get("ISBN", ""),
             },
             physical_publishers=phys_pubs,
+            ebook_publishers=ebook_pubs,
+            default_target_sheet=def_target,
         )
         if item.base_volume_key in bought_vols:
             excluded_already_bought.append({"title": item.title, "reason": "已在已購買清單中（來自現有待購買）"})
@@ -498,6 +511,8 @@ def prepare_legacy_migration(
                 "store": "舊表匯入",
             },
             physical_publishers=phys_pubs,
+            ebook_publishers=ebook_pubs,
+            default_target_sheet=def_target,
         )
         if item.base_volume_key in bought_vols:
             excluded_already_bought.append({

@@ -156,17 +156,27 @@ def normalize_publisher(raw_publisher: str) -> str:
     return cleaned
 
 
-def classify_purchase_target(publisher: str, physical_publishers: Optional[List[str]] = None) -> str:
+def classify_purchase_target(
+    publisher: str,
+    physical_publishers: Optional[List[str]] = None,
+    ebook_publishers: Optional[List[str]] = None,
+    default_target_sheet: str = "ebook",
+) -> str:
     """
-    依出版社決定寫入目標分頁：
-    - 預設僅「東立」歸入實體書待購買（"physical" -> 待購買清單）
-    - 其餘（台灣角川、青文、台灣東販、尖端、長鴻及其他／未標示）歸入電子書待購買（"ebook" -> 電子書待購買清單）
+    依雙向出版社規則決定寫入目標分頁（v2.8.0 通用版，100% 相容舊版呼叫）：
+    1. 若出版社在 physical_publishers -> "physical"（待購買清單）
+    2. 若出版社在 ebook_publishers -> "ebook"（電子書待購買清單）
+    3. 其餘未指定或空白出版社 -> 依 default_target_sheet（"physical" 或 "ebook"，預設 "ebook"）
     """
-    phys_set = {normalize_publisher(p) for p in (physical_publishers or ["東立"]) if p}
+    phys_list = physical_publishers if physical_publishers is not None else ["東立"]
+    phys_set = {normalize_publisher(p) for p in phys_list if p}
+    ebook_set = {normalize_publisher(p) for p in (ebook_publishers or []) if p}
     norm_pub = normalize_publisher(publisher)
     if norm_pub and norm_pub in phys_set:
         return "physical"
-    return "ebook"
+    if norm_pub and norm_pub in ebook_set:
+        return "ebook"
+    return "physical" if str(default_target_sheet or "").strip().lower() == "physical" else "ebook"
 
 
 @dataclass

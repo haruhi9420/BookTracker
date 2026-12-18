@@ -30,6 +30,7 @@ import requests
 from flask import Flask, Response, jsonify, request, send_file, send_from_directory
 
 from core.analytics import (
+    GENRE_CATALOG,
     build_clean_share_zip,
     compute_collection_stats,
     compute_upcoming_releases,
@@ -69,7 +70,7 @@ from core.scraper_loader import load_external_scrapers
 from core.storage import LocalStorage
 from core.tray import start_system_tray
 
-APP_VERSION = "2.7.0"
+APP_VERSION = "2.8.0"
 
 # 背景長任務狀態（例如批量補齊舊書資訊）
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -112,6 +113,16 @@ def create_app() -> Flask:
         "win_task": "方案C・Windows 排程（--fetch-only）",
     }
 
+    def _routing_cfg(cfg_obj: Dict[str, Any]):
+        phys = cfg_obj.get("physical_publishers")
+        if phys is None:
+            phys = ["東立"]
+        ebook = cfg_obj.get("ebook_publishers") or []
+        def_t = str(cfg_obj.get("default_target_sheet") or "ebook").strip().lower()
+        if def_t not in ("physical", "ebook"):
+            def_t = "ebook"
+        return phys, ebook, def_t
+
     def run_fetch_books(trigger: str = "manual") -> Dict[str, Any]:
         t_all = time.monotonic()
         trig_label = _TRIGGER_LABELS.get(trigger, trigger)
@@ -119,7 +130,7 @@ def create_app() -> Flask:
         scrapers = load_external_scrapers(cfg.get("enabled_scrapers"))
         categories = cfg.get("categories") or ["輕小說", "漫畫"]
         limit = int(cfg.get("limit_per_category") or 60)
-        phys_pubs = cfg.get("physical_publishers") or ["東立"]
+        phys_pubs, ebook_pubs, def_target = _routing_cfg(cfg)
 
         logger.info(
             "抓書",
@@ -164,7 +175,13 @@ def create_app() -> Flask:
                     books_raw = res or []
                     warn = ""
                 parsed_list = [
-                    BookItem.from_raw(b, default_store=sc.store_name, physical_publishers=phys_pubs)
+                    BookItem.from_raw(
+                        b,
+                        default_store=sc.store_name,
+                        physical_publishers=phys_pubs,
+                        ebook_publishers=ebook_pubs,
+                        default_target_sheet=def_target,
+                    )
                     for b in books_raw
                 ]
                 raw_items.extend(parsed_list)
@@ -241,6 +258,8 @@ def create_app() -> Flask:
             store_priority=cfg.get("store_priority"),
             exclude_ebooks=True,
             physical_publishers=phys_pubs,
+            ebook_publishers=ebook_pubs,
+            default_target_sheet=def_target,
             dedup_priority=cfg.get("dedup_priority"),
         )
         logger.info("抓書", "fetch_books.dedup", f"三層去重合併完成：原始 {len(raw_items)} 筆 → 去重 {len(deduped)} 筆")
@@ -262,7 +281,13 @@ def create_app() -> Flask:
         state = refresh_sheet_state_safe()
         legacy_cache = storage.get_kv("legacy_data")
         series_pub_map = build_series_publisher_map(state, legacy_cache, extra_books=deduped)
-        apply_series_publisher_inference(deduped, series_pub_map, physical_publishers=phys_pubs)
+        apply_series_publisher_inference(
+            deduped,
+            series_pub_map,
+            physical_publishers=phys_pubs,
+            ebook_publishers=ebook_pubs,
+            default_target_sheet=def_target,
+        )
 
         index = build_sheet_index(
             state,
@@ -275,7 +300,11 @@ def create_app() -> Flask:
         bl_cfg = cfg.get("blacklist") or {}
         for bd in books_dicts:
             is_vip, vip_reasons = match_vip_watch(bd, vip_cfg)
-            is_bl, bl_reasons = match_blacklist(bd, bl_cfg)
+            is_bl, bl_reasons = match_blacklist(
+                bd,
+                bl_cfg,
+                exempt_genre=bool(is_vip or bd.get("is_tracked")),
+            )
             bd["is_vip"] = is_vip
             bd["vip_reasons"] = vip_reasons
             bd["is_blacklisted"] = is_bl
@@ -1214,7 +1243,7 @@ def create_app() -> Flask:
     @app.route("/api/books", methods=["GET"])
     def api_get_books():
         cfg = load_config()
-        phys_pubs = cfg.get("physical_publishers") or ["東立"]
+        phys_pubs, ebook_pubs, def_target = _routing_cfg(cfg)
         latest = storage.get_kv("latest_fetch") or {
             "fetched_at": "",
             "books": [],
@@ -1241,11 +1270,19 @@ def create_app() -> Flask:
                 sk = b.get("series_key") or parse_book_title(b.get("title", "")).series_key
                 pub = series_pub_map.get(sk, "")
             b["publisher"] = pub
-            if b.get("target_sheet") not in ("physical", "ebook") or pub:
-                b["target_sheet"] = classify_purchase_target(pub, phys_pubs)
+            b["target_sheet"] = classify_purchase_target(
+                pub,
+                physical_publishers=phys_pubs,
+                ebook_publishers=ebook_pubs,
+                default_target_sheet=def_target,
+            )
             b["dismissed"] = b.get("book_key") in dismissed
             is_vip, vip_reasons = match_vip_watch(b, vip_cfg)
-            is_bl, bl_reasons = match_blacklist(b, bl_cfg)
+            is_bl, bl_reasons = match_blacklist(
+                b,
+                bl_cfg,
+                exempt_genre=bool(is_vip or b.get("is_tracked")),
+            )
             b["is_vip"] = is_vip
             b["vip_reasons"] = vip_reasons
             b["is_blacklisted"] = is_bl
@@ -1471,13 +1508,18 @@ def create_app() -> Flask:
         )
         try:
             cfg = load_config()
-            phys_pubs = cfg.get("physical_publishers") or ["東立"]
+            phys_pubs, ebook_pubs, def_target = _routing_cfg(cfg)
             # 寫入前統一出版社名稱、清理 ISBN 並確認分流目標
             for b in selected:
                 b["publisher"] = normalize_publisher(b.get("publisher", ""))
                 b["isbn"] = normalize_isbn(str(b.get("isbn") or ""))
                 if b.get("target_sheet") not in ("physical", "ebook"):
-                    b["target_sheet"] = classify_purchase_target(b["publisher"], phys_pubs)
+                    b["target_sheet"] = classify_purchase_target(
+                        b["publisher"],
+                        physical_publishers=phys_pubs,
+                        ebook_publishers=ebook_pubs,
+                        default_target_sheet=def_target,
+                    )
             gas = get_gas()
             res = gas.add_books(
                 selected,
@@ -1566,7 +1608,7 @@ def create_app() -> Flask:
             return jsonify({"ok": False, "error": "缺少書籍辨識資訊（book_key / title / isbn）"}), 400
         try:
             cfg = load_config()
-            phys_pubs = cfg.get("physical_publishers") or ["東立"]
+            phys_pubs, ebook_pubs, def_target = _routing_cfg(cfg)
             gas = get_gas()
             res = gas.revert_purchased(
                 book_keys=[book_key] if book_key else [],
@@ -1574,6 +1616,8 @@ def create_app() -> Flask:
                 isbn=isbn,
                 target_sheet=target_sheet if target_sheet in ("physical", "ebook", "auto") else "auto",
                 physical_publishers=phys_pubs,
+                ebook_publishers=ebook_pubs,
+                default_target_sheet=def_target,
             )
             if not res.get("reverted"):
                 return jsonify({"ok": False, "error": "在「已購買清單(新)」中找不到這本書（可能已退回或刪除，請重新同步試算表）"}), 404
@@ -1864,9 +1908,13 @@ def create_app() -> Flask:
         logger.info("試算表", "sheet.refresh_fix.start", "開始一鍵刷新並修正試算表（15 欄對齊・統一出版社・分流・合併舊已購）")
         try:
             cfg = load_config()
-            phys_pubs = cfg.get("physical_publishers") or ["東立"]
+            phys_pubs, ebook_pubs, def_target = _routing_cfg(cfg)
             gas = get_gas()
-            res = gas.refresh_and_fix_sheets(physical_publishers=phys_pubs)
+            res = gas.refresh_and_fix_sheets(
+                physical_publishers=phys_pubs,
+                ebook_publishers=ebook_pubs,
+                default_target_sheet=def_target,
+            )
 
             # 一併把舊「已購買」歷史藏書合併轉移至「已購買清單(新)」
             legacy = gas.get_legacy_data()
@@ -2532,7 +2580,7 @@ def create_app() -> Flask:
     # ==================== 系統設定、自動排程（A/B/C）、動作 LOG & GAS 程式碼 ====================
     @app.route("/api/config", methods=["GET"])
     def api_get_config():
-        return jsonify({"ok": True, "config": load_config()})
+        return jsonify({"ok": True, "config": load_config(), "genre_catalog": GENRE_CATALOG})
 
     @app.route("/api/config", methods=["POST"])
     def api_save_config():
@@ -2633,12 +2681,40 @@ def create_app() -> Flask:
     # ==================== v2.5 特別關注 / 黑名單 / 條碼槍 / 統計 / 分享包 / Excel 備份 ====================
     def _mutate_rule(section: str, data: Dict[str, Any]):
         action = str(data.get("action") or "add").lower()
+        cfg = load_config()
+        default_sec = (
+            {"series": [], "authors": [], "keywords": []}
+            if section == "vip_watch"
+            else {"series": [], "authors": [], "keywords": [], "publishers": [], "genres": []}
+        )
+        sec = dict(cfg.get(section) or default_sec)
+        for k in default_sec:
+            if not isinstance(sec.get(k), list):
+                sec[k] = []
+
+        if section == "blacklist" and action == "set_genres":
+            genres_in = data.get("genres")
+            if not isinstance(genres_in, list):
+                return jsonify({"ok": False, "error": "genres 必須為陣列"}), 400
+            clean_g = []
+            seen_g = set()
+            for g in genres_in:
+                gs = str(g or "").strip()
+                if gs and gs not in seen_g:
+                    seen_g.add(gs)
+                    clean_g.append(gs)
+            sec["genres"] = clean_g
+            saved = save_config({section: sec})
+            logger.success("設定", "rules.blacklist.set_genres", f"已更新黑名單官方分類排除：{', '.join(clean_g) or '（無）'}")
+            return jsonify({"ok": True, section: saved.get(section)})
+
         field = str(data.get("field") or "series").lower()
         value = str(data.get("value") or "").strip()
-        if field not in ("series", "authors", "keywords") or not value:
+        allowed_fields = ("series", "authors", "keywords") if section == "vip_watch" else ("series", "authors", "keywords", "publishers", "genres")
+        if field not in allowed_fields or not value:
             return jsonify({"ok": False, "error": "規則類型或內容不可為空"}), 400
-        cfg = load_config()
-        sec = dict(cfg.get(section) or {"series": [], "authors": [], "keywords": []})
+        if field == "publishers":
+            value = normalize_publisher(value) or value
         lst = list(sec.get(field) or [])
         if action == "remove":
             lst = [x for x in lst if str(x).strip().lower() != value.lower()]
@@ -2794,7 +2870,7 @@ def create_app() -> Flask:
             if not title:
                 return jsonify({"ok": False, "error": "請填寫書名"}), 400
             cfg = load_config()
-            phys_pubs = cfg.get("physical_publishers") or ["東立"]
+            phys_pubs, ebook_pubs, def_target = _routing_cfg(cfg)
             raw_note = str(book.get("note") or data.get("note") or "").strip()
             if mode == "new_purchased_ebook":
                 if "電子書" not in raw_note:
@@ -2819,6 +2895,8 @@ def create_app() -> Flask:
                     "is_ebook": (mode == "new_purchased_ebook"),
                 },
                 physical_publishers=phys_pubs,
+                ebook_publishers=ebook_pubs,
+                default_target_sheet=def_target,
             )
             # 尊重使用者於核對視窗手動調整的集數與版本
             manual_vol = str(book.get("volume_label") if book.get("volume_label") is not None else data.get("volume_label") or "").strip()

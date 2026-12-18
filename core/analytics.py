@@ -80,13 +80,113 @@ def match_vip_watch(book: Dict[str, Any], vip_cfg: Optional[Dict[str, Any]]) -> 
     return bool(reasons), reasons
 
 
-def match_blacklist(book: Dict[str, Any], bl_cfg: Optional[Dict[str, Any]]) -> Tuple[bool, List[str]]:
-    """檢查書籍是否命中「黑名單」條件（系列書名／作者／關鍵字）。"""
+# v2.8.0 統合各網路書店官方子分類的通用題材／受眾標準目錄（供全族群自由勾選排除）
+GENRE_CATALOG: List[Dict[str, Any]] = [
+    {
+        "group": "受眾／取向",
+        "items": ["BL／耽美", "GL／百合", "女性向／少女", "18禁／限制級"],
+    },
+    {
+        "group": "題材／風格",
+        "items": [
+            "奇幻／穿越／科幻",
+            "戀愛／校園",
+            "懸疑／恐怖／推理",
+            "動作／冒險／競技",
+            "日常／搞笑／溫馨",
+            "歷史／戰爭／社會",
+        ],
+    },
+    {
+        "group": "產地／語系",
+        "items": ["華文／原創", "韓國作品", "歐美／其他外文"],
+    },
+]
+
+# 誠品線上官方子分類數字 ID 對應表
+_ESLITE_GENRE_ID_MAP: Dict[str, str] = {
+    "50819": "BL／耽美",   # 動漫畫 > BL / 耽美
+    "35718": "BL／耽美",   # 文學小說 > BL / 耽美
+    "42210": "BL／耽美",   # 電子書／輕小說 > BL / 耽美
+    "50820": "GL／百合",   # 動漫畫 > GL / 百合
+    "142": "女性向／少女", # 少女漫畫
+    "50": "女性向／少女",  # 女性向輕小說
+    "54": "華文／原創",    # 華文輕小說
+}
+
+# 僅依據「書店官方分類路徑 / 書系標記」歸一為標準題材標籤（絕不從書名亂猜誤殺如 BLEACH！）
+_OFFICIAL_GENRE_RULES: List[Tuple[str, Tuple[str, ...]]] = [
+    ("BL／耽美", ("bl", "耽美", "紫界", "boys love", "男男")),
+    ("GL／百合", ("gl", "百合", "girls love")),
+    ("女性向／少女", ("女性向", "少女", "淑女", "乙女", "唯美")),
+    ("18禁／限制級", ("限制級", "18禁", "成人", "r18", "r-18")),
+    ("奇幻／穿越／科幻", ("奇幻", "科幻", "穿越", "異世界", "魔法", "機甲", "仙俠", "武俠", "玄幻")),
+    ("戀愛／校園", ("戀愛", "愛情", "校園", "青春", "後宮")),
+    ("懸疑／恐怖／推理", ("懸疑", "恐怖", "推理", "靈異", "驚悚", "偵探", "獵奇")),
+    ("動作／冒險／競技", ("動作", "冒險", "格鬥", "運動", "競技", "熱血", "戰鬥")),
+    ("日常／搞笑／溫馨", ("日常", "搞笑", "喜劇", "溫馨", "療癒", "美食", "萌系", "四格")),
+    ("歷史／戰爭／社會", ("歷史", "戰爭", "政治", "社會", "時代劇", "軍武", "職人")),
+    ("華文／原創", ("華文", "台灣原創", "台漫", "本土原創", "國人")),
+    ("韓國作品", ("韓國", "韓漫", "條漫")),
+    ("歐美／其他外文", ("歐美", "美漫", "西洋", "歐系", "翻譯漫畫")),
+]
+
+
+def extract_genre_tags(
+    raw_genre_path: str = "",
+    eslite_categories: Optional[List[Any]] = None,
+    is_restricted: bool = False,
+    series_imprint: str = "",
+) -> List[str]:
+    """
+    嚴格依據各書店提供的「官方分類路徑／子分類 ID／出版社書系／限制級旗標」推導標準題材標籤。
+    若書店未提供官方子分類資訊，回傳空陣列（照一般方式顯示，絕不亂猜誤殺）。
+    """
+    tags: List[str] = []
+
+    def _add(t: str) -> None:
+        if t and t not in tags:
+            tags.append(t)
+
+    if is_restricted:
+        _add("18禁／限制級")
+
+    for cid in (eslite_categories or []):
+        mapped = _ESLITE_GENRE_ID_MAP.get(str(cid).strip())
+        if mapped:
+            _add(mapped)
+
+    combined = f"{raw_genre_path or ''} {series_imprint or ''}".strip().lower()
+    if combined:
+        for label, tokens in _OFFICIAL_GENRE_RULES:
+            for tok in tokens:
+                if tok in ("bl", "gl"):
+                    # 英文縮寫需為獨立詞彙（避免英文單字如 table / globe 誤觸）
+                    if re.search(rf"(?:^|[^a-z]){tok}(?:$|[^a-z])", combined):
+                        _add(label)
+                        break
+                elif tok in combined:
+                    _add(label)
+                    break
+    return tags
+
+
+def match_blacklist(
+    book: Dict[str, Any],
+    bl_cfg: Optional[Dict[str, Any]],
+    exempt_genre: bool = False,
+) -> Tuple[bool, List[str]]:
+    """
+    檢查書籍是否命中「黑名單」條件：
+    - 系列書名 / 作者 / 關鍵字 / 封鎖出版社
+    - 官方分類排除（genres，若 exempt_genre=True 例如已命中特別關注或追蹤系列時自動豁免防誤殺）
+    """
     if not bl_cfg:
         return False, []
     title = str(book.get("title") or "")
     author = str(book.get("author") or "")
     edition = str(book.get("edition") or "")
+    publisher = normalize_publisher(str(book.get("publisher") or ""))
     series_name = str(book.get("series_name") or "")
     series_key = str(book.get("series_key") or "")
     if not series_name and title:
@@ -119,6 +219,23 @@ def match_blacklist(book: Dict[str, Any], bl_cfg: Optional[Dict[str, Any]]) -> T
         if kl and kl in hay_kw:
             reasons.append(f"封鎖關鍵字：{kw}")
 
+    for p_rule in _clean_rule_list(bl_cfg.get("publishers")):
+        pn = normalize_publisher(p_rule)
+        if pn and publisher and pn == publisher:
+            reasons.append(f"封鎖出版社：{pn}")
+
+    if not exempt_genre:
+        blocked_genres = set(_clean_rule_list(bl_cfg.get("genres")))
+        if blocked_genres:
+            book_genres = list(book.get("genre_tags") or [])
+            if book.get("is_restricted") and "18禁／限制級" not in book_genres:
+                book_genres.append("18禁／限制級")
+            if not book_genres and book.get("raw_genre"):
+                book_genres = extract_genre_tags(raw_genre_path=str(book.get("raw_genre") or ""))
+            for g in book_genres:
+                if g in blocked_genres:
+                    reasons.append(f"官方分類：{g}")
+
     return bool(reasons), reasons
 
 
@@ -135,19 +252,31 @@ def _to_price(val: Any) -> int:
     return v if 10 <= v <= 50000 else 0
 
 
-def compute_collection_stats(sheet_state: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """依據 Google 試算表目前狀態計算購書預算、已購花費、折扣節省、出版社佔比與月度統計。"""
+def _is_unreleased_date(raw_date: Any, today_str: str) -> bool:
+    s = str(raw_date or "").strip()[:10]
+    if len(s) == 10 and re.match(r"^\d{4}-\d{2}-\d{2}$", s):
+        return s > today_str
+    return False
+
+
+def compute_collection_stats(sheet_state: Optional[Dict[str, Any]], today_str: Optional[str] = None) -> Dict[str, Any]:
+    """依據 Google 試算表目前狀態計算購書預算（含已發售／未發售預購拆解）、已購花費、折扣節省、出版社佔比與月度統計。"""
     st = sheet_state or {}
     phys_rows = st.get("wishlist") or []
     ebook_rows = st.get("ebook_wishlist") or []
     pur_rows = st.get("purchased") or []
-    this_year = str(datetime.now().year)
+    today_ymd = today_str or datetime.now().strftime("%Y-%m-%d")
+    this_year = today_ymd[:4]
 
-    def _agg(rows: List[Dict[str, Any]]) -> Tuple[int, int, int, int]:
+    def _agg(rows: List[Dict[str, Any]]) -> Tuple[int, int, int, int, int, int, int, int]:
         cnt = 0
         list_sum = 0
         sale_sum = 0
         saved_sum = 0
+        rel_cnt = 0
+        rel_sale = 0
+        unrel_cnt = 0
+        unrel_sale = 0
         for r in rows:
             if not str(r.get("書名") or "").strip():
                 continue
@@ -160,11 +289,17 @@ def compute_collection_stats(sheet_state: Optional[Dict[str, Any]]) -> Dict[str,
             sale_sum += eff
             if list_eff > eff > 0:
                 saved_sum += list_eff - eff
-        return cnt, list_sum, sale_sum, saved_sum
+            if _is_unreleased_date(r.get("出版日"), today_ymd):
+                unrel_cnt += 1
+                unrel_sale += eff
+            else:
+                rel_cnt += 1
+                rel_sale += eff
+        return cnt, list_sum, sale_sum, saved_sum, rel_cnt, rel_sale, unrel_cnt, unrel_sale
 
-    p_cnt, p_list, p_sale, p_saved = _agg(phys_rows)
-    e_cnt, e_list, e_sale, e_saved = _agg(ebook_rows)
-    b_cnt, b_list, b_sale, b_saved = _agg(pur_rows)
+    p_cnt, p_list, p_sale, p_saved, p_rel_cnt, p_rel_sale, p_unrel_cnt, p_unrel_sale = _agg(phys_rows)
+    e_cnt, e_list, e_sale, e_saved, e_rel_cnt, e_rel_sale, e_unrel_cnt, e_unrel_sale = _agg(ebook_rows)
+    b_cnt, b_list, b_sale, b_saved, _, _, _, _ = _agg(pur_rows)
 
     year_cnt = 0
     year_cost = 0
@@ -203,8 +338,16 @@ def compute_collection_stats(sheet_state: Optional[Dict[str, Any]]) -> Dict[str,
     return {
         "physical_wishlist_count": p_cnt,
         "physical_wishlist_cost": p_sale,
+        "physical_released_count": p_rel_cnt,
+        "physical_released_cost": p_rel_sale,
+        "physical_unreleased_count": p_unrel_cnt,
+        "physical_unreleased_cost": p_unrel_sale,
         "ebook_wishlist_count": e_cnt,
         "ebook_wishlist_cost": e_sale,
+        "ebook_released_count": e_rel_cnt,
+        "ebook_released_cost": e_rel_sale,
+        "ebook_unreleased_count": e_unrel_cnt,
+        "ebook_unreleased_cost": e_unrel_sale,
         "wishlist_total_count": p_cnt + e_cnt,
         "wishlist_total_cost": p_sale + e_sale,
         "wishlist_total_list": p_list + e_list,

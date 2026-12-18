@@ -521,7 +521,7 @@ def test_v260_config_persistence_three_modes_and_revert_delete(monkeypatch, tmp_
             gas_calls.append(("transfer_purchased", book_keys, source_sheet))
             return {"transferred": len(book_keys or [])}
 
-        def revert_purchased(self, book_keys=None, title="", isbn="", target_sheet="auto", physical_publishers=None):
+        def revert_purchased(self, book_keys=None, title="", isbn="", target_sheet="auto", physical_publishers=None, **kw):
             gas_calls.append(("revert_purchased", book_keys, title, isbn, target_sheet))
             return {"reverted": 1, "destination": "待購買清單"}
 
@@ -706,7 +706,7 @@ def test_v270_edit_move_lend_release_webhook_and_update_check(monkeypatch, tmp_p
         status_code = 204
         def raise_for_status(self): pass
         def json(self):
-            return {"tag_name": "v2.8.0", "name": "BookTracker v2.8.0", "html_url": "https://github.com/haruhi9420/BookTracker/releases/tag/v2.8.0", "published_at": "2026-12-20T00:00:00Z", "body": "New"}
+            return {"tag_name": "v2.9.0", "name": "BookTracker v2.9.0", "html_url": "https://github.com/haruhi9420/BookTracker/releases/tag/v2.9.0", "published_at": "2026-12-20T00:00:00Z", "body": "New"}
 
     monkeypatch.setattr(notif_mod.requests, "post", lambda url, **kw: (posted_urls.append(url), _OkResp())[1])
     monkeypatch.setattr(notif_mod, "send_windows_toast", lambda *a, **kw: False)
@@ -788,4 +788,88 @@ def test_v270_edit_move_lend_release_webhook_and_update_check(monkeypatch, tmp_p
     # GitHub 版本檢查
     r_chk = client.get("/api/system/check_update")
     j_chk = r_chk.get_json()
-    assert r_chk.status_code == 200 and j_chk["has_update"] is True and j_chk["latest_version"] == "2.8.0"
+    assert r_chk.status_code == 200 and j_chk["has_update"] is True and j_chk["latest_version"] == "2.9.0"
+
+
+def test_v280_universal_routing_genre_blacklist_and_release_split(tmp_path, monkeypatch):
+    """v2.8.0：雙向出版社分流、常用出版社、統合書店官方分類黑名單（零誤殺 BLEACH）、待購已發售／未發售預算拆解。"""
+    import app as app_mod
+    import core.config as cfg_mod
+    import core.paths as paths_mod
+    from core.analytics import compute_collection_stats, extract_genre_tags, match_blacklist
+    from core.models import BookItem, deduplicate_books
+    from core.normalizer import classify_purchase_target
+
+    # 1. 雙向出版社分流規則（支援「大多買實體、僅指定社買電子」與「大多買電子、僅指定社買實體」）
+    assert classify_purchase_target("東立", ["東立"], ["台灣角川", "青文"], "ebook") == "physical"
+    assert classify_purchase_target("台灣角川", ["東立"], ["台灣角川", "青文"], "physical") == "ebook"
+    assert classify_purchase_target("尖端", ["東立"], ["台灣角川"], "physical") == "physical"
+    assert classify_purchase_target("尖端", ["東立"], ["台灣角川"], "ebook") == "ebook"
+    assert classify_purchase_target("", ["東立"], ["台灣角川"], "physical") == "physical"
+
+    # 2. 官方分類標籤擷取（金石堂路徑、誠品子分類 ID、限制級旗標；絕不誤殺 BLEACH！）
+    t_ks = extract_genre_tags(raw_genre_path="輕小說 ＞ BL /耽美 ＞ 韓國")
+    assert "BL／耽美" in t_ks and "韓國作品" in t_ks
+    t_es = extract_genre_tags(eslite_categories=["50819", "137", "3"], is_restricted=True)
+    assert "BL／耽美" in t_es and "18禁／限制級" in t_es
+    t_bleach = extract_genre_tags(raw_genre_path="漫畫 ＞ 日系奇幻科幻 ＞ 動作冒險")
+    assert "BL／耽美" not in t_bleach and "奇幻／穿越／科幻" in t_bleach
+    assert extract_genre_tags() == []  # 書店未提供分類 -> 空陣列照一般顯示
+
+    # 3. 跨店去重合併時自動繼承任一書店的官方分類標籤
+    b_disc = BookItem.from_raw({"title": "示範耽美書(01)", "publisher": "平心", "store": "博客來", "isbn": "9786267900001"})
+    b_ks = BookItem.from_raw({
+        "title": "示範耽美書(01)", "publisher": "平心", "store": "金石堂", "isbn": "9786267900001",
+        "raw_genre": "輕小說 ＞ BL /耽美 ＞ 韓國", "genre_tags": ["BL／耽美", "韓國作品"],
+    })
+    merged = deduplicate_books([b_disc, b_ks], store_priority=["博客來", "金石堂"])
+    assert len(merged) == 1 and "BL／耽美" in merged[0].genre_tags
+
+    # 4. 黑名單官方分類排除＋封鎖出版社＋VIP/追蹤豁免保護
+    bl_cfg = {"series": [], "authors": [], "keywords": [], "publishers": ["平心"], "genres": ["BL／耽美"]}
+    hit_bl, r_bl = match_blacklist(merged[0].to_dict(), bl_cfg, exempt_genre=False)
+    assert hit_bl is True and any("官方分類：BL／耽美" in r for r in r_bl) and any("封鎖出版社：平心" in r for r in r_bl)
+    # 若為一般出版社但命中 BL 分類，在 exempt_genre=True（特別關注／追蹤系列）時豁免防誤殺
+    b_vip_bl = {"title": "示範關注書(01)", "publisher": "東立", "genre_tags": ["BL／耽美"]}
+    assert match_blacklist(b_vip_bl, {"genres": ["BL／耽美"]}, exempt_genre=False)[0] is True
+    assert match_blacklist(b_vip_bl, {"genres": ["BL／耽美"]}, exempt_genre=True)[0] is False
+    # 非 BL 書（即使書名含 BLEACH）絕不被 BL 官方分類誤殺
+    b_bleach = {"title": "BLEACH死神 愛藏版 25", "publisher": "東立", "genre_tags": ["動作／冒險／競技"]}
+    assert match_blacklist(b_bleach, {"genres": ["BL／耽美"]}, exempt_genre=False)[0] is False
+
+    # 5. 待購預算「已發售 vs 尚未發售」拆解（空白出版日歸類為已發售！）
+    stats = compute_collection_stats(
+        {
+            "wishlist": [
+                {"書名": "已發售書(01)", "出版日": "2026-12-10", "優惠價": 150},
+                {"書名": "今天發售書(02)", "出版日": "2026-12-18", "優惠價": 200},
+                {"書名": "舊書無日期(03)", "出版日": "", "優惠價": 120},
+                {"書名": "未來預購書(04)", "出版日": "2027-02-03", "優惠價": 580},
+            ],
+            "ebook_wishlist": [
+                {"書名": "電子預購書(01)", "出版日": "2027-01-28", "優惠價": 250},
+            ],
+            "purchased": [],
+        },
+        today_str="2026-12-18",
+    )
+    assert stats["physical_released_count"] == 3 and stats["physical_released_cost"] == 470
+    assert stats["physical_unreleased_count"] == 1 and stats["physical_unreleased_cost"] == 580
+    assert stats["ebook_released_count"] == 0 and stats["ebook_unreleased_count"] == 1 and stats["ebook_unreleased_cost"] == 250
+
+    # 6. /api/rules/blacklist 的 set_genres 與 publishers 規則 API 測試
+    monkeypatch.setattr(app_mod, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(app_mod, "get_bundle_root", lambda: tmp_path)
+    monkeypatch.setattr(paths_mod, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(paths_mod, "get_bundle_root", lambda: tmp_path)
+    monkeypatch.setattr(cfg_mod, "get_config_path", lambda: tmp_path / "config.json")
+    flask_app = app_mod.create_app()
+    client = flask_app.test_client()
+
+    r_g = client.post("/api/rules/blacklist", json={"action": "set_genres", "genres": ["BL／耽美", "18禁／限制級"]})
+    assert r_g.status_code == 200 and r_g.get_json()["blacklist"]["genres"] == ["BL／耽美", "18禁／限制級"]
+    r_p = client.post("/api/rules/blacklist", json={"action": "add", "field": "publishers", "value": "平心出版社"})
+    assert r_p.status_code == 200 and "平心" in r_p.get_json()["blacklist"]["publishers"]
+    r_cfg = client.get("/api/config")
+    assert r_cfg.status_code == 200 and len(r_cfg.get_json()["genre_catalog"]) >= 3
+
