@@ -1244,7 +1244,7 @@ def test_v301_mobile_zero_cost_local_lookup_and_purchased_tab():
         "onPhotoPicked(event,'wl')",
         "onPhotoPicked(event,'pur')",
         "純查表單（0 消耗）",
-        "連網搜尋書店並核對錄入",
+        "連網搜尋 7 大書庫並核對錄入",
         "直接手動錄入（保留此條碼／書名・免等連網）",
     ):
         assert marker in html, f"missing marker in mobile HTML: {marker}"
@@ -1347,6 +1347,146 @@ def test_v301_tongli_calendar_ics_and_merge_wizard_batch_ignore_rollback(tmp_pat
     assert r_ba["ok"] is True
     assert r_ba["series_aliases"]["魔女之旅奇譚集"] == "魔女之旅（精裝主系列）"
     assert r_ba["series_aliases"]["魔女之旅"] == "魔女之旅（精裝主系列）"
+
+
+def test_v302_all_features(tmp_path, monkeypatch):
+    """v3.0.2 綜合驗證：雲端版本戳同步、國圖/三民/讀冊/Google CSE 接口、手機 3 排查無即搜外部、手動搜尋合併、7 項 UI 優化、LOG 錯誤確認關閉紅點。"""
+    from pathlib import Path
+    import app as app_mod
+    import core.config as cfg_mod
+    import core.logger as log_mod
+    import core.paths as paths_mod
+    from core.storage import LocalStorage
+
+    monkeypatch.setattr(paths_mod, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(paths_mod, "get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr(paths_mod, "get_logs_dir", lambda: tmp_path / "logs")
+    monkeypatch.setattr(cfg_mod, "get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr(app_mod, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(app_mod, "get_logs_dir", lambda: tmp_path / "logs")
+    monkeypatch.setattr(log_mod, "_GLOBAL_LOGGER", log_mod.ActionLogger(logs_dir=tmp_path / "logs"))
+
+    # 1. 檢查版本一致與 GAS Code.gs 包含 v3.0.2 全部新功能
+    assert app_mod.APP_VERSION == "3.0.2"
+    gas_text = (Path(__file__).resolve().parents[1] / "gas" / "Code.gs").read_text(encoding="utf-8")
+    for token in (
+        'const GAS_VERSION = "3.0.2"',
+        "const GOOGLE_CSE_API_KEY",
+        "function getSheetRevision_()",
+        "function bumpSheetRevision_()",
+        "function mobileCheckAndSync(",
+        'action === "check_revision"',
+        "國圖ISBN庫",
+        "三民網路書店",
+        "讀冊生活",
+        "Google 搜尋 (CSE)",
+        "doSmartSearch()",
+        "🌐 查無即搜外部",
+        "chk-auto-ext",
+        "用 Google 搜尋此條碼／書名",
+    ):
+        assert token in gas_text, f"GAS 缺少關鍵標記：{token}"
+
+    # 2. 檢查前端 index.html 包含 7 項 UI 優化、手動合併子分頁、LOG 錯誤確認與 Google CSE 預留欄位
+    html_text = (Path(__file__).resolve().parents[1] / "web" / "index.html").read_text(encoding="utf-8")
+    for token in (
+        "btn-save-all-floating",
+        "btn-save-barcode",
+        "cfg-google-cse-key",
+        "cfg-google-cse-cx",
+        "wl-chk-all",
+        "wl-batch-bar",
+        "barcode-cache-pill",
+        "ms-tab-manual",
+        "ms-manual-search",
+        "btn-log-ack-all",
+        "ackLogError(",
+        "syncSheetIfChangedSilent",
+        "🧰 表單修復與舊表初始化工具",
+    ):
+        assert token in html_text, f"index.html 缺少關鍵標記：{token}"
+    # 確認已移除待購與已購分頁中重複的綠色開啟試算表按鈕
+    assert "openGoogleSheetTab('wishlist')" not in html_text
+    assert "openGoogleSheetTab('purchased')" not in html_text
+
+    # 3. 檢查 Google CSE 金鑰去識別化且不外洩至可攜式規則匯出
+    cfg_mod.save_config({
+        "gas_url": "https://script.google.com/macros/s/demo/exec",
+        "google_cse_api_key": "AIzaSyFakeSecretKey123456",
+        "google_cse_cx": "cx_secret_987654",
+    })
+    san = cfg_mod.get_sanitized_config()
+    assert san["google_cse_api_key"] == "***REDACTED***"
+    assert san["google_cse_cx"] == "***REDACTED***"
+    port = cfg_mod.export_portable_rules(cfg_mod.load_config())
+    assert "google_cse_api_key" not in port and "google_cse_cx" not in port
+
+    # 4. 驗證 LOG 單筆／全部錯誤確認（unacked_error_count 歸零且紀錄仍保留，新錯誤立即重新亮起）
+    flask_app = app_mod.create_app()
+    client = flask_app.test_client()
+    al = log_mod.get_action_logger()
+    e1 = al.error("試算表", "test.err1", "測試錯誤一")
+    e2 = al.error("爬蟲", "test.err2", "測試錯誤二")
+    q0 = client.get("/api/logs").get_json()
+    assert q0["counts_by_level"]["ERROR"] == 2
+    assert q0["unacked_error_count"] == 2
+
+    # 單筆確認 e1
+    r_ack1 = client.post("/api/logs/ack_errors", json={"id": e1["id"]}).get_json()
+    assert r_ack1["ok"] is True and r_ack1["acked_count"] == 1 and r_ack1["unacked_error_count"] == 1
+    q1 = client.get("/api/logs").get_json()
+    assert q1["counts_by_level"]["ERROR"] == 2 and q1["unacked_error_count"] == 1
+
+    # 全部確認 -> 紅點歸 0，歷史紀錄仍在
+    r_ack_all = client.post("/api/logs/ack_errors", json={"all": True}).get_json()
+    assert r_ack_all["ok"] is True and r_ack_all["unacked_error_count"] == 0
+    q2 = client.get("/api/logs").get_json()
+    assert q2["counts_by_level"]["ERROR"] == 2 and q2["unacked_error_count"] == 0
+
+    # 之後若出現新錯誤，立即重新亮起為 1
+    al.error("試算表", "test.err3", "測試新錯誤三")
+    q3 = client.get("/api/logs").get_json()
+    assert q3["counts_by_level"]["ERROR"] == 3 and q3["unacked_error_count"] == 1
+
+    # 5. 驗證雲端版本戳（/api/sheet/sync_if_changed）：版本相同時不讀整表，版本不同時立即同步最新整表！
+    calls = {"check": 0, "get_state": 0}
+    cloud_rev = {"v": 5}
+
+    class _FakeRevGas:
+        def is_configured(self):
+            return True
+
+        def check_revision(self):
+            calls["check"] += 1
+            return {"revision": cloud_rev["v"], "version": "3.0.2"}
+
+        def get_state(self):
+            calls["get_state"] += 1
+            return {
+                "revision": cloud_rev["v"],
+                "wishlist": [],
+                "ebook_wishlist": [],
+                "purchased": [{"書名": f"手機剛入庫書 v{cloud_rev['v']}", "ISBN": "9786263789265"}],
+                "tracked": [],
+                "sheets": [],
+            }
+
+    monkeypatch.setattr(app_mod, "GasClient", lambda url, tok="": _FakeRevGas())
+    st = LocalStorage(tmp_path / "data" / "booktracker.db")
+    st.set_kv("sheet_state", {"revision": 5, "wishlist": [], "ebook_wishlist": [], "purchased": []})
+
+    # 版本相同（5 == 5）：check_revision 呼叫 1 次，get_state 必須為 0 次！
+    r_same = client.post("/api/sheet/sync_if_changed", json={"force_check": True}).get_json()
+    assert r_same["ok"] is True and r_same["changed"] is False and r_same["revision"] == 5
+    assert calls["check"] == 1 and calls["get_state"] == 0
+
+    # 手機入庫造成雲端版本遞增（5 -> 6）：立即自動同步最新整表！
+    cloud_rev["v"] = 6
+    r_diff = client.post("/api/sheet/sync_if_changed", json={"force_check": True}).get_json()
+    assert r_diff["ok"] is True and r_diff["changed"] is True and r_diff["revision"] == 6
+    assert calls["get_state"] == 1
+    assert r_diff["state"]["purchased"][0]["書名"] == "手機剛入庫書 v6"
+
 
 
 

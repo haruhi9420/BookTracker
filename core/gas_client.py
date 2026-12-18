@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional
 import requests
 
 _RETRYABLE_STATUS = {429, 500, 502, 503, 504}
-_SAFE_RETRY_ACTIONS = {"ping", "get_state", "get_legacy_data", "init_sheets", "sort_sheets"}
+_SAFE_RETRY_ACTIONS = {"ping", "check_revision", "get_state", "get_legacy_data", "init_sheets", "sort_sheets"}
 _HEAVY_WRITE_ACTIONS = {"replace_wishlist", "merge_purchased", "refresh_and_fix_sheets", "add_books", "sync_tracked_series"}
 
 
@@ -74,6 +74,10 @@ class GasClient:
 
     def ping(self) -> Dict[str, Any]:
         return self._post("ping")
+
+    def check_revision(self) -> Dict[str, Any]:
+        """v3.0.2：極輕量雲端版本戳查詢（不讀取任何試算表儲存格，回應 < 80 bytes）。"""
+        return self._post("check_revision").get("result", {})
 
     def init_sheets(self) -> Dict[str, Any]:
         return self._post("init_sheets").get("result", {})

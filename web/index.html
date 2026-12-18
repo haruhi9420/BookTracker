@@ -1460,6 +1460,55 @@
     }
     .bv-ft-ok { padding: 1px 5px; border-radius: 4px; background: rgba(22, 163, 74, 0.22); color: #86efac; }
     .bv-ft-no { padding: 1px 5px; border-radius: 4px; background: rgba(71, 85, 105, 0.35); color: #94a3b8; }
+    .log-row.lvl-ERROR.acked {
+      opacity: 0.62;
+      background: rgba(30, 41, 59, 0.55);
+      border-left-color: #64748b;
+    }
+    .log-row.lvl-ERROR.acked .log-lvl.ERROR {
+      background: rgba(100, 116, 139, 0.35);
+      color: #cbd5e1;
+      border-color: #64748b;
+    }
+    .settings-save-bar {
+      position: sticky;
+      bottom: 10px;
+      z-index: 30;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 10px 16px;
+      margin-top: 14px;
+      border-radius: 12px;
+      background: rgba(15, 23, 42, 0.94);
+      border: 1.5px solid #3b82f6;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      backdrop-filter: blur(8px);
+    }
+    .ms-subtabs {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 8px;
+    }
+    .ms-subtab-btn {
+      padding: 6px 14px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: #0b1220;
+      color: var(--muted);
+      font-size: 0.83rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .ms-subtab-btn.active {
+      background: rgba(37, 99, 235, 0.3);
+      border-color: #60a5fa;
+      color: #fff;
+    }
     @media (max-width: 640px) {
       .bv-top { flex-direction: column; }
       .bv-grid { grid-template-columns: 1fr; }
@@ -1471,7 +1520,7 @@
     <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:8px;">
       <div class="brand" style="margin-bottom:0;">
         📚 BookTracker 追書小幫手
-        <span id="header-version-badge" class="badge badge-blue" style="font-size:0.74rem;vertical-align:middle;">v3.0.0</span>
+        <span id="header-version-badge" class="badge badge-blue" style="font-size:0.74rem;vertical-align:middle;">v3.0.2</span>
         <small>9 大書源｜漫畫 & 輕小說藏書管家</small>
       </div>
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -1556,8 +1605,8 @@
           </div>
           <select id="filter-target">
             <option value="">全部待購目標</option>
-            <option value="physical">📦 實體書待購（東立）</option>
-            <option value="ebook">📱 電子書待購（角川/青文/東販/其他）</option>
+            <option value="physical">📦 實體書待購</option>
+            <option value="ebook">📱 電子書待購</option>
           </select>
           <select id="filter-daterange" title="依出版日期區間快速篩選">
             <option value="">📅 全部出版日</option>
@@ -1620,6 +1669,8 @@
           <label style="display:inline-flex;align-items:center;gap:5px;font-size:0.83rem;" title="刷到不在清單內的新書時，是否自動彈出核對與錄入視窗（自動記憶於主程式 config.json）">
             <input type="checkbox" id="chk-barcode-autopopup" checked /> 查到清單外新書時自動彈出核對視窗
           </label>
+          <span id="barcode-cache-pill" class="badge badge-blue" style="font-size:0.76rem;" title="按需比對雲端版本戳：手機有入庫時會自動同步最新表單，無變動不耗流">☁️ 快取：尚未同步</span>
+          <button type="button" id="btn-barcode-sync-sheet" class="btn btn-sm" onclick="refreshSheetState()" title="立即從 Google 試算表同步最新待購與已購狀態">🔄 同步試算表</button>
           <div class="spacer"></div>
           <button id="btn-open-manual-book" class="btn btn-sm btn-warn" onclick="openManualBookModal()" title="手動錄入會場限定版、同人誌或無條碼書籍，並可搜尋所有書店一般版當範本比對攝取">✍️ 手動錄入書籍（會場／無網路資料）</button>
           <button id="btn-copy-mobile-url" class="btn btn-sm btn-accent" title="在手機瀏覽器開啟此網址即可在書店現場掃碼查書與一鍵轉已購">📱 複製手機現場查書網址</button>
@@ -1640,13 +1691,20 @@
       <div class="card">
         <h2>📋 Google 試算表現行狀態</h2>
         <div class="toolbar">
-          <button id="btn-refresh-sheet" class="btn btn-primary">🔄 讀取試算表現況</button>
-          <button id="btn-refresh-fix-sheets" class="btn btn-accent">✨ 刷新並修正現有表單（去系列名・統出版社・自動分流・補轉舊已購）</button>
-          <button id="btn-migrate-purchased-only" class="btn btn-success">📥 匯入舊「已購買」至「已購買清單(新)」</button>
-          <button id="btn-init-sheets" class="btn">📋 初始化標準分頁（不動舊分頁）</button>
+          <button id="btn-refresh-sheet" class="btn btn-primary">🔄 同步試算表</button>
           <button id="btn-sort-sheets" class="btn">🔢 重新依集數排序（小 → 大）</button>
           <button id="btn-transfer-checked-sheet" class="btn btn-success">📦 將試算表已勾選項目轉移至「已購買清單(新)」</button>
         </div>
+        <details style="margin-top:10px;padding:8px 12px;border-radius:10px;border:1px solid var(--border);background:rgba(15,23,42,0.45);">
+          <summary style="cursor:pointer;font-size:0.84rem;font-weight:700;color:#cbd5e1;">
+            🧰 表單修復與舊表初始化工具（初次建表、升級表頭或批次匯入舊表時展開）
+          </summary>
+          <div class="toolbar" style="margin-top:10px;">
+            <button id="btn-refresh-fix-sheets" class="btn btn-accent">✨ 刷新並修正現有表單（去系列名・統出版社・自動分流・補轉舊已購）</button>
+            <button id="btn-migrate-purchased-only" class="btn btn-success">📥 匯入舊「已購買」至「已購買清單(新)」</button>
+            <button id="btn-init-sheets" class="btn">📋 初始化標準分頁（不動舊分頁）</button>
+          </div>
+        </details>
         <div id="sheet-overview" style="margin-top:12px;font-size:0.88rem;color:var(--muted);">
           請先於「外附模組與系統設定」填入 Google Apps Script 網址並連線。
         </div>
@@ -1760,13 +1818,15 @@
             <option value="publisher:asc">出版社（升冪）</option>
             <option value="_custom" hidden>自訂欄位排序中...</option>
           </select>
-          <button id="btn-transfer-selected" class="btn btn-success">📦 將下方勾選轉移至「已購買清單(新)」</button>
+          <div class="spacer"></div>
+          <button type="button" class="btn btn-warn btn-sm" onclick="openManualBookModal()">✍️ 手動錄入（會場／同人）</button>
+          <button id="btn-refresh-wishlist" class="btn btn-primary btn-sm">🔄 同步試算表</button>
+        </div>
+        <div id="wl-batch-bar" class="toolbar" style="margin-bottom:8px;gap:6px;padding:7px 10px;border-radius:10px;border:1px solid var(--border);background:rgba(15,23,42,0.5);">
+          <span id="wl-sel-count" style="font-size:0.8rem;color:#93c5fd;font-weight:700;">已勾選 0 本</span>
+          <button id="btn-transfer-selected" class="btn btn-success btn-sm">📦 轉移至「已購買清單(新)」</button>
           <button type="button" id="btn-wl-batch-move" class="btn btn-sm" title="一次將勾選的待購書轉至實體／電子書分頁">⇄ 批次互轉</button>
           <button type="button" id="btn-wl-batch-del" class="btn btn-sm btn-danger" title="一次移除勾選的待購書籍">🗑️ 批次移除</button>
-          <div class="spacer"></div>
-          <button type="button" class="btn btn-sm btn-success" onclick="openGoogleSheetTab('wishlist')" title="於新分頁開啟此待購分頁">📊 開啟試算表 ↗</button>
-          <button type="button" class="btn btn-warn btn-sm" onclick="openManualBookModal()">✍️ 手動錄入（會場／同人）</button>
-          <button id="btn-refresh-wishlist" class="btn btn-primary btn-sm">🔄 重新同步試算表</button>
         </div>
         <div id="wl-budget-strip" style="display:none;margin-bottom:8px;padding:7px 12px;border-radius:10px;border:1px solid var(--border);background:rgba(15,23,42,0.55);font-size:0.8rem;"></div>
         <div id="wl-release-bar" class="wl-rel-bar">
@@ -1782,7 +1842,7 @@
           <table>
             <thead>
               <tr>
-                <th>已購</th>
+                <th style="width:42px;"><input type="checkbox" id="wl-chk-all" title="全選／取消全選目前顯示的待購書籍" /></th>
                 <th class="th-sort" data-sort-table="wishlist" data-sort-col="vol">集數<span class="sort-ind">⇅</span></th>
                 <th class="th-sort" data-sort-table="wishlist" data-sort-col="edition">版本<span class="sort-ind">⇅</span></th>
                 <th class="th-sort" data-sort-table="wishlist" data-sort-col="title">書名<span class="sort-ind">⇅</span></th>
@@ -1832,9 +1892,8 @@
             <option value="_custom" hidden>自訂欄位排序中...</option>
           </select>
           <div class="spacer"></div>
-          <button type="button" class="btn btn-sm btn-success" onclick="openGoogleSheetTab('purchased')" title="於新分頁開啟「已購買清單(新)」">📊 開啟試算表 ↗</button>
           <button type="button" class="btn btn-warn btn-sm" onclick="openManualBookModal()">✍️ 手動錄入（會場／同人）</button>
-          <button id="btn-refresh-purchased" class="btn btn-primary btn-sm">🔄 重新同步試算表</button>
+          <button id="btn-refresh-purchased" class="btn btn-primary btn-sm">🔄 同步試算表</button>
         </div>
         <div class="toolbar" style="margin-bottom:8px;gap:6px;padding:7px 10px;border-radius:10px;border:1px solid var(--border);background:rgba(15,23,42,0.5);">
           <span style="font-size:0.78rem;color:var(--muted);font-weight:700;">📖 閱讀狀態快篩：</span>
@@ -2201,7 +2260,7 @@
             <label style="font-size:0.84rem;"><input type="checkbox" id="cfg-notif-fail" checked /> 書店爬蟲連續失敗（疑似改版）主動警告</label>
             <input type="password" id="cfg-notif-webhook" placeholder="一般抓書／異常通知用 Discord Webhook（選填）" />
             <div class="toolbar" style="gap:6px;">
-              <button id="btn-save-notif" class="btn btn-sm btn-primary">💾 儲存通知與條碼設定</button>
+              <button id="btn-save-notif" class="btn btn-sm btn-primary">💾 儲存通知設定</button>
               <button id="btn-test-notif" class="btn btn-sm btn-success">🧪 測試一般通知</button>
             </div>
             <div style="border-top:1px solid var(--border);padding-top:8px;margin-top:4px;display:flex;flex-direction:column;gap:6px;">
@@ -2243,6 +2302,9 @@
               </select>
             </div>
             <div id="cfg-bs-status" style="font-size:0.78rem;color:#93c5fd;"></div>
+            <div class="toolbar" style="gap:6px;margin-top:6px;">
+              <button type="button" id="btn-save-barcode" class="btn btn-sm btn-primary">💾 儲存條碼槍設定</button>
+            </div>
           </div>
 
           <div class="sched-box">
@@ -2338,10 +2400,16 @@
 
           <label>Google Books API Key（選填）</label>
           <input type="password" id="cfg-google-books-key" placeholder="留空不影響使用；若有免費 API Key 可當絕版老書與日版封面額外備援" />
+
+          <label>Google Custom Search API Key（選填預留）</label>
+          <input type="password" id="cfg-google-cse-key" placeholder="留空即不啟用；未來若想接 Google 網頁搜尋作為冷門 ISBN 最後備援可填入" />
+
+          <label>Google Custom Search Engine ID (cx)（選填預留）</label>
+          <input type="text" id="cfg-google-cse-cx" placeholder="搭配上方 CSE API Key 使用之搜尋引擎 ID（cx）；留空不啟用" />
         </div>
 
         <div class="toolbar" style="margin-top:14px;">
-          <button id="btn-save-discord" class="btn btn-primary">💾 儲存 Discord 設定</button>
+          <button id="btn-save-discord" class="btn btn-primary">💾 儲存 Discord 與搜尋 API 設定</button>
           <button id="btn-test-discord" class="btn btn-discord">🤖 測試 Discord Bot 連線與頻道權限</button>
         </div>
         <div id="discord-test-result" style="margin-top:10px;font-size:0.86rem;"></div>
@@ -2392,6 +2460,11 @@
           </table>
         </div>
       </div>
+
+      <div class="settings-save-bar">
+        <span style="font-size:0.84rem;color:#cbd5e1;">💡 本頁任一張卡片的「儲存」與右側按鈕皆會將<strong>整個設定頁</strong>安全寫入主程式 <code>config.json</code>。</span>
+        <button type="button" id="btn-save-all-floating" class="btn btn-primary">💾 一鍵儲存整個設定頁</button>
+      </div>
     </section>
 
     <!-- ==================== TAB 5: 執行紀錄 LOG ==================== -->
@@ -2415,6 +2488,7 @@
           <span style="font-size:0.82rem;color:var(--muted);">上限筆數：</span>
           <input type="number" id="log-quick-max" value="1000" min="100" max="20000" step="100" style="width:92px;" />
           <button id="btn-log-apply-max" class="btn btn-sm">💾 套用上限</button>
+          <button id="btn-log-ack-all" class="btn btn-sm btn-success" title="將目前所有 ERROR 標記為已確認並關閉右上角紅點通知（紀錄仍完整保留）">🔕 全部錯誤標記已確認（關閉紅點）</button>
           <button id="btn-log-open-dir" class="btn btn-sm">📂 開啟 logs 資料夾</button>
           <button id="btn-log-export-diag" class="btn btn-sm btn-accent">📦 匯出診斷報告(去識別化)</button>
           <button id="btn-log-copy" class="btn btn-sm">📋 複製檢視內容</button>
@@ -2564,10 +2638,15 @@
         <button type="button" id="btn-ms-close" class="btn btn-sm">關閉</button>
       </div>
       <div style="font-size:0.82rem;color:var(--muted);margin-bottom:10px;">
-        逐組勾選要合併的系列並自由選擇 <strong>名稱 A／名稱 B／✏️ 自訂最終顯示名稱</strong>，確認清單核對無誤後一次送出；若確認是不同作品可點 <strong>🚫 非同系列</strong> 永久排除（誤點可隨時於最下方 <strong>↩️ 回溯還原</strong>）！
+        可切換 <strong>🤖 自動偵測疑似同名</strong> 或 <strong>🔎 手動搜尋任意系列</strong>（支援跨關鍵字多選累積），自由指定最終顯示名稱並於確認清單核對後一次送出；誤合併或誤排除皆可於最下方 <strong>↩️ 回溯還原</strong>！
       </div>
 
-      <!-- 階段一：逐組勾選與選擇最終名稱 -->
+      <div class="ms-subtabs">
+        <button type="button" id="ms-tab-auto" class="ms-subtab-btn active" onclick="switchMsTab('auto')">🤖 自動偵測疑似同名</button>
+        <button type="button" id="ms-tab-manual" class="ms-subtab-btn" onclick="switchMsTab('manual')">🔎 手動搜尋任意系列合併</button>
+      </div>
+
+      <!-- 階段一：逐組勾選與選擇最終名稱（自動偵測） -->
       <div id="ms-stage-select">
         <div id="ms-batch-toolbar" style="display:none;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 10px;border-radius:10px;background:rgba(30,58,138,0.22);border:1px solid rgba(96,165,250,0.35);margin-bottom:10px;">
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
@@ -2578,6 +2657,29 @@
           <button type="button" id="btn-ms-review" class="btn btn-sm btn-primary" disabled>📋 檢視最終合併確認清單 (0)</button>
         </div>
         <div id="ms-pairs-box" style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px;"></div>
+      </div>
+
+      <!-- 階段一 B：手動關鍵字搜尋任意系列並跨次累積多選合併 -->
+      <div id="ms-stage-manual" style="display:none;margin-bottom:14px;">
+        <div class="toolbar" style="margin-bottom:8px;">
+          <input type="text" id="ms-manual-search" placeholder="輸入關鍵字搜尋所有追蹤系列（切換關鍵字時已勾選項目會持續保留於暫存籃）..." style="flex:1;min-width:240px;" />
+          <button type="button" id="btn-ms-manual-clear-q" class="btn btn-sm">清除關鍵字</button>
+        </div>
+        <div id="ms-manual-basket" style="padding:10px 12px;border-radius:10px;border:1px solid rgba(96,165,250,0.4);background:rgba(30,58,138,0.18);margin-bottom:10px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+            <strong id="ms-manual-basket-title" style="font-size:0.84rem;color:#93c5fd;">🧺 已挑選準備合併的系列（0 個，至少選 2 個）</strong>
+            <button type="button" id="btn-ms-manual-clear-basket" class="btn btn-sm" style="display:none;">🧹 清空已選</button>
+          </div>
+          <div id="ms-manual-basket-chips" class="rule-chips" style="margin-bottom:8px;"></div>
+          <div id="ms-manual-final-wrap" style="display:none;flex-direction:column;gap:6px;border-top:1px solid rgba(96,165,250,0.28);padding-top:8px;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <label for="ms-manual-final-input" style="font-size:0.82rem;color:#fde68a;font-weight:700;">✏️ 最終合併顯示名稱：</label>
+              <input type="text" id="ms-manual-final-input" placeholder="點上方已選系列膠囊帶入，或直接自訂最終名稱..." style="flex:1;min-width:220px;padding:5px 9px;font-size:0.84rem;" />
+              <button type="button" id="btn-ms-manual-review" class="btn btn-sm btn-primary">📋 檢視最終合併確認清單</button>
+            </div>
+          </div>
+        </div>
+        <div id="ms-manual-results" style="display:flex;flex-direction:column;gap:5px;max-height:260px;overflow-y:auto;"></div>
       </div>
 
       <!-- 階段二：最終確認清單（核對後再正式送出） -->
@@ -2825,15 +2927,15 @@
         document.getElementById("newbooks-action-bar").style.display = (tab === "newbooks") ? "flex" : "none";
         if (tab === "logs") loadLogs();
         if (tab === "settings") { loadSchedulerStatus(true); loadBarcodeStatus(); loadAnalyticsOverview(); }
-        if (tab === "sheet") loadBarcodeStatus();
+        if (tab === "sheet") { loadBarcodeStatus(); syncSheetIfChangedSilent(); }
         if (tab === "wishlist") {
           const hasWl = (state.sheetState.wishlist && state.sheetState.wishlist.length) || (state.sheetState.ebook_wishlist && state.sheetState.ebook_wishlist.length);
           if (!hasWl && state.config.gas_url) refreshSheetState();
-          else renderWishlistTable();
+          else { renderWishlistTable(); syncSheetIfChangedSilent(); }
         }
         if (tab === "purchased") {
           if (!(state.sheetState.purchased && state.sheetState.purchased.length) && state.config.gas_url) refreshSheetState();
-          else renderPurchasedTable();
+          else { renderPurchasedTable(); syncSheetIfChangedSilent(); }
         }
         if (tab === "stats") { loadAnalyticsOverview(); renderReleaseCalendar(); }
       });
@@ -3932,7 +4034,22 @@
       } else {
         tbody.innerHTML = rows.map((r, i) => renderRowHtml(r, i)).join("");
       }
+      tbody.querySelectorAll(".wl-buy-chk").forEach(chk => chk.addEventListener("change", updateWishlistSelCount));
+      const allChk = document.getElementById("wl-chk-all");
+      if (allChk) allChk.checked = false;
+      updateWishlistSelCount();
     }
+
+    function updateWishlistSelCount() {
+      const cnt = document.querySelectorAll(".wl-buy-chk:checked").length;
+      const el = document.getElementById("wl-sel-count");
+      if (el) el.textContent = `已勾選 ${cnt} 本`;
+    }
+    document.getElementById("wl-chk-all")?.addEventListener("change", (e) => {
+      const checked = Boolean(e.target.checked);
+      document.querySelectorAll(".wl-buy-chk").forEach(chk => { chk.checked = checked; });
+      updateWishlistSelCount();
+    });
 
     function _normSeriesLookup(name) {
       return String(name || "").trim().toLowerCase().replace(/[\s\(\)（）【】\[\]~～\-－:：!！?？、,，.。]+/g, "");
@@ -4276,6 +4393,14 @@
       state.sheetState = res.state || {};
       state.trackedList = res.tracked_summary || [];
       state.seriesHistoryTargets = res.series_history_targets || {};
+      const cachePill = document.getElementById("barcode-cache-pill");
+      if (cachePill) {
+        const rev = res.sheet_revision || state.sheetState.revision || 0;
+        const tsTxt = res.sheet_synced_at ? String(res.sheet_synced_at).slice(11, 19) : "";
+        cachePill.textContent = rev
+          ? `☁️ 快取 v#${rev}${tsTxt ? "｜" + tsTxt : ""}`
+          : (tsTxt ? `☁️ 快取 ${tsTxt}` : "☁️ 快取已載入");
+      }
       if (state.sheetState.sheets && state.sheetState.sheets.length) {
         const sheetsHtml = (state.sheetState.sheets || []).map(s => `<span class="badge badge-blue" style="margin:2px;">${esc(s.name)}（${s.rows} 筆）</span>`).join(" ");
         const ov = document.getElementById("sheet-overview");
@@ -4285,6 +4410,31 @@
       renderPurchasedTable();
       renderTrackedTable();
       renderExtraSheetsRolesUI();
+    }
+
+    let _syncingRevNow = false;
+    async function syncSheetIfChangedSilent() {
+      if (_syncingRevNow || !(state.config && state.config.gas_url)) return;
+      _syncingRevNow = true;
+      try {
+        const res = await api("/api/sheet/sync_if_changed", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ force_check: false, max_age_sec: 15 }),
+        });
+        if (res && res.changed && res.state) {
+          applySheetStatePayload({ configured: true, ...res });
+          await loadCachedBooks(false);
+          showToast(`☁️ 偵測到雲端表單已有新變動（v#${res.revision || "?"}），已自動同步最新書單！`);
+        } else if (res && res.revision) {
+          const cachePill = document.getElementById("barcode-cache-pill");
+          if (cachePill) {
+            const tsTxt = res.sheet_synced_at ? String(res.sheet_synced_at).slice(11, 19) : "";
+            cachePill.textContent = `☁️ 快取 v#${res.revision}${tsTxt ? "｜" + tsTxt : ""}`;
+          }
+        }
+      } catch (_) {}
+      finally { _syncingRevNow = false; }
     }
 
     async function loadCachedSheetState() {
@@ -5318,6 +5468,10 @@
       document.getElementById("cfg-discord-days").value = state.config.discord_lookback_days || 14;
       document.getElementById("cfg-discord-max-msgs").value = state.config.discord_max_messages || 100;
       document.getElementById("cfg-google-books-key").value = state.config.google_books_api_key || "";
+      const cseKeyEl = document.getElementById("cfg-google-cse-key");
+      const cseCxEl = document.getElementById("cfg-google-cse-cx");
+      if (cseKeyEl) cseKeyEl.value = state.config.google_cse_api_key || "";
+      if (cseCxEl) cseCxEl.value = state.config.google_cse_cx || "";
 
       document.getElementById("scrapers-dir-text").textContent = scRes.scrapers_dir;
       document.getElementById("scrapers-body").innerHTML = state.scrapers.map(s => {
@@ -5378,6 +5532,8 @@
         discord_lookback_days: parseInt(document.getElementById("cfg-discord-days").value || "14", 10),
         discord_max_messages: parseInt(document.getElementById("cfg-discord-max-msgs").value || "100", 10),
         google_books_api_key: document.getElementById("cfg-google-books-key").value.trim(),
+        google_cse_api_key: (document.getElementById("cfg-google-cse-key")?.value || "").trim(),
+        google_cse_cx: (document.getElementById("cfg-google-cse-cx")?.value || "").trim(),
         auto_refresh: {
           on_startup_enabled: document.getElementById("cfg-ar-startup").checked,
           on_startup_stale_hours: parseInt(document.getElementById("cfg-ar-stale").value || "12", 10),
@@ -5434,8 +5590,10 @@
     document.getElementById("btn-save-cfg").addEventListener("click", saveAllConfig);
     document.getElementById("btn-save-sched").addEventListener("click", saveAllConfig);
     document.getElementById("btn-save-notif").addEventListener("click", saveAllConfig);
+    document.getElementById("btn-save-barcode")?.addEventListener("click", saveAllConfig);
     document.getElementById("btn-save-weights").addEventListener("click", saveAllConfig);
     document.getElementById("btn-save-discord").addEventListener("click", saveAllConfig);
+    document.getElementById("btn-save-all-floating")?.addEventListener("click", saveAllConfig);
 
     // ==================== 自動刷新排程（方案 A・B・C）與全動作 LOG ====================
     function syncInAppModeVisibility() {
@@ -5549,14 +5707,23 @@
         document.getElementById("log-stats-text").textContent =
           `顯示 ${res.filtered_count} 筆 ｜ 總留存 ${res.total_count} / 上限 ${res.max_entries} 筆（約 ${kb} KB）`;
 
-        // 更新頂部導覽 ERROR 紅點提示
-        const errCnt = (res.counts_by_level && res.counts_by_level.ERROR) || 0;
+        // 更新頂部導覽 ERROR 紅點提示（僅計算尚未確認的 ERROR，已確認即關閉紅點！）
+        const unackedErrCnt = (typeof res.unacked_error_count === "number")
+          ? res.unacked_error_count
+          : ((res.counts_by_level && res.counts_by_level.ERROR) || 0);
         const errBadge = document.getElementById("nav-log-err-badge");
-        if (errCnt > 0) {
+        if (unackedErrCnt > 0) {
           errBadge.style.display = "inline-block";
-          errBadge.textContent = String(errCnt);
+          errBadge.textContent = String(unackedErrCnt);
         } else {
           errBadge.style.display = "none";
+        }
+        const ackAllBtn = document.getElementById("btn-log-ack-all");
+        if (ackAllBtn) {
+          ackAllBtn.disabled = unackedErrCnt === 0;
+          ackAllBtn.textContent = unackedErrCnt > 0
+            ? `🔕 全部錯誤標記已確認（${unackedErrCnt} 筆紅點）`
+            : "✅ 目前無未確認錯誤";
         }
 
         // 更新等級快篩按鈕筆數
@@ -5567,7 +5734,7 @@
           else if (lv === "INFO") btn.textContent = `ℹ️ INFO (${c.INFO || 0})`;
           else if (lv === "SUCCESS") btn.textContent = `✅ SUCCESS (${c.SUCCESS || 0})`;
           else if (lv === "WARN") btn.textContent = `⚠️ WARN (${c.WARN || 0})`;
-          else if (lv === "ERROR") btn.textContent = `❌ ERROR (${c.ERROR || 0})`;
+          else if (lv === "ERROR") btn.textContent = (c.ERROR > 0) ? `❌ ERROR (${c.ERROR}｜未確認 ${unackedErrCnt})` : `❌ ERROR (0)`;
         });
 
         // 動態補全分類選單（保留目前選取）
@@ -5583,14 +5750,21 @@
           return;
         }
         container.innerHTML = state.lastLogEntries.map(e => {
+          const isErr = String(e.level || "").toUpperCase() === "ERROR";
+          const isAcked = Boolean(e.acked);
           const detHtml = e.details ? `<div class="log-details">${esc(e.details)}</div>` : "";
+          const ackCtrl = isErr
+            ? (isAcked
+                ? `<span class="badge badge-green" style="font-size:0.68rem;margin-left:8px;">✅ 已確認</span>`
+                : `<button type="button" class="btn btn-sm" style="margin-left:8px;padding:1px 7px;font-size:0.7rem;border-color:#22c55e;color:#86efac;" onclick="ackLogError(${Number(e.id || 0)})" title="標記此錯誤已處理並關閉紅點提示">✅ 確認／關閉警示</button>`)
+            : "";
           return `
-            <div class="log-row lvl-${esc(e.level)}">
+            <div class="log-row lvl-${esc(e.level)}${isAcked ? " acked" : ""}">
               <span class="log-ts">${esc(e.ts)}</span>
               <span><span class="log-lvl ${esc(e.level)}">${esc(e.level)}</span></span>
               <span><span class="log-cat">${esc(e.category)}</span></span>
               <div class="log-msg">
-                ${esc(e.message)}<span class="log-act">${esc(e.action)}</span>
+                ${esc(e.message)}<span class="log-act">${esc(e.action)}</span>${ackCtrl}
                 ${detHtml}
               </div>
             </div>
@@ -5598,6 +5772,30 @@
         }).join("");
       } catch (e) {}
     }
+
+    window.ackLogError = async (id) => {
+      try {
+        await api("/api/logs/ack_errors", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id }),
+        });
+        showToast("✅ 已標記此筆錯誤為已確認，紅點警示已更新！");
+        await loadLogs();
+      } catch (e) { showToast("標記失敗：" + e.message, true); }
+    };
+
+    document.getElementById("btn-log-ack-all")?.addEventListener("click", async () => {
+      try {
+        const res = await api("/api/logs/ack_errors", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ all: true }),
+        });
+        showToast(`🔕 已將 ${res.acked_count || 0} 筆錯誤標記為已確認，右上角紅點已關閉！`);
+        await loadLogs();
+      } catch (e) { showToast("操作失敗：" + e.message, true); }
+    });
 
     document.querySelectorAll("#log-level-bar .status-pill").forEach(btn => {
       btn.addEventListener("click", () => {
@@ -7123,13 +7321,164 @@
     }
     document.getElementById("recap-year-select")?.addEventListener("change", renderYearlyRecap);
 
-    // 疑似同名系列合併精靈（支援自選／自訂最終名稱 ＋ 批次勾選兩階段確認 ＋ 非同系列永久排除與回溯）
+    // 疑似同名系列合併精靈（支援自動偵測 ＋ 手動關鍵字跨次多選合併 ＋ 兩階段確認 ＋ 非同系列排除與回溯）
     const msWizard = {
+      activeTab: "auto", // "auto" | "manual"
       pairs: [],
       aliases: {},
       ignored: [],
       drafts: {}, // pairKey -> { checked, mode: "a"|"b"|"custom", customName }
+      manualSelected: new Set(),
+      pendingCommit: null, // { merges, previews, fromTab }
     };
+
+    window.switchMsTab = (tab) => {
+      msWizard.activeTab = (tab === "manual") ? "manual" : "auto";
+      document.getElementById("ms-tab-auto")?.classList.toggle("active", msWizard.activeTab === "auto");
+      document.getElementById("ms-tab-manual")?.classList.toggle("active", msWizard.activeTab === "manual");
+      document.getElementById("ms-stage-confirm").style.display = "none";
+      document.getElementById("ms-stage-select").style.display = (msWizard.activeTab === "auto") ? "block" : "none";
+      document.getElementById("ms-stage-manual").style.display = (msWizard.activeTab === "manual") ? "block" : "none";
+      if (msWizard.activeTab === "manual") renderMsManualTab();
+    };
+
+    function _msFuzzyMatch(kw, target) {
+      const q = String(kw || "").trim().toLowerCase();
+      if (!q) return true;
+      const t = String(target || "").toLowerCase();
+      if (t.includes(q)) return true;
+      const tokens = q.split(/\s+/).filter(Boolean);
+      if (tokens.length > 1 && tokens.every(tk => t.includes(tk))) return true;
+      const qn = q.replace(/[\s\-_:：()（）\[\]【】]/g, "");
+      const tn = t.replace(/[\s\-_:：()（）\[\]【】]/g, "");
+      if (!qn) return true;
+      if (tn.includes(qn)) return true;
+      if (qn.length >= 2) {
+        let qi = 0;
+        for (let i = 0; i < tn.length && qi < qn.length; i++) {
+          if (tn[i] === qn[qi]) qi++;
+        }
+        if (qi === qn.length) return true;
+      }
+      return false;
+    }
+
+    function renderMsManualTab() {
+      const allSeries = (state.trackedList || []).map(t => ({
+        name: String(t.series_name || "").trim(),
+        bought: Number(t.bought_count || 0),
+        wl: Number(t.wishlist_count || 0),
+        total: Number(t.bought_count || 0) + Number(t.wishlist_count || 0),
+      })).filter(x => x.name);
+
+      const selArr = Array.from(msWizard.manualSelected);
+      const bTitle = document.getElementById("ms-manual-basket-title");
+      const bChips = document.getElementById("ms-manual-basket-chips");
+      const bClr = document.getElementById("btn-ms-manual-clear-basket");
+      const fWrap = document.getElementById("ms-manual-final-wrap");
+      const fInp = document.getElementById("ms-manual-final-input");
+
+      if (bTitle) bTitle.textContent = `🧺 已挑選準備合併的系列（${selArr.length} 個，至少選 2 個）`;
+      if (bClr) bClr.style.display = selArr.length ? "inline-flex" : "none";
+      if (bChips) {
+        bChips.innerHTML = selArr.length
+          ? selArr.map(name => {
+              const safeJs = esc(name).replace(/'/g, "\\'");
+              return `<span class="rule-chip" style="background:rgba(34,197,94,0.2);border-color:rgba(74,222,128,0.6);color:#dcfce7;cursor:pointer;" title="點擊直接設為最終顯示名稱" onclick="pickMsManualFinal('${safeJs}')">📌 ${esc(name)} <button type="button" title="移出暫存籃" onclick="event.stopPropagation();toggleMsManualSeries('${safeJs}')">×</button></span>`;
+            }).join("")
+          : `<span style="font-size:0.79rem;color:var(--muted);">請從下方搜尋並勾選 2 個以上要合併回同系列的項目（更換搜尋字詞不會清空已勾選項目）。</span>`;
+      }
+      if (fWrap) {
+        fWrap.style.display = selArr.length >= 2 ? "flex" : "none";
+        if (selArr.length >= 2 && fInp && !fInp.value.trim()) {
+          // 預設挑選最簡短乾淨的名稱作為建議最終名稱
+          const shortest = selArr.slice().sort((a, b) => a.length - b.length)[0];
+          fInp.value = shortest;
+        }
+      }
+
+      const kw = (document.getElementById("ms-manual-search")?.value || "").trim();
+      const matched = allSeries.filter(x => _msFuzzyMatch(kw, x.name));
+      const rBox = document.getElementById("ms-manual-results");
+      if (!rBox) return;
+      if (!allSeries.length) {
+        rBox.innerHTML = `<div style="color:var(--muted);font-size:0.82rem;padding:8px;">尚未載入追蹤系列資料，請先同步試算表。</div>`;
+        return;
+      }
+      if (!matched.length) {
+        rBox.innerHTML = `<div style="color:var(--muted);font-size:0.82rem;padding:8px;">找不到包含「${esc(kw)}」的追蹤系列，請縮短關鍵字再試。</div>`;
+        return;
+      }
+      rBox.innerHTML = matched.slice(0, 80).map(x => {
+        const on = msWizard.manualSelected.has(x.name);
+        const safeJs = esc(x.name).replace(/'/g, "\\'");
+        return `
+          <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:8px;border:1px solid ${on ? "#22c55e" : "var(--border)"};background:${on ? "rgba(20,83,45,0.28)" : "rgba(15,23,42,0.55)"};cursor:pointer;font-size:0.83rem;">
+            <span style="display:flex;align-items:center;gap:8px;">
+              <input type="checkbox" ${on ? "checked" : ""} onchange="toggleMsManualSeries('${safeJs}')" style="width:16px;height:16px;" />
+              <strong>${esc(x.name)}</strong>
+            </span>
+            <span style="font-size:0.76rem;color:var(--muted);">已購 ${x.bought}・待購 ${x.wl}</span>
+          </label>
+        `;
+      }).join("") + (matched.length > 80 ? `<div style="font-size:0.76rem;color:var(--muted);padding:4px 8px;">僅顯示前 80 筆，請輸入更精確關鍵字縮小範圍（共符合 ${matched.length} 個系列）。</div>` : "");
+    }
+
+    window.toggleMsManualSeries = (name) => {
+      if (msWizard.manualSelected.has(name)) msWizard.manualSelected.delete(name);
+      else msWizard.manualSelected.add(name);
+      renderMsManualTab();
+    };
+    window.pickMsManualFinal = (name) => {
+      const inp = document.getElementById("ms-manual-final-input");
+      if (inp) inp.value = name;
+    };
+    document.getElementById("ms-manual-search")?.addEventListener("input", renderMsManualTab);
+    document.getElementById("btn-ms-manual-clear-q")?.addEventListener("click", () => {
+      const inp = document.getElementById("ms-manual-search");
+      if (inp) { inp.value = ""; inp.focus(); }
+      renderMsManualTab();
+    });
+    document.getElementById("btn-ms-manual-clear-basket")?.addEventListener("click", () => {
+      msWizard.manualSelected.clear();
+      const fInp = document.getElementById("ms-manual-final-input");
+      if (fInp) fInp.value = "";
+      renderMsManualTab();
+    });
+    document.getElementById("btn-ms-manual-review")?.addEventListener("click", () => {
+      const selArr = Array.from(msWizard.manualSelected);
+      if (selArr.length < 2) return showToast("請至少勾選 2 個系列才能合併", true);
+      const finalName = (document.getElementById("ms-manual-final-input")?.value || "").trim();
+      if (!finalName) return showToast("請輸入或點選最終合併顯示名稱", true);
+      const merges = [];
+      const sources = [];
+      selArr.forEach(s => {
+        if (s !== finalName) {
+          merges.push({ alias: s, canonical: finalName });
+          sources.push(s);
+        }
+      });
+      if (!merges.length) return showToast("所選系列皆與最終名稱相同，無須合併", true);
+      const previews = [{ sources, finalName, keptExisting: selArr.includes(finalName) }];
+      msWizard.pendingCommit = { merges, previews, fromTab: "manual" };
+      showMsConfirmStage(merges, previews);
+    });
+
+    function showMsConfirmStage(merges, previews) {
+      const listEl = document.getElementById("ms-confirm-list");
+      listEl.innerHTML = previews.map((item, i) => `
+        <div style="padding:8px 11px;border-radius:8px;background:rgba(15,23,42,0.72);border:1px solid rgba(34,197,94,0.35);font-size:0.84rem;">
+          <strong style="color:#fde68a;">#${i + 1}</strong>
+          <span>${item.sources.map(s => `<code>${esc(s)}</code>`).join(" ＋ ")}</span>
+          <strong> ➜ 統一顯示為：</strong>
+          <strong style="color:#86efac;">【${esc(item.finalName)}】</strong>
+        </div>
+      `).join("");
+      document.getElementById("btn-ms-commit-batch").textContent = `✅ 確認送出全部 ${previews.length} 組（${merges.length} 條規則）`;
+      document.getElementById("ms-stage-select").style.display = "none";
+      document.getElementById("ms-stage-manual").style.display = "none";
+      document.getElementById("ms-stage-confirm").style.display = "block";
+    }
 
     function _msPairKey(p) {
       return [p.canonical, p.alias].slice().sort().join(" || ");
@@ -7183,7 +7532,8 @@
       const iBox = document.getElementById("ms-ignored-box");
       const tb = document.getElementById("ms-batch-toolbar");
       const clrBtn = document.getElementById("btn-ms-clear-ignored");
-      document.getElementById("ms-stage-select").style.display = "block";
+      document.getElementById("ms-stage-select").style.display = (msWizard.activeTab === "auto") ? "block" : "none";
+      document.getElementById("ms-stage-manual").style.display = (msWizard.activeTab === "manual") ? "block" : "none";
       document.getElementById("ms-stage-confirm").style.display = "none";
 
       if (tb) tb.style.display = msWizard.pairs.length ? "flex" : "none";
@@ -7284,7 +7634,13 @@
     async function openMergeSeriesWizard(preserveDrafts = false) {
       const modal = document.getElementById("merge-series-modal");
       const pBox = document.getElementById("ms-pairs-box");
-      if (!preserveDrafts) msWizard.drafts = {};
+      if (!preserveDrafts) {
+        msWizard.drafts = {};
+        msWizard.manualSelected.clear();
+        msWizard.pendingCommit = null;
+        const fInp = document.getElementById("ms-manual-final-input");
+        if (fInp) fInp.value = "";
+      }
       pBox.innerHTML = `<div style="color:var(--muted);">⏳ 正在掃描所有追蹤系列相似度...</div>`;
       modal.classList.add("open");
       try {
@@ -7293,6 +7649,7 @@
         msWizard.aliases = res.series_aliases || {};
         msWizard.ignored = res.ignored_similar_pairs || [];
         renderMergeSeriesWizard();
+        if (msWizard.activeTab === "manual") renderMsManualTab();
       } catch (e) { pBox.innerHTML = `<div style="color:#fca5a5;">掃描失敗：${esc(e.message)}</div>`; }
     }
 
@@ -7313,30 +7670,22 @@
     document.getElementById("btn-ms-review")?.addEventListener("click", () => {
       const { merges, previews } = _msBuildSelectedMerges();
       if (!merges.length) return showToast("請先勾選至少一組有效合併項目（自訂名稱不可空白）", true);
-      const listEl = document.getElementById("ms-confirm-list");
-      listEl.innerHTML = previews.map((item, i) => `
-        <div style="padding:8px 11px;border-radius:8px;background:rgba(15,23,42,0.72);border:1px solid rgba(34,197,94,0.35);font-size:0.84rem;">
-          <strong style="color:#fde68a;">#${i + 1}</strong>
-          <span>${item.sources.map(s => `<code>${esc(s)}</code>`).join(" ＋ ")}</span>
-          <strong> ➜ 統一顯示為：</strong>
-          <strong style="color:#86efac;">【${esc(item.finalName)}】</strong>
-        </div>
-      `).join("");
-      document.getElementById("btn-ms-commit-batch").textContent = `✅ 確認送出全部 ${previews.length} 組（${merges.length} 條規則）`;
-      document.getElementById("ms-stage-select").style.display = "none";
-      document.getElementById("ms-stage-confirm").style.display = "block";
+      msWizard.pendingCommit = { merges, previews, fromTab: "auto" };
+      showMsConfirmStage(merges, previews);
     });
 
     const _msBackToSelect = () => {
       document.getElementById("ms-stage-confirm").style.display = "none";
-      document.getElementById("ms-stage-select").style.display = "block";
+      const targetTab = (msWizard.pendingCommit && msWizard.pendingCommit.fromTab) || msWizard.activeTab || "auto";
+      switchMsTab(targetTab);
     };
     document.getElementById("btn-ms-back")?.addEventListener("click", _msBackToSelect);
     document.getElementById("btn-ms-back2")?.addEventListener("click", _msBackToSelect);
 
     document.getElementById("btn-ms-commit-batch")?.addEventListener("click", async () => {
-      const { merges, previews } = _msBuildSelectedMerges();
-      if (!merges.length) return;
+      const plan = msWizard.pendingCommit || _msBuildSelectedMerges();
+      const { merges, previews } = plan;
+      if (!merges || !merges.length) return;
       const btn = document.getElementById("btn-ms-commit-batch");
       btn.disabled = true;
       try {

@@ -60,6 +60,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "discord_lookback_days": 14,
     "discord_max_messages": 100,
     "google_books_api_key": "",
+    "google_cse_api_key": "",
+    "google_cse_cx": "",
     "include_legacy_missing_for_tracking": True,
     "eslite_publishers": [
         "台灣角川",
@@ -306,6 +308,10 @@ def get_sanitized_config(cfg: Dict[str, Any] | None = None) -> Dict[str, Any]:
         c["discord_channel_ids"] = [f"***CHANNEL_{i + 1}***" for i in range(len(c["discord_channel_ids"]))]
     if c.get("google_books_api_key"):
         c["google_books_api_key"] = "***REDACTED***"
+    if c.get("google_cse_api_key"):
+        c["google_cse_api_key"] = "***REDACTED***"
+    if c.get("google_cse_cx"):
+        c["google_cse_cx"] = "***REDACTED***"
     notif = c.get("notifications")
     if isinstance(notif, dict):
         if notif.get("discord_webhook_url"):

@@ -9,6 +9,7 @@ BookTracker 主程式入口（Flask 本機伺服器 + 靜默排程抓取模式�
 from __future__ import annotations
 
 import argparse
+import base64
 import difflib
 import json
 import os
@@ -18,6 +19,7 @@ import threading
 import time
 import traceback
 import unicodedata
+import urllib.parse
 import urllib.request
 import uuid
 import webbrowser
@@ -81,7 +83,7 @@ from core.scraper_loader import load_external_scrapers
 from core.storage import LocalStorage
 from core.tray import start_system_tray
 
-APP_VERSION = "3.0.1"
+APP_VERSION = "3.0.2"
 
 # 背景長任務狀態（例如批量補齊舊書資訊）
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -105,17 +107,65 @@ def create_app() -> Flask:
         cfg = load_config()
         return GasClient(cfg.get("gas_url", ""), cfg.get("gas_token", ""))
 
+    last_rev_check_ts = [0.0]
+    rev_check_lock = threading.Lock()
+
+    def _save_sheet_state_with_meta(state_obj: Dict[str, Any]) -> Dict[str, Any]:
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        storage.set_kv("sheet_state", state_obj)
+        storage.set_kv("sheet_state_synced_at", now_str)
+        last_rev_check_ts[0] = time.monotonic()
+        return state_obj
+
     def refresh_sheet_state_safe() -> Dict[str, Any]:
         gas = get_gas()
         if not gas.is_configured():
             return storage.get_kv("sheet_state", {}) or {}
         try:
             state = gas.get_state()
-            storage.set_kv("sheet_state", state)
-            return state
+            return _save_sheet_state_with_meta(state)
         except Exception as exc:
             logger.warn("試算表", "sheet.state.fallback", f"即時讀取 Google 試算表失敗，暫改用本機快取：{exc}")
             return storage.get_kv("sheet_state", {}) or {}
+
+    def ensure_sheet_state_fresh(max_check_age_sec: float = 30.0, force_check: bool = False) -> tuple:
+        """
+        v3.0.2：零背景輪詢、按需檢查雲端版本戳（sheet_revision）。
+        - 距上次檢查未超過 max_check_age_sec（預設 30 秒，連刷多本書零延遲）直接沿用本機快取。
+        - 否則呼叫極輕量 check_revision（不讀試算表、回應 <80 bytes）：
+          * 版本相同 → 0 全表下載，直接回傳本機快取。
+          * 版本不同（例如剛用手機入庫或手動修改試算表）→ 立即同步最新整表並更新快取！
+        回傳 (state, changed_bool, cloud_rev)
+        """
+        cached = storage.get_kv("sheet_state", {}) or {}
+        gas = get_gas()
+        if not gas.is_configured():
+            return cached, False, int(cached.get("revision") or 0)
+        with rev_check_lock:
+            now_m = time.monotonic()
+            local_rev = int(cached.get("revision") or 0)
+            if not force_check and cached and (now_m - last_rev_check_ts[0]) < max_check_age_sec:
+                return cached, False, local_rev
+            try:
+                rev_info = gas.check_revision()
+                cloud_rev = int((rev_info or {}).get("revision") or 0)
+                last_rev_check_ts[0] = time.monotonic()
+                if not cached or (cloud_rev > 0 and cloud_rev != local_rev):
+                    fresh = refresh_sheet_state_safe()
+                    logger.info(
+                        "試算表",
+                        "sheet.revision.synced",
+                        f"偵測到雲端表單已更新（v#{local_rev} → v#{cloud_rev or fresh.get('revision', '?')}），已自動同步最新書單！",
+                    )
+                    return fresh, True, int(fresh.get("revision") or cloud_rev)
+                return cached, False, cloud_rev or local_rev
+            except Exception:
+                # 舊版 GAS 未實作 check_revision 或暫時離線時平滑降級沿用本機快取
+                last_rev_check_ts[0] = time.monotonic()
+                if not cached:
+                    fresh = refresh_sheet_state_safe()
+                    return fresh, True, int(fresh.get("revision") or 0)
+                return cached, False, local_rev
 
     _TRIGGER_LABELS = {
         "manual": "手動點擊抓取",
@@ -841,14 +891,22 @@ def create_app() -> Flask:
         def _run_google_books() -> tuple:
             hits_out: List[Dict[str, Any]] = []
             try:
-                gb_queries = [f"isbn:{norm_isbn}"] if (is_isbn_query and norm_isbn) else ([q] + fallback_qs[:2])
+                gb_queries = (
+                    [f"isbn:{q_digits or norm_isbn}", q_digits or norm_isbn]
+                    if (is_isbn_query and (q_digits or norm_isbn))
+                    else ([q] + fallback_qs[:2])
+                )
                 items_found = []
+                gb_key = str(cfg_obj.get("google_books_api_key") or "").strip()
                 for gb_q in gb_queries:
                     if not gb_q:
                         continue
+                    params_gb: Dict[str, Any] = {"q": gb_q, "maxResults": 5, "printType": "books"}
+                    if gb_key:
+                        params_gb["key"] = gb_key
                     resp = requests.get(
                         "https://www.googleapis.com/books/v1/volumes",
-                        params={"q": gb_q, "maxResults": 5, "printType": "books"},
+                        params=params_gb,
                         timeout=7,
                     )
                     if resp.status_code == 200:
@@ -876,7 +934,7 @@ def create_app() -> Flask:
                             gb_isbn = normalize_isbn(str(ident.get("identifier") or ""))
                             break
                     if not gb_isbn and is_isbn_query:
-                        gb_isbn = norm_isbn
+                        gb_isbn = q_digits or norm_isbn
                     si = vol.get("saleInfo") or {}
                     lp = (si.get("listPrice") or {}).get("amount")
                     sp = (si.get("retailPrice") or {}).get("amount")
@@ -901,15 +959,313 @@ def create_app() -> Flask:
                 pass
             return ("Google Books", hits_out)
 
+        def _run_kingstone_detail_fallback() -> tuple:
+            """金石堂精準 ISBN 搜尋直跳詳情頁（/basic/...）時，以 JSON-LD 或 og:title 補撈書目。"""
+            hits_out: List[Dict[str, Any]] = []
+            if not is_isbn_query:
+                return ("金石堂(詳情頁)", hits_out)
+            try:
+                from bs4 import BeautifulSoup
+                target_q = q_digits or norm_isbn or q
+                url = f"https://www.kingstone.com.tw/search/key/{urllib.parse.quote(target_q)}"
+                r = requests.get(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}, timeout=8, allow_redirects=True)
+                if r.status_code != 200 or "displayunit" in r.text:
+                    return ("金石堂(詳情頁)", hits_out)
+                soup = BeautifulSoup(r.text, "html.parser")
+                for sc_tag in soup.find_all("script", attrs={"type": "application/ld+json"}):
+                    try:
+                        raw_ld = json.loads(sc_tag.string or "")
+                    except Exception:
+                        continue
+                    arr = raw_ld if isinstance(raw_ld, list) else [raw_ld]
+                    for it in arr:
+                        if not isinstance(it, dict) or str(it.get("@type") or "") not in ("Book", "Product"):
+                            continue
+                        d_title = str(it.get("name") or "").strip()
+                        if not d_title:
+                            continue
+                        au_obj = it.get("author")
+                        if isinstance(au_obj, list):
+                            d_au = " / ".join(str(x.get("name") if isinstance(x, dict) else x).strip() for x in au_obj if x)
+                        elif isinstance(au_obj, dict):
+                            d_au = str(au_obj.get("name") or "").strip()
+                        else:
+                            d_au = str(au_obj or "").strip()
+                        pub_obj = it.get("publisher")
+                        d_pub = str(pub_obj.get("name") if isinstance(pub_obj, dict) else (pub_obj or "")).strip()
+                        off = it.get("offers")
+                        if isinstance(off, list):
+                            off = off[0] if off else {}
+                        sp = off.get("price") or off.get("lowPrice") if isinstance(off, dict) else None
+                        d_img = it.get("image")
+                        if isinstance(d_img, list):
+                            d_img = d_img[0] if d_img else ""
+                        item = BookItem.from_raw(
+                            {
+                                "title": d_title,
+                                "author": d_au,
+                                "publisher": d_pub,
+                                "publish_date": str(it.get("datePublished") or ""),
+                                "list_price": sp,
+                                "sale_price": sp,
+                                "isbn": normalize_isbn(str(it.get("isbn") or target_q)),
+                                "store": "金石堂",
+                                "url": str(it.get("url") or r.url),
+                                "image_url": str(d_img or ""),
+                            },
+                            default_store="金石堂",
+                            physical_publishers=phys_pubs_local,
+                        )
+                        hits_out.append(item.to_dict())
+            except Exception:
+                pass
+            return ("金石堂(詳情頁)", hits_out)
+
+        def _run_ncl_isbn() -> tuple:
+            """國家圖書館台灣 ISBN 書目庫（isbn.ncl.edu.tw）：涵蓋全台出版漫畫／輕小說／冷門絕版書。"""
+            hits_out: List[Dict[str, Any]] = []
+            try:
+                from bs4 import BeautifulSoup
+                sess = requests.Session()
+                hdr = {"User-Agent": "Mozilla/5.0 BookTracker/" + APP_VERSION}
+                r1 = sess.get("https://isbn.ncl.edu.tw/NEW_ISBNNet/H30_SearchBooks.php?&Pfuncid=281&Pact=init4Simple", headers=hdr, timeout=9)
+                if r1.status_code != 200:
+                    return ("國圖ISBN庫", hits_out)
+                sp1 = BeautifulSoup(r1.text, "html.parser")
+                tok_el = sp1.find("input", {"name": "csrftoken"})
+                tok = str(tok_el.get("value") or "") if tok_el else ""
+                qs_str = urllib.parse.urlencode({
+                    "FO_SearchField0": "ISBN" if is_isbn_query else "Title",
+                    "FO_SearchValue0": (q_digits or norm_isbn or q) if is_isbn_query else q,
+                    "FB_clicked": "FB_開始查詢",
+                    "FB_pageSID": "Simple",
+                    "csrftoken": tok,
+                    "FO_Match": "2",
+                    "FB_Search": " 開始查詢 ",
+                    "FO_每頁筆數": "10",
+                    "FO_目前頁數": "1",
+                    "FB_ListOri": "",
+                })
+                b64 = base64.b64encode(qs_str.encode("utf-8")).decode("ascii")
+                r2 = sess.post(
+                    "https://isbn.ncl.edu.tw/NEW_ISBNNet/H30_SearchBooks.php?&Pact=DisplayAll4Simple",
+                    data={"_b64": b64},
+                    headers=hdr,
+                    timeout=9,
+                )
+                if r2.status_code != 200:
+                    return ("國圖ISBN庫", hits_out)
+                sp2 = BeautifulSoup(r2.text, "html.parser")
+                rb = sp2.find(id="ResultBox")
+                if not rb:
+                    return ("國圖ISBN庫", hits_out)
+                for tr in rb.find_all("tr"):
+                    tds = tr.find_all("td")
+                    if len(tds) < 6:
+                        continue
+                    idx_t = tds[0].get_text(strip=True)
+                    if not idx_t.isdigit():
+                        continue
+                    n_title = tds[2].get_text(" ", strip=True)
+                    if not n_title:
+                        continue
+                    n_author = tds[3].get_text(" ", strip=True)
+                    n_pub = tds[4].get_text(" ", strip=True)
+                    n_date = tds[5].get_text(" ", strip=True)
+                    m_roc = re.match(r"^(\d{2,3})/(\d{1,2})", n_date)
+                    if m_roc:
+                        n_date = f"{int(m_roc.group(1)) + 1911}-{int(m_roc.group(2)):02d}-01"
+                    item = BookItem.from_raw(
+                        {
+                            "title": n_title,
+                            "author": n_author,
+                            "publisher": n_pub,
+                            "publish_date": n_date,
+                            "isbn": (q_digits or norm_isbn) if is_isbn_query else "",
+                            "store": "國圖ISBN庫",
+                            "url": "https://isbn.ncl.edu.tw/NEW_ISBNNet/",
+                        },
+                        default_store="國圖ISBN庫",
+                        physical_publishers=phys_pubs_local,
+                    )
+                    hits_out.append(item.to_dict())
+                    if len(hits_out) >= 4:
+                        break
+            except Exception:
+                pass
+            return ("國圖ISBN庫", hits_out)
+
+        def _run_sanmin() -> tuple:
+            """三民網路書店（sanmin.com.tw）ISBN／書名反查。"""
+            hits_out: List[Dict[str, Any]] = []
+            try:
+                from bs4 import BeautifulSoup
+                sm_url = (
+                    f"https://www.sanmin.com.tw/search/index/?ct=ISBN&qu={urllib.parse.quote(q_digits or norm_isbn or q)}"
+                    if is_isbn_query
+                    else f"https://www.sanmin.com.tw/search/index/?ct=K&qu={urllib.parse.quote(q)}"
+                )
+                r = requests.get(sm_url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}, timeout=8)
+                if r.status_code != 200:
+                    return ("三民網路書店", hits_out)
+                sp = BeautifulSoup(r.text, "html.parser")
+                for info_div in sp.select("div.Info")[:4]:
+                    t_a = info_div.select_one("div.Title a[href*='/product/index/']") or info_div.select_one("div.Title a")
+                    if not t_a:
+                        continue
+                    h3 = t_a.find("h3")
+                    s_title = (h3.get_text(" ", strip=True) if h3 else t_a.get_text(" ", strip=True)).strip()
+                    s_title = re.sub(r"^\d+\.\s*", "", s_title).strip()
+                    if not s_title:
+                        continue
+                    href = str(t_a.get("href") or "")
+                    full_url = href if href.startswith("http") else f"https://www.sanmin.com.tw{href}"
+                    pd_el = info_div.select_one("span.PublishDate")
+                    pd_txt = pd_el.get_text(" ", strip=True) if pd_el else ""
+                    m_pd = re.search(r"(\d{4}[/-]\d{1,2}[/-]\d{1,2})", pd_txt)
+                    au_el = info_div.select_one("span.Author")
+                    s_au = re.sub(r"^作者[：:]\s*", "", au_el.get_text(" ", strip=True)).strip() if au_el else ""
+                    pub_el = info_div.select_one("span.Publisher")
+                    s_pub = re.sub(r"^出版社[：:]\s*", "", pub_el.get_text(" ", strip=True)).strip() if pub_el else ""
+                    parent_txt = info_div.parent.get_text(" ", strip=True) if info_div.parent else info_div.get_text(" ", strip=True)
+                    m_sp = re.search(r"優惠價[^\d]{0,12}(\d{2,5})\s*元", parent_txt)
+                    m_lp = re.search(r"定價[^\d]{0,12}(\d{2,5})\s*元", parent_txt)
+                    lp = int(m_lp.group(1)) if m_lp else None
+                    sp_val = int(m_sp.group(1)) if m_sp else lp
+                    item = BookItem.from_raw(
+                        {
+                            "title": s_title,
+                            "author": s_au,
+                            "publisher": s_pub,
+                            "publish_date": m_pd.group(1).replace("/", "-") if m_pd else "",
+                            "list_price": lp,
+                            "sale_price": sp_val,
+                            "isbn": (q_digits or norm_isbn) if is_isbn_query else "",
+                            "store": "三民網路書店",
+                            "url": full_url,
+                        },
+                        default_store="三民網路書店",
+                        physical_publishers=phys_pubs_local,
+                    )
+                    hits_out.append(item.to_dict())
+            except Exception:
+                pass
+            return ("三民網路書店", hits_out)
+
+        def _run_taaze() -> tuple:
+            """讀冊生活 TAAZE（taaze.tw）ISBN／書名反查（涵蓋新書與絕版二手書目）。"""
+            hits_out: List[Dict[str, Any]] = []
+            try:
+                import urllib3
+                from bs4 import BeautifulSoup
+                tz_url = "https://www.taaze.tw/rwd_searchResult.html?keyType%5B%5D=0&keyword%5B%5D=" + urllib.parse.quote(
+                    (q_digits or norm_isbn or q) if is_isbn_query else q
+                )
+                hdr = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+                try:
+                    r = requests.get(tz_url, headers=hdr, timeout=8)
+                except requests.exceptions.SSLError:
+                    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+                    r = requests.get(tz_url, headers=hdr, timeout=8, verify=False)
+                if r.status_code != 200:
+                    return ("讀冊生活", hits_out)
+                sp = BeautifulSoup(r.text, "html.parser")
+                for blk in sp.select(".bookCaption")[:4]:
+                    a = blk.find("a", href=re.compile(r"/products/\d+"))
+                    if not a:
+                        continue
+                    t_title = a.get_text(" ", strip=True)
+                    if not t_title or "資料搜尋中" in t_title:
+                        continue
+                    href = str(a.get("href") or "")
+                    full_url = href if href.startswith("http") else f"https://www.taaze.tw{href}"
+                    txt = blk.get_text(" ", strip=True)
+                    m_au = re.search(r"作者[：:]\s*([^\s出版]{1,40})", txt)
+                    m_pd = re.search(r"出版日期[：:]\s*(\d{4}[/-]\d{1,2}[/-]\d{1,2})", txt)
+                    m_pub = re.search(r"出版社[：:]\s*([^\s「」『』]{2,30})", txt)
+                    m_pr = re.search(r"(?:特價|優惠價|定價)\s*[：:]?\s*(?:NT\$|\$)?\s*(\d{2,5})", txt)
+                    p_val = int(m_pr.group(1)) if m_pr else None
+                    item = BookItem.from_raw(
+                        {
+                            "title": t_title,
+                            "author": m_au.group(1).strip() if m_au else "",
+                            "publisher": m_pub.group(1).strip() if m_pub else "",
+                            "publish_date": m_pd.group(1).replace("/", "-") if m_pd else "",
+                            "list_price": p_val,
+                            "sale_price": p_val,
+                            "isbn": (q_digits or norm_isbn) if is_isbn_query else "",
+                            "store": "讀冊生活",
+                            "url": full_url,
+                        },
+                        default_store="讀冊生活",
+                        physical_publishers=phys_pubs_local,
+                    )
+                    hits_out.append(item.to_dict())
+            except Exception:
+                pass
+            return ("讀冊生活", hits_out)
+
+        def _run_google_cse() -> tuple:
+            """預留接口：Google Custom Search API（僅於設定檔同時填入 google_cse_api_key 與 google_cse_cx 時啟用）。"""
+            hits_out: List[Dict[str, Any]] = []
+            cse_key = str(cfg_obj.get("google_cse_api_key") or "").strip()
+            cse_cx = str(cfg_obj.get("google_cse_cx") or "").strip()
+            if not (cse_key and cse_cx and q):
+                return ("Google 搜尋 (CSE)", hits_out)
+            try:
+                r = requests.get(
+                    "https://www.googleapis.com/customsearch/v1",
+                    params={"key": cse_key, "cx": cse_cx, "q": q, "num": 4},
+                    timeout=7,
+                )
+                if r.status_code != 200:
+                    return ("Google 搜尋 (CSE)", hits_out)
+                for it in (r.json() or {}).get("items") or []:
+                    raw_t = re.sub(
+                        r"\s*[-－|｜]\s*(?:博客來|金石堂|誠品線上|讀墨|Readmoo|三民網路書店|讀冊生活|BOOK☆WALKER|東立|台灣角川).*$",
+                        "",
+                        str(it.get("title") or ""),
+                        flags=re.IGNORECASE,
+                    ).strip()
+                    if not raw_t:
+                        continue
+                    pm = it.get("pagemap") or {}
+                    meta = (pm.get("metatags") or [{}])[0] if isinstance(pm.get("metatags"), list) else {}
+                    thumb = (pm.get("cse_thumbnail") or [{}])[0] if isinstance(pm.get("cse_thumbnail"), list) else {}
+                    img = str(meta.get("og:image") or thumb.get("src") or "")
+                    item = BookItem.from_raw(
+                        {
+                            "title": raw_t,
+                            "author": str(meta.get("book:author") or meta.get("author") or ""),
+                            "publisher": str(meta.get("book:publisher") or ""),
+                            "publish_date": str(meta.get("book:release_date") or ""),
+                            "isbn": normalize_isbn(str(meta.get("book:isbn") or ((q_digits or norm_isbn) if is_isbn_query else ""))),
+                            "store": "Google 搜尋 (CSE)",
+                            "url": str(it.get("link") or ""),
+                            "image_url": img,
+                        },
+                        default_store="Google 搜尋 (CSE)",
+                        physical_publishers=phys_pubs_local,
+                    )
+                    hits_out.append(item.to_dict())
+            except Exception:
+                pass
+            return ("Google 搜尋 (CSE)", hits_out)
+
         tasks = []
-        with ThreadPoolExecutor(max_workers=6) as pool:
+        with ThreadPoolExecutor(max_workers=9) as pool:
             for sc in scrapers:
                 if sc.enabled and sc.supports_search and sc.module and not sc.load_error:
                     sources_tried.append(sc.store_name)
                     tasks.append(pool.submit(_run_scraper, sc))
             if q:
-                sources_tried.append("Google Books")
+                sources_tried.extend(["國圖ISBN庫", "三民網路書店", "讀冊生活", "Google Books"])
+                tasks.append(pool.submit(_run_ncl_isbn))
+                tasks.append(pool.submit(_run_sanmin))
+                tasks.append(pool.submit(_run_taaze))
                 tasks.append(pool.submit(_run_google_books))
+                if is_isbn_query:
+                    tasks.append(pool.submit(_run_kingstone_detail_fallback))
                 target_jp_isbn = q_digits or norm_isbn
                 if target_jp_isbn and (target_jp_isbn.startswith("9784") or target_jp_isbn.startswith("9794") or (len(target_jp_isbn) == 10 and target_jp_isbn.startswith("4"))):
                     sources_tried.append("openBD(日本)")
@@ -922,14 +1278,25 @@ def create_app() -> Flask:
             for fut in as_completed(tasks):
                 try:
                     sname, slist = fut.result()
-                    per_source_results[sname] = slist
+                    if sname == "金石堂(詳情頁)":
+                        if slist and not per_source_results.get("金石堂"):
+                            per_source_results["金石堂"] = slist
+                    else:
+                        per_source_results[sname] = slist
                 except Exception:
                     pass
+
+        # 若已設定 Google Custom Search API 且各店皆查無結果（或比對模式少於 3 筆），自動啟動最後一層備援
+        total_found_so_far = sum(len(v or []) for v in per_source_results.values())
+        if cfg_obj.get("google_cse_api_key") and cfg_obj.get("google_cse_cx") and (total_found_so_far == 0 or (compare_all and total_found_so_far < 3)):
+            sources_tried.append("Google 搜尋 (CSE)")
+            cse_name, cse_list = _run_google_cse()
+            per_source_results[cse_name] = cse_list
 
         # 保留各書店獨立候選（同店內才去重），並標註每筆資料完整度分數，供使用者跨書店比對資料量！
         per_store_candidates: List[Dict[str, Any]] = []
         per_source_counts: Dict[str, int] = {}
-        store_order = list(priority) + ["博客來(快取)", "openBD(日本)", "Google Books", "我的書單(同系列+1)"]
+        store_order = list(priority) + ["三民網路書店", "讀冊生活", "國圖ISBN庫", "博客來(快取)", "openBD(日本)", "Google Books", "Google 搜尋 (CSE)", "我的書單(同系列+1)"]
 
         def _srank(sn: str) -> int:
             try:
@@ -1045,10 +1412,8 @@ def create_app() -> Flask:
         })
 
         gas = get_gas()
-        # 優先讀取本機 SQLite 試算表快取（2ms），避免每次刷碼先白等 3~4 秒 Google 網路來回！
-        state = storage.get_kv("sheet_state", {}) or {}
-        if not state and gas.is_configured():
-            state = refresh_sheet_state_safe()
+        # v3.0.2：按需檢查雲端版本戳（30 秒冷卻：連刷多本書不重複查，手機剛入庫則立即自動同步最新表單！）
+        state, _rev_changed, _cloud_rev = ensure_sheet_state_fresh(max_check_age_sec=30.0, force_check=False)
 
         test_prefix = "🧪 [測試純查詢] " if is_test else ""
 
@@ -1104,7 +1469,7 @@ def create_app() -> Flask:
                 "test_mode": is_test,
                 "status": "processing",
                 "title": "",
-                "message": "🔍 表單內無此 ISBN，正在線上反查誠品／金石堂／Google Books 書目...",
+                "message": "🔍 表單內無此 ISBN，正在跨 7 大書庫反查（誠品／金石堂／國圖／三民／讀冊／Google Books）...",
             })
             lookup_res = lookup_barcode_online(isbn, isbn, cfg)
             online_book = lookup_res.get("best") or {}
@@ -1667,9 +2032,33 @@ def create_app() -> Flask:
             "configured": gas.is_configured(),
             "cached": bool(state),
             "state": state,
+            "sheet_synced_at": storage.get_kv("sheet_state_synced_at") or "",
+            "sheet_revision": int(state.get("revision") or 0),
             "tracked_summary": tracked_summary,
             "series_history_targets": build_series_history_targets(state),
         })
+
+    @app.route("/api/sheet/sync_if_changed", methods=["POST"])
+    def api_sheet_sync_if_changed():
+        """v3.0.2：極輕量雲端版本戳比對 — 雲端無變動時 0 全表下載，手機或試算表有變動時立即自動更新本地快取。"""
+        data = request.get_json(silent=True) or {}
+        force_chk = bool(data.get("force_check", True))
+        max_age = float(data.get("max_age_sec", 15.0))
+        state, changed, rev = ensure_sheet_state_fresh(max_check_age_sec=max_age, force_check=force_chk)
+        out: Dict[str, Any] = {
+            "ok": True,
+            "changed": changed,
+            "revision": rev,
+            "sheet_synced_at": storage.get_kv("sheet_state_synced_at") or "",
+        }
+        if changed:
+            cfg_cur = load_config()
+            legacy_now = storage.get_kv("legacy_data") or {}
+            index = _build_index_for_cfg(cfg_cur, state, legacy_now)
+            out["state"] = state
+            out["tracked_summary"] = index["tracked_list"]
+            out["series_history_targets"] = build_series_history_targets(state)
+        return jsonify(out)
 
     @app.route("/api/sheet/state", methods=["GET"])
     def api_sheet_state():
@@ -1680,11 +2069,12 @@ def create_app() -> Flask:
                 "ok": True,
                 "configured": False,
                 "state": cached,
+                "sheet_synced_at": storage.get_kv("sheet_state_synced_at") or "",
+                "sheet_revision": int(cached.get("revision") or 0),
                 "series_history_targets": build_series_history_targets(cached),
             })
         try:
-            state = gas.get_state()
-            storage.set_kv("sheet_state", state)
+            state = _save_sheet_state_with_meta(gas.get_state())
             cfg_cur = load_config()
             # 若設定了額外分頁歸類，同步背景抓取動態額外分頁內容
             extra_roles = cfg_cur.get("extra_sheet_roles") or {}
@@ -1703,6 +2093,8 @@ def create_app() -> Flask:
                 "ok": True,
                 "configured": True,
                 "state": state,
+                "sheet_synced_at": storage.get_kv("sheet_state_synced_at") or "",
+                "sheet_revision": int(state.get("revision") or 0),
                 "tracked_summary": index["tracked_list"],
                 "series_history_targets": build_series_history_targets(state),
             })
@@ -2902,8 +3294,8 @@ def create_app() -> Flask:
         if applied_max != max_e:
             saved.setdefault("logging", {})["max_entries"] = applied_max
             save_config({"logging": {"max_entries": applied_max}})
-        changed_keys = [k for k in data.keys() if k not in ("discord_bot_token", "gas_token", "google_books_api_key")]
-        if any(k in data for k in ("discord_bot_token", "gas_token", "google_books_api_key")):
+        changed_keys = [k for k in data.keys() if k not in ("discord_bot_token", "gas_token", "google_books_api_key", "google_cse_api_key", "google_cse_cx")]
+        if any(k in data for k in ("discord_bot_token", "gas_token", "google_books_api_key", "google_cse_api_key", "google_cse_cx")):
             changed_keys.append("金鑰欄位(已遮罩)")
         logger.success("設定", "config.save", f"已儲存系統設定（更新項目：{', '.join(changed_keys) or '全部'}）")
         return jsonify({"ok": True, "config": saved})
@@ -2970,6 +3362,14 @@ def create_app() -> Flask:
     @app.route("/api/logs/clear", methods=["POST"])
     def api_clear_logs():
         return jsonify({"ok": True, **logger.clear()})
+
+    @app.route("/api/logs/ack_errors", methods=["POST"])
+    def api_ack_log_errors():
+        """v3.0.2：將單筆或全部 ERROR 紀錄標記為已確認（關閉右上紅點高亮，保留歷史紀錄）。"""
+        data = request.get_json(silent=True) or {}
+        entry_id = None if data.get("all") else data.get("id")
+        ack_res = logger.ack_errors(entry_id=int(entry_id) if entry_id is not None else None)
+        return jsonify({"ok": True, **ack_res})
 
     @app.route("/api/logs/config", methods=["POST"])
     def api_logs_config():
@@ -3214,6 +3614,21 @@ def create_app() -> Flask:
                 src = str(data.get("source_sheet") or "both")
                 scan_id = str(data.get("scan_id") or "").strip()
                 res = gas.transfer_purchased([bk], source_sheet=src)
+                if int(res.get("transferred") or 0) == 0:
+                    refresh_sheet_state_safe()
+                    if scan_id:
+                        barcode_scanner.patch_scan_result(
+                            scan_id,
+                            {
+                                "status": "already_purchased",
+                                "message": "⚠️ 雲端待購清單已無此書（可能已由手機端轉入已購買），已為您同步最新表單！",
+                            },
+                        )
+                    return jsonify({
+                        "ok": False,
+                        "already_moved": True,
+                        "error": "這本書在雲端試算表已不在待購買清單中（可能已由手機端轉入已購買），已自動為您同步最新表單！",
+                    }), 409
                 # 立即更新本機快取並背景刷新
                 for lf in ("wishlist", "ebook_wishlist"):
                     if src in ("both", "physical" if lf == "wishlist" else "ebook"):

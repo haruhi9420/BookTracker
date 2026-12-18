@@ -234,10 +234,13 @@ class ActionLogger:
             total_all = len(items)
             categories = sorted({str(e.get("category") or "系統") for e in items})
             counts_by_level = {"INFO": 0, "SUCCESS": 0, "WARN": 0, "ERROR": 0}
+            unacked_error_count = 0
             for e in items:
                 lv = str(e.get("level") or "INFO").upper()
                 if lv in counts_by_level:
                     counts_by_level[lv] += 1
+                if lv == "ERROR" and not e.get("acked"):
+                    unacked_error_count += 1
 
             filtered: List[Dict[str, Any]] = []
             for e in reversed(items):
@@ -267,11 +270,35 @@ class ActionLogger:
                 "total_count": total_all,
                 "max_entries": self._max_entries,
                 "counts_by_level": counts_by_level,
+                "unacked_error_count": unacked_error_count,
                 "categories": categories,
                 "logs_dir": str(self._logs_dir),
                 "plain_log_path": str(self._plain_path),
                 "jsonl_log_path": str(self._jsonl_path),
                 "total_size_bytes": size_bytes,
+            }
+
+    def ack_errors(self, entry_id: Optional[int] = None) -> Dict[str, Any]:
+        """將單筆或全部 ERROR 紀錄標記為已確認（acked=True），關閉右上紅點高亮通知並保留紀錄備查。"""
+        with self._lock:
+            changed = 0
+            for e in self._entries:
+                if str(e.get("level") or "").upper() != "ERROR":
+                    continue
+                if entry_id is not None and int(e.get("id") or 0) != int(entry_id):
+                    continue
+                if not e.get("acked"):
+                    e["acked"] = True
+                    changed += 1
+            if changed > 0:
+                self._rewrite_files_locked()
+            unacked = sum(
+                1 for e in self._entries
+                if str(e.get("level") or "").upper() == "ERROR" and not e.get("acked")
+            )
+            return {
+                "acked_count": changed,
+                "unacked_error_count": unacked,
             }
 
     def clear(self) -> Dict[str, Any]:
