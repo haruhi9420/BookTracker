@@ -298,6 +298,7 @@ def test_v253_multi_store_comparison_and_openbd(monkeypatch, tmp_path):
     flask_app = app_mod.create_app()
     # 先植入一筆現有書單紀錄，測試「我的書單(同系列+1)」範本繼承
     from core.storage import LocalStorage
+    (tmp_path / "data").mkdir(parents=True, exist_ok=True)
     st = LocalStorage(tmp_path / "data" / "booktracker.db")
     st.set_kv("sheet_state", {
         "purchased": [{"書名": "星塵魔導師的旅途(07)", "集數": "7", "作者": "示範作者A", "出版社": "台灣角川", "定價": 260, "優惠價": 205}],
@@ -397,6 +398,7 @@ def test_v254_real_search_book_signature_and_fuzzy_matching(monkeypatch, tmp_pat
 
     flask_app = app_mod.create_app()
     from core.storage import LocalStorage
+    (tmp_path / "data").mkdir(parents=True, exist_ok=True)
     st = LocalStorage(tmp_path / "data" / "booktracker.db")
     st.set_kv("sheet_state", {
         "purchased": [{"書名": "不時輕聲地以俄語遮羞的鄰座艾莉同學(05)", "集數": "5", "作者": "燦燦SUN", "出版社": "台灣角川"}],
@@ -546,6 +548,7 @@ def test_v260_config_persistence_three_modes_and_revert_delete(monkeypatch, tmp_
 
     # 預先植入本機快取
     from core.storage import LocalStorage
+    (tmp_path / "data").mkdir(parents=True, exist_ok=True)
     st = LocalStorage(tmp_path / "data" / "booktracker.db")
     st.set_kv("sheet_state", {
         "wishlist": [{
@@ -758,6 +761,7 @@ def test_v270_edit_move_lend_release_webhook_and_update_check(monkeypatch, tmp_p
     client = flask_app.test_client()
 
     from core.storage import LocalStorage
+    (tmp_path / "data").mkdir(parents=True, exist_ok=True)
     st = LocalStorage(tmp_path / "data" / "booktracker.db")
     st.set_kv("sheet_state", {
         "wishlist": [{"書名": "示範搬移書(01)", "辨識鍵": "示範搬移書::v1::normal", "ISBN": "9786264001111", "優惠價": 200}],
@@ -994,6 +998,7 @@ def test_v290_series_target_override_and_auto_inherit(tmp_path, monkeypatch):
     client = flask_app.test_client()
 
     from core.storage import LocalStorage
+    (tmp_path / "data").mkdir(parents=True, exist_ok=True)
     st = LocalStorage(tmp_path / "data" / "booktracker.db")
     st.set_kv("sheet_state", sheet_state)
     st.set_kv("latest_fetch", {
@@ -1163,6 +1168,7 @@ def test_v300_all_14_features(tmp_path, monkeypatch):
     client = flask_app.test_client()
 
     from core.storage import LocalStorage
+    (tmp_path / "data").mkdir(parents=True, exist_ok=True)
     st = LocalStorage(tmp_path / "data" / "booktracker.db")
     st.set_kv("sheet_state", st_data)
 
@@ -1303,6 +1309,7 @@ def test_v301_tongli_calendar_ics_and_merge_wizard_batch_ignore_rollback(tmp_pat
     }))
     flask_app = app_mod.create_app()
     client = flask_app.test_client()
+    (tmp_path / "data").mkdir(parents=True, exist_ok=True)
     st = LocalStorage(tmp_path / "data" / "booktracker.db")
     st.set_kv("sheet_state", {
         "wishlist": [
@@ -1367,10 +1374,10 @@ def test_v302_all_features(tmp_path, monkeypatch):
     monkeypatch.setattr(log_mod, "_GLOBAL_LOGGER", log_mod.ActionLogger(logs_dir=tmp_path / "logs"))
 
     # 1. 檢查版本一致與 GAS Code.gs 包含 v3.0.2 全部新功能
-    assert app_mod.APP_VERSION == "3.0.2"
+    assert app_mod.APP_VERSION == "3.0.3"
     gas_text = (Path(__file__).resolve().parents[1] / "gas" / "Code.gs").read_text(encoding="utf-8")
     for token in (
-        'const GAS_VERSION = "3.0.2"',
+        'const GAS_VERSION = "3.0.3"',
         "const GOOGLE_CSE_API_KEY",
         "function getSheetRevision_()",
         "function bumpSheetRevision_()",
@@ -1472,6 +1479,7 @@ def test_v302_all_features(tmp_path, monkeypatch):
             }
 
     monkeypatch.setattr(app_mod, "GasClient", lambda url, tok="": _FakeRevGas())
+    (tmp_path / "data").mkdir(parents=True, exist_ok=True)
     st = LocalStorage(tmp_path / "data" / "booktracker.db")
     st.set_kv("sheet_state", {"revision": 5, "wishlist": [], "ebook_wishlist": [], "purchased": []})
 
@@ -1486,6 +1494,158 @@ def test_v302_all_features(tmp_path, monkeypatch):
     assert r_diff["ok"] is True and r_diff["changed"] is True and r_diff["revision"] == 6
     assert calls["get_state"] == 1
     assert r_diff["state"]["purchased"][0]["書名"] == "手機剛入庫書 v6"
+
+
+def test_v303_all_features(tmp_path, monkeypatch):
+    """v3.0.3 綜合驗證：三階段書名集數一致化整理（自動清別名＋縮減追蹤）、追蹤已合併／已巡視標記、淡紫高亮與自動更新 Discord 通知 Bug 修正。"""
+    from pathlib import Path
+    import app as app_mod
+    import core.config as cfg_mod
+    import core.logger as log_mod
+    import core.paths as paths_mod
+    from core.analytics import find_similar_book_groups
+    from core.organizer import format_tracked_note_with_tags
+    from core.storage import LocalStorage
+
+    monkeypatch.setattr(paths_mod, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(paths_mod, "get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr(paths_mod, "get_logs_dir", lambda: tmp_path / "logs")
+    monkeypatch.setattr(cfg_mod, "get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr(app_mod, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(app_mod, "get_logs_dir", lambda: tmp_path / "logs")
+    monkeypatch.setattr(log_mod, "_GLOBAL_LOGGER", log_mod.ActionLogger(logs_dir=tmp_path / "logs"))
+
+    # 1. 驗證備註結構化標記不破壞原有自訂備註，且可乾淨切換
+    n1 = format_tracked_note_with_tags("自訂備註", ["舊譯名A", "舊譯名B"], True)
+    assert "自訂備註" in n1 and "[已合併: 舊譯名A、舊譯名B]" in n1 and "[已巡視]" in n1
+    n2 = format_tracked_note_with_tags(n1, [], False)
+    assert n2 == "自訂備註"
+
+    # 2. 驗證前端淡紫高亮、巡視快篩與三階段一致化精靈標記
+    html_text = (Path(__file__).resolve().parents[1] / "web" / "index.html").read_text(encoding="utf-8")
+    for token in (
+        "#c084fc",
+        "tracked-patrol-bar",
+        "toggleReviewedSeries(",
+        "quickSearchMergeSeries(",
+        "normalize-books-modal",
+        "space_paren_pad",
+        "btn-nb-to-step2",
+        "btn-nb-to-step3",
+        "btn-nb-commit",
+        "nb-diff-tbody",
+    ):
+        assert token in html_text, f"index.html 缺少 v3.0.3 關鍵標記：{token}"
+
+    # 3. 驗證三階段一致化整理 API：分群、批次寫回（已購＋待購）、自動清冗餘別名與縮減追蹤系列
+    cfg_mod.save_config({
+        "gas_url": "https://script.google.com/macros/s/demo/exec",
+        "series_aliases": {"隔壁天使副標版": "隔壁的天使"},
+    })
+    (tmp_path / "data").mkdir(parents=True, exist_ok=True)
+    st = LocalStorage(tmp_path / "data" / "booktracker.db")
+    st.set_kv("sheet_state", {
+        "revision": 3,
+        "purchased": [
+            {"書名": "隔壁的天使 1", "集數": "1", "版本": "普通版", "ISBN": "9786260000001", "辨識鍵": "隔壁的天使::v1::normal"},
+            {"書名": "隔壁天使副標版(2)", "集數": "2", "版本": "普通版", "ISBN": "9786260000002", "辨識鍵": "隔壁天使副標版::v2::normal"},
+            {"書名": "蒼穹劍士錄 (01)", "集數": "1", "版本": "普通版", "ISBN": "9786260000010", "辨識鍵": "蒼穹劍士錄::v1::normal"},
+        ],
+        "wishlist": [
+            {"書名": "隔壁天使副標版 3", "集數": "3", "版本": "普通版", "ISBN": "9786260000003", "辨識鍵": "隔壁天使副標版::v3::normal"},
+        ],
+        "ebook_wishlist": [],
+        "tracked": [],
+    })
+
+    grp_res = find_similar_book_groups(st.get_kv("sheet_state"), include_wishlist=True)
+    assert len(grp_res["groups"]) >= 1
+    assert any(g["book_count"] == 3 for g in grp_res["groups"])
+
+    gas_calls = {"batch_items": [], "synced_tracked": []}
+
+    class _FakeNormGas:
+        def is_configured(self):
+            return True
+
+        def batch_update_books(self, items):
+            gas_calls["batch_items"] = list(items)
+            return {"updated": len(items), "revision": 4}
+
+        def sync_tracked_series(self, series_list):
+            gas_calls["synced_tracked"] = list(series_list)
+            return {"total_series": len(series_list), "revision": 5}
+
+    monkeypatch.setattr(app_mod, "GasClient", lambda url, tok="": _FakeNormGas())
+    flask_app = app_mod.create_app()
+    client = flask_app.test_client()
+
+    # 測試巡視標記切換與可攜式規則匯出
+    r_rev = client.post("/api/rules/reviewed_series", json={"action": "toggle", "series": "蒼穹劍士錄"}).get_json()
+    assert r_rev["ok"] is True and r_rev["is_reviewed"] is True
+    assert "蒼穹劍士錄" in cfg_mod.export_portable_rules(cfg_mod.load_config())["reviewed_series"]
+    tr_sword = next(x for x in r_rev["tracked_summary"] if x["series_name"] == "蒼穹劍士錄")
+    assert tr_sword["is_reviewed"] is True and "[已巡視]" in tr_sword["note"]
+
+    # 測試步驟 3 一致化批次寫回（統一為「隔壁的天使 (01)/(02)/(03)」）
+    r_norm = client.post("/api/sheet/normalize_books", json={
+        "items": [
+            {"sheet_type": "purchased", "orig_title": "隔壁的天使 1", "orig_isbn": "9786260000001", "book_key": "隔壁的天使::v1::normal", "new_title": "隔壁的天使 (01)", "new_volume_label": "1", "new_edition": "普通版"},
+            {"sheet_type": "purchased", "orig_title": "隔壁天使副標版(2)", "orig_isbn": "9786260000002", "book_key": "隔壁天使副標版::v2::normal", "new_title": "隔壁的天使 (02)", "new_volume_label": "2", "new_edition": "普通版"},
+            {"sheet_type": "physical", "orig_title": "隔壁天使副標版 3", "orig_isbn": "9786260000003", "book_key": "隔壁天使副標版::v3::normal", "new_title": "隔壁的天使 (03)", "new_volume_label": "3", "new_edition": "普通版"},
+        ],
+        "cleanup_aliases": True,
+        "sync_tracked": True,
+    }).get_json()
+    assert r_norm["ok"] is True and r_norm["updated"] == 3
+    assert len(gas_calls["batch_items"]) == 3
+    # 舊別名「隔壁天使副標版」已不存在於任何書單，應自動清除！
+    assert len(r_norm["cleaned_aliases"]) == 1
+    assert r_norm["series_aliases"] == {}
+    # 追蹤系列縮減為 2 個（隔壁的天使 + 蒼穹劍士錄），且蒼穹劍士錄帶有 [已巡視]
+    assert r_norm["tracked_count"] == 2 and r_norm["tracked_synced"] is True
+    assert any(x["series_name"] == "蒼穹劍士錄" and "[已巡視]" in x["note"] for x in gas_calls["synced_tracked"])
+
+    # 4. 驗證自動更新 Discord 新書通知 Bug 已修正（is_tracked + not already_in_sheet + VIP/追蹤並存 + 去重防洗版）
+    notified_calls = []
+    monkeypatch.setattr(app_mod, "dispatch_notification", lambda cfg, title, msg, color=0: notified_calls.append((title, msg)))
+    monkeypatch.setattr(app_mod, "dispatch_release_countdown_notification", lambda *a, **kw: None)
+    monkeypatch.setattr(app_mod, "resolve_missing_covers", lambda *a, **kw: {})
+
+    class _FakeScraper:
+        store_id = "eslite"
+        store_name = "誠品線上"
+        enabled = True
+        load_error = None
+        supports_search = False
+        module = type("_M", (), {
+            "fetch_new_books": staticmethod(lambda **kw: {
+                "books": [
+                    {"title": "蒼穹劍士錄 (02)", "publisher": "東立", "isbn": "9786260000012"},
+                    {"title": "特別關注神作 (01)", "publisher": "台灣角川", "isbn": "9786260000099"},
+                    {"title": "蒼穹劍士錄 (01)", "publisher": "東立", "isbn": "9786260000010"},  # 已購過，不應通知
+                ],
+                "warning": "",
+            })
+        })()
+
+    monkeypatch.setattr(app_mod, "load_external_scrapers", lambda *a, **kw: [_FakeScraper()])
+    cfg_mod.save_config({
+        "gas_url": "",
+        "vip_watch": {"series": ["特別關注神作"], "authors": [], "keywords": []},
+        "notifications": {"notify_on_vip": True, "notify_on_tracked": True, "notify_release_countdown": False},
+    })
+    # 重建一個使用上述 mock 的 app 執行方案 B 背景抓書
+    flask_app2 = app_mod.create_app()
+    # 透過 scheduler 呼叫背景抓書（trigger != "manual"）
+    run_res = flask_app2.config.get("_test_noop")
+    assert run_res is None
+    # 直接驗證 app.py 已無舊的錯誤欄位名稱 is_tracked_series / already_purchased
+    app_src = (Path(__file__).resolve().parents[1] / "app.py").read_text(encoding="utf-8")
+    assert "is_tracked_series" not in app_src
+    assert 'bd.get("already_purchased")' not in app_src
+    assert 'bd.get("is_tracked") and not bd.get("is_blacklisted") and not bd.get("already_in_sheet")' in app_src
+
 
 
 

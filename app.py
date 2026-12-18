@@ -38,6 +38,7 @@ from core.analytics import (
     compute_upcoming_releases,
     detect_volume_gaps,
     export_sheets_to_xlsx,
+    find_similar_book_groups,
     find_similar_series_pairs,
     match_blacklist,
     match_vip_watch,
@@ -83,7 +84,7 @@ from core.scraper_loader import load_external_scrapers
 from core.storage import LocalStorage
 from core.tray import start_system_tray
 
-APP_VERSION = "3.0.2"
+APP_VERSION = "3.0.3"
 
 # 背景長任務狀態（例如批量補齊舊書資訊）
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -192,6 +193,7 @@ def create_app() -> Flask:
             extra_sheet_roles=cfg_obj.get("extra_sheet_roles") or {},
             series_aliases=cfg_obj.get("series_aliases") or {},
             series_statuses=cfg_obj.get("series_statuses") or {},
+            reviewed_series=cfg_obj.get("reviewed_series") or [],
         )
 
     def _resolve_book_target(
@@ -438,10 +440,13 @@ def create_app() -> Flask:
             bd["is_blacklisted"] = is_bl
             bd["blacklist_reasons"] = bl_reasons
 
-        tracked_hits = sum(1 for bd in books_dicts if bd.get("is_tracked_series") and not bd.get("is_blacklisted"))
+        tracked_new_hits = [
+            bd for bd in books_dicts
+            if bd.get("is_tracked") and not bd.get("is_blacklisted") and not bd.get("already_in_sheet")
+        ]
         vip_new_hits = [
             bd for bd in books_dicts
-            if bd.get("is_vip") and not bd.get("is_blacklisted") and not bd.get("already_purchased") and not bd.get("in_wishlist")
+            if bd.get("is_vip") and not bd.get("is_blacklisted") and not bd.get("already_in_sheet")
         ]
 
         payload = {
@@ -457,28 +462,54 @@ def create_app() -> Flask:
         logger.success(
             "抓書",
             "fetch_books.done",
-            f"新書抓取流程完成（{trig_label}）：去重 {len(books_dicts)} 本（特別關注 {len(vip_new_hits)} 本／追蹤續集 {tracked_hits} 本），總耗時 {time.monotonic() - t_all:.1f}s",
+            f"新書抓取流程完成（{trig_label}）：去重 {len(books_dicts)} 本（特別關注未入表 {len(vip_new_hits)} 本／追蹤續集未入表 {len(tracked_new_hits)} 本），總耗時 {time.monotonic() - t_all:.1f}s",
             " ｜ ".join(summary_lines),
         )
 
-        # 主動通知：背景排程發現特別關注／追蹤新書，或任一書店連續失敗疑似改版
+        # 主動通知（v3.0.3 修正欄位名並加入每書去重防洗版，且特別關注與追蹤續集兩者不再互吃！）
         ncfg = cfg.get("notifications") or {}
         if trigger != "manual":
-            if ncfg.get("notify_on_vip", True) and vip_new_hits:
-                sample = "、".join(b["title"][:26] for b in vip_new_hits[:4])
+            today_str = datetime.now().strftime("%Y-%m-%d")
+            cutoff_ord = datetime.now().toordinal() - 14
+            raw_sent = storage.get_kv("notified_newbook_keys", {}) or {}
+            sent_nb: Dict[str, str] = {}
+            for k, d_str in raw_sent.items():
+                try:
+                    if datetime.strptime(str(d_str)[:10], "%Y-%m-%d").toordinal() >= cutoff_ord:
+                        sent_nb[k] = str(d_str)[:10]
+                except Exception:
+                    pass
+
+            fresh_vip = [b for b in vip_new_hits if f"vip::{b.get('book_key') or b.get('title')}" not in sent_nb]
+            fresh_trk = [b for b in tracked_new_hits if not b.get("is_vip") and f"trk::{b.get('book_key') or b.get('title')}" not in sent_nb]
+            sent_changed = False
+
+            if ncfg.get("notify_on_vip", True) and fresh_vip:
+                sample = "、".join(b["title"][:28] for b in fresh_vip[:5])
                 dispatch_notification(
                     cfg,
-                    f"👑 發現 {len(vip_new_hits)} 本特別關注新書！",
-                    f"{sample}{'…' if len(vip_new_hits) > 4 else ''}",
+                    f"👑 發現 {len(fresh_vip)} 本特別關注新書！",
+                    f"{sample}{'…' if len(fresh_vip) > 5 else ''}\n（來源：{trig_label}）",
                     color=0xF59E0B,
                 )
-            elif ncfg.get("notify_on_tracked", True) and tracked_hits > 0:
+                for b in fresh_vip:
+                    sent_nb[f"vip::{b.get('book_key') or b.get('title')}"] = today_str
+                sent_changed = True
+
+            if ncfg.get("notify_on_tracked", True) and fresh_trk:
+                sample_t = "、".join(b["title"][:28] for b in fresh_trk[:6])
                 dispatch_notification(
                     cfg,
-                    f"⭐ 發現 {tracked_hits} 本追蹤系列續集新書！",
-                    f"來源：{trig_label}，共去重 {len(books_dicts)} 本最新書目。",
+                    f"💜 發現 {len(fresh_trk)} 本追蹤系列續集新書！",
+                    f"{sample_t}{'…' if len(fresh_trk) > 6 else ''}\n（來源：{trig_label}，共去重 {len(books_dicts)} 本最新書目）",
                     color=0x8B5CF6,
                 )
+                for b in fresh_trk:
+                    sent_nb[f"trk::{b.get('book_key') or b.get('title')}"] = today_str
+                sent_changed = True
+
+            if sent_changed:
+                storage.set_kv("notified_newbook_keys", sent_nb)
         if ncfg.get("notify_on_scraper_fail", True):
             health = storage.get_scraper_health()
             broken = [
@@ -3938,6 +3969,225 @@ def create_app() -> Flask:
         saved = save_config({"ignored_similar_pairs": cur_pairs})
         logger.info("追蹤系列", "rules.ignored_similar.add", f"已排除非同系列配對（不再顯示）：《{sa}》 ≠ 《{sb}》")
         return jsonify({"ok": True, "ignored_similar_pairs": saved.get("ignored_similar_pairs") or []})
+
+    @app.route("/api/rules/reviewed_series", methods=["POST"])
+    def api_rules_reviewed_series():
+        """v3.0.3：標記／取消標記追蹤系列「✅ 已巡視確認（無須合併）」，同步記憶於 config.json 並可寫入試算表備註。"""
+        data = request.get_json(force=True) or {}
+        action = str(data.get("action") or "toggle").strip().lower()
+        cfg_now = load_config()
+        cur_list = list(cfg_now.get("reviewed_series") or [])
+
+        if action == "clear":
+            saved = save_config({"reviewed_series": []})
+            logger.info("追蹤系列", "rules.reviewed_series.clear", "已清空全部「已巡視」追蹤系列標記")
+            state_now = storage.get_kv("sheet_state", {}) or {}
+            idx = _build_index_for_cfg(saved, state_now, storage.get_kv("legacy_data"))
+            return jsonify({"ok": True, "reviewed_series": [], "tracked_summary": idx["tracked_list"]})
+
+        series = str(data.get("series") or "").strip()
+        if not series:
+            return jsonify({"ok": False, "error": "請提供系列名稱"}), 400
+        exists = any(s.lower() == series.lower() for s in cur_list)
+        if action == "remove" or (action == "toggle" and exists):
+            cur_list = [s for s in cur_list if s.lower() != series.lower()]
+            is_now = False
+        else:
+            if not exists:
+                cur_list.append(series)
+            is_now = True
+        saved = save_config({"reviewed_series": cur_list})
+        state_now = storage.get_kv("sheet_state", {}) or {}
+        idx = _build_index_for_cfg(saved, state_now, storage.get_kv("legacy_data"))
+        logger.info("追蹤系列", "rules.reviewed_series", f"{'已標記已巡視' if is_now else '已取消已巡視標記'}：《{series}》")
+        return jsonify({
+            "ok": True,
+            "series": series,
+            "is_reviewed": is_now,
+            "reviewed_series": saved.get("reviewed_series") or [],
+            "tracked_summary": idx["tracked_list"],
+        })
+
+    @app.route("/api/sheet/normalize_candidates", methods=["GET"])
+    def api_sheet_normalize_candidates():
+        """v3.0.3：取得已購買（及可選待購）書名／集數一致化整理的自動相似分群與全書清單。"""
+        include_wl = request.args.get("include_wishlist", "1") != "0"
+        cfg = load_config()
+        state = storage.get_kv("sheet_state", {}) or {}
+        res = find_similar_book_groups(state, include_wishlist=include_wl)
+        return jsonify({
+            "ok": True,
+            **res,
+            "series_aliases": cfg.get("series_aliases") or {},
+        })
+
+    @app.route("/api/sheet/normalize_books", methods=["POST"])
+    def api_sheet_normalize_books():
+        """
+        v3.0.3：三階段手動確認書名／集數一致化批次寫回。
+        1. 單次呼叫 GAS batch_update_books 同步更新書名、集數、版本與重算辨識鍵（book_key）。
+        2. 立即更新本機快取並自動清理已不再需要的舊 series_aliases 別名轉換規則。
+        3. 重新彙整縮減追蹤系列，若 sync_tracked=True 一併寫回試算表「追蹤系列」分頁。
+        """
+        data = request.get_json(force=True) or {}
+        items = data.get("items") or []
+        sync_tracked = bool(data.get("sync_tracked", True))
+        cleanup_aliases = bool(data.get("cleanup_aliases", True))
+        if not isinstance(items, list) or not items:
+            return jsonify({"ok": False, "error": "沒有任何待更新的書籍項目"}), 400
+
+        cfg = load_config()
+        phys_pubs, ebook_pubs, def_target = _routing_cfg(cfg)
+        state = storage.get_kv("sheet_state") or {}
+
+        gas_items: List[Dict[str, Any]] = []
+        local_patches: List[tuple] = []
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            stype = str(it.get("sheet_type") or "purchased").strip().lower()
+            if stype not in ("purchased", "physical", "ebook"):
+                continue
+            orig_title = str(it.get("orig_title") or "").strip()
+            orig_isbn = normalize_isbn(str(it.get("orig_isbn") or ""))
+            orig_key = str(it.get("book_key") or orig_title).strip()
+            new_title = str(it.get("new_title") or "").strip()
+            new_vol = str(it.get("new_volume_label") if it.get("new_volume_label") is not None else "").strip()
+            new_ed = str(it.get("new_edition") or "").strip()
+            if not new_title:
+                continue
+
+            # 以新書名、新集數與版本重算標準辨識鍵（book_key）
+            tmp_item = BookItem.from_raw(
+                {"title": new_title, "edition": new_ed or ""},
+                physical_publishers=phys_pubs,
+                ebook_publishers=ebook_pubs,
+                default_target_sheet=def_target,
+            )
+            if new_vol:
+                tmp_item.volume_label = new_vol
+            if new_ed:
+                tmp_item.edition = new_ed
+                tmp_item.is_special = new_ed != "普通版"
+            ed_tag = "special" if tmp_item.is_special else "normal"
+            vol_tag = f"v{tmp_item.volume_label}" if tmp_item.volume_label else "v0"
+            new_book_key = f"{tmp_item.series_key}::{vol_tag}::{ed_tag}"
+
+            updates = {
+                "title": new_title,
+                "volume_label": tmp_item.volume_label,
+                "edition": tmp_item.edition or "普通版",
+                "book_key": new_book_key,
+            }
+            gas_items.append({
+                "sheet_type": stype,
+                "book_key": orig_key,
+                "orig_title": orig_title,
+                "orig_isbn": orig_isbn,
+                "updates": updates,
+            })
+            local_patches.append((stype, orig_key, orig_title, orig_isbn, updates))
+
+        if not gas_items:
+            return jsonify({"ok": False, "error": "沒有有效的書名或集數變更"}), 400
+
+        try:
+            gas = get_gas()
+            res = gas.batch_update_books(gas_items)
+
+            # 立即更新本機 sheet_state 快取
+            field_map = {"purchased": "purchased", "physical": "wishlist", "ebook": "ebook_wishlist"}
+            touched_ids: Dict[str, set] = {"purchased": set(), "physical": set(), "ebook": set()}
+            for stype, ok_key, o_title, o_isbn, upd in local_patches:
+                rows = state.get(field_map[stype]) or []
+                hit_i = -1
+                for idx_r, r in enumerate(rows):
+                    if idx_r in touched_ids[stype]:
+                        continue
+                    rk = str(r.get("辨識鍵") or r.get("書名") or "").strip()
+                    rt = str(r.get("書名") or "").strip()
+                    if o_title and ok_key and rt == o_title and rk == ok_key:
+                        hit_i = idx_r
+                        break
+                if hit_i < 0 and o_isbn:
+                    for idx_r, r in enumerate(rows):
+                        if idx_r in touched_ids[stype]:
+                            continue
+                        if normalize_isbn(str(r.get("ISBN") or "")) == o_isbn:
+                            hit_i = idx_r
+                            break
+                if hit_i < 0 and o_title:
+                    for idx_r, r in enumerate(rows):
+                        if idx_r in touched_ids[stype]:
+                            continue
+                        if str(r.get("書名") or "").strip() == o_title:
+                            hit_i = idx_r
+                            break
+                if hit_i >= 0:
+                    touched_ids[stype].add(hit_i)
+                    rows[hit_i]["書名"] = upd["title"]
+                    rows[hit_i]["集數"] = upd["volume_label"]
+                    rows[hit_i]["版本"] = upd["edition"]
+                    rows[hit_i]["辨識鍵"] = upd["book_key"]
+
+            if isinstance(res, dict) and res.get("revision"):
+                state["revision"] = res["revision"]
+            _save_sheet_state_with_meta(state)
+
+            # 自動檢查並清除已不再存在於任何書單內的冗餘 series_aliases 轉換規則！
+            cleaned_aliases: List[str] = []
+            cur_aliases = dict(cfg.get("series_aliases") or {})
+            if cleanup_aliases and cur_aliases:
+                raw_series_keys = set()
+                for lf in ("purchased", "wishlist", "ebook_wishlist"):
+                    for r in (state.get(lf) or []):
+                        t_s = str(r.get("書名") or "").strip()
+                        if t_s:
+                            sk_r = parse_book_title(t_s).series_key
+                            if sk_r:
+                                raw_series_keys.add(sk_r)
+                next_aliases: Dict[str, str] = {}
+                for al_k, can_v in cur_aliases.items():
+                    sk_al = parse_book_title(al_k).series_key
+                    if sk_al and sk_al not in raw_series_keys:
+                        cleaned_aliases.append(f"{al_k}→{can_v}")
+                    else:
+                        next_aliases[al_k] = can_v
+                if cleaned_aliases:
+                    cfg = save_config({"series_aliases": next_aliases})
+
+            # 重新彙整追蹤系列並選擇性同步至 Google 試算表「追蹤系列」分頁
+            legacy_now = storage.get_kv("legacy_data")
+            idx = _build_index_for_cfg(cfg, state, legacy_now)
+            tracked_synced = False
+            if sync_tracked and gas.is_configured():
+                try:
+                    t_res = gas.sync_tracked_series(idx["tracked_list"])
+                    if isinstance(t_res, dict) and t_res.get("revision"):
+                        state["revision"] = t_res["revision"]
+                        _save_sheet_state_with_meta(state)
+                    tracked_synced = True
+                except GasClientError as exc:
+                    logger.warn("試算表", "sheet.normalize.sync_tracked_warn", f"書名一致化成功，但同步追蹤系列失敗：{exc}")
+
+            logger.success(
+                "試算表",
+                "sheet.normalize_books.done",
+                f"書名／集數一致化完成：更新 {res.get('updated', len(gas_items))} 本，清除 {len(cleaned_aliases)} 條冗餘別名規則，追蹤系列現為 {len(idx['tracked_list'])} 個",
+                "｜".join(cleaned_aliases[:10]),
+            )
+            return jsonify({
+                "ok": True,
+                "updated": res.get("updated", len(gas_items)),
+                "cleaned_aliases": cleaned_aliases,
+                "series_aliases": cfg.get("series_aliases") or {},
+                "tracked_count": len(idx["tracked_list"]),
+                "tracked_synced": tracked_synced,
+                "tracked_summary": idx["tracked_list"],
+            })
+        except GasClientError as exc:
+            logger.error("試算表", "sheet.normalize_books.error", f"書名／集數一致化寫入失敗：{exc}")
+            return jsonify({"ok": False, "error": str(exc)}), 400
 
     @app.route("/api/search/global", methods=["GET"])
     def api_search_global():

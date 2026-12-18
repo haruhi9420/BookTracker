@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import zipfile
 
 from core.normalizer import (
+    normalize_isbn,
     normalize_publisher,
     parse_book_title,
     parse_book_note_tags,
@@ -1012,3 +1013,165 @@ def compute_upcoming_releases(
 
     out.sort(key=lambda x: (x["days_left"], 0 if x["is_vip"] else 1, x["title"]))
     return out
+
+
+def find_similar_book_groups(
+    sheet_state: Optional[Dict[str, Any]],
+    include_wishlist: bool = True,
+) -> Dict[str, Any]:
+    """
+    v3.0.3：掃描「已購買清單(新)」（並可選一併納入「實體／電子待購買清單」），
+    將名稱相近或同系列但格式不一致的書籍自動成群排列，供三階段「書名／集數一致化整理精靈」使用。
+    """
+    st = sheet_state or {}
+    buckets: List[Tuple[str, str, List[Dict[str, Any]]]] = [
+        ("purchased", "📚 已購買清單(新)", list(st.get("purchased") or [])),
+    ]
+    if include_wishlist:
+        buckets.append(("physical", "📦 實體待購", list(st.get("wishlist") or [])))
+        buckets.append(("ebook", "📱 電子待購", list(st.get("ebook_wishlist") or [])))
+
+    all_books: List[Dict[str, Any]] = []
+    idx_counter = 0
+    for stype, slabel, rows in buckets:
+        for r in rows:
+            title = str(r.get("書名") or "").strip()
+            if not title:
+                continue
+            p = parse_book_title(title)
+            orig_vol = str(r.get("集數") or "").strip()
+            vol_guess = orig_vol or p.volume_label or ""
+            orig_ed = str(r.get("版本") or "").strip() or p.edition or "普通版"
+            bk = str(r.get("辨識鍵") or title).strip()
+            isbn = normalize_isbn(str(r.get("ISBN") or ""))
+            all_books.append({
+                "uid": f"{stype}::{idx_counter}",
+                "sheet_type": stype,
+                "sheet_label": slabel,
+                "orig_title": title,
+                "orig_vol": orig_vol,
+                "vol_guess": vol_guess,
+                "orig_edition": orig_ed,
+                "orig_isbn": isbn,
+                "book_key": bk,
+                "publisher": normalize_publisher(str(r.get("出版社") or "")),
+                "author": str(r.get("作者") or "").strip(),
+                "date": str(r.get("購買日期") or r.get("出版日") or "").strip(),
+                "parsed_series": p.series_name or title,
+                "parsed_series_key": p.series_key or re.sub(r"\s+", "", title).lower(),
+                "volume_num": p.volume_num if p.volume_num is not None else 9999.0,
+            })
+            idx_counter += 1
+
+    # 按解析出的 series_key 先分桶，再以 Union-Find 合併相似系列鍵
+    by_sk: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    sk_label: Dict[str, str] = {}
+    for b in all_books:
+        sk = b["parsed_series_key"]
+        by_sk[sk].append(b)
+        cur_lbl = sk_label.get(sk, "")
+        if not cur_lbl or len(b["parsed_series"]) < len(cur_lbl):
+            sk_label[sk] = b["parsed_series"]
+
+    sk_list = sorted(by_sk.keys())
+    parent = {sk: sk for sk in sk_list}
+
+    def _find(x: str) -> str:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def _union(a: str, b: str) -> None:
+        ra, rb = _find(a), _find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    # 預先計算正規化純字元鍵以快速偵測前綴包含／高相似度
+    norm_map = {sk: re.sub(r"[\s\-_:：~～・．.、，,！!？?（）()\[\]【】〈〉《》「」『』]+", "", sk).lower() for sk in sk_list}
+    for i in range(len(sk_list)):
+        ka = sk_list[i]
+        na = norm_map[ka]
+        if len(na) < 3:
+            continue
+        for j in range(i + 1, len(sk_list)):
+            kb = sk_list[j]
+            nb = norm_map[kb]
+            if len(nb) < 3:
+                continue
+            # 快速過濾：首字元無交集且長度差太大時略過
+            if na[0] != nb[0] and na[:2] not in nb and nb[:2] not in na:
+                continue
+            short_n, long_n = (na, nb) if len(na) <= len(nb) else (nb, na)
+            similar = False
+            if len(short_n) >= 4 and (long_n.startswith(short_n) or short_n in long_n):
+                similar = True
+            else:
+                sm = SequenceMatcher(None, na, nb)
+                ratio = sm.ratio()
+                matched_chars = sum(b.size for b in sm.get_matching_blocks())
+                if ratio >= 0.66 or (len(short_n) >= 4 and (matched_chars / len(short_n)) >= 0.78):
+                    similar = True
+            if similar:
+                _union(ka, kb)
+
+    # 彙整每個連通元件
+    comp_sks: Dict[str, List[str]] = defaultdict(list)
+    for sk in sk_list:
+        comp_sks[_find(sk)].append(sk)
+
+    std_fmt_re = re.compile(r"^.+ \(\d{2,3}(?:\.\d+)?|全\)(?: .+)?$")
+    groups: List[Dict[str, Any]] = []
+    for root_sk, members in comp_sks.items():
+        books_in_grp: List[Dict[str, Any]] = []
+        for msk in members:
+            books_in_grp.extend(by_sk[msk])
+        if len(books_in_grp) < 2:
+            continue
+        distinct_series = sorted({b["parsed_series"] for b in books_in_grp})
+        has_split = len(members) >= 2
+        # 檢查同系列內書名格式是否不一致（如沒符合「系列名 (01)」或夾雜空白/全形括號/沒補零）
+        fmt_sigs = set()
+        non_std_cnt = 0
+        for b in books_in_grp:
+            t = b["orig_title"]
+            if " (" in t and re.search(r" \(\d{2,}(?:\.\d+)?\)", t):
+                fmt_sigs.add("space_pad_paren")
+            elif re.search(r"\(\d{2,}\)", t):
+                fmt_sigs.add("tight_pad_paren")
+            elif re.search(r"[（(]\d[)）]", t):
+                fmt_sigs.add("unpadded_paren")
+            elif re.search(r"\s+\d{1,3}$", t):
+                fmt_sigs.add("space_num")
+            else:
+                fmt_sigs.add("other")
+            if not re.search(r" \((?:\d{2,}(?:\.\d+)?|全)\)", t):
+                non_std_cnt += 1
+        has_fmt_mix = (len(fmt_sigs) >= 2) or (non_std_cnt > 0 and len(books_in_grp) >= 2)
+        if not has_split and not has_fmt_mix:
+            continue
+
+        books_in_grp.sort(key=lambda b: (b["volume_num"], b["orig_title"]))
+        # 推薦主系列名：取最短且乾淨的解析系列名
+        suggested_series = min(distinct_series, key=lambda s: (len(s), s))
+        reason = f"疑似分裂成 {len(members)} 個系列名" if has_split else f"集數／書名格式不一致（{non_std_cnt} 本可規格化）"
+        groups.append({
+            "group_id": f"grp_{len(groups) + 1}",
+            "suggested_series": suggested_series,
+            "distinct_series": distinct_series,
+            "has_split": has_split,
+            "reason": reason,
+            "book_count": len(books_in_grp),
+            "purchased_count": sum(1 for b in books_in_grp if b["sheet_type"] == "purchased"),
+            "wishlist_count": sum(1 for b in books_in_grp if b["sheet_type"] != "purchased"),
+            "books": books_in_grp,
+        })
+
+    # 優先把「疑似分裂多系列」排最前面，其次依冊數由多到少
+    groups.sort(key=lambda g: (0 if g["has_split"] else 1, -g["book_count"], g["suggested_series"]))
+    all_books.sort(key=lambda b: (b["parsed_series"], b["volume_num"], b["orig_title"]))
+    return {
+        "groups": groups,
+        "all_books": all_books,
+        "split_group_count": sum(1 for g in groups if g["has_split"]),
+    }

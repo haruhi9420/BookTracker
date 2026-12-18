@@ -41,6 +41,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "series_statuses": {},
     "series_aliases": {},
     "ignored_similar_pairs": [],
+    "reviewed_series": [],
     "monthly_budget_limit": 0,
     "favorite_publishers": ["東立", "台灣角川", "青文", "台灣東販"],
     "enabled_scrapers": {
@@ -273,6 +274,16 @@ def save_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
                         seen_isp.add(sig)
                         clean_isp.append([a_s, b_s])
     merged["ignored_similar_pairs"] = clean_isp
+    raw_rev = merged.get("reviewed_series")
+    clean_rev = []
+    seen_rev = set()
+    if isinstance(raw_rev, list):
+        for s_item in raw_rev:
+            ss_clean = str(s_item or "").strip()
+            if ss_clean and ss_clean.lower() not in seen_rev:
+                seen_rev.add(ss_clean.lower())
+                clean_rev.append(ss_clean)
+    merged["reviewed_series"] = clean_rev
     try:
         mbl = int(merged.get("monthly_budget_limit") or 0)
         merged["monthly_budget_limit"] = max(0, min(mbl, 10000000))
@@ -337,6 +348,7 @@ PORTABLE_RULE_KEYS = (
     "series_statuses",
     "series_aliases",
     "ignored_similar_pairs",
+    "reviewed_series",
     "monthly_budget_limit",
     "favorite_publishers",
     "enabled_scrapers",

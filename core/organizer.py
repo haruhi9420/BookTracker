@@ -24,6 +24,31 @@ from core.scraper_loader import LoadedScraper
 from core.storage import LocalStorage
 
 
+_TRACKED_MERGED_TAG_RE = re.compile(r"\s*\[已合併:[^\]]*\]")
+_TRACKED_REVIEWED_TAG_RE = re.compile(r"\s*\[已巡視\]")
+
+
+def format_tracked_note_with_tags(
+    raw_note: str,
+    merged_aliases: Optional[List[str]] = None,
+    is_reviewed: bool = False,
+) -> str:
+    """在不破壞使用者原有備註的前提下，為「追蹤系列」備註欄附加 [已合併: ...] 與 [已巡視] 結構化標記。"""
+    base = _TRACKED_MERGED_TAG_RE.sub("", str(raw_note or ""))
+    base = _TRACKED_REVIEWED_TAG_RE.sub("", base).strip()
+    tags: List[str] = []
+    if merged_aliases:
+        preview = "、".join(merged_aliases[:4])
+        if len(merged_aliases) > 4:
+            preview += f" 等{len(merged_aliases)}項"
+        tags.append(f"[已合併: {preview}]")
+    if is_reviewed:
+        tags.append("[已巡視]")
+    if tags:
+        return f"{base} {' '.join(tags)}".strip() if base else " ".join(tags)
+    return base
+
+
 def build_sheet_index(
     state: Dict[str, Any],
     legacy_data: Optional[Dict[str, Any]] = None,
@@ -31,9 +56,10 @@ def build_sheet_index(
     extra_sheet_roles: Optional[Dict[str, str]] = None,
     series_aliases: Optional[Dict[str, str]] = None,
     series_statuses: Optional[Dict[str, str]] = None,
+    reviewed_series: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
-    建立已購買、待購買與追蹤系列的完整比對索引（v3.0.0 支援動態額外分頁歸類、系列別名合併與追更狀態）。
+    建立已購買、待購買與追蹤系列的完整比對索引（v3.0.3 支援動態額外分頁、系列別名合併、追更狀態與已合併／已巡視標記）。
     """
     bought_volume_keys: Set[str] = set()
     bought_book_keys: Set[str] = set()
@@ -252,10 +278,41 @@ def build_sheet_index(
                 "note": note,
             }
 
-    # 將 sources set 轉為排序後的字串
+    # 反向整理每個主系列對應的已合併別名清單，以及使用者已標記「已巡視」的系列鍵集合
+    canonical_to_aliases: Dict[str, List[str]] = {}
+    for al_k, can_v in (series_aliases or {}).items():
+        al_s = str(al_k or "").strip()
+        can_s = str(can_v or "").strip()
+        if not al_s or not can_s or al_s == can_s:
+            continue
+        sk_can = parse_book_title(can_s).series_key
+        if sk_can:
+            lst = canonical_to_aliases.setdefault(sk_can, [])
+            if al_s not in lst:
+                lst.append(al_s)
+
+    reviewed_keys: Set[str] = set()
+    reviewed_names_lower: Set[str] = set()
+    for rv in (reviewed_series or []):
+        rv_s = str(rv or "").strip()
+        if not rv_s:
+            continue
+        reviewed_names_lower.add(rv_s.lower())
+        rv_canon = resolve_series_alias(rv_s, series_aliases)
+        sk_rv = parse_book_title(rv_canon).series_key
+        if sk_rv:
+            reviewed_keys.add(sk_rv)
+
+    # 將 sources set 轉為排序後的字串，並補齊已合併／已巡視標記與結構化備註
     tracked_list: List[Dict[str, Any]] = []
     for sk, entry in series_map.items():
         entry["sources"] = " + ".join(sorted(entry["sources"]))
+        m_aliases = list(canonical_to_aliases.get(sk) or [])
+        is_rev = (sk in reviewed_keys) or (entry["series_name"].lower() in reviewed_names_lower) or ("[已巡視]" in str(entry.get("note") or ""))
+        entry["merged_aliases"] = m_aliases
+        entry["is_merged"] = len(m_aliases) > 0
+        entry["is_reviewed"] = is_rev
+        entry["note"] = format_tracked_note_with_tags(entry.get("note") or "", m_aliases, is_rev)
         tracked_list.append(entry)
     tracked_list.sort(key=lambda x: x["series_name"])
 
