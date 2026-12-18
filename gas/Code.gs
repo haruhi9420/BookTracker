@@ -1,18 +1,19 @@
 /**
- * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v3.0.3）
+ * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v3.0.4）
  * ============================================================
- * v3.0.3 升級重點：
- * 1. 效能強化 `batchUpdateBooks_`：改為依分頁分組、記憶體一次套用所有書名／集數／辨識鍵更動，最後只寫回與排序 1 次，
- *    配合電腦端全新「🧹 書名／集數一致化整理精靈」一次整理 50 本書也只需 1～2 秒！
- * 2. 完整保留 v3.0.2：雲端版本戳（sheet_revision）、跨 7 大書庫 ISBN 反查（含國圖／三民／讀冊／Google CSE 預留接口）、
- *    手機 3 排直覺操作列（⚡ 純查表單 ＋ 🌐 查無即搜外部）與 3 分頁零消耗快查。
+ * v3.0.4 升級重點：
+ * 1. 精準單列指紋刪除防護（`findSingleRowIndex_` + `batchDeleteBooks_`）：
+ *    刪除重複錄入書籍時，以「列號 `_row` ＋ 原書名 ＋ 購買日 ＋ 價格 ＋ ISBN ＋ 備註 ＋ 辨識鍵」嚴格鎖定只刪除您指定的該 1 列，
+ *    徹底根治「兩筆同辨識鍵重複書一次被刪光」的風險！
+ * 2. 支援電腦端「🧹 書名／集數一致化整理精靈」於同一次確認流程內一併批次刪除重複書籍與改名規格化。
+ * 3. 完整保留 v3.0.3／v3.0.2：單次高效 `batchUpdateBooks_`、雲端版本戳（sheet_revision）、跨 7 大書庫 ISBN 反查與手機 3 排直覺操作列。
  *
  * 更新部署方式：
  * 1. 全選貼上覆蓋 Code.gs 並按 Ctrl+S 儲存。
  * 2. 右上角「部署」->「管理部署作業」-> 鉛筆編輯 -> 版本選「新版本」->「部署」（原 /exec 網址不變！）。
  */
 
-const GAS_VERSION = "3.0.3";
+const GAS_VERSION = "3.0.4";
 const API_TOKEN = "";
 // （選填）若需啟用 Google Custom Search API 作為最後一層搜尋備援，請填入 API Key 與搜尋引擎 ID（留空即不啟用）
 const GOOGLE_CSE_API_KEY = "";
@@ -458,8 +459,20 @@ function doPost(e) {
         body.sheet_type || "purchased",
         body.book_keys || [],
         body.titles || [],
-        body.isbns || []
+        body.isbns || [],
+        {
+          row_num: body.row_num || 0,
+          orig_date: body.orig_date || "",
+          orig_price: body.orig_price !== undefined ? body.orig_price : "",
+          orig_note: body.orig_note !== undefined ? body.orig_note : "",
+          single_only: body.single_only !== false
+        }
       );
+      res.revision = (res.deleted > 0) ? bumpSheetRevision_() : getSheetRevision_();
+      return jsonResponse_({ ok: true, result: res });
+    }
+    if (action === "batch_delete_books") {
+      const res = batchDeleteBooks_(Array.isArray(body.items) ? body.items : []);
       res.revision = (res.deleted > 0) ? bumpSheetRevision_() : getSheetRevision_();
       return jsonResponse_({ ok: true, result: res });
     }
@@ -1391,9 +1404,107 @@ function revertPurchasedBooks_(bookKeys, title, isbn, targetSheet, physicalPubli
 
 
 /**
- * 從指定分頁（待購買清單／電子書待購買清單／已購買清單(新)）移除指定書籍並維持 15 欄格式與排序
+ * v3.0.4：以單列指紋精準定位「單一列」索引（0-based，對應試算表第 idx+2 列），
+ * 避免重複錄入的兩筆同鍵書籍被一次誤刪或誤覆寫。
  */
-function deleteBooksFromSheet_(sheetType, bookKeys, titles, isbns) {
+function findSingleRowIndex_(rows, isWishlist, spec, excludedMap) {
+  if (!rows || !rows.length || !spec) return -1;
+  const ex = excludedMap || {};
+  const rowNum = parseInt(spec.row_num || 0, 10) || 0;
+  const targetTitle = String(spec.orig_title || spec.title || "").trim();
+  const targetKey = String(spec.book_key || "").trim();
+  const targetIsbn = normalizeIsbnJs_(spec.orig_isbn || spec.isbn || "");
+  const targetDate = normalizeDateJs_(spec.orig_date || "");
+  const hasPrice = spec.orig_price !== undefined && spec.orig_price !== null && String(spec.orig_price).trim() !== "";
+  const targetPrice = hasPrice ? normalizePriceJs_(spec.orig_price) : "";
+  const hasNote = spec.orig_note !== undefined && spec.orig_note !== null && String(spec.orig_note).trim() !== "";
+  const targetNote = hasNote ? String(spec.orig_note).trim() : "";
+
+  function rowDate_(row) {
+    return normalizeDateJs_(isWishlist ? row[6] : row[0]);
+  }
+  function rowPrice_(row) {
+    const sp = normalizePriceJs_(row[8]);
+    return sp !== "" ? sp : normalizePriceJs_(row[7]);
+  }
+  function rowKey_(row) {
+    return String(row[COL_KEY] || row[1] || "").trim();
+  }
+
+  // 1. 最優先：精準列號 _row + 書名驗證（相同重複列也能 100% 鎖定使用者點選的那一列）
+  if (rowNum >= 2) {
+    const idx = rowNum - 2;
+    if (idx >= 0 && idx < rows.length && !ex[idx]) {
+      const rt = String(rows[idx][1] || "").trim();
+      if (!targetTitle || rt === targetTitle) {
+        return idx;
+      }
+    }
+  }
+
+  // 2. 完整指紋比對（書名 + 日期/ISBN/價格/備註）
+  if (targetTitle && (targetDate || targetIsbn || hasPrice || hasNote)) {
+    for (let i = 0; i < rows.length; i++) {
+      if (ex[i]) continue;
+      if (String(rows[i][1] || "").trim() !== targetTitle) continue;
+      if (targetDate && rowDate_(rows[i]) !== targetDate) continue;
+      if (targetIsbn && normalizeIsbnJs_(rows[i][COL_ISBN]) !== targetIsbn) continue;
+      if (hasPrice && rowPrice_(rows[i]) !== targetPrice) continue;
+      if (hasNote && String(rows[i][12] || "").trim() !== targetNote) continue;
+      return i;
+    }
+  }
+
+  // 3. 書名 + 日期 + 辨識鍵
+  if (targetTitle && targetDate) {
+    for (let i = 0; i < rows.length; i++) {
+      if (ex[i]) continue;
+      if (String(rows[i][1] || "").trim() === targetTitle && rowDate_(rows[i]) === targetDate) {
+        if (!targetKey || rowKey_(rows[i]) === targetKey) return i;
+      }
+    }
+  }
+
+  // 4. 書名 + 辨識鍵
+  if (targetTitle && targetKey) {
+    for (let i = 0; i < rows.length; i++) {
+      if (ex[i]) continue;
+      if (String(rows[i][1] || "").trim() === targetTitle && rowKey_(rows[i]) === targetKey) return i;
+    }
+  }
+
+  // 5. ISBN
+  if (targetIsbn) {
+    for (let i = 0; i < rows.length; i++) {
+      if (ex[i]) continue;
+      if (normalizeIsbnJs_(rows[i][COL_ISBN]) === targetIsbn) return i;
+    }
+  }
+
+  // 6. 書名
+  if (targetTitle) {
+    for (let i = 0; i < rows.length; i++) {
+      if (ex[i]) continue;
+      if (String(rows[i][1] || "").trim() === targetTitle) return i;
+    }
+  }
+
+  // 7. 辨識鍵
+  if (targetKey) {
+    for (let i = 0; i < rows.length; i++) {
+      if (ex[i]) continue;
+      if (rowKey_(rows[i]) === targetKey) return i;
+    }
+  }
+  return -1;
+}
+
+
+/**
+ * 從指定分頁（待購買清單／電子書待購買清單／已購買清單(新)）移除指定書籍並維持 15 欄格式與排序
+ * v3.0.4：全面改為「嚴格單列命中」防護，避免重複錄入的同鍵書籍被一次刪光。
+ */
+function deleteBooksFromSheet_(sheetType, bookKeys, titles, isbns, rowSpec) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   let sheetName = SHEET_PURCHASED;
   let isWishlist = false;
@@ -1413,32 +1524,41 @@ function deleteBooksFromSheet_(sheetType, bookKeys, titles, isbns) {
 
   const numRows = sheet.getLastRow() - 1;
   const rows = sheet.getRange(2, 1, numRows, headers.length).getValues();
-
-  const keySet = {};
-  (bookKeys || []).forEach(function (k) { const s = String(k || "").trim(); if (s) keySet[s] = true; });
-  const isbnSet = {};
-  (isbns || []).forEach(function (x) { const s = normalizeIsbnJs_(x); if (s) isbnSet[s] = true; });
-  const titleSet = {};
-  (titles || []).forEach(function (t) { const s = String(t || "").trim(); if (s) titleSet[s] = true; });
-
   const matchedIdx = {};
   let deleted = 0;
-  if (Object.keys(keySet).length > 0) {
-    for (let i = 0; i < rows.length; i++) {
-      const rk = String(rows[i][COL_KEY] || rows[i][1] || "").trim();
-      if (rk && keySet[rk]) { matchedIdx[i] = true; deleted++; }
+
+  const bks = Array.isArray(bookKeys) ? bookKeys : [];
+  const tls = Array.isArray(titles) ? titles : [];
+  const isb = Array.isArray(isbns) ? isbns : [];
+  const spec = (rowSpec && typeof rowSpec === "object") ? rowSpec : {};
+  const singleOnly = spec.single_only !== false;
+
+  if (singleOnly && (bks.length <= 1 && tls.length <= 1 && isb.length <= 1)) {
+    const hit = findSingleRowIndex_(rows, isWishlist, {
+      row_num: spec.row_num || 0,
+      book_key: bks[0] || "",
+      orig_title: tls[0] || "",
+      orig_isbn: isb[0] || "",
+      orig_date: spec.orig_date || "",
+      orig_price: spec.orig_price,
+      orig_note: spec.orig_note
+    }, matchedIdx);
+    if (hit >= 0) {
+      matchedIdx[hit] = true;
+      deleted = 1;
     }
-  }
-  if (deleted === 0 && Object.keys(isbnSet).length > 0) {
-    for (let i = 0; i < rows.length; i++) {
-      const ri = normalizeIsbnJs_(rows[i][COL_ISBN]);
-      if (ri && isbnSet[ri]) { matchedIdx[i] = true; deleted++; break; }
-    }
-  }
-  if (deleted === 0 && Object.keys(titleSet).length > 0) {
-    for (let i = 0; i < rows.length; i++) {
-      const rt = String(rows[i][1] || "").trim();
-      if (rt && titleSet[rt]) { matchedIdx[i] = true; deleted++; break; }
+  } else {
+    const count = Math.max(bks.length, tls.length, isb.length);
+    for (let k = 0; k < count; k++) {
+      const hit = findSingleRowIndex_(rows, isWishlist, {
+        book_key: bks[k] || "",
+        orig_title: tls[k] || "",
+        orig_isbn: isb[k] || ""
+      }, matchedIdx);
+      if (hit >= 0) {
+        matchedIdx[hit] = true;
+        deleted++;
+      }
     }
   }
 
@@ -1467,6 +1587,76 @@ function deleteBooksFromSheet_(sheetType, bookKeys, titles, isbns) {
   }
 
   return { deleted: deleted, sheet: sheetName, remaining: remain.length };
+}
+
+
+/**
+ * v3.0.4：單次請求跨分頁批次精準刪除指定單列（每筆刪除指令嚴格最多刪除 1 列，絕不誤傷同名保留列）
+ */
+function batchDeleteBooks_(items) {
+  if (!Array.isArray(items) || items.length === 0) return { deleted: 0, by_sheet: {} };
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const grouped = { purchased: [], physical: [], ebook: [] };
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    if (!it) continue;
+    const st = String(it.sheet_type || "purchased").toLowerCase();
+    if (grouped[st]) grouped[st].push(it);
+  }
+
+  let totalDeleted = 0;
+  const bySheet = {};
+  const types = ["purchased", "physical", "ebook"];
+  for (let t = 0; t < types.length; t++) {
+    const st = types[t];
+    const group = grouped[st];
+    if (!group.length) continue;
+
+    const isWishlist = (st === "physical" || st === "ebook");
+    const sheetName = st === "physical" ? SHEET_WISHLIST : (st === "ebook" ? SHEET_EBOOK_WISHLIST : SHEET_PURCHASED);
+    const sheet = ss.getSheetByName(sheetName);
+    if (!sheet || sheet.getLastRow() <= 1) continue;
+    const headers = isWishlist ? WISHLIST_HEADERS : PURCHASED_HEADERS;
+    migrateSheetSchemaIfNeeded_(sheet, headers, isWishlist);
+
+    const numRows = sheet.getLastRow() - 1;
+    const rows = sheet.getRange(2, 1, numRows, headers.length).getValues();
+    const matchedIdx = {};
+    let groupDeleted = 0;
+
+    for (let gi = 0; gi < group.length; gi++) {
+      const hit = findSingleRowIndex_(rows, isWishlist, group[gi], matchedIdx);
+      if (hit >= 0) {
+        matchedIdx[hit] = true;
+        groupDeleted++;
+        totalDeleted++;
+      }
+    }
+
+    if (groupDeleted > 0) {
+      const remain = [];
+      for (let r = 0; r < rows.length; r++) {
+        if (!matchedIdx[r]) remain.push(rows[r]);
+      }
+      sheet.getRange(2, 1, numRows, headers.length).clearContent();
+      if (isWishlist) {
+        sheet.getRange(2, 1, numRows, 1).removeCheckboxes();
+      }
+      if (remain.length > 0) {
+        apply15ColFormats_(sheet, remain.length, !isWishlist);
+        sheet.getRange(2, 1, remain.length, headers.length).setValues(remain);
+        if (isWishlist) {
+          sheet.getRange(2, 1, remain.length, 1).insertCheckboxes();
+          sortWishlistSheetByName_(sheetName);
+        } else {
+          sortPurchasedSheet_();
+        }
+      }
+      bySheet[st] = groupDeleted;
+    }
+  }
+
+  return { deleted: totalDeleted, by_sheet: bySheet };
 }
 
 
@@ -1703,38 +1893,7 @@ function batchUpdateBooks_(items) {
 
     for (let gi = 0; gi < group.length; gi++) {
       const it = group[gi];
-      const targetKey = String(it.book_key || "").trim();
-      const targetIsbn = normalizeIsbnJs_(it.orig_isbn || "");
-      const targetTitle = String(it.orig_title || "").trim();
-      let hitIdx = -1;
-
-      // 優先以 (書名 + 辨識鍵) 雙重精準命中，避免多本同鍵書誤覆寫同一列
-      if (targetTitle && targetKey) {
-        for (let r = 0; r < rows.length; r++) {
-          if (touchedIdx[r]) continue;
-          if (String(rows[r][1] || "").trim() === targetTitle && String(rows[r][COL_KEY] || rows[r][1] || "").trim() === targetKey) {
-            hitIdx = r; break;
-          }
-        }
-      }
-      if (hitIdx < 0 && targetIsbn) {
-        for (let r = 0; r < rows.length; r++) {
-          if (touchedIdx[r]) continue;
-          if (normalizeIsbnJs_(rows[r][COL_ISBN]) === targetIsbn) { hitIdx = r; break; }
-        }
-      }
-      if (hitIdx < 0 && targetTitle) {
-        for (let r = 0; r < rows.length; r++) {
-          if (touchedIdx[r]) continue;
-          if (String(rows[r][1] || "").trim() === targetTitle) { hitIdx = r; break; }
-        }
-      }
-      if (hitIdx < 0 && targetKey) {
-        for (let r = 0; r < rows.length; r++) {
-          if (touchedIdx[r]) continue;
-          if (String(rows[r][COL_KEY] || rows[r][1] || "").trim() === targetKey) { hitIdx = r; break; }
-        }
-      }
+      const hitIdx = findSingleRowIndex_(rows, isWishlist, it, touchedIdx);
       if (hitIdx < 0) continue;
 
       touchedIdx[hitIdx] = true;

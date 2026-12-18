@@ -181,17 +181,33 @@ class GasClient:
         book_keys: Optional[List[str]] = None,
         titles: Optional[List[str]] = None,
         isbns: Optional[List[str]] = None,
+        row_num: int = 0,
+        orig_date: str = "",
+        orig_price: Any = "",
+        orig_note: str = "",
+        single_only: bool = True,
     ) -> Dict[str, Any]:
-        """從指定分頁（physical / ebook / purchased）安全刪除指定書籍並維持格式與排序。"""
-        return self._post(
-            "delete_books",
-            {
-                "sheet_type": sheet_type,
-                "book_keys": book_keys or [],
-                "titles": titles or [],
-                "isbns": isbns or [],
-            },
-        ).get("result", {})
+        """從指定分頁（physical / ebook / purchased）安全精準刪除單筆書籍並維持格式與排序。"""
+        payload: Dict[str, Any] = {
+            "sheet_type": sheet_type,
+            "book_keys": book_keys or [],
+            "titles": titles or [],
+            "isbns": isbns or [],
+            "single_only": bool(single_only),
+        }
+        if row_num:
+            payload["row_num"] = int(row_num)
+        if orig_date:
+            payload["orig_date"] = str(orig_date)
+        if orig_price not in (None, ""):
+            payload["orig_price"] = orig_price
+        if orig_note:
+            payload["orig_note"] = str(orig_note)
+        return self._post("delete_books", payload).get("result", {})
+
+    def batch_delete_books(self, items: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """v3.0.4：單次請求跨分頁批次精準刪除指定單列書籍（每筆嚴格最多刪 1 列）。"""
+        return self._post("batch_delete_books", {"items": items or []}).get("result", {})
 
     def update_book(
         self,

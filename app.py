@@ -84,7 +84,7 @@ from core.scraper_loader import load_external_scrapers
 from core.storage import LocalStorage
 from core.tray import start_system_tray
 
-APP_VERSION = "3.0.3"
+APP_VERSION = "3.0.4"
 
 # 背景長任務狀態（例如批量補齊舊書資訊）
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -2213,7 +2213,7 @@ def create_app() -> Flask:
 
     @app.route("/api/sheet/delete_book", methods=["POST"])
     def api_sheet_delete_book():
-        """從待購買清單、電子書待購買清單或已購買清單(新)安全刪除指定書籍。"""
+        """從待購買清單、電子書待購買清單或已購買清單(新)安全精準刪除單筆書籍（v3.0.4 單列指紋防誤傷）。"""
         data = request.get_json(force=True) or {}
         sheet_type = str(data.get("sheet_type") or "").strip().lower()
         if sheet_type not in ("physical", "ebook", "purchased"):
@@ -2221,7 +2221,14 @@ def create_app() -> Flask:
         book_key = str(data.get("book_key") or "").strip()
         title = str(data.get("title") or "").strip()
         isbn = normalize_isbn(str(data.get("isbn") or ""))
-        if not (book_key or title or isbn):
+        try:
+            row_num = int(data.get("row_num") or 0)
+        except Exception:
+            row_num = 0
+        orig_date = str(data.get("orig_date") or "").strip()
+        orig_price = data.get("orig_price")
+        orig_note = str(data.get("orig_note") or "").strip()
+        if not (book_key or title or isbn or row_num):
             return jsonify({"ok": False, "error": "缺少書籍辨識資訊"}), 400
         try:
             gas = get_gas()
@@ -2230,34 +2237,56 @@ def create_app() -> Flask:
                 book_keys=[book_key] if book_key else [],
                 titles=[title] if title else [],
                 isbns=[isbn] if isbn else [],
+                row_num=row_num,
+                orig_date=orig_date,
+                orig_price=orig_price if orig_price not in (None, "") else "",
+                orig_note=orig_note,
+                single_only=True,
             )
             if not res.get("deleted"):
                 return jsonify({"ok": False, "error": "在目標分頁找不到這本書（可能已移除，請重新同步試算表）"}), 404
 
-            # 立即更新本機 SQLite 快取並背景校對雲端
+            # 立即更新本機 SQLite 快取（優先以 _row / 完整指紋精準移除單筆）並背景校對雲端
             state = storage.get_kv("sheet_state") or {}
             list_field = "wishlist" if sheet_type == "physical" else ("ebook_wishlist" if sheet_type == "ebook" else "purchased")
-            removed_once = False
-            kept = []
-            for r in (state.get(list_field) or []):
-                rk = str(r.get("辨識鍵") or r.get("書名") or "").strip()
-                ri = normalize_isbn(str(r.get("ISBN") or ""))
-                rt = str(r.get("書名") or "").strip()
-                is_match = (
-                    (book_key and rk == book_key)
-                    or (isbn and ri == isbn)
-                    or (title and rt == title)
-                )
-                if is_match and not removed_once:
-                    removed_once = True
-                    continue
-                kept.append(r)
-            state[list_field] = kept
-            storage.set_kv("sheet_state", state)
+            cur_rows = list(state.get(list_field) or [])
+            del_idx = -1
+            if row_num >= 2:
+                for i_r, r in enumerate(cur_rows):
+                    if int(r.get("_row") or 0) == row_num and (not title or str(r.get("書名") or "").strip() == title):
+                        del_idx = i_r
+                        break
+            if del_idx < 0 and title and (orig_date or orig_note or isbn):
+                for i_r, r in enumerate(cur_rows):
+                    if str(r.get("書名") or "").strip() != title:
+                        continue
+                    r_date = str(r.get("購買日期" if sheet_type == "purchased" else "出版日") or "").strip()
+                    if orig_date and r_date != orig_date:
+                        continue
+                    if isbn and normalize_isbn(str(r.get("ISBN") or "")) != isbn:
+                        continue
+                    if orig_note and str(r.get("備註") or "").strip() != orig_note:
+                        continue
+                    del_idx = i_r
+                    break
+            if del_idx < 0:
+                for i_r, r in enumerate(cur_rows):
+                    rk = str(r.get("辨識鍵") or r.get("書名") or "").strip()
+                    ri = normalize_isbn(str(r.get("ISBN") or ""))
+                    rt = str(r.get("書名") or "").strip()
+                    if (book_key and rk == book_key) or (isbn and ri == isbn) or (title and rt == title):
+                        del_idx = i_r
+                        break
+            if del_idx >= 0:
+                cur_rows.pop(del_idx)
+            state[list_field] = cur_rows
+            if isinstance(res, dict) and res.get("revision"):
+                state["revision"] = res["revision"]
+            _save_sheet_state_with_meta(state)
             threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
 
             sheet_label = res.get("sheet") or sheet_type
-            logger.warn("試算表", "sheet.delete_book", f"已從「{sheet_label}」移除：《{title or book_key}》")
+            logger.warn("試算表", "sheet.delete_book", f"已從「{sheet_label}」精準移除單筆：《{title or book_key}》")
             return jsonify({"ok": True, "result": res, "sheet": sheet_label})
         except GasClientError as exc:
             logger.error("試算表", "sheet.delete_fail", f"移除書籍失敗：{exc}")
@@ -4031,17 +4060,58 @@ def create_app() -> Flask:
         """
         data = request.get_json(force=True) or {}
         items = data.get("items") or []
+        delete_items = data.get("delete_items") or []
         sync_tracked = bool(data.get("sync_tracked", True))
         cleanup_aliases = bool(data.get("cleanup_aliases", True))
-        if not isinstance(items, list) or not items:
-            return jsonify({"ok": False, "error": "沒有任何待更新的書籍項目"}), 400
+        if not isinstance(items, list):
+            items = []
+        if not isinstance(delete_items, list):
+            delete_items = []
+        if not items and not delete_items:
+            return jsonify({"ok": False, "error": "沒有任何待更新或待刪除的書籍項目"}), 400
 
         cfg = load_config()
         phys_pubs, ebook_pubs, def_target = _routing_cfg(cfg)
         state = storage.get_kv("sheet_state") or {}
 
+        # 1. 整理「待永久刪除」的單列指紋（先刪除再更新，避免先排序導致列號位移誤刪）
+        gas_delete_items: List[Dict[str, Any]] = []
+        deleted_sheets: set = set()
+        for dit in delete_items:
+            if not isinstance(dit, dict):
+                continue
+            stype = str(dit.get("sheet_type") or "purchased").strip().lower()
+            if stype not in ("purchased", "physical", "ebook"):
+                continue
+            orig_title = str(dit.get("orig_title") or dit.get("title") or "").strip()
+            orig_isbn = normalize_isbn(str(dit.get("orig_isbn") or dit.get("isbn") or ""))
+            orig_key = str(dit.get("book_key") or orig_title).strip()
+            try:
+                row_num = int(dit.get("row_num") or 0)
+            except Exception:
+                row_num = 0
+            orig_date = str(dit.get("orig_date") or dit.get("date") or "").strip()
+            orig_price = dit.get("orig_price")
+            if orig_price in (None, ""):
+                orig_price = dit.get("sale_price")
+            orig_note = str(dit.get("orig_note") or dit.get("note") or "").strip()
+            if not (orig_title or orig_isbn or orig_key or row_num):
+                continue
+            deleted_sheets.add(stype)
+            gas_delete_items.append({
+                "sheet_type": stype,
+                "row_num": row_num,
+                "book_key": orig_key,
+                "orig_title": orig_title,
+                "orig_isbn": orig_isbn,
+                "orig_date": orig_date,
+                "orig_price": "" if orig_price in (None, "") else orig_price,
+                "orig_note": orig_note,
+            })
+
+        # 2. 整理「待修改書名／集數」清單
         gas_items: List[Dict[str, Any]] = []
-        local_patches: List[tuple] = []
+        local_patches: List[Dict[str, Any]] = []
         for it in items:
             if not isinstance(it, dict):
                 continue
@@ -4054,6 +4124,15 @@ def create_app() -> Flask:
             new_title = str(it.get("new_title") or "").strip()
             new_vol = str(it.get("new_volume_label") if it.get("new_volume_label") is not None else "").strip()
             new_ed = str(it.get("new_edition") or "").strip()
+            try:
+                row_num = int(it.get("row_num") or 0)
+            except Exception:
+                row_num = 0
+            orig_date = str(it.get("orig_date") or it.get("date") or "").strip()
+            orig_price = it.get("orig_price")
+            if orig_price in (None, ""):
+                orig_price = it.get("sale_price")
+            orig_note = str(it.get("orig_note") or it.get("note") or "").strip()
             if not new_title:
                 continue
 
@@ -4079,59 +4158,121 @@ def create_app() -> Flask:
                 "edition": tmp_item.edition or "普通版",
                 "book_key": new_book_key,
             }
+            # 若該分頁稍早已執行刪除（列號會位移），則讓更新改以完整指紋比對避免舊列號錯位
             gas_items.append({
                 "sheet_type": stype,
+                "row_num": 0 if stype in deleted_sheets else row_num,
                 "book_key": orig_key,
                 "orig_title": orig_title,
                 "orig_isbn": orig_isbn,
+                "orig_date": orig_date,
+                "orig_price": "" if orig_price in (None, "") else orig_price,
+                "orig_note": orig_note,
                 "updates": updates,
             })
-            local_patches.append((stype, orig_key, orig_title, orig_isbn, updates))
+            local_patches.append({
+                "sheet_type": stype,
+                "row_num": row_num,
+                "book_key": orig_key,
+                "orig_title": orig_title,
+                "orig_isbn": orig_isbn,
+                "orig_date": orig_date,
+                "orig_note": orig_note,
+                "updates": updates,
+            })
 
-        if not gas_items:
-            return jsonify({"ok": False, "error": "沒有有效的書名或集數變更"}), 400
+        if not gas_items and not gas_delete_items:
+            return jsonify({"ok": False, "error": "沒有有效的書名變更或刪除項目"}), 400
+
+        def _find_local_row_idx(rows_list: List[Dict[str, Any]], stype_k: str, spec: Dict[str, Any], skip_set: set) -> int:
+            rnum = int(spec.get("row_num") or 0)
+            ot = str(spec.get("orig_title") or "").strip()
+            ok = str(spec.get("book_key") or "").strip()
+            oi = normalize_isbn(str(spec.get("orig_isbn") or ""))
+            od = str(spec.get("orig_date") or "").strip()
+            on = str(spec.get("orig_note") or "").strip()
+            date_field = "購買日期" if stype_k == "purchased" else "出版日"
+            if rnum >= 2:
+                for idx_r, r in enumerate(rows_list):
+                    if idx_r in skip_set:
+                        continue
+                    if int(r.get("_row") or 0) == rnum and (not ot or str(r.get("書名") or "").strip() == ot):
+                        return idx_r
+            if ot and (od or oi or on):
+                for idx_r, r in enumerate(rows_list):
+                    if idx_r in skip_set:
+                        continue
+                    if str(r.get("書名") or "").strip() != ot:
+                        continue
+                    if od and str(r.get(date_field) or "").strip() != od:
+                        continue
+                    if oi and normalize_isbn(str(r.get("ISBN") or "")) != oi:
+                        continue
+                    if on and str(r.get("備註") or "").strip() != on:
+                        continue
+                    return idx_r
+            if ot and ok:
+                for idx_r, r in enumerate(rows_list):
+                    if idx_r in skip_set:
+                        continue
+                    if str(r.get("書名") or "").strip() == ot and str(r.get("辨識鍵") or r.get("書名") or "").strip() == ok:
+                        return idx_r
+            if oi:
+                for idx_r, r in enumerate(rows_list):
+                    if idx_r in skip_set:
+                        continue
+                    if normalize_isbn(str(r.get("ISBN") or "")) == oi:
+                        return idx_r
+            if ot:
+                for idx_r, r in enumerate(rows_list):
+                    if idx_r in skip_set:
+                        continue
+                    if str(r.get("書名") or "").strip() == ot:
+                        return idx_r
+            return -1
 
         try:
             gas = get_gas()
-            res = gas.batch_update_books(gas_items)
+            del_res: Dict[str, Any] = {"deleted": 0}
+            upd_res: Dict[str, Any] = {"updated": 0}
 
-            # 立即更新本機 sheet_state 快取
+            if gas_delete_items:
+                del_res = gas.batch_delete_books(gas_delete_items) or {"deleted": 0}
+            if gas_items:
+                upd_res = gas.batch_update_books(gas_items) or {"updated": 0}
+
+            # 立即更新本機 sheet_state 快取（同樣先精準刪除、再套用更新）
             field_map = {"purchased": "purchased", "physical": "wishlist", "ebook": "ebook_wishlist"}
-            touched_ids: Dict[str, set] = {"purchased": set(), "physical": set(), "ebook": set()}
-            for stype, ok_key, o_title, o_isbn, upd in local_patches:
-                rows = state.get(field_map[stype]) or []
-                hit_i = -1
-                for idx_r, r in enumerate(rows):
-                    if idx_r in touched_ids[stype]:
-                        continue
-                    rk = str(r.get("辨識鍵") or r.get("書名") or "").strip()
-                    rt = str(r.get("書名") or "").strip()
-                    if o_title and ok_key and rt == o_title and rk == ok_key:
-                        hit_i = idx_r
-                        break
-                if hit_i < 0 and o_isbn:
-                    for idx_r, r in enumerate(rows):
-                        if idx_r in touched_ids[stype]:
-                            continue
-                        if normalize_isbn(str(r.get("ISBN") or "")) == o_isbn:
-                            hit_i = idx_r
-                            break
-                if hit_i < 0 and o_title:
-                    for idx_r, r in enumerate(rows):
-                        if idx_r in touched_ids[stype]:
-                            continue
-                        if str(r.get("書名") or "").strip() == o_title:
-                            hit_i = idx_r
-                            break
-                if hit_i >= 0:
-                    touched_ids[stype].add(hit_i)
-                    rows[hit_i]["書名"] = upd["title"]
-                    rows[hit_i]["集數"] = upd["volume_label"]
-                    rows[hit_i]["版本"] = upd["edition"]
-                    rows[hit_i]["辨識鍵"] = upd["book_key"]
+            if gas_delete_items:
+                del_indices: Dict[str, set] = {"purchased": set(), "physical": set(), "ebook": set()}
+                for dspec in gas_delete_items:
+                    st_k = dspec["sheet_type"]
+                    rows = state.get(field_map[st_k]) or []
+                    hit_d = _find_local_row_idx(rows, st_k, dspec, del_indices[st_k])
+                    if hit_d >= 0:
+                        del_indices[st_k].add(hit_d)
+                for st_k, dset in del_indices.items():
+                    if dset:
+                        rows = state.get(field_map[st_k]) or []
+                        state[field_map[st_k]] = [r for idx_r, r in enumerate(rows) if idx_r not in dset]
 
-            if isinstance(res, dict) and res.get("revision"):
-                state["revision"] = res["revision"]
+            if local_patches:
+                touched_ids: Dict[str, set] = {"purchased": set(), "physical": set(), "ebook": set()}
+                for pspec in local_patches:
+                    st_k = pspec["sheet_type"]
+                    rows = state.get(field_map[st_k]) or []
+                    hit_i = _find_local_row_idx(rows, st_k, pspec, touched_ids[st_k])
+                    if hit_i >= 0:
+                        touched_ids[st_k].add(hit_i)
+                        upd = pspec["updates"]
+                        rows[hit_i]["書名"] = upd["title"]
+                        rows[hit_i]["集數"] = upd["volume_label"]
+                        rows[hit_i]["版本"] = upd["edition"]
+                        rows[hit_i]["辨識鍵"] = upd["book_key"]
+
+            latest_rev = upd_res.get("revision") or del_res.get("revision")
+            if latest_rev:
+                state["revision"] = latest_rev
             _save_sheet_state_with_meta(state)
 
             # 自動檢查並清除已不再存在於任何書單內的冗餘 series_aliases 轉換規則！
@@ -4170,15 +4311,27 @@ def create_app() -> Flask:
                 except GasClientError as exc:
                     logger.warn("試算表", "sheet.normalize.sync_tracked_warn", f"書名一致化成功，但同步追蹤系列失敗：{exc}")
 
+            if gas_delete_items:
+                threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
+
+            updated_cnt = int(upd_res.get("updated", len(gas_items))) if gas_items else 0
+            deleted_cnt = int(del_res.get("deleted", len(gas_delete_items))) if gas_delete_items else 0
+            del_titles = [d["orig_title"] for d in gas_delete_items if d.get("orig_title")]
+            detail_parts = []
+            if del_titles:
+                detail_parts.append("永久刪除：" + "、".join(del_titles[:10]))
+            if cleaned_aliases:
+                detail_parts.append("清除別名：" + "｜".join(cleaned_aliases[:10]))
             logger.success(
                 "試算表",
                 "sheet.normalize_books.done",
-                f"書名／集數一致化完成：更新 {res.get('updated', len(gas_items))} 本，清除 {len(cleaned_aliases)} 條冗餘別名規則，追蹤系列現為 {len(idx['tracked_list'])} 個",
-                "｜".join(cleaned_aliases[:10]),
+                f"書名／集數整理完成：更新 {updated_cnt} 本、永久刪除 {deleted_cnt} 本、清除 {len(cleaned_aliases)} 條冗餘別名，追蹤系列現為 {len(idx['tracked_list'])} 個",
+                "\n".join(detail_parts),
             )
             return jsonify({
                 "ok": True,
-                "updated": res.get("updated", len(gas_items)),
+                "updated": updated_cnt,
+                "deleted": deleted_cnt,
                 "cleaned_aliases": cleaned_aliases,
                 "series_aliases": cfg.get("series_aliases") or {},
                 "tracked_count": len(idx["tracked_list"]),
@@ -4186,7 +4339,7 @@ def create_app() -> Flask:
                 "tracked_summary": idx["tracked_list"],
             })
         except GasClientError as exc:
-            logger.error("試算表", "sheet.normalize_books.error", f"書名／集數一致化寫入失敗：{exc}")
+            logger.error("試算表", "sheet.normalize_books.error", f"書名／集數整理寫入失敗：{exc}")
             return jsonify({"ok": False, "error": str(exc)}), 400
 
     @app.route("/api/search/global", methods=["GET"])

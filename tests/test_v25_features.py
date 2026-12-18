@@ -527,7 +527,7 @@ def test_v260_config_persistence_three_modes_and_revert_delete(monkeypatch, tmp_
             gas_calls.append(("revert_purchased", book_keys, title, isbn, target_sheet))
             return {"reverted": 1, "destination": "待購買清單"}
 
-        def delete_books(self, sheet_type, book_keys=None, titles=None, isbns=None):
+        def delete_books(self, sheet_type, book_keys=None, titles=None, isbns=None, **kw):
             gas_calls.append(("delete_books", sheet_type, book_keys, titles, isbns))
             return {"deleted": 1, "sheet": "待購買清單" if sheet_type == "physical" else "已購買清單(新)"}
 
@@ -1373,11 +1373,11 @@ def test_v302_all_features(tmp_path, monkeypatch):
     monkeypatch.setattr(app_mod, "get_logs_dir", lambda: tmp_path / "logs")
     monkeypatch.setattr(log_mod, "_GLOBAL_LOGGER", log_mod.ActionLogger(logs_dir=tmp_path / "logs"))
 
-    # 1. 檢查版本一致與 GAS Code.gs 包含 v3.0.2 全部新功能
-    assert app_mod.APP_VERSION == "3.0.3"
+    # 1. 檢查版本一致與 GAS Code.gs 包含 v3.0.2+ 全部新功能
+    assert app_mod.APP_VERSION == "3.0.4"
     gas_text = (Path(__file__).resolve().parents[1] / "gas" / "Code.gs").read_text(encoding="utf-8")
     for token in (
-        'const GAS_VERSION = "3.0.3"',
+        f'const GAS_VERSION = "{app_mod.APP_VERSION}"',
         "const GOOGLE_CSE_API_KEY",
         "function getSheetRevision_()",
         "function bumpSheetRevision_()",
@@ -1645,6 +1645,158 @@ def test_v303_all_features(tmp_path, monkeypatch):
     assert "is_tracked_series" not in app_src
     assert 'bd.get("already_purchased")' not in app_src
     assert 'bd.get("is_tracked") and not bd.get("is_blacklisted") and not bd.get("already_in_sheet")' in app_src
+
+
+def test_v304_normalize_duplicate_delete_and_single_row_safety(tmp_path, monkeypatch):
+    """v3.0.4 測試：整理精靈疑似重複偵測、同次改名＋精準單列刪除不誤傷保留本、純刪除模式與單列指紋刪除防護。"""
+    import app as app_mod
+    import core.config as cfg_mod
+    import core.paths as paths_mod
+    from core.analytics import find_similar_book_groups
+    from core.storage import LocalStorage
+
+    monkeypatch.setattr(app_mod, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(app_mod, "get_bundle_root", lambda: tmp_path)
+    monkeypatch.setattr(paths_mod, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(paths_mod, "get_bundle_root", lambda: tmp_path)
+    monkeypatch.setattr(cfg_mod, "get_config_path", lambda: tmp_path / "config.json")
+
+    (tmp_path / "data").mkdir(parents=True, exist_ok=True)
+    st = LocalStorage(tmp_path / "data" / "booktracker.db")
+    st.set_kv("sheet_state", {
+        "purchased": [
+            {
+                "_row": 2, "購買日期": "2026-10-01", "書名": "星辰魔導師 1", "集數": "1", "版本": "普通版",
+                "優惠價": 204, "ISBN": "9786260001001", "備註": "[已讀] 博客來購入", "辨識鍵": "星辰魔導師::v1::normal",
+            },
+            {
+                "_row": 3, "購買日期": "2026-10-05", "書名": "星辰魔導師 1", "集數": "1", "版本": "普通版",
+                "優惠價": "", "ISBN": "", "備註": "誤重複錄入", "辨識鍵": "星辰魔導師::v1::normal",
+            },
+            {
+                "_row": 4, "購買日期": "2026-11-01", "書名": "銀翼勇者 (02)", "集數": "2", "版本": "普通版",
+                "優惠價": 190, "ISBN": "9786260002002", "備註": "完整版", "辨識鍵": "銀翼勇者::v2::normal",
+            },
+            {
+                "_row": 5, "購買日期": "2026-11-02", "書名": "銀翼勇者 (02)", "集數": "2", "版本": "普通版",
+                "優惠價": "", "ISBN": "9786260002002", "備註": "重複ISBN", "辨識鍵": "銀翼勇者::v2::normal",
+            },
+        ],
+        "wishlist": [],
+        "ebook_wishlist": [],
+        "tracked": [],
+    })
+    cfg_mod.save_config({"gas_url": "https://example.invalid/exec"})
+
+    # 1. 重複偵測：連格式已完全標準的「銀翼勇者 (02)」也因為重複 ISBN 而被自動納入群組並標示 is_dup=True！
+    cand = find_similar_book_groups(st.get_kv("sheet_state"), include_wishlist=True)
+    assert cand["dup_group_count"] == 2
+    assert cand["dup_book_count"] == 4
+    star_grp = next(g for g in cand["groups"] if g["suggested_series"] == "星辰魔導師")
+    assert star_grp["has_duplicates"] is True and star_grp["dup_count"] == 2
+    assert all(b["row_num"] in (2, 3) and b["is_dup"] for b in star_grp["books"])
+
+    # 2. Mock GAS 驗證呼叫順序（先 batch_delete_books 再 batch_update_books）與單列指紋參數
+    call_log = []
+
+    class _FakeGas304:
+        def is_configured(self):
+            return True
+
+        def batch_delete_books(self, items):
+            call_log.append(("batch_delete_books", list(items)))
+            return {"deleted": len(items), "revision": 10}
+
+        def batch_update_books(self, items):
+            call_log.append(("batch_update_books", list(items)))
+            return {"updated": len(items), "revision": 11}
+
+        def delete_books(self, **kwargs):
+            call_log.append(("delete_books", dict(kwargs)))
+            return {"deleted": 1, "sheet": "已購買清單(新)", "revision": 12}
+
+        def sync_tracked_series(self, series_list):
+            call_log.append(("sync_tracked_series", len(series_list)))
+            return {"total_series": len(series_list), "revision": 13}
+
+    monkeypatch.setattr(app_mod, "GasClient", lambda *a, **kw: _FakeGas304())
+    monkeypatch.setattr(app_mod, "threading", type("_NoBg304", (), {
+        "Thread": staticmethod(lambda target=None, daemon=True, **kw: type("_T", (), {"start": lambda self: None})()),
+        "Lock": __import__("threading").Lock,
+        "RLock": __import__("threading").RLock,
+        "Event": __import__("threading").Event,
+        "Timer": __import__("threading").Timer,
+    }))
+
+    flask_app = app_mod.create_app()
+    client = flask_app.test_client()
+
+    # 同時刪除 Row 3（誤重複錄入）＋ 改名保留的 Row 2（星辰魔導師 (01)）
+    r_combo = client.post("/api/sheet/normalize_books", json={
+        "items": [{
+            "sheet_type": "purchased", "row_num": 2, "orig_title": "星辰魔導師 1",
+            "orig_isbn": "9786260001001", "orig_date": "2026-10-01", "orig_note": "[已讀] 博客來購入",
+            "book_key": "星辰魔導師::v1::normal",
+            "new_title": "星辰魔導師 (01)", "new_volume_label": "1", "new_edition": "普通版",
+        }],
+        "delete_items": [{
+            "sheet_type": "purchased", "row_num": 3, "orig_title": "星辰魔導師 1",
+            "orig_isbn": "", "orig_date": "2026-10-05", "orig_note": "誤重複錄入",
+            "book_key": "星辰魔導師::v1::normal",
+        }],
+        "cleanup_aliases": True,
+        "sync_tracked": True,
+    }).get_json()
+    assert r_combo["ok"] is True and r_combo["updated"] == 1 and r_combo["deleted"] == 1
+    assert call_log[0][0] == "batch_delete_books" and call_log[0][1][0]["row_num"] == 3
+    assert call_log[1][0] == "batch_update_books" and call_log[1][1][0]["row_num"] == 0  # 同分頁有刪除時改以完整指紋比對避免舊列號位移
+
+    # 驗證本機快取：只刪了 Row 3，Row 2 完整保留並成功改名為「星辰魔導師 (01)」！
+    pur_after = st.get_kv("sheet_state")["purchased"]
+    star_rows = [r for r in pur_after if "星辰魔導師" in r["書名"]]
+    assert len(star_rows) == 1
+    assert star_rows[0]["書名"] == "星辰魔導師 (01)"
+    assert star_rows[0]["備註"] == "[已讀] 博客來購入"
+
+    # 3. 驗證「純刪除重複、不改名」模式（刪除銀翼勇者 Row 5，保留 Row 4）
+    r_pure_del = client.post("/api/sheet/normalize_books", json={
+        "items": [],
+        "delete_items": [{
+            "sheet_type": "purchased", "row_num": 5, "orig_title": "銀翼勇者 (02)",
+            "orig_isbn": "9786260002002", "orig_date": "2026-11-02", "orig_note": "重複ISBN",
+            "book_key": "銀翼勇者::v2::normal",
+        }],
+        "sync_tracked": False,
+    }).get_json()
+    assert r_pure_del["ok"] is True and r_pure_del["deleted"] == 1 and r_pure_del["updated"] == 0
+    wing_rows = [r for r in st.get_kv("sheet_state")["purchased"] if "銀翼勇者" in r["書名"]]
+    assert len(wing_rows) == 1 and wing_rows[0]["備註"] == "完整版"
+
+    # 4. 驗證 /api/sheet/delete_book 傳遞單列指紋 single_only=True
+    r_del1 = client.post("/api/sheet/delete_book", json={
+        "sheet_type": "purchased", "row_num": 4, "title": "銀翼勇者 (02)",
+        "book_key": "銀翼勇者::v2::normal", "isbn": "9786260002002",
+        "orig_date": "2026-11-01", "orig_note": "完整版",
+    }).get_json()
+    assert r_del1["ok"] is True
+    last_del_call = next(x[1] for x in reversed(call_log) if x[0] == "delete_books")
+    assert last_del_call["single_only"] is True and last_del_call["row_num"] == 4
+
+    # 5. 靜態確認 GAS 與前端三道防呆安全元素皆就位且版號一致
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    gas_src = (root / "gas" / "Code.gs").read_text(encoding="utf-8")
+    html_src = (root / "web" / "index.html").read_text(encoding="utf-8")
+    assert 'const GAS_VERSION = "3.0.4";' in gas_src
+    assert "function findSingleRowIndex_(" in gas_src
+    assert "function batchDeleteBooks_(" in gas_src
+    assert 'action === "batch_delete_books"' in gas_src
+    assert 'id="nb-del-warning-box"' in html_src
+    assert 'id="chk-nb-confirm-delete"' in html_src
+    assert "toggleNbRowDelete" in html_src
+    assert app_mod.APP_VERSION == "3.0.4"
+
 
 
 

@@ -1044,8 +1044,20 @@ def find_similar_book_groups(
             orig_ed = str(r.get("版本") or "").strip() or p.edition or "普通版"
             bk = str(r.get("辨識鍵") or title).strip()
             isbn = normalize_isbn(str(r.get("ISBN") or ""))
+            raw_row = r.get("_row")
+            try:
+                row_num = int(raw_row) if raw_row not in (None, "") else 0
+            except Exception:
+                row_num = 0
+            pur_date = str(r.get("購買日期") or "").strip()
+            pub_date = str(r.get("出版日") or "").strip()
+            price_val = r.get("優惠價")
+            if price_val in (None, ""):
+                price_val = r.get("定價")
+            price_str = "" if price_val in (None, "") else str(price_val).strip()
             all_books.append({
                 "uid": f"{stype}::{idx_counter}",
+                "row_num": row_num,
                 "sheet_type": stype,
                 "sheet_label": slabel,
                 "orig_title": title,
@@ -1056,12 +1068,46 @@ def find_similar_book_groups(
                 "book_key": bk,
                 "publisher": normalize_publisher(str(r.get("出版社") or "")),
                 "author": str(r.get("作者") or "").strip(),
-                "date": str(r.get("購買日期") or r.get("出版日") or "").strip(),
+                "date": pur_date or pub_date,
+                "purchased_date": pur_date,
+                "publish_date": pub_date,
+                "sale_price": price_str,
+                "store": str(r.get("書店來源") or "").strip(),
+                "note": str(r.get("備註") or "").strip(),
                 "parsed_series": p.series_name or title,
                 "parsed_series_key": p.series_key or re.sub(r"\s+", "", title).lower(),
                 "volume_num": p.volume_num if p.volume_num is not None else 9999.0,
+                "is_dup": False,
+                "dup_reason": "",
             })
             idx_counter += 1
+
+    # v3.0.4：自動偵測同分頁內「疑似重複錄入」書籍（同 ISBN 或同系列＋同集數＋同版本出現 ≥2 筆）
+    isbn_counter: Dict[Tuple[str, str], int] = defaultdict(int)
+    sv_counter: Dict[Tuple[str, str, str, str], int] = defaultdict(int)
+
+    def _vol_dup_sig(b: Dict[str, Any]) -> str:
+        vn = b.get("volume_num")
+        if isinstance(vn, (int, float)) and vn < 9000:
+            return str(int(vn)) if float(vn).is_integer() else str(vn)
+        vg = re.sub(r"\s+", "", str(b.get("vol_guess") or "")).lstrip("0").lower()
+        return vg or re.sub(r"\s+", "", str(b.get("orig_title") or "")).lower()
+
+    for b in all_books:
+        st_k = b["sheet_type"]
+        if b["orig_isbn"]:
+            isbn_counter[(st_k, b["orig_isbn"])] += 1
+        sv_counter[(st_k, b["parsed_series_key"], _vol_dup_sig(b), b["orig_edition"] or "普通版")] += 1
+
+    for b in all_books:
+        st_k = b["sheet_type"]
+        if b["orig_isbn"] and isbn_counter[(st_k, b["orig_isbn"])] >= 2:
+            b["is_dup"] = True
+            b["dup_reason"] = f"重複 ISBN（同分頁 {isbn_counter[(st_k, b['orig_isbn'])]} 筆）"
+        elif sv_counter[(st_k, b["parsed_series_key"], _vol_dup_sig(b), b["orig_edition"] or "普通版")] >= 2:
+            cnt_sv = sv_counter[(st_k, b["parsed_series_key"], _vol_dup_sig(b), b["orig_edition"] or "普通版")]
+            b["is_dup"] = True
+            b["dup_reason"] = f"同集數疑似重複（同分頁 {cnt_sv} 筆）"
 
     # 按解析出的 series_key 先分桶，再以 Union-Find 合併相似系列鍵
     by_sk: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
@@ -1148,18 +1194,39 @@ def find_similar_book_groups(
             if not re.search(r" \((?:\d{2,}(?:\.\d+)?|全)\)", t):
                 non_std_cnt += 1
         has_fmt_mix = (len(fmt_sigs) >= 2) or (non_std_cnt > 0 and len(books_in_grp) >= 2)
-        if not has_split and not has_fmt_mix:
+        # 群組內跨相近系列鍵再檢查一次「同分頁＋同集數＋同版本」是否重複（例如分裂成兩個系列名但其實錄了同一集）
+        grp_sv_cnt: Dict[Tuple[str, str, str], int] = defaultdict(int)
+        for b in books_in_grp:
+            grp_sv_cnt[(b["sheet_type"], _vol_dup_sig(b), b["orig_edition"] or "普通版")] += 1
+        for b in books_in_grp:
+            c_g = grp_sv_cnt[(b["sheet_type"], _vol_dup_sig(b), b["orig_edition"] or "普通版")]
+            if not b["is_dup"] and c_g >= 2:
+                b["is_dup"] = True
+                b["dup_reason"] = f"群組內同集數疑似重複（{c_g} 筆）"
+
+        dup_cnt = sum(1 for b in books_in_grp if b.get("is_dup"))
+        has_dups = dup_cnt >= 2
+        if not has_split and not has_fmt_mix and not has_dups:
             continue
 
-        books_in_grp.sort(key=lambda b: (b["volume_num"], b["orig_title"]))
+        books_in_grp.sort(key=lambda b: (b["volume_num"], b["orig_title"], b.get("row_num", 0)))
         # 推薦主系列名：取最短且乾淨的解析系列名
         suggested_series = min(distinct_series, key=lambda s: (len(s), s))
-        reason = f"疑似分裂成 {len(members)} 個系列名" if has_split else f"集數／書名格式不一致（{non_std_cnt} 本可規格化）"
+        reasons = []
+        if has_dups:
+            reasons.append(f"⚠️ 含 {dup_cnt} 筆疑似重複")
+        if has_split:
+            reasons.append(f"疑似分裂成 {len(members)} 個系列名")
+        elif has_fmt_mix:
+            reasons.append(f"集數／書名格式不一致（{non_std_cnt} 本可規格化）")
+        reason = "・".join(reasons)
         groups.append({
             "group_id": f"grp_{len(groups) + 1}",
             "suggested_series": suggested_series,
             "distinct_series": distinct_series,
             "has_split": has_split,
+            "has_duplicates": has_dups,
+            "dup_count": dup_cnt,
             "reason": reason,
             "book_count": len(books_in_grp),
             "purchased_count": sum(1 for b in books_in_grp if b["sheet_type"] == "purchased"),
@@ -1167,11 +1234,13 @@ def find_similar_book_groups(
             "books": books_in_grp,
         })
 
-    # 優先把「疑似分裂多系列」排最前面，其次依冊數由多到少
-    groups.sort(key=lambda g: (0 if g["has_split"] else 1, -g["book_count"], g["suggested_series"]))
-    all_books.sort(key=lambda b: (b["parsed_series"], b["volume_num"], b["orig_title"]))
+    # 優先把「含疑似重複」與「疑似分裂多系列」排最前面，其次依冊數由多到少
+    groups.sort(key=lambda g: (0 if g["has_duplicates"] else (1 if g["has_split"] else 2), -g["book_count"], g["suggested_series"]))
+    all_books.sort(key=lambda b: (b["parsed_series"], b["volume_num"], b["orig_title"], b.get("row_num", 0)))
     return {
         "groups": groups,
         "all_books": all_books,
         "split_group_count": sum(1 for g in groups if g["has_split"]),
+        "dup_group_count": sum(1 for g in groups if g["has_duplicates"]),
+        "dup_book_count": sum(1 for b in all_books if b.get("is_dup")),
     }
