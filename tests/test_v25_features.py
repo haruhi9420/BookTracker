@@ -706,7 +706,7 @@ def test_v270_edit_move_lend_release_webhook_and_update_check(monkeypatch, tmp_p
         status_code = 204
         def raise_for_status(self): pass
         def json(self):
-            return {"tag_name": "v2.9.0", "name": "BookTracker v2.9.0", "html_url": "https://github.com/haruhi9420/BookTracker/releases/tag/v2.9.0", "published_at": "2026-12-20T00:00:00Z", "body": "New"}
+            return {"tag_name": "v2.10.0", "name": "BookTracker v2.10.0", "html_url": "https://github.com/haruhi9420/BookTracker/releases/tag/v2.10.0", "published_at": "2026-12-20T00:00:00Z", "body": "New"}
 
     monkeypatch.setattr(notif_mod.requests, "post", lambda url, **kw: (posted_urls.append(url), _OkResp())[1])
     monkeypatch.setattr(notif_mod, "send_windows_toast", lambda *a, **kw: False)
@@ -788,7 +788,7 @@ def test_v270_edit_move_lend_release_webhook_and_update_check(monkeypatch, tmp_p
     # GitHub 版本檢查
     r_chk = client.get("/api/system/check_update")
     j_chk = r_chk.get_json()
-    assert r_chk.status_code == 200 and j_chk["has_update"] is True and j_chk["latest_version"] == "2.9.0"
+    assert r_chk.status_code == 200 and j_chk["has_update"] is True and j_chk["latest_version"] == "2.10.0"
 
 
 def test_v280_universal_routing_genre_blacklist_and_release_split(tmp_path, monkeypatch):
@@ -872,4 +872,166 @@ def test_v280_universal_routing_genre_blacklist_and_release_split(tmp_path, monk
     assert r_p.status_code == 200 and "平心" in r_p.get_json()["blacklist"]["publishers"]
     r_cfg = client.get("/api/config")
     assert r_cfg.status_code == 200 and len(r_cfg.get_json()["genre_catalog"]) >= 3
+
+
+def test_four_new_official_publisher_scrapers():
+    """驗證青文、尖端、長鴻、台灣東販 4 個官網外掛模組可正確動態載入與解析核心格式。"""
+    from core.scraper_loader import load_external_scrapers
+    from scrapers import chingwin_official, egmanga_official, spp_official, tohan_official
+
+    loaded = {s.store_id: s for s in load_external_scrapers()}
+    for sid in ("chingwin_official", "spp_official", "egmanga_official", "tohan_official"):
+        assert sid in loaded, f"missing scraper: {sid}"
+        assert loaded[sid].load_error == "", f"{sid} load error: {loaded[sid].load_error}"
+        assert callable(getattr(loaded[sid].module, "fetch_new_books", None))
+
+    # 青文標題清理與日期正規化
+    assert chingwin_official._clean_title("(預購)輕小說 轉生公主(12)※不可退貨") == "轉生公主(12)"
+    assert chingwin_official._clean_date("2026/12/25") == "2026-12-25"
+
+    # 尖端 91APP /Date(...)/ 解析
+    assert spp_official._parse_dotnet_date("/Date(1798473600000+0800)/") == "2026-12-29"
+    assert spp_official._fix_pic_url("//img.91app.com/a.jpg") == "https://img.91app.com/a.jpg"
+
+    # 長鴻 Cyberbiz brief HTML 解析（含作者、ISBN、出版日、分級）
+    brief = (
+        '<div><p><b>作者：</b>測試作者</p><p><b>類型：</b>薔薇百合</p>'
+        '<p><b>系列：</b>耽美向</p><p><b>分級：</b>限制級</p>'
+        '<p><b>ISBN：</b>9786264537247</p><p><b>出版日期：</b>2026/12/30</p></div>'
+    )
+    parsed = egmanga_official._parse_brief(brief)
+    assert parsed["author"] == "測試作者"
+    assert parsed["isbn"] == "9786264537247"
+    assert parsed["publish_date"] == "2026-12-30"
+    assert parsed["is_restricted"] is True
+
+    # 台灣東販 product id 與日期解析
+    assert tohan_official._extract_product_id("product.php?act=view&cid=107&id=8802") == "8802"
+    assert tohan_official._clean_date("2026-12-29") == "2026-12-29"
+
+
+def test_v290_series_target_override_and_auto_inherit(tmp_path, monkeypatch):
+    """v2.9.0 方案 B：三層優先權（第 1 系列釘選 > 第 2 舊書單單一習慣自動繼承 > 第 3 出版社雙向分流）與全流程 API。"""
+    import app as app_mod
+    import core.config as cfg_mod
+    import core.paths as paths_mod
+    from core.normalizer import build_series_history_targets, classify_purchase_target
+
+    sheet_state = {
+        "wishlist": [
+            {"書名": "純實體示範作(01)", "出版社": "台灣角川"},
+            {"書名": "混買示範作(01)", "出版社": "台灣角川"},
+        ],
+        "ebook_wishlist": [
+            {"書名": "純電子示範作(01)", "出版社": "東立"},
+        ],
+        "purchased": [
+            {"書名": "純實體示範作(02)", "備註": ""},
+            {"書名": "純電子示範作(02)", "備註": "[電子書]"},
+            {"書名": "混買示範作(02)", "備註": "[電子書]"},
+        ],
+    }
+    hist = build_series_history_targets(sheet_state)
+    assert hist["純實體示範作"] == "physical"
+    assert hist["純電子示範作"] == "ebook"
+    assert "混買示範作" not in hist  # 混買絕不亂猜！
+
+    # 第 1 順位：系列釘選勝過所有（含舊書習慣與出版社規則）
+    t1, r1 = classify_purchase_target(
+        "台灣角川", ["東立"], ["台灣角川"], "ebook",
+        series_name="純電子示範作", series_target_overrides={"純電子示範作": "physical"},
+        series_history_targets=hist, auto_inherit_series_target=True, return_reason=True,
+    )
+    assert (t1, r1) == ("physical", "series_override")
+
+    # 第 2 順位：未釘選但啟用自動繼承 -> 延續單一版本舊書習慣（角川書但過去都買實體 -> 續集自動走實體）
+    t2, r2 = classify_purchase_target(
+        "台灣角川", ["東立"], ["台灣角川"], "ebook",
+        series_name="純實體示範作", series_target_overrides={},
+        series_history_targets=hist, auto_inherit_series_target=True, return_reason=True,
+    )
+    assert (t2, r2) == ("physical", "series_history")
+
+    # 關閉自動繼承 -> 退回第 3 順位出版社規則
+    t2_off, r2_off = classify_purchase_target(
+        "台灣角川", ["東立"], ["台灣角川"], "ebook",
+        series_name="純實體示範作", series_target_overrides={},
+        series_history_targets=hist, auto_inherit_series_target=False, return_reason=True,
+    )
+    assert (t2_off, r2_off) == ("ebook", "publisher")
+
+    # 混買系列 -> 不猜測，退回第 3 順位出版社規則
+    t3, r3 = classify_purchase_target(
+        "台灣角川", ["東立"], ["台灣角川"], "ebook",
+        series_name="混買示範作", series_target_overrides={},
+        series_history_targets=hist, auto_inherit_series_target=True, return_reason=True,
+    )
+    assert (t3, r3) == ("ebook", "publisher")
+
+    # Flask API 整合測試：/api/rules/series_target + /api/books 即時生效 + /api/sheet/move_wishlist(remember_series=True)
+    monkeypatch.setattr(app_mod, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(app_mod, "get_bundle_root", lambda: tmp_path)
+    monkeypatch.setattr(paths_mod, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(paths_mod, "get_bundle_root", lambda: tmp_path)
+    monkeypatch.setattr(cfg_mod, "get_config_path", lambda: tmp_path / "config.json")
+
+    class _FakeGas29:
+        def is_configured(self): return True
+        def move_wishlist_target(self, from_sheet, to_sheet, book_key="", title="", isbn=""):
+            return {"moved": 1, "destination": "待購買清單" if to_sheet == "physical" else "電子書待購買清單"}
+        def get_state(self): return sheet_state
+
+    monkeypatch.setattr(app_mod, "GasClient", lambda *a, **kw: _FakeGas29())
+    monkeypatch.setattr(app_mod, "threading", type("_NoBg29", (), {
+        "Thread": staticmethod(lambda target=None, daemon=True, **kw: type("_T", (), {"start": lambda self: None})()),
+        "Lock": __import__("threading").Lock,
+        "RLock": __import__("threading").RLock,
+        "Event": __import__("threading").Event,
+        "Timer": __import__("threading").Timer,
+    }))
+
+    flask_app = app_mod.create_app()
+    client = flask_app.test_client()
+
+    from core.storage import LocalStorage
+    st = LocalStorage(tmp_path / "data" / "booktracker.db")
+    st.set_kv("sheet_state", sheet_state)
+    st.set_kv("latest_fetch", {
+        "fetched_at": "2026-12-18 15:00:00",
+        "books": [
+            {"title": "純實體示範作(03)", "series_name": "純實體示範作", "series_key": "純實體示範作", "publisher": "台灣角川", "book_key": "純實體示範作::v3::normal"},
+            {"title": "新釘選示範作(02)", "series_name": "新釘選示範作", "series_key": "新釘選示範作", "publisher": "台灣角川", "book_key": "新釘選示範作::v2::normal"},
+        ],
+        "reports": [],
+    })
+
+    # 1. 未釘選前：純實體示範作(03) 靠第 2 順位自動延續 physical；新釘選示範作(02) 走出版社 ebook
+    b0 = {b["title"]: b for b in client.get("/api/books").get_json()["books"]}
+    assert b0["純實體示範作(03)"]["target_sheet"] == "physical" and b0["純實體示範作(03)"]["target_source"] == "series_history"
+    assert b0["新釘選示範作(02)"]["target_sheet"] == "ebook" and b0["新釘選示範作(02)"]["target_source"] == "publisher"
+
+    # 2. 釘選「新釘選示範作」為 physical -> /api/books 立刻生效並標記 series_override
+    r_set = client.post("/api/rules/series_target", json={"action": "set", "series": "新釘選示範作", "target": "physical"})
+    assert r_set.status_code == 200 and r_set.get_json()["series_target_overrides"]["新釘選示範作"] == "physical"
+    b1 = {b["title"]: b for b in client.get("/api/books").get_json()["books"]}
+    assert b1["新釘選示範作(02)"]["target_sheet"] == "physical" and b1["新釘選示範作(02)"]["target_source"] == "series_override"
+
+    # 3. 關閉自動繼承 -> 純實體示範作(03) 立刻退回出版社 ebook
+    r_inh = client.post("/api/rules/series_target", json={"action": "toggle_inherit", "enabled": False})
+    assert r_inh.status_code == 200 and r_inh.get_json()["auto_inherit_series_target"] is False
+    b2 = {b["title"]: b for b in client.get("/api/books").get_json()["books"]}
+    assert b2["純實體示範作(03)"]["target_sheet"] == "ebook" and b2["純實體示範作(03)"]["target_source"] == "publisher"
+
+    # 4. 待購互轉 + remember_series=True 自動寫入 series_target_overrides
+    r_mv = client.post("/api/sheet/move_wishlist", json={
+        "from_sheet": "ebook", "to_sheet": "physical",
+        "book_key": "純電子示範作::v1::normal", "title": "純電子示範作(01)", "remember_series": True,
+    })
+    assert r_mv.status_code == 200 and r_mv.get_json()["series_target_overrides"]["純電子示範作"] == "physical"
+
+    # 5. 移除釘選 -> 恢復自動規則
+    r_rm = client.post("/api/rules/series_target", json={"action": "remove", "series": "新釘選示範作"})
+    assert r_rm.status_code == 200 and "新釘選示範作" not in r_rm.get_json()["series_target_overrides"]
+
+
 

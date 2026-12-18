@@ -1,10 +1,9 @@
 /**
- * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v2.8.0）
+ * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v2.9.0）
  * ============================================================
- * v2.8.0 升級重點：
- * 1. 手機端「🛒 我的待購總表」新增發售狀態分流（預設只看「✅ 已發售可購買」、點「📋 全部」上下分區＋未發售半透明標記、結帳誤勾未發售防呆提醒）。
- * 2. 支援雙向「實體／電子書出版社＋未指定預設歸屬」通用分流規則，適合各類閱讀族群。
- * 3. 完整保留 v2.7 單筆即時編輯、實體⇄電子互轉、借出標籤、誤刷復原、會場手動錄入與 ZXing-C++ WASM 條碼辨識。
+ * v2.9.0 升級重點：
+ * 1. 「刷新並修正現有表單」支援系列專屬分流釘選（series_target_overrides），手動指定改走實體／電子書的系列絕不被出版社規則蓋回。
+ * 2. 完整保留 v2.8 手機端「🛒 我的待購總表」已發售／未發售分流、雙向出版社分流、單筆即時編輯、實體⇄電子互轉、借出標籤與 ZXing-C++ WASM 條碼辨識。
  *
  * 更新部署方式：
  * 1. 全選貼上覆蓋 Code.gs 並按 Ctrl+S 儲存。
@@ -318,7 +317,7 @@ function doGet(e) {
     ok: true,
     spreadsheet_name: ss.getName(),
     sheets: sheets,
-    version: "2.8.0"
+    version: "2.9.0"
   });
 }
 
@@ -373,7 +372,8 @@ function doPost(e) {
       const res = refreshAndFixSheets_(
         Array.isArray(body.physical_publishers) ? body.physical_publishers : DEFAULT_PHYSICAL_PUBLISHERS,
         Array.isArray(body.ebook_publishers) ? body.ebook_publishers : [],
-        body.default_target_sheet || "ebook"
+        body.default_target_sheet || "ebook",
+        (body.series_target_overrides && typeof body.series_target_overrides === "object") ? body.series_target_overrides : {}
       );
       return jsonResponse_({ ok: true, result: res });
     }
@@ -914,7 +914,25 @@ function makeSeriesPrefixFromTitleJs_(title) {
 }
 
 
-function refreshAndFixSheets_(physicalPublishers, ebookPublishers, defaultTarget) {
+function resolveSeriesOverrideJs_(seriesKey, title, seriesTargetOverrides) {
+  if (!seriesTargetOverrides || typeof seriesTargetOverrides !== "object") return "";
+  const cand = [];
+  if (seriesKey) cand.push(String(seriesKey).trim().toLowerCase());
+  const fromTitle = makeSeriesPrefixFromTitleJs_(title);
+  if (fromTitle) cand.push(String(fromTitle).trim().toLowerCase());
+  const keys = Object.keys(seriesTargetOverrides);
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    const v = String(seriesTargetOverrides[k] || "").trim().toLowerCase();
+    if (v !== "physical" && v !== "ebook") continue;
+    const kn = String(k || "").trim().toLowerCase();
+    const kp = String(makeSeriesPrefixFromTitleJs_(k) || "").trim().toLowerCase();
+    if (cand.indexOf(kn) >= 0 || (kp && cand.indexOf(kp) >= 0)) return v;
+  }
+  return "";
+}
+
+function refreshAndFixSheets_(physicalPublishers, ebookPublishers, defaultTarget, seriesTargetOverrides) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sPhys = ensureSheet_(ss, SHEET_WISHLIST, WISHLIST_HEADERS, "#1e3a8a");
   const sEbook = ensureSheet_(ss, SHEET_EBOOK_WISHLIST, WISHLIST_HEADERS, "#0f766e");
@@ -1001,7 +1019,12 @@ function refreshAndFixSheets_(physicalPublishers, ebookPublishers, defaultTarget
     row[11] = normalizeDateJs_(row[11]);
     row[COL_ISBN] = normalizeIsbnJs_(row[COL_ISBN]);
 
-    if (isPhysicalPublisherJs_(pub, physicalPublishers, ebookPublishers, defaultTarget)) {
+    const skForRoute = extractSeriesPrefixForSort_(row);
+    const ovRoute = resolveSeriesOverrideJs_(skForRoute, title, seriesTargetOverrides);
+    const goPhysical = ovRoute
+      ? (ovRoute === "physical")
+      : isPhysicalPublisherJs_(pub, physicalPublishers, ebookPublishers, defaultTarget);
+    if (goPhysical) {
       newPhys.push(row);
     } else {
       newEbook.push(row);

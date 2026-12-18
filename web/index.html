@@ -1526,6 +1526,10 @@
             <option value="金石堂">金石堂</option>
             <option value="東立官網">東立官網（預告／新刊）</option>
             <option value="台灣角川官網">台灣角川官網（預購／特裝）</option>
+            <option value="青文官網">青文官網（預定表／預購）</option>
+            <option value="尖端官網">尖端官網（即將上市／預購）</option>
+            <option value="長鴻官網">長鴻官網（月表／新刊）</option>
+            <option value="台灣東販官網">台灣東販官網（本月新刊／預購）</option>
           </select>
           <div id="pub-dropdown" class="pub-dropdown">
             <button type="button" id="btn-pub-dropdown" class="pub-dropdown-btn">🏢 全部出版社 ▾</button>
@@ -1864,11 +1868,11 @@
           <table>
             <thead>
               <tr>
-                <th>啟用追蹤</th><th>特別關注</th><th>系列名</th><th>目前最高集數</th><th>追蹤來源</th><th>待買冊數</th><th>已買冊數</th><th>備註</th>
+                <th>啟用追蹤</th><th>特別關注</th><th>系列名</th><th>待購分流規則</th><th>目前最高集數</th><th>追蹤來源</th><th>待買冊數</th><th>已買冊數</th><th>備註</th>
               </tr>
             </thead>
             <tbody id="tracked-body">
-              <tr><td colspan="8" style="color:var(--muted);text-align:center;">請先連線 Google 試算表並按「重新從所有分頁彙整」</td></tr>
+              <tr><td colspan="9" style="color:var(--muted);text-align:center;">請先連線 Google 試算表並按「重新從所有分頁彙整」</td></tr>
             </tbody>
           </table>
         </div>
@@ -1981,6 +1985,26 @@
             <option value="ebook">📱 預設歸入「電子書待購買清單」（未列於上方者全進電子書）</option>
             <option value="physical">📦 預設歸入「實體待購買清單」（未列於上方者全進實體書）</option>
           </select>
+
+          <label>📌 系列專屬分流與舊書習慣（方案 B）</label>
+          <div>
+            <label style="display:inline-flex;align-items:center;gap:6px;margin-bottom:8px;">
+              <input type="checkbox" id="cfg-auto-inherit-target" checked />
+              <span>🔁 <strong>自動繼承既有書單習慣</strong>（第 2 順位：若試算表內某系列過去買過的集數全為實體或全為電子，續集自動接續；曾混買則不猜測）</span>
+            </label>
+            <div style="font-size:0.78rem;color:var(--muted);margin-bottom:6px;">
+              📌 <strong>已釘選專屬分流的系列（第 1 順位・最高優先，不受出版社規則影響）：</strong>可在新書卡片點 <code>⇄</code>、待購互轉或追蹤系列頁隨時釘選，亦可於下方新增／移除。
+            </div>
+            <div id="cfg-series-target-chips" class="rule-chips" style="margin-bottom:8px;"></div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <input type="text" id="cfg-st-series-input" placeholder="輸入系列名稱（例：魔女之旅）" style="min-width:200px;flex:1;max-width:300px;" />
+              <select id="cfg-st-target-select" style="width:auto;">
+                <option value="physical">📦 固定實體待購</option>
+                <option value="ebook">📱 固定電子書待購</option>
+              </select>
+              <button type="button" id="btn-cfg-st-add" class="btn btn-sm btn-primary">➕ 釘選系列</button>
+            </div>
+          </div>
 
           <label>⭐ 常用出版社（新書頁快選）</label>
           <div>
@@ -2383,6 +2407,18 @@
       <div style="display:flex;flex-direction:column;gap:8px;" id="rp-actions"></div>
       <div class="modal-actions" style="margin-top:12px;">
         <button id="btn-rp-close" class="btn btn-sm">取消</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 系列專屬分流選擇彈窗（單次切換 vs 記住此系列以後續集接續） -->
+  <div id="series-target-modal" class="modal-backdrop">
+    <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:500px;">
+      <h3 id="stm-title" style="color:#93c5fd;">🎯 調整待購分流規則</h3>
+      <div id="stm-desc" style="font-size:0.86rem;color:var(--muted);margin-bottom:12px;line-height:1.55;"></div>
+      <div id="stm-body" style="display:flex;flex-direction:column;gap:8px;"></div>
+      <div class="modal-actions" style="margin-top:14px;">
+        <button type="button" id="btn-stm-close" class="btn btn-sm">取消</button>
       </div>
     </div>
   </div>
@@ -3002,7 +3038,14 @@
       }
 
       const isPhys = b.target_sheet === "physical";
-      const targetBadge = `<span class="badge ${isPhys ? "badge-blue" : "badge-teal"} target-toggle" data-key="${esc(b.book_key)}" title="點擊可在「實體書待購」與「電子書待購」間自由切換">${isPhys ? "📦 實體待購 ⇄" : "📱 電子書待購 ⇄"}</span>`;
+      const tgtSrc = b.target_source || "publisher";
+      const tgtMark = tgtSrc === "series_override" ? " 📌" : (tgtSrc === "series_history" ? " 🔁" : "");
+      const tgtTip = tgtSrc === "series_override"
+        ? "📌 已釘選此系列固定走此分流；點擊可單次切換或取消釘選"
+        : (tgtSrc === "series_history"
+          ? "🔁 依既有書單習慣自動接續此分流；點擊可單次切換或永久釘選"
+          : "點擊可單次切換實體／電子書，或釘選記憶此系列以後都照此分流");
+      const targetBadge = `<span class="badge ${isPhys ? "badge-blue" : "badge-teal"} target-toggle" data-key="${esc(b.book_key)}" title="${esc(tgtTip)}">${isPhys ? "📦 實體待購" : "📱 電子書待購"}${tgtMark} ⇄</span>`;
       const pubName = (b.publisher || "").trim();
       const pubStyle = PUB_STYLE[pubName] || { wm: "#94a3b8", grad: "linear-gradient(135deg,#334155,#0f172a)" };
       const wmText = pubName || "未標示";
@@ -3119,13 +3162,11 @@
         });
       });
       container.querySelectorAll(".target-toggle").forEach(el => {
-        el.addEventListener("click", () => {
+        el.addEventListener("click", (ev) => {
+          ev.stopPropagation();
           const k = el.dataset.key;
           const book = state.books.find(x => x.book_key === k);
-          if (book) {
-            book.target_sheet = (book.target_sheet === "physical") ? "ebook" : "physical";
-            renderBooks();
-          }
+          if (book) openSeriesTargetModalForBook(book);
         });
       });
       container.querySelectorAll(".qa-vip").forEach(btn => {
@@ -3746,6 +3787,105 @@
       }
     }
 
+    function _normSeriesLookup(name) {
+      return String(name || "").trim().toLowerCase().replace(/[\s\(\)（）【】\[\]~～\-－:：!！?？、,，.。]+/g, "");
+    }
+
+    function findSeriesOverride(seriesName, seriesKey) {
+      const ov = (state.config && state.config.series_target_overrides) || {};
+      const cands = [seriesKey, seriesName, _normSeriesLookup(seriesName)].filter(Boolean).map(s => String(s).toLowerCase());
+      for (const [k, v] of Object.entries(ov)) {
+        const kl = String(k).trim().toLowerCase();
+        const kn = _normSeriesLookup(k);
+        if (cands.includes(kl) || (kn && cands.includes(kn))) return { key: k, target: v };
+      }
+      return null;
+    }
+
+    async function mutateSeriesTargetRule(payload) {
+      const res = await api("/api/rules/series_target", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!state.config) state.config = {};
+      if (res.series_target_overrides) state.config.series_target_overrides = res.series_target_overrides;
+      if (typeof res.auto_inherit_series_target === "boolean") state.config.auto_inherit_series_target = res.auto_inherit_series_target;
+      renderSeriesTargetChips();
+      await loadCachedBooks(false);
+      renderTrackedTable();
+      return res;
+    }
+
+    function openSeriesTargetModalForBook(book) {
+      const modal = document.getElementById("series-target-modal");
+      const sName = String(book.series_name || book.title || "").trim();
+      const curPhys = book.target_sheet === "physical";
+      const nextTarget = curPhys ? "ebook" : "physical";
+      const nextLbl = nextTarget === "physical" ? "📦 實體待購（待購買清單）" : "📱 電子書待購（電子書待購買清單）";
+      const curLbl = curPhys ? "📦 實體待購" : "📱 電子書待購";
+      const existingOv = findSeriesOverride(sName, book.series_key);
+
+      document.getElementById("stm-title").textContent = `🎯 調整《${sName}》待購分流`;
+      document.getElementById("stm-desc").innerHTML =
+        `目前本書分流：<strong>${curLbl}</strong>` +
+        (existingOv ? ` <span class="badge badge-blue">📌 已釘選系列專屬</span>` : (book.target_source === "series_history" ? ` <span class="badge badge-purple">🔁 延續舊書習慣</span>` : ` <span class="badge">🏢 依出版社規則</span>`)) +
+        `<br/>請選擇只改這一本，或是讓「<strong>${esc(sName)}</strong>」未來所有續集自動接續新規則：`;
+
+      const body = document.getElementById("stm-body");
+      body.innerHTML = "";
+
+      const bOnce = document.createElement("button");
+      bOnce.type = "button";
+      bOnce.className = "btn";
+      bOnce.style.justifyContent = "flex-start";
+      bOnce.textContent = `⚡ 僅改這一本為「${nextLbl}」（單次切換，不影響未來續集）`;
+      bOnce.onclick = () => {
+        book.target_sheet = nextTarget;
+        book.target_source = "manual_once";
+        modal.classList.remove("open");
+        renderBooks();
+        showToast(`已單次切換本書為「${nextLbl}」`);
+      };
+      body.appendChild(bOnce);
+
+      const bPin = document.createElement("button");
+      bPin.type = "button";
+      bPin.className = "btn btn-primary";
+      bPin.style.justifyContent = "flex-start";
+      bPin.textContent = `📌 記住此系列以後都改走「${nextLbl}」（續集自動接續）`;
+      bPin.onclick = async () => {
+        try {
+          await mutateSeriesTargetRule({ action: "set", series: sName, target: nextTarget });
+          modal.classList.remove("open");
+          showToast(`📌 已釘選系列《${sName}》今後一律歸入「${nextLbl}」！`);
+        } catch (e) { showToast("儲存系列分流失敗：" + e.message, true); }
+      };
+      body.appendChild(bPin);
+
+      if (existingOv) {
+        const bUnpin = document.createElement("button");
+        bUnpin.type = "button";
+        bUnpin.className = "btn btn-warn";
+        bUnpin.style.justifyContent = "flex-start";
+        bUnpin.textContent = `↩️ 取消《${existingOv.key}》系列釘選（恢復舊書習慣／出版社自動規則）`;
+        bUnpin.onclick = async () => {
+          try {
+            await mutateSeriesTargetRule({ action: "remove", series: existingOv.key });
+            modal.classList.remove("open");
+            showToast(`↩️ 已取消系列《${existingOv.key}》的專屬分流釘選`);
+          } catch (e) { showToast("取消失敗：" + e.message, true); }
+        };
+        body.appendChild(bUnpin);
+      }
+
+      modal.classList.add("open");
+    }
+
+    document.getElementById("btn-stm-close").addEventListener("click", () => {
+      document.getElementById("series-target-modal").classList.remove("open");
+    });
+
     window.moveWishlistRow = async (idx) => {
       const r = (state._wishlistRendered || [])[idx];
       if (!r) return;
@@ -3753,23 +3893,43 @@
       const fromSheet = state.activeWishlistTab === "ebook" ? "ebook" : "physical";
       const toSheet = fromSheet === "ebook" ? "physical" : "ebook";
       const destLbl = toSheet === "ebook" ? "📱 電子書待購買清單" : "📦 待購買清單（實體）";
-      if (!confirm(`確定要將《${title}》搬移至「${destLbl}」嗎？`)) return;
-      try {
-        const res = await api("/api/sheet/move_wishlist", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            from_sheet: fromSheet,
-            to_sheet: toSheet,
-            book_key: String(r["辨識鍵"] || title),
-            title,
-            isbn: String(r["ISBN"] || ""),
-          }),
-        });
-        showToast(`⇄ 已搬移至「${res.destination || destLbl}」：《${title}》`);
-        await loadCachedSheetState();
-        await loadCachedBooks(false);
-      } catch (e) { showToast("搬移失敗：" + e.message, true); }
+      const modal = document.getElementById("series-target-modal");
+      document.getElementById("stm-title").textContent = `⇄ 搬移至「${destLbl}」`;
+      document.getElementById("stm-desc").innerHTML = `確定要將《<strong>${esc(title)}</strong>》搬移至「<strong>${destLbl}</strong>」嗎？`;
+      const body = document.getElementById("stm-body");
+      body.innerHTML = `
+        <label style="display:flex;align-items:flex-start;gap:8px;padding:10px 12px;border-radius:10px;border:1px solid rgba(96,165,250,0.4);background:rgba(30,58,138,0.22);font-size:0.84rem;cursor:pointer;">
+          <input type="checkbox" id="stm-remember-series" checked style="margin-top:3px;" />
+          <span>📌 <strong>順便記住此系列以後續集一律自動走「${destLbl}」</strong><br/><span style="color:var(--muted);font-size:0.78rem;">勾選後系統會將此系列釘選至主程式設定，未來出新集數不必再手動搬移！</span></span>
+        </label>
+        <button type="button" id="stm-confirm-move" class="btn btn-primary" style="justify-content:center;">✅ 確認搬移${toSheet === "physical" ? "至實體待購" : "至電子書待購"}</button>
+      `;
+      document.getElementById("stm-confirm-move").onclick = async () => {
+        const remember = Boolean(document.getElementById("stm-remember-series").checked);
+        modal.classList.remove("open");
+        try {
+          const res = await api("/api/sheet/move_wishlist", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              from_sheet: fromSheet,
+              to_sheet: toSheet,
+              book_key: String(r["辨識鍵"] || title),
+              title,
+              isbn: String(r["ISBN"] || ""),
+              remember_series: remember,
+            }),
+          });
+          if (res.series_target_overrides && state.config) {
+            state.config.series_target_overrides = res.series_target_overrides;
+            renderSeriesTargetChips();
+          }
+          showToast(`⇄ 已搬移至「${res.destination || destLbl}」：《${title}》${remember ? "（並已釘選系列分流📌）" : ""}`);
+          await loadCachedSheetState();
+          await loadCachedBooks(false);
+        } catch (e) { showToast("搬移失敗：" + e.message, true); }
+      };
+      modal.classList.add("open");
     };
 
     window.openEditBookModal = (sheetType, idx) => {
@@ -3885,6 +4045,7 @@
       }
       state.sheetState = res.state || {};
       state.trackedList = res.tracked_summary || [];
+      state.seriesHistoryTargets = res.series_history_targets || {};
       if (state.sheetState.sheets && state.sheetState.sheets.length) {
         const sheetsHtml = (state.sheetState.sheets || []).map(s => `<span class="badge badge-blue" style="margin:2px;">${esc(s.name)}（${s.rows} 筆）</span>`).join(" ");
         const ov = document.getElementById("sheet-overview");
@@ -4454,17 +4615,32 @@
       });
       document.getElementById("tracked-count-label").textContent = `共 ${filtered.length} 個系列`;
       if (!filtered.length) {
-        tbody.innerHTML = `<tr><td colspan="8" style="color:var(--muted);text-align:center;">尚無追蹤系列資料</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="9" style="color:var(--muted);text-align:center;">尚無追蹤系列資料</td></tr>`;
         return;
       }
+      const histMap = state.seriesHistoryTargets || {};
+      const inheritOn = !state.config || state.config.auto_inherit_series_target !== false;
       tbody.innerHTML = filtered.slice(0, 500).map((s) => {
         const vipInfo = isRowMatchedVip(s.series_name, "");
         const vipBtn = `<button type="button" class="qa-btn qa-vip ${vipInfo.isVip ? "on" : ""}" data-series="${esc(s.series_name)}">${vipInfo.isVip ? "👑 已關注" : "👑 特別關注"}</button>`;
+        const ov = findSeriesOverride(s.series_name, s.series_key);
+        const curVal = ov ? ov.target : "auto";
+        const histTgt = histMap[s.series_key] || "";
+        const autoLabel = (inheritOn && histTgt)
+          ? (histTgt === "physical" ? "🔁 自動（延續實體）" : "🔁 自動（延續電子書）")
+          : "🏢 跟隨出版社規則";
         return `
           <tr>
             <td><input type="checkbox" class="tr-enable-chk" data-name="${esc(s.series_name)}" ${s.enabled ? "checked" : ""} /></td>
             <td>${vipBtn}</td>
             <td class="wrap"><strong>${esc(s.series_name)}</strong></td>
+            <td>
+              <select class="tr-route-sel" data-series="${esc(s.series_name)}" style="font-size:0.78rem;padding:4px 6px;min-width:142px;border-color:${curVal === "physical" ? "rgba(59,130,246,0.65)" : (curVal === "ebook" ? "rgba(20,184,166,0.65)" : "var(--border)")};">
+                <option value="auto" ${curVal === "auto" ? "selected" : ""}>${autoLabel}</option>
+                <option value="physical" ${curVal === "physical" ? "selected" : ""}>📌 固定實體待購</option>
+                <option value="ebook" ${curVal === "ebook" ? "selected" : ""}>📌 固定電子書待購</option>
+              </select>
+            </td>
             <td>${esc(s.max_volume_label || "—")}</td>
             <td><span class="badge badge-purple">${esc(s.sources || "")}</span></td>
             <td>${s.wishlist_count || 0}</td>
@@ -4478,6 +4654,21 @@
         chk.addEventListener("change", () => {
           const item = state.trackedList.find(x => x.series_name === chk.dataset.name);
           if (item) item.enabled = chk.checked;
+        });
+      });
+      tbody.querySelectorAll(".tr-route-sel").forEach(sel => {
+        sel.addEventListener("change", async () => {
+          const sName = sel.dataset.series;
+          const v = sel.value;
+          try {
+            if (v === "auto") {
+              await mutateSeriesTargetRule({ action: "remove", series: sName });
+              showToast(`↩️ 已將《${sName}》恢復為自動分流規則`);
+            } else {
+              await mutateSeriesTargetRule({ action: "set", series: sName, target: v });
+              showToast(`📌 已釘選《${sName}》以後固定走「${v === "physical" ? "實體待購" : "電子書待購"}」`);
+            }
+          } catch (e) { showToast("更新分流規則失敗：" + e.message, true); }
         });
       });
       tbody.querySelectorAll(".qa-vip").forEach(btn => {
@@ -4624,6 +4815,8 @@
       document.getElementById("cfg-physical-pubs").value = getPubListFromConfig("physical_publishers", ["東立"]).join(", ");
       document.getElementById("cfg-ebook-pubs").value = getPubListFromConfig("ebook_publishers", ["台灣角川", "青文", "台灣東販"]).join(", ");
       document.getElementById("cfg-default-target").value = (state.config.default_target_sheet === "physical") ? "physical" : "ebook";
+      document.getElementById("cfg-auto-inherit-target").checked = state.config.auto_inherit_series_target !== false;
+      renderSeriesTargetChips();
       document.getElementById("cfg-fav-pubs").value = getPubListFromConfig("favorite_publishers", ["東立", "台灣角川", "青文", "台灣東販"]).join(", ");
       renderSettingsPublisherChips();
       syncPublisherQuickButtons();
@@ -4764,6 +4957,8 @@
         physical_publishers: _parsePubCsv(document.getElementById("cfg-physical-pubs").value),
         ebook_publishers: _parsePubCsv(document.getElementById("cfg-ebook-pubs").value),
         default_target_sheet: document.getElementById("cfg-default-target").value === "physical" ? "physical" : "ebook",
+        auto_inherit_series_target: document.getElementById("cfg-auto-inherit-target").checked,
+        series_target_overrides: (state.config && state.config.series_target_overrides) ? { ...state.config.series_target_overrides } : {},
         favorite_publishers: _parsePubCsv(document.getElementById("cfg-fav-pubs").value),
         include_legacy_missing_for_tracking: document.getElementById("cfg-inc-missing").checked,
         discord_bot_token: document.getElementById("cfg-discord-token").value.trim(),
@@ -5086,6 +5281,50 @@
         });
       });
     }
+
+    function renderSeriesTargetChips() {
+      const box = document.getElementById("cfg-series-target-chips");
+      if (!box) return;
+      const ov = (state.config && state.config.series_target_overrides) || {};
+      const entries = Object.entries(ov);
+      if (!entries.length) {
+        box.innerHTML = `<span style="font-size:0.78rem;color:var(--muted);">尚未釘選任何系列（可於新書卡片點擊 ⇄、待購清單互轉或追蹤系列分頁隨時釘選）</span>`;
+        return;
+      }
+      box.innerHTML = entries.map(([sName, tgt]) => {
+        const isPhys = tgt === "physical";
+        const badgeStyle = isPhys
+          ? "background:rgba(37,99,235,0.22);border-color:rgba(96,165,250,0.65);color:#bfdbfe;"
+          : "background:rgba(13,148,136,0.22);border-color:rgba(45,212,191,0.65);color:#99f6e4;";
+        return `<span class="rule-chip" style="${badgeStyle}">${isPhys ? "📦 固定實體" : "📱 固定電子書"}：${esc(sName)} <button type="button" title="移除釘選" onclick="removeSeriesTargetRule('${esc(sName).replace(/'/g, "\\'")}')">×</button></span>`;
+      }).join("");
+    }
+
+    window.removeSeriesTargetRule = async (seriesName) => {
+      try {
+        await mutateSeriesTargetRule({ action: "remove", series: seriesName });
+        showToast(`↩️ 已取消《${seriesName}》的系列分流釘選`);
+      } catch (e) { showToast("移除失敗：" + e.message, true); }
+    };
+
+    document.getElementById("btn-cfg-st-add").addEventListener("click", async () => {
+      const inp = document.getElementById("cfg-st-series-input");
+      const sel = document.getElementById("cfg-st-target-select");
+      const val = (inp.value || "").trim();
+      if (!val) { showToast("請先輸入系列名稱", true); return; }
+      try {
+        await mutateSeriesTargetRule({ action: "set", series: val, target: sel.value });
+        inp.value = "";
+        showToast(`📌 已釘選系列《${val}》為「${sel.value === "physical" ? "實體待購" : "電子書待購"}」`);
+      } catch (e) { showToast("釘選失敗：" + e.message, true); }
+    });
+
+    document.getElementById("cfg-auto-inherit-target").addEventListener("change", async (e) => {
+      try {
+        await mutateSeriesTargetRule({ action: "toggle_inherit", enabled: Boolean(e.target.checked) });
+        showToast(e.target.checked ? "🔁 已啟用自動繼承既有書單習慣" : "已停用自動繼承既有書單習慣");
+      } catch (err) { showToast("切換失敗：" + err.message, true); }
+    });
 
     function renderRuleChips() {
       const vip = state.config.vip_watch || { series: [], authors: [], keywords: [] };

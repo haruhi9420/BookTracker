@@ -130,14 +130,16 @@ class GasClient:
         physical_publishers: Optional[List[str]] = None,
         ebook_publishers: Optional[List[str]] = None,
         default_target_sheet: str = "ebook",
+        series_target_overrides: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
-        """一鍵刷新並修正現有試算表：移除系列名欄位、統一出版社名稱、依雙向出版社規則自動分流並重排。"""
+        """一鍵刷新並修正現有試算表：移除系列名欄位、統一出版社名稱、依系列專屬釘選＋雙向出版社規則自動分流並重排。"""
         return self._post(
             "refresh_and_fix_sheets",
             {
                 "physical_publishers": physical_publishers if physical_publishers is not None else ["東立"],
                 "ebook_publishers": ebook_publishers or [],
                 "default_target_sheet": default_target_sheet or "ebook",
+                "series_target_overrides": series_target_overrides or {},
             },
         ).get("result", {})
 

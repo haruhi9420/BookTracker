@@ -12,7 +12,17 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "gas_token": "",
     "categories": ["輕小說", "漫畫"],
     "limit_per_category": 60,
-    "store_priority": ["博客來", "誠品線上", "金石堂", "東立官網", "台灣角川官網"],
+    "store_priority": [
+        "博客來",
+        "誠品線上",
+        "金石堂",
+        "東立官網",
+        "台灣角川官網",
+        "青文官網",
+        "尖端官網",
+        "長鴻官網",
+        "台灣東販官網",
+    ],
     "dedup_priority": ["price", "store", "completeness"],
     "enrich_weights": {
         "isbn_bonus": 18,
@@ -25,6 +35,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "physical_publishers": ["東立"],
     "ebook_publishers": ["台灣角川", "青文", "台灣東販"],
     "default_target_sheet": "ebook",
+    "series_target_overrides": {},
+    "auto_inherit_series_target": True,
     "favorite_publishers": ["東立", "台灣角川", "青文", "台灣東販"],
     "enabled_scrapers": {
         "books": True,
@@ -33,6 +45,10 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "kingstone": True,
         "tongli_official": True,
         "kadokawa_official": True,
+        "chingwin_official": True,
+        "spp_official": True,
+        "egmanga_official": True,
+        "tohan_official": True,
     },
     "discord_bot_token": "",
     "discord_channel_ids": [],
@@ -157,6 +173,12 @@ def load_config() -> Dict[str, Any]:
         bs["auto_transfer_on_scan"] = False
     else:
         bs["auto_transfer_on_scan"] = (bs["scan_mode"] == "auto")
+    # 確保新增的官網來源自動補入既有 config.json 的 store_priority 尾端（不影響使用者原有排序）
+    sp = cfg.get("store_priority")
+    if isinstance(sp, list):
+        for st_name in DEFAULT_CONFIG["store_priority"]:
+            if st_name not in sp:
+                sp.append(st_name)
     if not path.exists() and not loaded:
         save_config(cfg)
     return cfg
@@ -191,6 +213,17 @@ def save_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
         bs["auto_transfer_on_scan"] = False
     if merged.get("default_target_sheet") not in ("ebook", "physical"):
         merged["default_target_sheet"] = "ebook"
+    # 確保 series_target_overrides 永遠為乾淨 {系列名: "physical"|"ebook"} 字典
+    raw_so = merged.get("series_target_overrides")
+    if isinstance(raw_so, dict):
+        merged["series_target_overrides"] = {
+            str(k).strip(): str(v).strip().lower()
+            for k, v in raw_so.items()
+            if str(k).strip() and str(v).strip().lower() in ("physical", "ebook")
+        }
+    else:
+        merged["series_target_overrides"] = {}
+    merged["auto_inherit_series_target"] = bool(merged.get("auto_inherit_series_target", True))
     # 確保 blacklist 內新欄位永遠為 list
     bl = merged.setdefault("blacklist", {})
     for bk in ("series", "authors", "keywords", "publishers", "genres"):

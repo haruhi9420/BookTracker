@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass, asdict
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 
 # 書名前綴分類／行銷標籤（比對系列時移除）
@@ -156,27 +156,118 @@ def normalize_publisher(raw_publisher: str) -> str:
     return cleaned
 
 
+def build_series_history_targets(sheet_state: Optional[Dict[str, Any]]) -> Dict[str, str]:
+    """
+    從試算表既有書單（待購買清單／電子書待購買清單／已購買清單(新)）歸納各系列的歷史購買版本：
+    - 某系列所有已存在集數「全部皆為實體」 -> {series_key: "physical"}
+    - 某系列所有已存在集數「全部皆為電子書」 -> {series_key: "ebook"}
+    - 曾同時買過實體與電子書（混買） -> 不自動猜測，交回手動釘選或出版社規則
+    """
+    if not isinstance(sheet_state, dict):
+        return {}
+    buckets: Dict[str, set] = {}
+
+    def _record(row: Dict[str, Any], target: str) -> None:
+        title = str(row.get("書名") or row.get("title") or "").strip()
+        if not title:
+            return
+        sk = parse_book_title(title).series_key
+        if not sk:
+            return
+        buckets.setdefault(sk, set()).add(target)
+
+    for r in (sheet_state.get("wishlist") or []):
+        if isinstance(r, dict):
+            _record(r, "physical")
+    for r in (sheet_state.get("ebook_wishlist") or []):
+        if isinstance(r, dict):
+            _record(r, "ebook")
+    for r in (sheet_state.get("purchased") or []):
+        if isinstance(r, dict):
+            note = str(r.get("備註") or r.get("note") or "")
+            _record(r, "ebook" if "[電子書]" in note else "physical")
+
+    result: Dict[str, str] = {}
+    for sk, targets in buckets.items():
+        if len(targets) == 1:
+            result[sk] = next(iter(targets))
+    return result
+
+
+def _match_series_override(
+    series_name: str,
+    series_key: str,
+    overrides: Optional[Dict[str, str]],
+) -> str:
+    if not isinstance(overrides, dict) or not overrides:
+        return ""
+    cand_keys = []
+    if series_key:
+        cand_keys.append(series_key)
+    if series_name:
+        pk = parse_book_title(series_name).series_key
+        if pk and pk not in cand_keys:
+            cand_keys.append(pk)
+        s_low = series_name.strip().lower()
+        if s_low and s_low not in cand_keys:
+            cand_keys.append(s_low)
+    if not cand_keys:
+        return ""
+    for k, v in overrides.items():
+        val = str(v or "").strip().lower()
+        if val not in ("physical", "ebook"):
+            continue
+        k_str = str(k or "").strip()
+        if not k_str:
+            continue
+        k_low = k_str.lower()
+        k_sk = parse_book_title(k_str).series_key
+        if k_low in cand_keys or (k_sk and k_sk in cand_keys):
+            return val
+    return ""
+
+
 def classify_purchase_target(
     publisher: str,
     physical_publishers: Optional[List[str]] = None,
     ebook_publishers: Optional[List[str]] = None,
     default_target_sheet: str = "ebook",
-) -> str:
+    *,
+    series_name: str = "",
+    series_key: str = "",
+    series_target_overrides: Optional[Dict[str, str]] = None,
+    series_history_targets: Optional[Dict[str, str]] = None,
+    auto_inherit_series_target: bool = False,
+    return_reason: bool = False,
+):
     """
-    依雙向出版社規則決定寫入目標分頁（v2.8.0 通用版，100% 相容舊版呼叫）：
-    1. 若出版社在 physical_publishers -> "physical"（待購買清單）
-    2. 若出版社在 ebook_publishers -> "ebook"（電子書待購買清單）
-    3. 其餘未指定或空白出版社 -> 依 default_target_sheet（"physical" 或 "ebook"，預設 "ebook"）
+    v2.9.0 三層優先權待購分流引擎（100% 相容舊版 4 參數呼叫）：
+    - 第 1 順位（最高）：series_target_overrides（使用者釘選記憶的系列專屬實體／電子書規則）
+    - 第 2 順位（選配）：auto_inherit_series_target=True 且試算表舊書單該系列全為單一版本（不猜混買）
+    - 第 3 順位（保底）：雙向出版社分流（physical_publishers -> ebook_publishers -> default_target_sheet）
     """
+    eff_sk = series_key or (parse_book_title(series_name).series_key if series_name else "")
+
+    ov = _match_series_override(series_name, eff_sk, series_target_overrides)
+    if ov:
+        return (ov, "series_override") if return_reason else ov
+
+    if auto_inherit_series_target and eff_sk and isinstance(series_history_targets, dict):
+        hist = str(series_history_targets.get(eff_sk) or "").strip().lower()
+        if hist in ("physical", "ebook"):
+            return (hist, "series_history") if return_reason else hist
+
     phys_list = physical_publishers if physical_publishers is not None else ["東立"]
     phys_set = {normalize_publisher(p) for p in phys_list if p}
     ebook_set = {normalize_publisher(p) for p in (ebook_publishers or []) if p}
     norm_pub = normalize_publisher(publisher)
     if norm_pub and norm_pub in phys_set:
-        return "physical"
-    if norm_pub and norm_pub in ebook_set:
-        return "ebook"
-    return "physical" if str(default_target_sheet or "").strip().lower() == "physical" else "ebook"
+        res = "physical"
+    elif norm_pub and norm_pub in ebook_set:
+        res = "ebook"
+    else:
+        res = "physical" if str(default_target_sheet or "").strip().lower() == "physical" else "ebook"
+    return (res, "publisher") if return_reason else res
 
 
 @dataclass

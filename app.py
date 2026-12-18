@@ -46,7 +46,13 @@ from core.cover_resolver import resolve_missing_covers
 from core.gas_client import GasClient, GasClientError
 from core.logger import get_action_logger
 from core.models import BookItem, deduplicate_books
-from core.normalizer import classify_purchase_target, normalize_isbn, normalize_publisher, parse_book_title
+from core.normalizer import (
+    build_series_history_targets,
+    classify_purchase_target,
+    normalize_isbn,
+    normalize_publisher,
+    parse_book_title,
+)
 from core.notifier import dispatch_notification, dispatch_release_countdown_notification, play_scan_sound
 from core.organizer import (
     annotate_new_books,
@@ -70,7 +76,7 @@ from core.scraper_loader import load_external_scrapers
 from core.storage import LocalStorage
 from core.tray import start_system_tray
 
-APP_VERSION = "2.8.0"
+APP_VERSION = "2.9.0"
 
 # 背景長任務狀態（例如批量補齊舊書資訊）
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -122,6 +128,31 @@ def create_app() -> Flask:
         if def_t not in ("physical", "ebook"):
             def_t = "ebook"
         return phys, ebook, def_t
+
+    def _resolve_book_target(
+        cfg_obj: Dict[str, Any],
+        publisher: str,
+        *,
+        title: str = "",
+        series_name: str = "",
+        series_key: str = "",
+        history_targets: Optional[Dict[str, str]] = None,
+    ):
+        phys, ebook, def_t = _routing_cfg(cfg_obj)
+        s_name = series_name or (parse_book_title(title).series_name if title else "")
+        s_key = series_key or (parse_book_title(title or s_name).series_key if (title or s_name) else "")
+        return classify_purchase_target(
+            publisher,
+            physical_publishers=phys,
+            ebook_publishers=ebook,
+            default_target_sheet=def_t,
+            series_name=s_name,
+            series_key=s_key,
+            series_target_overrides=cfg_obj.get("series_target_overrides") or {},
+            series_history_targets=history_targets or {},
+            auto_inherit_series_target=bool(cfg_obj.get("auto_inherit_series_target", True)),
+            return_reason=True,
+        )
 
     def run_fetch_books(trigger: str = "manual") -> Dict[str, Any]:
         t_all = time.monotonic()
@@ -296,9 +327,20 @@ def create_app() -> Flask:
         )
         annotated = annotate_new_books(deduped, index)
         books_dicts = [b.to_dict() for b in annotated]
+        series_history_targets = build_series_history_targets(state)
         vip_cfg = cfg.get("vip_watch") or {}
         bl_cfg = cfg.get("blacklist") or {}
         for bd in books_dicts:
+            tgt, tgt_src = _resolve_book_target(
+                cfg,
+                bd.get("publisher", ""),
+                title=bd.get("title", ""),
+                series_name=bd.get("series_name", ""),
+                series_key=bd.get("series_key", ""),
+                history_targets=series_history_targets,
+            )
+            bd["target_sheet"] = tgt
+            bd["target_source"] = tgt_src
             is_vip, vip_reasons = match_vip_watch(bd, vip_cfg)
             is_bl, bl_reasons = match_blacklist(
                 bd,
@@ -1262,6 +1304,7 @@ def create_app() -> Flask:
             )
             reannotate_book_dicts(latest.get("books", []), live_index)
         series_pub_map = build_series_publisher_map(state_cache, legacy_cache)
+        series_history_targets = build_series_history_targets(state_cache)
         vip_cfg = cfg.get("vip_watch") or {}
         bl_cfg = cfg.get("blacklist") or {}
         for b in latest.get("books", []):
@@ -1270,12 +1313,16 @@ def create_app() -> Flask:
                 sk = b.get("series_key") or parse_book_title(b.get("title", "")).series_key
                 pub = series_pub_map.get(sk, "")
             b["publisher"] = pub
-            b["target_sheet"] = classify_purchase_target(
+            tgt, tgt_src = _resolve_book_target(
+                cfg,
                 pub,
-                physical_publishers=phys_pubs,
-                ebook_publishers=ebook_pubs,
-                default_target_sheet=def_target,
+                title=b.get("title", ""),
+                series_name=b.get("series_name", ""),
+                series_key=b.get("series_key", ""),
+                history_targets=series_history_targets,
             )
+            b["target_sheet"] = tgt
+            b["target_source"] = tgt_src
             b["dismissed"] = b.get("book_key") in dismissed
             is_vip, vip_reasons = match_vip_watch(b, vip_cfg)
             is_bl, bl_reasons = match_blacklist(
@@ -1509,17 +1556,21 @@ def create_app() -> Flask:
         try:
             cfg = load_config()
             phys_pubs, ebook_pubs, def_target = _routing_cfg(cfg)
-            # 寫入前統一出版社名稱、清理 ISBN 並確認分流目標
+            # 寫入前統一出版社名稱、清理 ISBN 並確認分流目標（優先序：單筆切換 > 系列釘選 > 舊書習慣 > 出版社規則）
+            series_history_targets = build_series_history_targets(storage.get_kv("sheet_state") or {})
             for b in selected:
                 b["publisher"] = normalize_publisher(b.get("publisher", ""))
                 b["isbn"] = normalize_isbn(str(b.get("isbn") or ""))
                 if b.get("target_sheet") not in ("physical", "ebook"):
-                    b["target_sheet"] = classify_purchase_target(
+                    tgt, _ = _resolve_book_target(
+                        cfg,
                         b["publisher"],
-                        physical_publishers=phys_pubs,
-                        ebook_publishers=ebook_pubs,
-                        default_target_sheet=def_target,
+                        title=b.get("title", ""),
+                        series_name=b.get("series_name", ""),
+                        series_key=b.get("series_key", ""),
+                        history_targets=series_history_targets,
                     )
+                    b["target_sheet"] = tgt
             gas = get_gas()
             res = gas.add_books(
                 selected,
@@ -1575,13 +1626,20 @@ def create_app() -> Flask:
             "cached": bool(state),
             "state": state,
             "tracked_summary": tracked_summary,
+            "series_history_targets": build_series_history_targets(state),
         })
 
     @app.route("/api/sheet/state", methods=["GET"])
     def api_sheet_state():
         gas = get_gas()
         if not gas.is_configured():
-            return jsonify({"ok": True, "configured": False, "state": storage.get_kv("sheet_state") or {}})
+            cached = storage.get_kv("sheet_state") or {}
+            return jsonify({
+                "ok": True,
+                "configured": False,
+                "state": cached,
+                "series_history_targets": build_series_history_targets(cached),
+            })
         try:
             state = gas.get_state()
             storage.set_kv("sheet_state", state)
@@ -1591,6 +1649,7 @@ def create_app() -> Flask:
                 "configured": True,
                 "state": state,
                 "tracked_summary": index["tracked_list"],
+                "series_history_targets": build_series_history_targets(state),
             })
         except GasClientError as exc:
             return jsonify({"ok": False, "configured": True, "error": str(exc)}), 400
@@ -1868,10 +1927,30 @@ def create_app() -> Flask:
             if moved_row is not None:
                 state.setdefault(dst_field, []).append(moved_row)
             storage.set_kv("sheet_state", state)
+            remember_series = bool(data.get("remember_series", False))
+            saved_overrides = None
+            if remember_series:
+                series_val = str(data.get("series") or "").strip()
+                if not series_val and title:
+                    series_val = parse_book_title(title).series_name or title
+                if series_val:
+                    cfg_now = load_config()
+                    ov_map = dict(cfg_now.get("series_target_overrides") or {})
+                    ov_map[series_val] = to_sheet
+                    saved_cfg = save_config({"series_target_overrides": ov_map})
+                    saved_overrides = saved_cfg.get("series_target_overrides") or {}
+                    logger.info(
+                        "分流規則",
+                        "rules.series_target.set",
+                        f"已同步釘選系列《{series_val}》後續一律改走「{'實體待購' if to_sheet == 'physical' else '電子書待購'}」",
+                    )
             threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
             dest_label = res.get("destination") or ("電子書待購買清單" if to_sheet == "ebook" else "待購買清單")
             logger.success("試算表", "sheet.move_wishlist", f"已將《{title or book_key}》移至「{dest_label}」")
-            return jsonify({"ok": True, "result": res, "destination": dest_label})
+            resp_payload = {"ok": True, "result": res, "destination": dest_label}
+            if saved_overrides is not None:
+                resp_payload["series_target_overrides"] = saved_overrides
+            return jsonify(resp_payload)
         except GasClientError as exc:
             logger.error("試算表", "sheet.move_wishlist_fail", f"待購分頁搬移失敗：{exc}")
             return jsonify({"ok": False, "error": str(exc)}), 400
@@ -1914,6 +1993,7 @@ def create_app() -> Flask:
                 physical_publishers=phys_pubs,
                 ebook_publishers=ebook_pubs,
                 default_target_sheet=def_target,
+                series_target_overrides=cfg.get("series_target_overrides") or {},
             )
 
             # 一併把舊「已購買」歷史藏書合併轉移至「已購買清單(新)」
@@ -2735,6 +2815,70 @@ def create_app() -> Flask:
     @app.route("/api/rules/blacklist", methods=["POST"])
     def api_rules_blacklist():
         return _mutate_rule("blacklist", request.get_json(force=True) or {})
+
+    @app.route("/api/rules/series_target", methods=["POST"])
+    def api_rules_series_target():
+        """v2.9.0：管理單一系列專屬「實體／電子書」分流記憶（第 1 順位）與舊書習慣自動繼承開關（第 2 順位）。"""
+        data = request.get_json(force=True) or {}
+        action = str(data.get("action") or "set").strip().lower()
+        cfg_now = load_config()
+        ov_map = dict(cfg_now.get("series_target_overrides") or {})
+
+        if action == "toggle_inherit":
+            enabled = bool(data.get("enabled", True))
+            saved = save_config({"auto_inherit_series_target": enabled})
+            logger.info(
+                "分流規則",
+                "rules.series_target.inherit",
+                f"已{'啟用' if enabled else '停用'}「自動繼承既有書單習慣」分流規則（第 2 順位）",
+            )
+            return jsonify({
+                "ok": True,
+                "auto_inherit_series_target": bool(saved.get("auto_inherit_series_target", True)),
+                "series_target_overrides": saved.get("series_target_overrides") or {},
+            })
+
+        raw_series = str(data.get("series") or data.get("title") or "").strip()
+        if not raw_series:
+            return jsonify({"ok": False, "error": "請提供系列名稱"}), 400
+        norm_series = parse_book_title(raw_series).series_name or raw_series
+        norm_key = parse_book_title(raw_series).series_key
+
+        if action == "remove":
+            removed_keys = []
+            for k in list(ov_map.keys()):
+                k_sk = parse_book_title(k).series_key
+                if k == raw_series or k == norm_series or (norm_key and k_sk == norm_key):
+                    ov_map.pop(k, None)
+                    removed_keys.append(k)
+            saved = save_config({"series_target_overrides": ov_map})
+            logger.info("分流規則", "rules.series_target.remove", f"已取消系列《{norm_series}》的專屬分流釘選（恢復自動規則）")
+            return jsonify({
+                "ok": True,
+                "series": norm_series,
+                "removed": removed_keys,
+                "series_target_overrides": saved.get("series_target_overrides") or {},
+                "auto_inherit_series_target": bool(saved.get("auto_inherit_series_target", True)),
+            })
+
+        target = str(data.get("target") or "").strip().lower()
+        if target not in ("physical", "ebook"):
+            return jsonify({"ok": False, "error": "目標分流僅限 physical 或 ebook"}), 400
+        # 避免同系列異名重複鍵，先移除舊同義鍵
+        for k in list(ov_map.keys()):
+            if norm_key and parse_book_title(k).series_key == norm_key and k != norm_series:
+                ov_map.pop(k, None)
+        ov_map[norm_series] = target
+        saved = save_config({"series_target_overrides": ov_map})
+        tgt_label = "📦 實體待購" if target == "physical" else "📱 電子書待購"
+        logger.success("分流規則", "rules.series_target.set", f"已釘選系列《{norm_series}》後續一律歸類為「{tgt_label}」")
+        return jsonify({
+            "ok": True,
+            "series": norm_series,
+            "target": target,
+            "series_target_overrides": saved.get("series_target_overrides") or {},
+            "auto_inherit_series_target": bool(saved.get("auto_inherit_series_target", True)),
+        })
 
     @app.route("/api/barcode/status", methods=["GET"])
     def api_barcode_status():
