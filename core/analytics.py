@@ -707,15 +707,24 @@ def detect_volume_gaps(
 def find_similar_series_pairs(
     tracked_list: List[Dict[str, Any]],
     series_aliases: Optional[Dict[str, str]] = None,
+    ignored_pairs: Optional[List[List[str]]] = None,
     min_score: float = 0.76,
     max_pairs: int = 30,
 ) -> List[Dict[str, Any]]:
     """
-    v3.0.0 疑似同名系列合併精靈：
-    掃描追蹤系列清單，找出高度相似（前綴含副標或字元相似度 >= 0.76）的成對系列供使用者確認合併。
+    疑似同名系列合併精靈：
+    掃描追蹤系列清單，找出高度相似（前綴含副標或字元相似度 >= 0.76）的成對系列供使用者確認合併，
+    自動排除已合併別名與使用者已標記為「非同系列」的配對。
     """
     items = [x for x in (tracked_list or []) if str(x.get("series_name") or "").strip()]
     alias_keys = {parse_book_title(k).series_key for k in (series_aliases or {}).keys() if k}
+    ignored_sigs = set()
+    for p in (ignored_pairs or []):
+        if isinstance(p, (list, tuple)) and len(p) == 2:
+            k1 = parse_book_title(str(p[0] or "")).series_key or str(p[0] or "").strip().lower()
+            k2 = parse_book_title(str(p[1] or "")).series_key or str(p[1] or "").strip().lower()
+            if k1 and k2 and k1 != k2:
+                ignored_sigs.add(tuple(sorted((k1, k2))))
     pairs: List[Dict[str, Any]] = []
     n = len(items)
     for i in range(n):
@@ -727,6 +736,8 @@ def find_similar_series_pairs(
             b = items[j]
             kb = str(b.get("series_key") or parse_book_title(b["series_name"]).series_key)
             if not kb or len(kb) < 3 or kb == ka or kb in alias_keys:
+                continue
+            if tuple(sorted((ka, kb))) in ignored_sigs:
                 continue
             # 排除明顯外傳／番外差異
             short_k, long_k = (ka, kb) if len(ka) <= len(kb) else (kb, ka)

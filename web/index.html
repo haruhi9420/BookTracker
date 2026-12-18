@@ -2556,20 +2556,54 @@
     </div>
   </div>
 
-  <!-- 疑似同名系列合併精靈彈窗 -->
+  <!-- 疑似同名系列合併精靈彈窗（支援自選／自訂最終顯示名稱・勾選批次確認清單・非同系列永久排除與回溯） -->
   <div id="merge-series-modal" class="modal-backdrop">
-    <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:760px;width:95%;max-height:88vh;overflow-y:auto;">
+    <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:860px;width:96%;max-height:90vh;overflow-y:auto;">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
-        <h3 style="margin:0;color:#fde68a;">🧩 疑似同名系列健檢與合併精靈</h3>
+        <h3 style="margin:0;color:#fde68a;">🧩 疑似同名系列健檢與批次合併精靈</h3>
         <button type="button" id="btn-ms-close" class="btn btn-sm">關閉</button>
       </div>
-      <div style="font-size:0.83rem;color:var(--muted);margin-bottom:10px;">
-        當不同書店把同一套書寫成略微不同的名稱或副標時，可在此建立「別名合併規則」；合併後抓書、追蹤、斷集偵測與系列分流皆會自動認定為同一系列！
+      <div style="font-size:0.82rem;color:var(--muted);margin-bottom:10px;">
+        逐組勾選要合併的系列並自由選擇 <strong>名稱 A／名稱 B／✏️ 自訂最終顯示名稱</strong>，確認清單核對無誤後一次送出；若確認是不同作品可點 <strong>🚫 非同系列</strong> 永久排除（誤點可隨時於最下方 <strong>↩️ 回溯還原</strong>）！
       </div>
-      <div id="ms-pairs-box" style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px;"></div>
-      <div style="border-top:1px solid var(--border);padding-top:10px;">
-        <strong style="font-size:0.84rem;color:#93c5fd;">📌 已建立的系列合併別名規則</strong>
+
+      <!-- 階段一：逐組勾選與選擇最終名稱 -->
+      <div id="ms-stage-select">
+        <div id="ms-batch-toolbar" style="display:none;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 10px;border-radius:10px;background:rgba(30,58,138,0.22);border:1px solid rgba(96,165,250,0.35);margin-bottom:10px;">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <button type="button" id="btn-ms-sel-all" class="btn btn-sm">☑️ 全選</button>
+            <button type="button" id="btn-ms-sel-none" class="btn btn-sm">取消全選</button>
+            <span id="ms-sel-counter" style="font-size:0.82rem;color:#93c5fd;font-weight:700;">已勾選 0 組</span>
+          </div>
+          <button type="button" id="btn-ms-review" class="btn btn-sm btn-primary" disabled>📋 檢視最終合併確認清單 (0)</button>
+        </div>
+        <div id="ms-pairs-box" style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px;"></div>
+      </div>
+
+      <!-- 階段二：最終確認清單（核對後再正式送出） -->
+      <div id="ms-stage-confirm" style="display:none;margin-bottom:14px;padding:12px 14px;border-radius:12px;border:1.5px solid #22c55e;background:rgba(20,83,45,0.22);">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <strong style="color:#86efac;font-size:0.92rem;">✅ 最終合併確認清單（請再次核對每一組的最終顯示名稱）</strong>
+          <button type="button" id="btn-ms-back" class="btn btn-sm">← 返回修改勾選</button>
+        </div>
+        <div id="ms-confirm-list" style="display:flex;flex-direction:column;gap:6px;margin-bottom:12px;"></div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button type="button" id="btn-ms-back2" class="btn">← 返回修改</button>
+          <button type="button" id="btn-ms-commit-batch" class="btn btn-success">✅ 確認送出全部系列合併</button>
+        </div>
+      </div>
+
+      <div style="border-top:1px solid var(--border);padding-top:10px;margin-bottom:12px;">
+        <strong style="font-size:0.84rem;color:#93c5fd;">📌 已建立的系列合併別名規則（點 × 可解除回溯）</strong>
         <div id="ms-aliases-box" class="rule-chips" style="margin-top:6px;"></div>
+      </div>
+
+      <div style="border-top:1px solid var(--border);padding-top:10px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <strong style="font-size:0.84rem;color:#fca5a5;">🚫 已排除「非同系列」清單（永不再提示・誤點可隨時 ↩️ 回溯還原）</strong>
+          <button type="button" id="btn-ms-clear-ignored" class="btn btn-sm" style="display:none;">↩️ 全部還原顯示</button>
+        </div>
+        <div id="ms-ignored-box" class="rule-chips" style="margin-top:6px;"></div>
       </div>
     </div>
   </div>
@@ -7089,59 +7123,283 @@
     }
     document.getElementById("recap-year-select")?.addEventListener("change", renderYearlyRecap);
 
-    // 疑似同名系列合併精靈
-    async function openMergeSeriesWizard() {
-      const modal = document.getElementById("merge-series-modal");
+    // 疑似同名系列合併精靈（支援自選／自訂最終名稱 ＋ 批次勾選兩階段確認 ＋ 非同系列永久排除與回溯）
+    const msWizard = {
+      pairs: [],
+      aliases: {},
+      ignored: [],
+      drafts: {}, // pairKey -> { checked, mode: "a"|"b"|"custom", customName }
+    };
+
+    function _msPairKey(p) {
+      return [p.canonical, p.alias].slice().sort().join(" || ");
+    }
+
+    function _msResolveFinalName(p, d) {
+      if (!d || d.mode === "a") return p.canonical;
+      if (d.mode === "b") return p.alias;
+      return String(d.customName || "").trim() || p.canonical;
+    }
+
+    function _msBuildSelectedMerges() {
+      const merges = [];
+      const previews = [];
+      msWizard.pairs.forEach(p => {
+        const pk = _msPairKey(p);
+        const d = msWizard.drafts[pk];
+        if (!d || !d.checked) return;
+        const finalName = _msResolveFinalName(p, d);
+        if (!finalName) return;
+        const sources = [];
+        if (p.alias !== finalName) {
+          merges.push({ alias: p.alias, canonical: finalName });
+          sources.push(`${p.alias} (${p.alias_count}本)`);
+        }
+        if (p.canonical !== finalName) {
+          merges.push({ alias: p.canonical, canonical: finalName });
+          sources.push(`${p.canonical} (${p.canonical_count}本)`);
+        }
+        if (sources.length) {
+          previews.push({ sources, finalName, keptExisting: (p.canonical === finalName || p.alias === finalName) });
+        }
+      });
+      return { merges, previews };
+    }
+
+    function _msUpdateSelectionCounter() {
+      const checkedCount = msWizard.pairs.filter(p => (msWizard.drafts[_msPairKey(p)] || {}).checked).length;
+      const cntEl = document.getElementById("ms-sel-counter");
+      const revBtn = document.getElementById("btn-ms-review");
+      if (cntEl) cntEl.textContent = `已勾選 ${checkedCount} / ${msWizard.pairs.length} 組`;
+      if (revBtn) {
+        revBtn.disabled = checkedCount === 0;
+        revBtn.textContent = `📋 檢視最終合併確認清單 (${checkedCount})`;
+      }
+    }
+
+    function renderMergeSeriesWizard() {
       const pBox = document.getElementById("ms-pairs-box");
       const aBox = document.getElementById("ms-aliases-box");
+      const iBox = document.getElementById("ms-ignored-box");
+      const tb = document.getElementById("ms-batch-toolbar");
+      const clrBtn = document.getElementById("btn-ms-clear-ignored");
+      document.getElementById("ms-stage-select").style.display = "block";
+      document.getElementById("ms-stage-confirm").style.display = "none";
+
+      if (tb) tb.style.display = msWizard.pairs.length ? "flex" : "none";
+      if (!msWizard.pairs.length) {
+        pBox.innerHTML = `<div style="color:#86efac;padding:8px 0;">🎉 恭喜！目前沒有待處理的疑似分裂同名系列。</div>`;
+      } else {
+        pBox.innerHTML = msWizard.pairs.map((p, idx) => {
+          const pk = _msPairKey(p);
+          if (!msWizard.drafts[pk]) {
+            const shorter = (p.canonical.length <= p.alias.length) ? p.canonical : p.alias;
+            msWizard.drafts[pk] = { checked: false, mode: "a", customName: shorter };
+          }
+          const d = msWizard.drafts[pk];
+          const finalName = _msResolveFinalName(p, d);
+          return `
+            <div style="padding:10px 12px;border-radius:10px;border:1px solid ${d.checked ? "#3b82f6" : "var(--border)"};background:${d.checked ? "rgba(30,58,138,0.22)" : "rgba(15,23,42,0.55)"};">
+              <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;flex:1;min-width:220px;">
+                  <input type="checkbox" class="ms-pair-chk" data-idx="${idx}" ${d.checked ? "checked" : ""} style="width:17px;height:17px;" />
+                  <div>
+                    <span class="badge badge-amber">相似度 ${p.score}%・${esc(p.reason)}</span>
+                    <span class="badge badge-green" style="margin-left:4px;">最終顯示：${esc(finalName)}</span>
+                  </div>
+                </label>
+                <button type="button" class="btn btn-sm" style="border-color:rgba(248,113,113,0.45);color:#fca5a5;" onclick="ignoreSimilarPair(${idx})" title="確認這兩套是不同作品，之後不再跳出（下方可隨時回溯還原）">🚫 非同系列（不再顯示）</button>
+              </div>
+              <div style="margin-top:8px;padding-left:25px;display:flex;flex-direction:column;gap:5px;font-size:0.83rem;">
+                <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+                  <input type="radio" name="ms-mode-${idx}" value="a" ${d.mode === "a" ? "checked" : ""} onchange="setMsDraftMode(${idx},'a')" />
+                  <span>採用名稱 A：</span><strong style="color:#86efac;">${esc(p.canonical)}</strong><span style="color:var(--muted);">（${p.canonical_count} 本）</span>
+                </label>
+                <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+                  <input type="radio" name="ms-mode-${idx}" value="b" ${d.mode === "b" ? "checked" : ""} onchange="setMsDraftMode(${idx},'b')" />
+                  <span>採用名稱 B：</span><strong style="color:#93c5fd;">${esc(p.alias)}</strong><span style="color:var(--muted);">（${p.alias_count} 本）</span>
+                </label>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+                    <input type="radio" name="ms-mode-${idx}" value="custom" ${d.mode === "custom" ? "checked" : ""} onchange="setMsDraftMode(${idx},'custom')" />
+                    <span>✏️ 自訂最終顯示名稱：</span>
+                  </label>
+                  <input type="text" class="ms-custom-inp" data-idx="${idx}" value="${esc(d.customName || "")}" placeholder="輸入乾淨的主系列名稱..." style="flex:1;min-width:200px;padding:4px 8px;font-size:0.82rem;${d.mode === "custom" ? "border-color:#60a5fa;" : "opacity:0.7;"}" onfocus="if(msWizard.drafts[_msPairKey(msWizard.pairs[${idx}])].mode!=='custom'){setMsDraftMode(${idx},'custom');}" oninput="setMsCustomName(${idx},this.value)" />
+                </div>
+              </div>
+            </div>
+          `;
+        }).join("");
+
+        pBox.querySelectorAll(".ms-pair-chk").forEach(chk => {
+          chk.addEventListener("change", () => {
+            const p = msWizard.pairs[parseInt(chk.dataset.idx, 10)];
+            if (!p) return;
+            const pk = _msPairKey(p);
+            if (msWizard.drafts[pk]) msWizard.drafts[pk].checked = chk.checked;
+            renderMergeSeriesWizard();
+          });
+        });
+      }
+      _msUpdateSelectionCounter();
+
+      const entries = Object.entries(msWizard.aliases || {});
+      aBox.innerHTML = entries.length
+        ? entries.map(([al, can]) => `<span class="rule-chip" style="background:rgba(59,130,246,0.2);border-color:rgba(96,165,250,0.6);color:#dbeafe;">${esc(al)} ➜ ${esc(can)} <button type="button" onclick="removeSeriesAlias('${esc(al).replace(/'/g, "\\'")}')">×</button></span>`).join("")
+        : `<span style="font-size:0.8rem;color:var(--muted);">尚未建立任何別名合併規則</span>`;
+
+      const igList = msWizard.ignored || [];
+      if (clrBtn) clrBtn.style.display = igList.length ? "inline-flex" : "none";
+      iBox.innerHTML = igList.length
+        ? igList.map((pair, idx) => `<span class="rule-chip" style="background:rgba(239,68,68,0.14);border-color:rgba(248,113,113,0.5);color:#fecaca;">${esc(pair[0])} ≠ ${esc(pair[1])} <button type="button" title="回溯還原重新顯示" onclick="restoreIgnoredSimilarPair(${idx})">↩️</button></span>`).join("")
+        : `<span style="font-size:0.8rem;color:var(--muted);">尚無已排除的非同系列配對</span>`;
+    }
+
+    window.setMsDraftMode = (idx, mode) => {
+      const p = msWizard.pairs[idx];
+      if (!p) return;
+      const pk = _msPairKey(p);
+      if (!msWizard.drafts[pk]) msWizard.drafts[pk] = { checked: true, mode, customName: p.canonical };
+      msWizard.drafts[pk].mode = mode;
+      msWizard.drafts[pk].checked = true; // 調整最終名稱時順便自動勾選此組
+      renderMergeSeriesWizard();
+      if (mode === "custom") {
+        const inp = document.querySelector(`.ms-custom-inp[data-idx="${idx}"]`);
+        if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+      }
+    };
+
+    window.setMsCustomName = (idx, val) => {
+      const p = msWizard.pairs[idx];
+      if (!p) return;
+      const pk = _msPairKey(p);
+      if (msWizard.drafts[pk]) {
+        msWizard.drafts[pk].customName = val;
+        msWizard.drafts[pk].mode = "custom";
+        msWizard.drafts[pk].checked = true;
+      }
+      _msUpdateSelectionCounter();
+    };
+
+    async function openMergeSeriesWizard(preserveDrafts = false) {
+      const modal = document.getElementById("merge-series-modal");
+      const pBox = document.getElementById("ms-pairs-box");
+      if (!preserveDrafts) msWizard.drafts = {};
       pBox.innerHTML = `<div style="color:var(--muted);">⏳ 正在掃描所有追蹤系列相似度...</div>`;
       modal.classList.add("open");
       try {
         const res = await api("/api/rules/similar_series");
-        const pairs = res.pairs || [];
-        const aliases = res.series_aliases || {};
-        pBox.innerHTML = pairs.length
-          ? pairs.map(p => {
-              const aEsc = esc(p.alias).replace(/'/g, "\\'");
-              const cEsc = esc(p.canonical).replace(/'/g, "\\'");
-              return `
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:rgba(15,23,42,0.55);">
-                  <div>
-                    <span class="badge badge-amber">相似度 ${p.score}%・${esc(p.reason)}</span>
-                    <div style="margin-top:4px;font-size:0.86rem;">
-                      <code>${esc(p.alias)}</code> (${p.alias_count}本) <strong>➜ 合併至</strong> <strong style="color:#86efac;">${esc(p.canonical)}</strong> (${p.canonical_count}本)
-                    </div>
-                  </div>
-                  <div style="display:flex;gap:6px;">
-                    <button type="button" class="btn btn-sm btn-primary" onclick="applySeriesAlias('${aEsc}','${cEsc}')">🧩 確認合併</button>
-                    <button type="button" class="btn btn-sm" onclick="applySeriesAlias('${cEsc}','${aEsc}')" title="反方向合併">⇄ 反向</button>
-                  </div>
-                </div>
-              `;
-            }).join("")
-          : `<div style="color:#86efac;padding:8px 0;">🎉 恭喜！目前沒有偵測到疑似分裂的同名系列。</div>`;
-
-        const entries = Object.entries(aliases);
-        aBox.innerHTML = entries.length
-          ? entries.map(([al, can]) => `<span class="rule-chip" style="background:rgba(59,130,246,0.2);border-color:rgba(96,165,250,0.6);color:#dbeafe;">${esc(al)} ➜ ${esc(can)} <button type="button" onclick="removeSeriesAlias('${esc(al).replace(/'/g, "\\'")}')">×</button></span>`).join("")
-          : `<span style="font-size:0.8rem;color:var(--muted);">尚未建立任何別名合併規則</span>`;
+        msWizard.pairs = res.pairs || [];
+        msWizard.aliases = res.series_aliases || {};
+        msWizard.ignored = res.ignored_similar_pairs || [];
+        renderMergeSeriesWizard();
       } catch (e) { pBox.innerHTML = `<div style="color:#fca5a5;">掃描失敗：${esc(e.message)}</div>`; }
     }
 
-    window.applySeriesAlias = async (alias, canonical) => {
+    document.getElementById("btn-ms-sel-all")?.addEventListener("click", () => {
+      msWizard.pairs.forEach(p => {
+        const pk = _msPairKey(p);
+        if (!msWizard.drafts[pk]) msWizard.drafts[pk] = { checked: true, mode: "a", customName: p.canonical };
+        else msWizard.drafts[pk].checked = true;
+      });
+      renderMergeSeriesWizard();
+    });
+
+    document.getElementById("btn-ms-sel-none")?.addEventListener("click", () => {
+      Object.values(msWizard.drafts).forEach(d => { d.checked = false; });
+      renderMergeSeriesWizard();
+    });
+
+    document.getElementById("btn-ms-review")?.addEventListener("click", () => {
+      const { merges, previews } = _msBuildSelectedMerges();
+      if (!merges.length) return showToast("請先勾選至少一組有效合併項目（自訂名稱不可空白）", true);
+      const listEl = document.getElementById("ms-confirm-list");
+      listEl.innerHTML = previews.map((item, i) => `
+        <div style="padding:8px 11px;border-radius:8px;background:rgba(15,23,42,0.72);border:1px solid rgba(34,197,94,0.35);font-size:0.84rem;">
+          <strong style="color:#fde68a;">#${i + 1}</strong>
+          <span>${item.sources.map(s => `<code>${esc(s)}</code>`).join(" ＋ ")}</span>
+          <strong> ➜ 統一顯示為：</strong>
+          <strong style="color:#86efac;">【${esc(item.finalName)}】</strong>
+        </div>
+      `).join("");
+      document.getElementById("btn-ms-commit-batch").textContent = `✅ 確認送出全部 ${previews.length} 組（${merges.length} 條規則）`;
+      document.getElementById("ms-stage-select").style.display = "none";
+      document.getElementById("ms-stage-confirm").style.display = "block";
+    });
+
+    const _msBackToSelect = () => {
+      document.getElementById("ms-stage-confirm").style.display = "none";
+      document.getElementById("ms-stage-select").style.display = "block";
+    };
+    document.getElementById("btn-ms-back")?.addEventListener("click", _msBackToSelect);
+    document.getElementById("btn-ms-back2")?.addEventListener("click", _msBackToSelect);
+
+    document.getElementById("btn-ms-commit-batch")?.addEventListener("click", async () => {
+      const { merges, previews } = _msBuildSelectedMerges();
+      if (!merges.length) return;
+      const btn = document.getElementById("btn-ms-commit-batch");
+      btn.disabled = true;
       try {
         const res = await api("/api/rules/series_alias", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "add", alias, canonical }),
+          body: JSON.stringify({ action: "batch_add", merges }),
         });
         if (state.config) state.config.series_aliases = res.series_aliases || {};
-        showToast(`🧩 已合併：《${alias}》 ➜ 《${canonical}》`);
+        showToast(`🧩 已一次完成 ${previews.length} 組系列合併（共 ${res.added_count || merges.length} 條別名規則）！`);
         await loadCachedSheetState();
         await loadCachedBooks(false);
-        await openMergeSeriesWizard();
-      } catch (e) { showToast("合併失敗：" + e.message, true); }
+        await openMergeSeriesWizard(false);
+      } catch (e) { showToast("批次合併失敗：" + e.message, true); }
+      finally { btn.disabled = false; }
+    });
+
+    window.ignoreSimilarPair = async (idx) => {
+      const p = msWizard.pairs[idx];
+      if (!p) return;
+      try {
+        const res = await api("/api/rules/ignored_similar_pair", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "add", series_a: p.canonical, series_b: p.alias }),
+        });
+        delete msWizard.drafts[_msPairKey(p)];
+        msWizard.ignored = res.ignored_similar_pairs || [];
+        if (state.config) state.config.ignored_similar_pairs = msWizard.ignored;
+        msWizard.pairs = msWizard.pairs.filter((_, i) => i !== idx);
+        showToast(`🚫 已標記非同系列（日後不再提示，下方可隨時回溯）：《${p.canonical}》 ≠ 《${p.alias}》`);
+        renderMergeSeriesWizard();
+      } catch (e) { showToast("排除失敗：" + e.message, true); }
     };
+
+    window.restoreIgnoredSimilarPair = async (idx) => {
+      const pair = (msWizard.ignored || [])[idx];
+      if (!pair || pair.length !== 2) return;
+      try {
+        const res = await api("/api/rules/ignored_similar_pair", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "remove", series_a: pair[0], series_b: pair[1] }),
+        });
+        if (state.config) state.config.ignored_similar_pairs = res.ignored_similar_pairs || [];
+        showToast(`↩️ 已回溯還原：《${pair[0]}》與《${pair[1]}》將重新出現在候選清單`);
+        await openMergeSeriesWizard(true);
+      } catch (e) { showToast("回溯還原失敗：" + e.message, true); }
+    };
+
+    document.getElementById("btn-ms-clear-ignored")?.addEventListener("click", async () => {
+      if (!confirm("確定要還原全部「非同系列」排除紀錄，讓它們重新接受相似度掃描嗎？")) return;
+      try {
+        const res = await api("/api/rules/ignored_similar_pair", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "clear" }),
+        });
+        if (state.config) state.config.ignored_similar_pairs = res.ignored_similar_pairs || [];
+        showToast("↩️ 已全部還原非同系列排除紀錄！");
+        await openMergeSeriesWizard(true);
+      } catch (e) { showToast("全部還原失敗：" + e.message, true); }
+    });
 
     window.removeSeriesAlias = async (alias) => {
       try {
@@ -7153,11 +7411,11 @@
         if (state.config) state.config.series_aliases = res.series_aliases || {};
         showToast(`↩️ 已解除別名合併：《${alias}》`);
         await loadCachedSheetState();
-        await openMergeSeriesWizard();
+        await openMergeSeriesWizard(true);
       } catch (e) { showToast("解除失敗：" + e.message, true); }
     };
 
-    document.getElementById("btn-open-merge-wizard")?.addEventListener("click", openMergeSeriesWizard);
+    document.getElementById("btn-open-merge-wizard")?.addEventListener("click", () => openMergeSeriesWizard(false));
     document.getElementById("btn-ms-close")?.addEventListener("click", () => document.getElementById("merge-series-modal").classList.remove("open"));
 
     // 規則 JSON 匯出／匯入 ＋ 試算表雲端備份／還原

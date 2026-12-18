@@ -81,7 +81,7 @@ from core.scraper_loader import load_external_scrapers
 from core.storage import LocalStorage
 from core.tray import start_system_tray
 
-APP_VERSION = "3.0.0"
+APP_VERSION = "3.0.1"
 
 # 背景長任務狀態（例如批量補齊舊書資訊）
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -248,9 +248,9 @@ def create_app() -> Flask:
                 for fut in as_completed(fut_map):
                     sc_ref = fut_map[fut]
                     try:
-                        results_by_id[sc_ref.store_id] = fut.result(timeout=45)
+                        results_by_id[sc_ref.store_id] = fut.result(timeout=60)
                     except Exception as exc:
-                        results_by_id[sc_ref.store_id] = (sc_ref, [], "", 45.0, exc, "")
+                        results_by_id[sc_ref.store_id] = (sc_ref, [], "", 60.0, exc, "")
 
             for sc in runnable_scrapers:
                 sc_obj, parsed_list, warn, dt_sc, err, tb_txt = results_by_id.get(
@@ -3406,25 +3406,75 @@ def create_app() -> Flask:
 
     @app.route("/api/rules/similar_series", methods=["GET"])
     def api_rules_similar_series():
-        """v3.0.0：掃描疑似同名系列供合併精靈使用。"""
+        """掃描疑似同名系列供合併精靈使用（自動排除已標記為非同系列的配對）。"""
         cfg = load_config()
         state = storage.get_kv("sheet_state", {}) or {}
         legacy = storage.get_kv("legacy_data")
         idx = _build_index_for_cfg(cfg, state, legacy)
-        pairs = find_similar_series_pairs(idx.get("tracked_list") or [], cfg.get("series_aliases") or {})
-        return jsonify({"ok": True, "pairs": pairs, "series_aliases": cfg.get("series_aliases") or {}})
+        ignored_pairs = cfg.get("ignored_similar_pairs") or []
+        pairs = find_similar_series_pairs(
+            idx.get("tracked_list") or [],
+            cfg.get("series_aliases") or {},
+            ignored_pairs=ignored_pairs,
+        )
+        return jsonify({
+            "ok": True,
+            "pairs": pairs,
+            "series_aliases": cfg.get("series_aliases") or {},
+            "ignored_similar_pairs": ignored_pairs,
+        })
+
+    def _flatten_series_aliases(amap: Dict[str, str]) -> Dict[str, str]:
+        """展平連鎖別名（例 A->B、B->C 統一展平為 A->C）並防止循環引用。"""
+        out: Dict[str, str] = {}
+        for k, v in amap.items():
+            ks, vs = str(k or "").strip(), str(v or "").strip()
+            if not ks or not vs or ks == vs:
+                continue
+            cur = vs
+            visited = {ks}
+            for _ in range(10):
+                nxt = str(amap.get(cur) or "").strip()
+                if not nxt or nxt in visited:
+                    break
+                visited.add(cur)
+                cur = nxt
+            if cur != ks:
+                out[ks] = cur
+        return out
 
     @app.route("/api/rules/series_alias", methods=["POST"])
     def api_rules_series_alias():
-        """v3.0.0：新增或移除系列別名合併規則（將 alias 歸併至 canonical 主系列）。"""
+        """新增、批次新增或移除系列別名合併規則（將 alias 歸併至 canonical 主系列）。"""
         data = request.get_json(force=True) or {}
         action = str(data.get("action") or "add").strip().lower()
+        cfg_now = load_config()
+        amap = dict(cfg_now.get("series_aliases") or {})
+
+        if action == "batch_add":
+            merges = data.get("merges")
+            if not isinstance(merges, list) or not merges:
+                return jsonify({"ok": False, "error": "請至少勾選一組要合併的系列"}), 400
+            added = []
+            for item in merges:
+                if not isinstance(item, dict):
+                    continue
+                al = str(item.get("alias") or "").strip()
+                can = str(item.get("canonical") or "").strip()
+                if al and can and al != can:
+                    amap[al] = can
+                    added.append(f"《{al}》→《{can}》")
+            if not added:
+                return jsonify({"ok": False, "error": "沒有有效的系列合併項目"}), 400
+            amap = _flatten_series_aliases(amap)
+            saved = save_config({"series_aliases": amap})
+            logger.success("追蹤系列", "rules.series_alias.batch_add", f"已批次建立 {len(added)} 筆系列合併規則", "｜".join(added[:20]))
+            return jsonify({"ok": True, "added_count": len(added), "series_aliases": saved.get("series_aliases") or {}})
+
         alias = str(data.get("alias") or "").strip()
         canonical = str(data.get("canonical") or "").strip()
         if not alias:
             return jsonify({"ok": False, "error": "請提供要合併的系列名稱"}), 400
-        cfg_now = load_config()
-        amap = dict(cfg_now.get("series_aliases") or {})
         if action == "remove":
             amap.pop(alias, None)
             saved = save_config({"series_aliases": amap})
@@ -3433,9 +3483,46 @@ def create_app() -> Flask:
         if not canonical or alias == canonical:
             return jsonify({"ok": False, "error": "請提供不同的主系列名稱"}), 400
         amap[alias] = canonical
+        amap = _flatten_series_aliases(amap)
         saved = save_config({"series_aliases": amap})
         logger.success("追蹤系列", "rules.series_alias.add", f"已建立系列合併規則：《{alias}》 → 《{canonical}》")
         return jsonify({"ok": True, "series_aliases": saved.get("series_aliases") or {}})
+
+    @app.route("/api/rules/ignored_similar_pair", methods=["POST"])
+    def api_rules_ignored_similar_pair():
+        """標記一組疑似同名系列為「非同系列（不再顯示）」，或隨時回溯還原（單筆／全部）。"""
+        data = request.get_json(force=True) or {}
+        action = str(data.get("action") or "add").strip().lower()
+        cfg_now = load_config()
+        cur_pairs = list(cfg_now.get("ignored_similar_pairs") or [])
+
+        if action == "clear":
+            saved = save_config({"ignored_similar_pairs": []})
+            logger.info("追蹤系列", "rules.ignored_similar.clear", "已還原全部「非同系列」排除紀錄")
+            return jsonify({"ok": True, "ignored_similar_pairs": saved.get("ignored_similar_pairs") or []})
+
+        sa = str(data.get("series_a") or "").strip()
+        sb = str(data.get("series_b") or "").strip()
+        if not sa or not sb or sa == sb:
+            return jsonify({"ok": False, "error": "請提供兩個不同的系列名稱"}), 400
+
+        def _sig(x: str, y: str):
+            kx = parse_book_title(x).series_key or x.lower()
+            ky = parse_book_title(y).series_key or y.lower()
+            return tuple(sorted((kx, ky)))
+
+        target_sig = _sig(sa, sb)
+        if action == "remove":
+            kept = [p for p in cur_pairs if not (isinstance(p, list) and len(p) == 2 and _sig(str(p[0]), str(p[1])) == target_sig)]
+            saved = save_config({"ignored_similar_pairs": kept})
+            logger.info("追蹤系列", "rules.ignored_similar.remove", f"已回溯還原非同系列排除：《{sa}》 ≠ 《{sb}》")
+            return jsonify({"ok": True, "ignored_similar_pairs": saved.get("ignored_similar_pairs") or []})
+
+        if not any(isinstance(p, list) and len(p) == 2 and _sig(str(p[0]), str(p[1])) == target_sig for p in cur_pairs):
+            cur_pairs.append([sa, sb])
+        saved = save_config({"ignored_similar_pairs": cur_pairs})
+        logger.info("追蹤系列", "rules.ignored_similar.add", f"已排除非同系列配對（不再顯示）：《{sa}》 ≠ 《{sb}》")
+        return jsonify({"ok": True, "ignored_similar_pairs": saved.get("ignored_similar_pairs") or []})
 
     @app.route("/api/search/global", methods=["GET"])
     def api_search_global():

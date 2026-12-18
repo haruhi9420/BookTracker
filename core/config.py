@@ -40,6 +40,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "extra_sheet_roles": {},
     "series_statuses": {},
     "series_aliases": {},
+    "ignored_similar_pairs": [],
     "monthly_budget_limit": 0,
     "favorite_publishers": ["東立", "台灣角川", "青文", "台灣東販"],
     "enabled_scrapers": {
@@ -188,40 +189,6 @@ def load_config() -> Dict[str, Any]:
     return cfg
 
 
-PORTABLE_RULE_KEYS = (
-    "categories",
-    "limit_per_category",
-    "store_priority",
-    "dedup_priority",
-    "enrich_weights",
-    "default_sort_mode",
-    "physical_publishers",
-    "ebook_publishers",
-    "default_target_sheet",
-    "series_target_overrides",
-    "auto_inherit_series_target",
-    "extra_sheet_roles",
-    "series_statuses",
-    "series_aliases",
-    "monthly_budget_limit",
-    "favorite_publishers",
-    "enabled_scrapers",
-    "vip_watch",
-    "blacklist",
-    "barcode_scanner",
-    "ui_prefs",
-)
-
-
-def export_portable_rules(cfg: Dict[str, Any]) -> Dict[str, Any]:
-    """匯出不含任何密鑰／Token／Webhook／GAS 網址的純個人規則快照（可供雲端試算表備份與安全移機）。"""
-    out: Dict[str, Any] = {"schema": "booktracker_rules_v3"}
-    for k in PORTABLE_RULE_KEYS:
-        if k in cfg:
-            out[k] = json.loads(json.dumps(cfg[k], ensure_ascii=False))
-    return out
-
-
 def save_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
     path = get_config_path()
     bak_path = path.with_suffix(".json.bak")
@@ -290,6 +257,20 @@ def save_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
         }
     else:
         merged["series_aliases"] = {}
+    raw_isp = merged.get("ignored_similar_pairs")
+    clean_isp = []
+    seen_isp = set()
+    if isinstance(raw_isp, list):
+        for pair in raw_isp:
+            if isinstance(pair, (list, tuple)) and len(pair) == 2:
+                a_s = str(pair[0] or "").strip()
+                b_s = str(pair[1] or "").strip()
+                if a_s and b_s and a_s != b_s:
+                    sig = tuple(sorted((a_s.lower(), b_s.lower())))
+                    if sig not in seen_isp:
+                        seen_isp.add(sig)
+                        clean_isp.append([a_s, b_s])
+    merged["ignored_similar_pairs"] = clean_isp
     try:
         mbl = int(merged.get("monthly_budget_limit") or 0)
         merged["monthly_budget_limit"] = max(0, min(mbl, 10000000))
@@ -349,6 +330,7 @@ PORTABLE_RULE_KEYS = (
     "extra_sheet_roles",
     "series_statuses",
     "series_aliases",
+    "ignored_similar_pairs",
     "monthly_budget_limit",
     "favorite_publishers",
     "enabled_scrapers",

@@ -1167,7 +1167,7 @@ def test_v300_all_14_features(tmp_path, monkeypatch):
     st.set_kv("sheet_state", st_data)
 
     r_cfg = client.get("/api/config").get_json()
-    assert r_cfg["app_version"] == "3.0.0"
+    assert r_cfg["app_version"] == app_mod.APP_VERSION
 
     # 批次更新閱讀狀態與書櫃位置
     r_bu = client.post("/api/sheet/batch_update_books", json={
@@ -1199,6 +1199,156 @@ def test_v300_all_14_features(tmp_path, monkeypatch):
     r_cr = client.post("/api/config/cloud_restore")
     assert r_cr.status_code == 200 and r_cr.get_json()["config"]["monthly_budget_limit"] == 3500
     assert r_cr.get_json()["config"]["gas_token"] == "SUPER_SECRET_TOKEN"
+
+
+def test_v301_mobile_zero_cost_local_lookup_and_purchased_tab():
+    """驗證 GAS v3.0.1 手機端 3 分頁（查書／待購／已購）、30 分鐘智慧快取、純本機零消耗條碼與書名模糊查詢及會場錄入快取更新。"""
+    import json
+    import re
+    from pathlib import Path
+    import app as app_mod
+
+    gs_path = Path(app_mod.__file__).resolve().parent / "gas" / "Code.gs"
+    code = gs_path.read_text(encoding="utf-8")
+    assert f'const GAS_VERSION = "{app_mod.APP_VERSION}";' in code
+
+    # mobileGetWishlists 必須在單次讀取內回傳完整的已購欄位（供手機已購清單零消耗篩選）
+    wl_fn = code.split("function mobileGetWishlists()")[1].split("function mobileBatchTransferPurchased")[0]
+    for field in ("volume:", "edition:", "author:", "sale_price:", "publish_date:", "LEGACY_BOUGHT_SHEET"):
+        assert field in wl_fn
+
+    # 解析 buildMobileScannerHtml_ 確保每一行都是合法 JS 字串常值且包含完整 v3.0.1 手機功能
+    m = re.search(r"function buildMobileScannerHtml_\(\)\s*\{\s*return\s*\[(.*?)\]\.join\(\"\"\);", code, re.S)
+    assert m is not None
+    parts = []
+    for raw_line in m.group(1).splitlines():
+        s = raw_line.strip().rstrip(",")
+        if not s:
+            continue
+        if '" + GAS_VERSION + "' in s:
+            s = s.replace('" + GAS_VERSION + "', app_mod.APP_VERSION)
+        parts.append(json.loads(s))
+    html = "".join(parts)
+
+    for marker in (
+        "mtab-scan",
+        "mtab-wl",
+        "mtab-pur",
+        "CACHE_TTL_MS=30*60*1000",
+        "function localLookup(",
+        "function localFuzzyHit(",
+        "function doOnlineLookup(",
+        "function openManualWithQuery(",
+        "function renderMobilePurchased(",
+        "function persistMemSnap(",
+        "onPhotoPicked(event,'wl')",
+        "onPhotoPicked(event,'pur')",
+        "純查表單（0 消耗）",
+        "連網搜尋書店並核對錄入",
+        "直接手動錄入（保留此條碼／書名・免等連網）",
+    ):
+        assert marker in html, f"missing marker in mobile HTML: {marker}"
+
+    # 驗證 syncTrackedSeries_ 已修正 clearContent 後重叫 getLastRow 導致列數 0 的 Bug
+    sync_fn = code.split("function syncTrackedSeries_(seriesList)")[1].split("return { total_series")[0]
+    assert "const oldNum = sheet.getLastRow() - 1;" in sync_fn
+    assert "sheet.getRange(2, 1, oldNum, 1).removeCheckboxes();" in sync_fn
+
+
+def test_v301_tongli_calendar_ics_and_merge_wizard_batch_ignore_rollback(tmp_path, monkeypatch):
+    """驗證東立小說官方行事曆 .ics 解析＋書系分類、批次合併自訂主名＋展平防迴圈、以及非同系列排除與回溯。"""
+    from datetime import date
+    import app as app_mod
+    import core.config as cfg_mod
+    import core.paths as paths_mod
+    from core.storage import LocalStorage
+    from scrapers.tongli_official import _parse_novel_calendar_ics
+
+    # 1. 東立小說官方 .ics 解析（含 RFC 5545 折行、官方書系前綴、紫界 BL 與原創標籤、日期範圍篩選）
+    sample_ics = (
+        "BEGIN:VCALENDAR\r\n"
+        "BEGIN:VEVENT\r\n"
+        "DTSTART;VALUE=DATE:20270104\r\n"
+        "SUMMARY:【輕】和沒有信徒的女神大人一起攻略異世界 5.\r\n 被龍吞噬的水都\r\n"
+        "END:VEVENT\r\n"
+        "BEGIN:VEVENT\r\n"
+        "DTSTART;VALUE=DATE:20261224\r\n"
+        "SUMMARY:【原紫】夜半捕食請小心（全）\r\n"
+        "END:VEVENT\r\n"
+        "BEGIN:VEVENT\r\n"
+        "DTSTART;VALUE=DATE:20240101\r\n"
+        "SUMMARY:【輕】太舊的書不該納入1\r\n"
+        "END:VEVENT\r\n"
+        "END:VCALENDAR\r\n"
+    )
+    cal_books = _parse_novel_calendar_ics(sample_ics, today=date(2026, 12, 18))
+    assert len(cal_books) == 2
+    b_future = next(b for b in cal_books if b["publish_date"] == "2027-01-04")
+    assert b_future["title"] == "和沒有信徒的女神大人一起攻略異世界 5.被龍吞噬的水都"
+    assert b_future["publisher"] == "東立" and b_future["category"] == "輕小說"
+    b_bl = next(b for b in cal_books if b["publish_date"] == "2026-12-24")
+    assert b_bl["title"] == "夜半捕食請小心（全）"
+    assert "BL／耽美" in (b_bl.get("genre_tags") or []) and "華文／原創" in (b_bl.get("genre_tags") or [])
+
+    # 2. 系列合併精靈：非同系列排除、回溯還原、以及批次自訂主名合併＋連鎖展平
+    monkeypatch.setattr(paths_mod, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(cfg_mod, "get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr(app_mod, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(app_mod, "threading", type("_NoBg301", (), {
+        "Thread": staticmethod(lambda target=None, daemon=True, **kw: type("_T", (), {"start": lambda self: None})()),
+        "Lock": __import__("threading").Lock,
+        "RLock": __import__("threading").RLock,
+        "Event": __import__("threading").Event,
+        "Timer": __import__("threading").Timer,
+    }))
+    flask_app = app_mod.create_app()
+    client = flask_app.test_client()
+    st = LocalStorage(tmp_path / "data" / "booktracker.db")
+    st.set_kv("sheet_state", {
+        "wishlist": [
+            {"書名": "魔女之旅(01)", "出版社": "台灣角川"},
+            {"書名": "魔女之旅奇譚集(02)", "出版社": "台灣角川"},
+            {"書名": "史萊姆轉生記(01)", "出版社": "東立"},
+            {"書名": "史萊姆轉生記美食篇(01)", "出版社": "東立"},
+        ],
+        "ebook_wishlist": [],
+        "purchased": [],
+        "tracked": [],
+    })
+
+    r0 = client.get("/api/rules/similar_series").get_json()
+    assert len(r0["pairs"]) == 2
+
+    # 排除「史萊姆」配對 -> 不再顯示，並出現在 ignored_similar_pairs
+    r_ig = client.post("/api/rules/ignored_similar_pair", json={
+        "action": "add", "series_a": "史萊姆轉生記", "series_b": "史萊姆轉生記美食篇",
+    }).get_json()
+    assert r_ig["ok"] is True and len(r_ig["ignored_similar_pairs"]) == 1
+    r1 = client.get("/api/rules/similar_series").get_json()
+    assert len(r1["pairs"]) == 1 and "魔女之旅" in r1["pairs"][0]["canonical"]
+    # 確認 ignored_similar_pairs 納入可攜式規則匯出
+    assert len(cfg_mod.export_portable_rules(cfg_mod.load_config())["ignored_similar_pairs"]) == 1
+
+    # 回溯還原 -> 重新顯示 2 組
+    r_res = client.post("/api/rules/ignored_similar_pair", json={
+        "action": "remove", "series_a": "史萊姆轉生記美食篇", "series_b": "史萊姆轉生記",
+    }).get_json()
+    assert r_res["ok"] is True and len(r_res["ignored_similar_pairs"]) == 0
+    assert len(client.get("/api/rules/similar_series").get_json()["pairs"]) == 2
+
+    # 批次合併並自訂最終顯示名稱（兩者皆指向自訂乾淨名稱）＋ 展平連鎖別名
+    r_ba = client.post("/api/rules/series_alias", json={
+        "action": "batch_add",
+        "merges": [
+            {"alias": "魔女之旅奇譚集", "canonical": "魔女之旅"},
+            {"alias": "魔女之旅", "canonical": "魔女之旅（精裝主系列）"},
+        ],
+    }).get_json()
+    assert r_ba["ok"] is True
+    assert r_ba["series_aliases"]["魔女之旅奇譚集"] == "魔女之旅（精裝主系列）"
+    assert r_ba["series_aliases"]["魔女之旅"] == "魔女之旅（精裝主系列）"
+
+
 
 
 
