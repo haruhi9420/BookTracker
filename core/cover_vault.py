@@ -11,6 +11,7 @@ import hashlib
 import io
 import json
 import re
+import shutil
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import urljoin, urlparse
@@ -72,6 +73,39 @@ def get_local_cover_url(isbn: str = "", book_key: str = "", title: str = "", rec
                 pass
         return f"/api/covers/{k}.webp"
     return ""
+
+
+def migrate_local_cover(old_key: str, new_key: str, *, overwrite: bool = False) -> Optional[str]:
+    """當書籍更改 ISBN 導致封面檔名鍵變更時，將舊鍵的本機 WebP 安全複製遷移至新鍵並回傳帶版號網址。"""
+    ok = str(old_key or "").strip()
+    nk = str(new_key or "").strip()
+    if ok.endswith(".webp"):
+        ok = ok[:-5]
+    if nk.endswith(".webp"):
+        nk = nk[:-5]
+    if not ok or not nk or ok == nk or not _SAFE_KEY_RE.match(nk):
+        return None
+    src = resolve_local_cover_path(ok)
+    if src is None:
+        return None
+    dest = get_covers_dir() / f"{nk}.webp"
+    if dest.exists() and dest.stat().st_size > 256 and not overwrite:
+        try:
+            ver = int(dest.stat().st_mtime)
+            return f"/api/covers/{nk}.webp?v={ver}"
+        except OSError:
+            return f"/api/covers/{nk}.webp"
+    try:
+        tmp_dest = dest.with_suffix(".webp.tmp")
+        shutil.copy2(src, tmp_dest)
+        tmp_dest.replace(dest)
+        try:
+            ver = int(dest.stat().st_mtime)
+            return f"/api/covers/{nk}.webp?v={ver}"
+        except OSError:
+            return f"/api/covers/{nk}.webp"
+    except Exception:
+        return None
 
 
 def extract_cover_url_from_page(page_url: str, timeout: int = 10) -> str:

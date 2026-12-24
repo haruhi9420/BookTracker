@@ -1790,7 +1790,7 @@
     <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:8px;">
       <div class="brand" style="margin-bottom:0;">
         📚 BookTracker 追書小幫手
-        <span id="header-version-badge" class="badge badge-blue" style="font-size:0.74rem;vertical-align:middle;">v4.1.0</span>
+        <span id="header-version-badge" class="badge badge-blue" style="font-size:0.74rem;vertical-align:middle;">v4.1.1</span>
       </div>
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
         <button type="button" id="btn-sync-pill" class="sync-pill" onclick="handleSyncPillClick()" title="Local-First 雲端同步狀態（有待上傳變更時點擊立即推送）">🟢 已同步雲端</button>
@@ -3064,23 +3064,24 @@
         <h3 id="eb-modal-title" style="color:#93c5fd;margin:0;">✏️ 編輯書籍資料</h3>
         <span id="eb-sheet-badge" class="badge badge-blue"></span>
       </div>
-      <!-- v4.1.0 單本封面預覽與三合一修正工具（圖片網址／商品頁網址／線上重搜／本機上傳） -->
+      <!-- v4.1.1 單本封面預覽與四合一修正工具（圖片網址／商品頁網址／自訂關鍵字+ISBN線上重搜／本機上傳） -->
       <div class="eb-cover-panel">
         <div class="eb-cover-thumb" id="eb-cover-preview">尚無封面</div>
         <div style="flex:1;min-width:0;">
-          <div style="font-size:0.8rem;font-weight:700;color:#93c5fd;margin-bottom:5px;">🖼️ 修正／替換本書封面圖（支援直接貼書店商品頁網址、圖片網址、線上重搜或上傳圖片）</div>
+          <div style="font-size:0.8rem;font-weight:700;color:#93c5fd;margin-bottom:5px;">🖼️ 修正／替換本書封面圖（貼圖片或商品頁網址、自訂關鍵字重搜，或修改下方商品連結／ISBN 存檔時自動刷新）</div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
-            <input type="text" id="eb-cover-url-input" placeholder="貼上圖片網址，或直接貼博客來／誠品／金石堂／哈密瓜／虎之穴商品頁網址..." style="flex:1;min-width:200px;font-size:0.8rem;padding:5px 8px;" />
+            <input type="text" id="eb-cover-url-input" placeholder="貼上圖片網址或書店商品頁網址（留空按「抓圖套用」將自動抓取下方「商品連結」主圖）..." style="flex:1;min-width:200px;font-size:0.8rem;padding:5px 8px;" />
             <button type="button" id="btn-eb-cover-apply" class="btn btn-sm btn-primary" onclick="applyEditBookCoverUrl()">🖼️ 抓圖套用</button>
           </div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:4px;">
+            <input type="text" id="eb-cover-search-query" placeholder="自訂搜圖關鍵字（如：精簡書名 2、日文原名或 ISBN；留空自動用商品連結＋ISBN＋書名）..." style="flex:1;min-width:200px;font-size:0.8rem;padding:5px 8px;" onkeydown="if(event.key==='Enter'){event.preventDefault();searchEditBookCovers();}" />
             <button type="button" id="btn-eb-cover-search" class="btn btn-sm btn-accent" onclick="searchEditBookCovers()">🔎 線上重搜封面縮圖</button>
             <label class="btn btn-sm" style="cursor:pointer;margin:0;">
               📁 上傳本機圖片
               <input type="file" id="eb-cover-file" accept="image/*" style="display:none;" onchange="uploadEditBookCoverFile(event)" />
             </label>
-            <span id="eb-cover-status" style="font-size:0.75rem;color:#fde68a;"></span>
           </div>
+          <div id="eb-cover-status" style="font-size:0.75rem;color:#fde68a;min-height:1.1em;"></div>
           <div id="eb-cover-cand-grid" class="eb-cover-cand-grid" style="display:none;"></div>
         </div>
       </div>
@@ -5222,6 +5223,8 @@
       }
       const covInp = document.getElementById("eb-cover-url-input");
       if (covInp) covInp.value = "";
+      const covSearchInp = document.getElementById("eb-cover-search-query");
+      if (covSearchInp) covSearchInp.value = "";
       const covSt = document.getElementById("eb-cover-status");
       if (covSt) covSt.textContent = "";
       const covGrid = document.getElementById("eb-cover-cand-grid");
@@ -5329,9 +5332,13 @@
         });
         document.getElementById("edit-book-modal").classList.remove("open");
         if (res && res.sync_status) updateSyncStatusUI(res.sync_status);
-        showToast(res && res.local_first ? `⚡ 已秒存本機並排隊同步雲端：《${title}》` : `💾 已更新：《${title}》`);
+        const covTag = (res && res.cover_refreshed) ? "（🖼️ 封面已同步刷新）" : "";
+        showToast(res && res.local_first ? `⚡ 已秒存本機並排隊同步雲端：《${title}》${covTag}` : `💾 已更新：《${title}》${covTag}`);
         await loadCachedSheetState();
         await loadCachedBooks(false);
+        if (res && res.cover_refreshed) loadCoverVaultStats();
+        if (getActiveTabName() === "bookshelf") renderBookshelfWall(true);
+        else state.dirtyTabs.bookshelf = true;
       } catch (e) {
         showToast("更新失敗：" + e.message, true);
       } finally {
@@ -10117,13 +10124,17 @@
       } catch (e) { showToast(e.message, true); }
     };
 
-    // ==================== v4.1.0 單本手動修正封面圖（網址／商品頁／線上搜圖／本機上傳） ====================
+    // ==================== v4.1.1 單本手動修正封面圖（網址／商品頁／自訂關鍵字+ISBN線上搜圖／本機上傳） ====================
     window.applyEditBookCoverUrl = async (overrideUrl) => {
       const ctx = state._editCtx;
       if (!ctx) return;
       const inp = document.getElementById("eb-cover-url-input");
-      const rawUrl = String(overrideUrl || (inp && inp.value) || "").trim();
-      if (!rawUrl) return showToast("請先貼上圖片網址或書店商品頁網址！", true);
+      const fallbackProdUrl = String(document.getElementById("eb-url")?.value || "").trim();
+      let rawUrl = String(overrideUrl || (inp && inp.value) || "").trim();
+      if (!rawUrl && /^https?:\/\//i.test(fallbackProdUrl)) {
+        rawUrl = fallbackProdUrl;
+      }
+      if (!rawUrl) return showToast("請先貼上圖片網址或書店商品頁網址（或先於下方填入「商品連結」）！", true);
       const stEl = document.getElementById("eb-cover-status");
       const btn = document.getElementById("btn-eb-cover-apply");
       if (btn) btn.disabled = true;
@@ -10167,32 +10178,45 @@
     window.searchEditBookCovers = async () => {
       const ctx = state._editCtx;
       if (!ctx) return;
+      const customQuery = (document.getElementById("eb-cover-search-query")?.value || "").trim();
       const q = (document.getElementById("eb-title")?.value || ctx.orig_title || "").trim();
       const isbn = (document.getElementById("eb-isbn")?.value || ctx.orig_isbn || "").trim();
+      const productUrl = (document.getElementById("eb-url")?.value || "").trim();
       const grid = document.getElementById("eb-cover-cand-grid");
       const stEl = document.getElementById("eb-cover-status");
       const btn = document.getElementById("btn-eb-cover-search");
       if (btn) btn.disabled = true;
-      if (stEl) stEl.textContent = "⏳ 正在跨書店搜尋候選封面...";
+      const modeDesc = customQuery
+        ? `自訂關鍵字「${customQuery}」`
+        : [productUrl ? "目前商品連結" : "", isbn ? `ISBN ${isbn}` : "", q ? "書名" : ""].filter(Boolean).join("＋");
+      if (stEl) stEl.textContent = `⏳ 正在依【${modeDesc || "書名"}】跨書店搜尋候選封面...`;
       if (grid) { grid.style.display = "none"; grid.innerHTML = ""; }
       try {
         const res = await api("/api/covers/search", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ query: q, isbn }),
+          body: JSON.stringify({
+            custom_query: customQuery,
+            query: q,
+            isbn,
+            product_url: productUrl,
+          }),
         });
         const cands = res.candidates || [];
         if (!cands.length) {
-          if (stEl) stEl.textContent = "查無候選封面，建議直接貼上博客來／書店商品頁網址或上傳本機圖檔。";
+          if (stEl) stEl.textContent = `依【${modeDesc}】查無候選封面，建議縮短「自訂搜圖關鍵字」（例如只留主書名＋集數）、貼商品頁網址或上傳本機圖檔。`;
           return;
         }
-        if (stEl) stEl.textContent = `找到 ${cands.length} 張候選封面（點擊任一張立即套用）：`;
+        if (stEl) stEl.textContent = `依【${modeDesc}】找到 ${cands.length} 張候選封面（點擊任一張立即套用）：`;
         if (grid) {
           grid.style.display = "grid";
           grid.innerHTML = cands.map(c => {
             const safeUrl = esc(c.image_url).replace(/'/g, "\\'");
+            const bdr = c.match_type === "product_url"
+              ? "border-color:#38bdf8;box-shadow:0 0 0 1px rgba(56,189,248,0.45);"
+              : (c.match_type === "isbn" ? "border-color:#34d399;" : "");
             return `
-              <div class="eb-cover-cand" onclick="applyEditBookCoverUrl('${safeUrl}')" title="${esc(c.title)}（${esc(c.store)}）">
+              <div class="eb-cover-cand" style="${bdr}" onclick="applyEditBookCoverUrl('${safeUrl}')" title="${esc(c.title)}（${esc(c.store)}）">
                 <img src="${esc(c.image_url)}" loading="lazy" alt="" onerror="this.parentElement.style.display='none'" />
                 <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(c.store)}</div>
               </div>

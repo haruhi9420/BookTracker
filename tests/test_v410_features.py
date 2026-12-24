@@ -230,7 +230,7 @@ def test_flask_v410_routes_cover_override_global_search_batch_cn_and_doujin(tmp_
     resp_ping = client.get("/api/doujin/ping", headers={"Origin": "https://www.melonbooks.co.jp"})
     assert resp_ping.status_code == 200
     assert resp_ping.headers.get("Access-Control-Allow-Origin") == "https://www.melonbooks.co.jp"
-    assert resp_ping.get_json()["app_version"] == "4.1.0"
+    assert resp_ping.get_json()["app_version"] == "4.1.1"
 
     r_dc = client.post("/api/doujin/circles", json={"circle_name": "微光社團", "authors": ["測試作者"], "melon_circle_id": "7777"}).get_json()
     assert r_dc["ok"] is True and r_dc["added"] == 1
@@ -243,7 +243,7 @@ def test_browser_extension_and_web_ui_v410_structure():
     ext_dir = ROOT / "browser_extension"
     manifest = json.loads((ext_dir / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["manifest_version"] == 3
-    assert manifest["version"] == "4.1.0"
+    assert manifest["version"] == "4.1.1"
     for fname in ("background.js", "content_melonbooks.js", "content_toranoana.js", "content_style.css", "popup.html", "popup.js", "README.md"):
         assert (ext_dir / fname).exists()
 
@@ -256,7 +256,147 @@ def test_browser_extension_and_web_ui_v410_structure():
     assert ".shelf-cov.has-cover .shelf-cov-fb" in html
     assert 'id="undo-tab-cloud"' in html
     assert 'id="eb-cover-url-input"' in html
+    assert 'id="eb-cover-search-query"' in html
 
     gs = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "4.1.0";' in gs
+    assert 'const GAS_VERSION = "4.1.1";' in gs
     assert ".bk-cov.has-cover .bk-cov-fb{display:none}" in gs
+
+
+def test_v411_cover_search_priority_custom_query_and_edit_auto_refresh(tmp_path, monkeypatch):
+    """v4.1.1 回歸測試：自訂關鍵字搜圖、商品連結置頂＋獨立純 ISBN 查詢、更新商品連結／ISBN 存檔自動刷新與手動封面遷移。"""
+    monkeypatch.setattr("core.paths.get_app_root", lambda: tmp_path)
+    monkeypatch.setattr("core.paths.get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr("core.paths.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("core.config.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("core.cover_vault.get_data_dir", lambda: tmp_path / "data")
+
+    flask_app = app_module.create_app()
+    client = flask_app.test_client()
+    st = app_module.LocalStorage()
+    st.set_kv("sheet_state", {
+        "version": "4.1.1",
+        "revision": 9,
+        "purchased": [
+            {
+                "購買日期": "2026-12-01", "書名": "測試符號 ~範例書名~(02)", "集數": "2", "版本": "普通版",
+                "作者": "作者甲", "出版社": "東立", "出版日": "2026-01-01",
+                "連結": "", "ISBN": "", "辨識鍵": "sample_book_02", "系統ID": "bt_cov411",
+            }
+        ],
+        "wishlist": [],
+        "ebook_wishlist": [],
+    })
+    old_ckey = cover_key_for_book(isbn="", book_key="sample_book_02", title="測試符號 ~範例書名~(02)", record_id="bt_cov411")
+    st.set_kv("drip_cooldown", {old_ckey: "2026-12-20"})
+
+    # 1. /api/covers/search：自動模式應將商品連結主圖放第 1 張，且單獨以純 ISBN 查詢（不被書名蓋掉）
+    seen_queries = []
+
+    class _FakeImgResp:
+        status_code = 200
+        url = "https://www.books.com.tw/products/0010750956"
+        headers = {"Content-Type": "image/png"}
+        content = _make_sample_png_bytes((200, 60, 60))
+
+    class _FakePageResp:
+        status_code = 200
+        url = "https://www.books.com.tw/products/0010750956"
+        headers = {"Content-Type": "text/html; charset=utf-8"}
+        text = '<html><head><meta property="og:image" content="https://im1.book.com.tw/image/getImage?i=https://www.books.com.tw/img/001/075/09/0010750956.jpg"/></head></html>'
+
+    def _fake_requests_get(url, *args, **kwargs):
+        if "/products/0010750956" in str(url):
+            return _FakePageResp()
+        return _FakeImgResp()
+
+    with patch("core.cover_vault.requests.get", side_effect=_fake_requests_get), \
+         patch("app.extract_cover_url_from_page", return_value="https://im1.book.com.tw/image/getImage?i=https://www.books.com.tw/img/001/075/09/0010750956.jpg"):
+        # Mock 外部書店搜圖：驗證同時收到純 ISBN 與書名，或自訂關鍵字
+        orig_scrapers = app_module.load_external_scrapers
+
+        class _DummyMod:
+            @staticmethod
+            def search_book(q, limit=6):
+                seen_queries.append(q)
+                if q == "9789861112223":
+                    return [{"title": "ISBN 精準書", "image_url": "https://img.example.com/isbn_hit.jpg", "isbn": "9789861112223"}]
+                if q == "精簡關鍵字 2":
+                    return [{"title": "自訂關鍵字書", "image_url": "https://img.example.com/custom_hit.jpg", "isbn": ""}]
+                return [{"title": "書名模糊書", "image_url": "https://img.example.com/title_hit.jpg", "isbn": ""}]
+
+        class _DummyScraper:
+            enabled = True
+            supports_search = True
+            load_error = ""
+            store_name = "測試書店"
+            module = _DummyMod
+
+        with patch("app.load_external_scrapers", return_value=[_DummyScraper()]), \
+             patch("app.requests.get") as mock_app_get:
+            mock_app_get.return_value.status_code = 404
+            r_auto = client.post("/api/covers/search", json={
+                "query": "測試符號 ~範例書名~(02)",
+                "isbn": "9789861112223",
+                "product_url": "https://www.books.com.tw/products/0010750956",
+            }).get_json()
+            assert r_auto["ok"] is True
+            assert r_auto["used_mode"] == "auto"
+            assert r_auto["candidates"][0]["match_type"] == "product_url"
+            assert "0010750956.jpg" in r_auto["candidates"][0]["image_url"]
+            assert any(c["match_type"] == "isbn" and "isbn_hit.jpg" in c["image_url"] for c in r_auto["candidates"])
+            assert "9789861112223" in seen_queries
+
+            # 自訂關鍵字模式：以 custom_query 為主搜尋
+            seen_queries.clear()
+            r_custom = client.post("/api/covers/search", json={
+                "custom_query": "精簡關鍵字 2",
+                "query": "測試符號 ~範例書名~(02)",
+                "isbn": "9789861112223",
+                "product_url": "https://www.books.com.tw/products/0010750956",
+            }).get_json()
+            assert r_custom["ok"] is True
+            assert r_custom["used_mode"] == "custom"
+            assert r_custom["used_query"] == "精簡關鍵字 2"
+            assert r_custom["candidates"][0]["match_type"] == "product_url"
+            assert any(c["match_type"] == "custom" and "custom_hit.jpg" in c["image_url"] for c in r_custom["candidates"])
+            assert "精簡關鍵字 2" in seen_queries
+
+    # 2. 更新「商品連結」＋「ISBN」存檔 -> 自動抓新封面、解除滴灌冷卻、寫入新 ISBN 鍵
+    with patch("core.cover_vault.requests.get", side_effect=_fake_requests_get):
+        r_upd = client.post("/api/sheet/update_book", json={
+            "sheet_type": "purchased",
+            "local_first": True,
+            "record_id": "bt_cov411",
+            "book_key": "sample_book_02",
+            "orig_title": "測試符號 ~範例書名~(02)",
+            "orig_isbn": "",
+            "updates": {
+                "title": "測試符號 ~範例書名~(02)",
+                "isbn": "9789861112223",
+                "url": "https://www.books.com.tw/products/0010750956",
+            },
+        }).get_json()
+        assert r_upd["ok"] is True
+        assert r_upd["cover_refreshed"] is True
+        assert r_upd["local_cover_url"].startswith("/api/covers/isbn_9789861112223.webp?v=")
+        assert old_ckey not in (st.get_kv("drip_cooldown") or {})
+
+    # 3. 已手動鎖定封面後僅更改 ISBN（未換商品連結）-> 自動遷移本機 WebP 至新 ISBN 鍵不脫鉤
+    r_upd2 = client.post("/api/sheet/update_book", json={
+        "sheet_type": "purchased",
+        "local_first": True,
+        "record_id": "bt_cov411",
+        "book_key": "sample_book_02",
+        "orig_title": "測試符號 ~範例書名~(02)",
+        "orig_isbn": "9789861112223",
+        "updates": {
+            "title": "測試符號 ~範例書名~(02)",
+            "isbn": "9789869998887",
+            "url": "https://www.books.com.tw/products/0010750956",
+        },
+    }).get_json()
+    assert r_upd2["ok"] is True
+    assert r_upd2["cover_refreshed"] is True
+    assert r_upd2["cover_source"] == "migrated_custom"
+    assert r_upd2["local_cover_url"].startswith("/api/covers/isbn_9789869998887.webp?v=")

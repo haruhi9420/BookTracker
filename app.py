@@ -50,8 +50,10 @@ from core.config import export_portable_rules, get_sanitized_config, load_config
 from core.cover_resolver import resolve_missing_covers
 from core.cover_vault import (
     cover_key_for_book,
+    extract_cover_url_from_page,
     get_local_cover_url,
     get_vault_stats,
+    migrate_local_cover,
     resolve_local_cover_path,
     save_cover_bytes,
     save_cover_from_url,
@@ -67,7 +69,7 @@ from core.doujin import (
 )
 from core.gas_client import GasClient, GasClientError
 from core.logger import get_action_logger
-from core.models import BookItem, deduplicate_books
+from core.models import BookItem, deduplicate_books, is_placeholder_cover
 from core.normalizer import (
     build_series_history_targets,
     classify_purchase_target,
@@ -106,7 +108,7 @@ from core.storage import LocalStorage
 from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible
 from core.tray import start_system_tray
 
-APP_VERSION = "4.1.0"
+APP_VERSION = "4.1.1"
 
 # 背景長任務狀態（例如批量補齊舊書資訊）
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -369,6 +371,13 @@ def create_app() -> Flask:
                     if not item.image_url:
                         try:
                             resolve_missing_covers([item], scrapers, config=cfg)
+                        except Exception:
+                            pass
+                    if not item.image_url and str(r.get("連結") or "").strip().startswith(("http://", "https://")):
+                        try:
+                            page_img = extract_cover_url_from_page(str(r.get("連結") or "").strip(), timeout=8)
+                            if page_img:
+                                item.image_url = page_img
                         except Exception:
                             pass
                     if item.image_url and not has_local_cov and ckey not in custom_cover_keys:
@@ -2810,6 +2819,171 @@ def create_app() -> Flask:
             logger.error("試算表", "sheet.delete_fail", f"移除書籍失敗：{exc}", reconcile.get("message", ""))
             return jsonify({"ok": False, "error": str(exc), "reconcile": reconcile}), 400
 
+    def _refresh_cover_after_book_update(
+        state_obj: Dict[str, Any],
+        *,
+        record_id: str,
+        orig_book_key: str,
+        orig_title: str,
+        orig_isbn: str,
+        orig_url: str,
+        new_book_key: str,
+        new_title: str,
+        new_isbn: str,
+        new_url: str,
+    ) -> Dict[str, Any]:
+        """v4.1.1：單筆編輯修改「商品連結」或「ISBN」後，立即解除冷卻並自動刷新／遷移本機永久封面。"""
+        n_orig_isbn = normalize_isbn(orig_isbn)
+        n_new_isbn = normalize_isbn(new_isbn)
+        o_url = str(orig_url or "").strip()
+        n_url = str(new_url or "").strip()
+        url_changed = bool(n_url and n_url != o_url)
+        isbn_changed = bool(n_new_isbn != n_orig_isbn)
+        if not url_changed and not isbn_changed:
+            return {"refreshed": False, "local_cover_url": "", "source": ""}
+
+        old_ckey = cover_key_for_book(isbn=n_orig_isbn, book_key=orig_book_key, title=orig_title, record_id=record_id)
+        new_ckey = cover_key_for_book(isbn=n_new_isbn, book_key=new_book_key, title=new_title, record_id=record_id)
+
+        # 解除 30 天滴灌冷卻，避免曾查失敗的舊書被鎖死
+        try:
+            cd_map = dict(storage.get_kv("drip_cooldown") or {})
+            changed_cd = False
+            for k_rm in (old_ckey, new_ckey):
+                if k_rm and k_rm in cd_map:
+                    cd_map.pop(k_rm, None)
+                    changed_cd = True
+            if changed_cd:
+                storage.set_kv("drip_cooldown", cd_map)
+        except Exception:
+            pass
+
+        custom_keys = list(storage.get_kv("custom_cover_keys") or [])
+
+        def _commit_cover_meta(resolved_img: str) -> None:
+            if not resolved_img:
+                return
+            cov_map = state_obj.setdefault("cover_urls", {})
+            if record_id:
+                cov_map[record_id] = resolved_img
+            if n_new_isbn:
+                cov_map[n_new_isbn] = resolved_img
+            if new_book_key:
+                cov_map[new_book_key] = resolved_img
+            storage.set_kv("sheet_state", state_obj)
+
+            def _sync_cov_bg():
+                try:
+                    g = get_gas()
+                    if g.is_configured():
+                        g.update_cover_urls([{
+                            "record_id": record_id,
+                            "book_key": new_book_key,
+                            "isbn": n_new_isbn,
+                            "title": new_title,
+                            "cover_url": resolved_img,
+                        }])
+                except Exception:
+                    pass
+
+            threading.Thread(target=_sync_cov_bg, daemon=True).start()
+
+        # 1. 商品連結有更新：優先直接從新商品頁擷取主封面並覆蓋本機 WebP
+        if url_changed and n_url.startswith(("http://", "https://")):
+            local_url, resolved_img = save_cover_from_url_or_page(
+                n_url,
+                new_ckey,
+                isbn=n_new_isbn,
+                book_key=new_book_key,
+                title=new_title,
+                record_id=record_id,
+                overwrite=True,
+                timeout=8,
+            )
+            if local_url:
+                if new_ckey and new_ckey not in custom_keys:
+                    custom_keys.append(new_ckey)
+                    storage.set_kv("custom_cover_keys", custom_keys)
+                _commit_cover_meta(resolved_img)
+                logger.success("封面", "cover.refresh.on_edit_url", f"🖼️ 偵測到更新商品連結，已自動刷新《{new_title or new_ckey}》封面")
+                return {"refreshed": True, "local_cover_url": local_url, "source": "product_url"}
+
+        # 2. 僅修改 ISBN（且舊鍵已有手動替換／鎖定封面）：安全遷移至新 ISBN 鍵避免封面脫鉤
+        if isbn_changed and old_ckey and new_ckey and old_ckey != new_ckey and old_ckey in custom_keys and not url_changed:
+            migrated = migrate_local_cover(old_ckey, new_ckey, overwrite=True)
+            if migrated:
+                if new_ckey not in custom_keys:
+                    custom_keys.append(new_ckey)
+                    storage.set_kv("custom_cover_keys", custom_keys)
+                cov_map = state_obj.setdefault("cover_urls", {})
+                old_img = cov_map.get(record_id) or cov_map.get(n_orig_isbn) or cov_map.get(orig_book_key) or ""
+                if old_img and n_new_isbn:
+                    cov_map[n_new_isbn] = old_img
+                    storage.set_kv("sheet_state", state_obj)
+                return {"refreshed": True, "local_cover_url": migrated, "source": "migrated_custom"}
+
+        # 3. ISBN 有更新且有新 ISBN：先嘗試商品連結（若有），否則直接以新 ISBN 精準查圖
+        if isbn_changed and n_new_isbn:
+            if n_url.startswith(("http://", "https://")):
+                local_url, resolved_img = save_cover_from_url_or_page(
+                    n_url,
+                    new_ckey,
+                    isbn=n_new_isbn,
+                    book_key=new_book_key,
+                    title=new_title,
+                    record_id=record_id,
+                    overwrite=True,
+                    timeout=8,
+                )
+                if local_url:
+                    _commit_cover_meta(resolved_img)
+                    logger.success("封面", "cover.refresh.on_edit_isbn_url", f"🖼️ 更新 ISBN 後已依商品連結刷新《{new_title or new_ckey}》封面")
+                    return {"refreshed": True, "local_cover_url": local_url, "source": "product_url"}
+            try:
+                cfg_cur = load_config()
+                res = lookup_barcode_online(n_new_isbn, n_new_isbn, cfg_cur, compare_all=False)
+                cands = res.get("candidates") or []
+                for c in cands:
+                    im = str(c.get("image_url") or "").strip()
+                    if not im or is_placeholder_cover(im):
+                        continue
+                    local_url, resolved_img = save_cover_from_url_or_page(
+                        im,
+                        new_ckey,
+                        isbn=n_new_isbn,
+                        book_key=new_book_key,
+                        title=new_title,
+                        record_id=record_id,
+                        overwrite=True,
+                        timeout=8,
+                    )
+                    if local_url:
+                        _commit_cover_meta(resolved_img or im)
+                        logger.success("封面", "cover.refresh.on_edit_isbn", f"🖼️ 偵測到更新 ISBN（{n_new_isbn}），已自動抓回《{new_title or new_ckey}》新封面")
+                        return {"refreshed": True, "local_cover_url": local_url, "source": "isbn_lookup"}
+                for c in cands[:2]:
+                    cu = str(c.get("url") or "").strip()
+                    if not cu.startswith(("http://", "https://")):
+                        continue
+                    local_url, resolved_img = save_cover_from_url_or_page(
+                        cu,
+                        new_ckey,
+                        isbn=n_new_isbn,
+                        book_key=new_book_key,
+                        title=new_title,
+                        record_id=record_id,
+                        overwrite=True,
+                        timeout=8,
+                    )
+                    if local_url:
+                        _commit_cover_meta(resolved_img)
+                        logger.success("封面", "cover.refresh.on_edit_isbn_page", f"🖼️ 偵測到更新 ISBN（{n_new_isbn}），已由書店詳情頁刷新《{new_title or new_ckey}》封面")
+                        return {"refreshed": True, "local_cover_url": local_url, "source": "isbn_lookup"}
+            except Exception:
+                pass
+
+        return {"refreshed": False, "local_cover_url": "", "source": ""}
+
     @app.route("/api/sheet/update_book", methods=["POST"])
     def api_sheet_update_book():
         """單筆即時編輯待購買／電子書待購／已購買清單的完整 23 欄（支援 Local-First 毫秒寫入與防抖批次同步）。"""
@@ -2864,6 +3038,13 @@ def create_app() -> Flask:
                     record_id = rid
                 break
 
+        orig_url_snap = str((orig_row_snap or {}).get("連結") or "").strip()
+        orig_isbn_snap = normalize_isbn(str((orig_row_snap or {}).get("ISBN") or orig_isbn))
+        new_url_val = str(updates.get("url") if "url" in updates else orig_url_snap).strip()
+        new_isbn_val = normalize_isbn(str(updates.get("isbn") if "isbn" in updates else orig_isbn_snap))
+        new_title_val = str(updates.get("title") or orig_title or "").strip()
+        new_bk_val = str(updates.get("book_key") or book_key or new_title_val).strip()
+
         use_local_first = (
             bool(data.get("local_first"))
             or (sync_engine.is_enabled() and is_gas_v4_compatible(str(state.get("version") or "")))
@@ -2883,9 +3064,9 @@ def create_app() -> Flask:
                         revert_updates=[{
                             "sheet_type": sheet_type,
                             "record_id": record_id,
-                            "book_key": str(updates.get("book_key") or book_key),
-                            "orig_title": str(updates.get("title") or orig_title),
-                            "orig_isbn": normalize_isbn(str(updates.get("isbn") if "isbn" in updates else orig_isbn)),
+                            "book_key": new_bk_val,
+                            "orig_title": new_title_val,
+                            "orig_isbn": new_isbn_val,
                             "updates": rev_fields,
                         }],
                     )
@@ -2898,8 +3079,28 @@ def create_app() -> Flask:
                 "orig_isbn": orig_isbn,
                 "updates": updates,
             })
-            logger.success("試算表", "sheet.update_book.local", f"⚡ 本機即時儲存：《{updates.get('title') or orig_title or book_key}》（排隊批次同步雲端）")
-            return jsonify({"ok": True, "local_first": True, "op_id": op["op_id"], "sync_status": sync_engine.get_status()})
+            cov_res = _refresh_cover_after_book_update(
+                state,
+                record_id=record_id,
+                orig_book_key=book_key,
+                orig_title=orig_title,
+                orig_isbn=orig_isbn_snap,
+                orig_url=orig_url_snap,
+                new_book_key=new_bk_val,
+                new_title=new_title_val,
+                new_isbn=new_isbn_val,
+                new_url=new_url_val,
+            )
+            logger.success("試算表", "sheet.update_book.local", f"⚡ 本機即時儲存：《{new_title_val or book_key}》（排隊批次同步雲端）")
+            return jsonify({
+                "ok": True,
+                "local_first": True,
+                "op_id": op["op_id"],
+                "sync_status": sync_engine.get_status(),
+                "cover_refreshed": bool(cov_res.get("refreshed")),
+                "local_cover_url": cov_res.get("local_cover_url") or "",
+                "cover_source": cov_res.get("source") or "",
+            })
 
         try:
             gas = get_gas()
@@ -2934,15 +3135,33 @@ def create_app() -> Flask:
                         revert_updates=[{
                             "sheet_type": sheet_type,
                             "record_id": record_id,
-                            "book_key": str(updates.get("book_key") or book_key),
-                            "orig_title": str(updates.get("title") or orig_title),
-                            "orig_isbn": normalize_isbn(str(updates.get("isbn") if "isbn" in updates else orig_isbn)),
+                            "book_key": new_bk_val,
+                            "orig_title": new_title_val,
+                            "orig_isbn": new_isbn_val,
                             "updates": rev_fields,
                         }],
                     )
+            cov_res = _refresh_cover_after_book_update(
+                state,
+                record_id=record_id,
+                orig_book_key=book_key,
+                orig_title=orig_title,
+                orig_isbn=orig_isbn_snap,
+                orig_url=orig_url_snap,
+                new_book_key=new_bk_val,
+                new_title=new_title_val,
+                new_isbn=new_isbn_val,
+                new_url=new_url_val,
+            )
             threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
-            logger.success("試算表", "sheet.update_book", f"已更新書籍資料：《{updates.get('title') or orig_title or book_key}》")
-            return jsonify({"ok": True, "result": res})
+            logger.success("試算表", "sheet.update_book", f"已更新書籍資料：《{new_title_val or book_key}》")
+            return jsonify({
+                "ok": True,
+                "result": res,
+                "cover_refreshed": bool(cov_res.get("refreshed")),
+                "local_cover_url": cov_res.get("local_cover_url") or "",
+                "cover_source": cov_res.get("source") or "",
+            })
         except GasClientError as exc:
             reconcile = _reconcile_after_write_error(get_gas(), pre_rev, f"編輯《{orig_title or book_key}》")
             logger.error("試算表", "sheet.update_fail", f"更新書籍失敗：{exc}", reconcile.get("message", ""))
@@ -5767,30 +5986,138 @@ def create_app() -> Flask:
 
     @app.route("/api/covers/search", methods=["POST"])
     def api_cover_search():
-        """v4.1.0：依書名／關鍵字／ISBN 跨多書店搜尋候選封面縮圖清單，供使用者點選替換。"""
+        """
+        v4.1.1：三層智慧搜圖（① 下方「商品連結」主圖置頂 → ② 自訂搜圖關鍵字 OR 最新 ISBN 精準搜 → ③ 書名補搜），
+        徹底修正先前書名蓋過新 ISBN 且忽略商品連結的問題，並支援使用者原地輸入精簡關鍵字試搜。
+        """
         data = request.get_json(silent=True) or {}
-        q = str(data.get("query") or data.get("title") or "").strip()
+        custom_q = str(data.get("custom_query") or "").strip()
+        title_q = str(data.get("query") or data.get("title") or "").strip()
         isbn = normalize_isbn(str(data.get("isbn") or ""))
-        if not q and not isbn:
-            return jsonify({"ok": False, "error": "請輸入書名或 ISBN 關鍵字"}), 400
+        product_url = str(data.get("product_url") or data.get("url") or "").strip()
+
+        if not (custom_q or title_q or isbn or product_url):
+            return jsonify({"ok": False, "error": "請輸入搜圖關鍵字、書名、ISBN 或商品連結"}), 400
+
         cfg = load_config()
-        res = lookup_barcode_online(q or isbn, isbn, cfg, compare_all=True)
+        url_cands: List[Dict[str, Any]] = []
+        primary_cands: List[Dict[str, Any]] = []
+        title_cands: List[Dict[str, Any]] = []
+
+        def _fetch_product_url_cover() -> List[Dict[str, Any]]:
+            if not product_url.startswith(("http://", "https://")):
+                return []
+            try:
+                img = extract_cover_url_from_page(product_url, timeout=8)
+                if img and not is_placeholder_cover(img):
+                    return [{
+                        "title": title_q or custom_q or "目前商品連結主圖",
+                        "publisher": "",
+                        "store": "🔗 目前商品連結",
+                        "image_url": img,
+                        "url": product_url,
+                        "isbn": isbn,
+                        "match_type": "product_url",
+                    }]
+            except Exception:
+                pass
+            return []
+
+        def _fetch_primary() -> List[Dict[str, Any]]:
+            if custom_q:
+                cq_digits = normalize_isbn(custom_q)
+                cq_isbn = cq_digits if (cq_digits and cq_digits == re.sub(r"[^0-9Xx]", "", custom_q).upper()) else ""
+                res = lookup_barcode_online(custom_q, cq_isbn, cfg, compare_all=True)
+                out_p = []
+                for c in (res.get("candidates") or []):
+                    im = str(c.get("image_url") or "").strip()
+                    if not im or is_placeholder_cover(im):
+                        continue
+                    out_p.append({
+                        "title": c.get("title") or "",
+                        "publisher": c.get("publisher") or "",
+                        "store": f"🔎 {c.get('store') or '書店'}",
+                        "image_url": im,
+                        "url": c.get("url") or "",
+                        "isbn": c.get("isbn") or "",
+                        "match_type": "custom",
+                    })
+                return out_p
+            if isbn:
+                # 關鍵修正：單獨以純 ISBN 傳入，確保觸發 is_isbn_query=True 精準查圖！
+                res = lookup_barcode_online(isbn, isbn, cfg, compare_all=True)
+                out_i = []
+                for c in (res.get("candidates") or []):
+                    im = str(c.get("image_url") or "").strip()
+                    if not im or is_placeholder_cover(im):
+                        continue
+                    out_i.append({
+                        "title": c.get("title") or "",
+                        "publisher": c.get("publisher") or "",
+                        "store": f"ISBN · {c.get('store') or '書店'}",
+                        "image_url": im,
+                        "url": c.get("url") or "",
+                        "isbn": c.get("isbn") or isbn,
+                        "match_type": "isbn",
+                    })
+                return out_i
+            return []
+
+        def _fetch_by_title() -> List[Dict[str, Any]]:
+            if custom_q or not title_q:
+                return []
+            res = lookup_barcode_online(title_q, isbn, cfg, compare_all=True)
+            out_t = []
+            for c in (res.get("candidates") or []):
+                im = str(c.get("image_url") or "").strip()
+                if not im or is_placeholder_cover(im):
+                    continue
+                out_t.append({
+                    "title": c.get("title") or "",
+                    "publisher": c.get("publisher") or "",
+                    "store": c.get("store") or "",
+                    "image_url": im,
+                    "url": c.get("url") or "",
+                    "isbn": c.get("isbn") or "",
+                    "match_type": "title",
+                })
+            return out_t
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            f_url = pool.submit(_fetch_product_url_cover)
+            f_pri = pool.submit(_fetch_primary)
+            f_tit = pool.submit(_fetch_by_title)
+            try:
+                url_cands = f_url.result()
+            except Exception:
+                url_cands = []
+            try:
+                primary_cands = f_pri.result()
+            except Exception:
+                primary_cands = []
+            try:
+                title_cands = f_tit.result()
+            except Exception:
+                title_cands = []
+
         seen_img = set()
         out = []
-        for c in (res.get("candidates") or []):
-            im = str(c.get("image_url") or "").strip()
-            if not im or im in seen_img:
-                continue
-            seen_img.add(im)
-            out.append({
-                "title": c.get("title") or "",
-                "publisher": c.get("publisher") or "",
-                "store": c.get("store") or "",
-                "image_url": im,
-                "url": c.get("url") or "",
-                "isbn": c.get("isbn") or "",
-            })
-        return jsonify({"ok": True, "candidates": out[:16]})
+        for bucket in (url_cands, primary_cands, title_cands):
+            for item in bucket:
+                im = item["image_url"]
+                if im in seen_img:
+                    continue
+                seen_img.add(im)
+                out.append(item)
+
+        return jsonify({
+            "ok": True,
+            "candidates": out[:20],
+            "used_mode": "custom" if custom_q else "auto",
+            "used_query": custom_q or (isbn or title_q),
+            "used_product_url": bool(url_cands),
+            "used_isbn": bool(isbn and not custom_q),
+        })
 
     # ==================== v4.1.0 同人社團 ↔ 作者管理・簽名本提醒・Chrome/Edge 擴充套件 API ====================
     @app.route("/api/doujin/ping", methods=["GET"])

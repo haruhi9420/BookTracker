@@ -14,7 +14,7 @@ async function checkConn() {
   chrome.runtime.sendMessage({ type: "api_call", path: "/api/doujin/ping", method: "GET" }, (r) => {
     if (r && r.ok) {
       const ds = r.doujin_settings || {};
-      st.innerHTML = `<strong style="color:#86efac;">🟢 已連線 BookTracker v${r.app_version || "4.1.0"}</strong><br/><span class="muted">已登錄社團：${r.circles_count || 0} 個｜任一本提醒：${ds.notify_any_owned_circle_author !== false ? "開啟" : "關閉"}</span>`;
+      st.innerHTML = `<strong style="color:#86efac;">🟢 已連線 BookTracker v${r.app_version || "4.1.1"}</strong><br/><span class="muted">已登錄社團：${r.circles_count || 0} 個｜任一本提醒：${ds.notify_any_owned_circle_author !== false ? "開啟" : "關閉"}</span>`;
     } else {
       st.innerHTML = `<strong style="color:#fca5a5;">🔴 尚未連線本機 BookTracker</strong><br/><span class="muted">請先啟動 BookTracker.exe 再重試</span>`;
     }
