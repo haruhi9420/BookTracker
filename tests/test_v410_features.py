@@ -232,7 +232,7 @@ def test_flask_v410_routes_cover_override_global_search_batch_cn_and_doujin(tmp_
     resp_ping = client.get("/api/doujin/ping", headers={"Origin": "https://www.melonbooks.co.jp"})
     assert resp_ping.status_code == 200
     assert resp_ping.headers.get("Access-Control-Allow-Origin") == "https://www.melonbooks.co.jp"
-    assert resp_ping.get_json()["app_version"] == "4.2.0"
+    assert resp_ping.get_json()["app_version"] == "4.3.0"
 
     r_dc = client.post("/api/doujin/circles", json={"circle_name": "微光社團", "authors": ["測試作者"], "melon_circle_id": "7777"}).get_json()
     assert r_dc["ok"] is True and r_dc["added"] == 1
@@ -245,8 +245,8 @@ def test_browser_extension_and_web_ui_v410_structure():
     ext_dir = ROOT / "browser_extension"
     manifest = json.loads((ext_dir / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["manifest_version"] == 3
-    assert manifest["version"] == "4.2.0"
-    for fname in ("background.js", "content_melonbooks.js", "content_toranoana.js", "content_style.css", "popup.html", "popup.js", "README.md"):
+    assert manifest["version"] == "4.3.0"
+    for fname in ("background.js", "content_melonbooks.js", "content_toranoana.js", "content_bookwalker.js", "content_style.css", "popup.html", "popup.js", "README.md"):
         assert (ext_dir / fname).exists()
 
     melon_js = (ext_dir / "content_melonbooks.js").read_text(encoding="utf-8")
@@ -271,10 +271,17 @@ def test_browser_extension_and_web_ui_v410_structure():
     assert 'id="chk-nb-auto-ignore-done"' in html
     assert 'id="dj-auth-status-bar"' in html
     assert 'id="dj-new-releases-box"' in html
+    assert 'id="btn-shelf-mode-cabinet"' in html
+    assert 'id="btn-nb-special-only"' in html
+    assert 'id="btn-wl-special-only"' in html
+    assert 'id="cfg-beta-photo-enabled"' in html
+    assert 'id="beta-photo-modal"' in html
+    assert "media-pill-ebook" in html and "media-pill-physical" in html
 
     gs = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "4.2.0";' in gs
+    assert 'const GAS_VERSION = "4.3.0";' in gs
     assert ".bk-cov.has-cover .bk-cov-fb{display:none}" in gs
+    assert "setMobileShelfCat" in gs and "toggleMobileSafeMode" in gs and "bdg-eb" in gs and "bdg-ph" in gs
 
 
 def test_v411_cover_search_priority_custom_query_and_edit_auto_refresh(tmp_path, monkeypatch):
@@ -571,3 +578,180 @@ def test_v420_doujin_new_releases_baseline_auth_and_category_override(tmp_path, 
         "groups": [{"key": "grp_a", "label": "系列A", "book_count": 5, "dup_count": 0}],
     }).get_json()
     assert rig["ok"] is True and rig["added_count"] == 1
+
+
+def test_v430_photo_recognizer_and_beta_photo_api(tmp_path, monkeypatch):
+    """v4.3.0：[Beta] 拍照辨識三層解析、預設關閉 403 鎖定、開啟上傳辨識與實拍存封面、去識別化檢查。"""
+    from core.config import get_sanitized_config
+    from core.photo_recognizer import clean_ocr_to_search_queries, extract_isbn_candidates, recognize_book_photo
+
+    # 1. 純規則解析測試
+    isbns = extract_isbn_candidates("條碼 ISBN 978-626-400-123-4 與活動碼 4711289634416")
+    assert "9786264001234" in isbns and "4711289634416" in isbns
+    qs = clean_ocr_to_search_queries("台灣角川\n測試異世界物語 05\nNT$ 260\n作者甲")
+    assert any("測試異世界物語" in q for q in qs)
+
+    # 2. 去識別化必須遮罩 beta_photo.gemini_api_key 與 access_token
+    san = get_sanitized_config({
+        "beta_photo": {
+            "enabled": True,
+            "lan_enabled": True,
+            "access_token": "SECRET_LAN_TOK_999",
+            "gemini_api_key": "AIzaSyDEMO_SECRET_KEY_12345",
+        }
+    })
+    assert "SECRET_LAN_TOK_999" not in str(san)
+    assert "AIzaSyDEMO_SECRET_KEY_12345" not in str(san)
+
+    # 3. Beta API 預設關閉回傳 403，開啟後可完整走完上傳 → 佇列 → 確認入庫並存成永久封面
+    monkeypatch.setattr("core.paths.get_app_root", lambda: tmp_path)
+    monkeypatch.setattr("core.paths.get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr("core.paths.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("core.config.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("core.cover_vault.get_data_dir", lambda: tmp_path / "data")
+
+    flask_app = app_module.create_app()
+    client = flask_app.test_client()
+
+    r_off = client.get("/api/beta/photo/status").get_json()
+    assert r_off["ok"] is True and r_off["enabled"] is False
+    assert client.get("/api/beta/photo/queue").status_code == 403
+    assert client.post("/api/beta/photo/upload").status_code == 403
+
+    # 啟用 Beta
+    cfg = app_module.load_config()
+    cfg["beta_photo"]["enabled"] = True
+    app_module.save_config(cfg)
+
+    r_on = client.get("/api/beta/photo/status").get_json()
+    assert r_on["enabled"] is True and r_on["access_token"]
+
+    fake_img = tmp_path / "sample.png"
+    raw_png = _make_sample_png_bytes((40, 120, 220))
+    fake_img.write_bytes(raw_png)
+    with patch("core.photo_recognizer.run_windows_native_ocr", return_value={"ok": True, "text": "測試異世界物語 05\nISBN 9786264001234"}):
+        rec = recognize_book_photo(fake_img, raw_png, ocr_lang="zh-Hant", gemini_api_key="")
+        assert "Windows 原生 OCR" in (rec.get("engines_used") or [])
+        assert rec["isbn"] == "9786264001234"
+
+    class _FakeMod:
+        @staticmethod
+        def search_book(q, limit=6):
+            return [{"title": "測試異世界物語 (05)", "author": "作者甲", "publisher": "台灣角川", "isbn": "9786264001234", "sale_price": 220}]
+
+    class _FakeSc:
+        enabled = True
+        supports_search = True
+        load_error = ""
+        store_name = "誠品線上"
+        module = _FakeMod
+
+    with patch("app.recognize_book_photo", return_value={
+        "ok": True, "engines_used": ["Windows 原生 OCR"], "ocr_text": "測試異世界物語 05",
+        "isbn": "9786264001234", "queries": ["測試異世界物語 05"], "ai_meta": {},
+    }), patch("app.load_external_scrapers", return_value=[_FakeSc()]), \
+        patch("app.requests.get") as mock_req:
+        mock_req.return_value.status_code = 404
+        import io as _io
+        r_up = client.post(
+            "/api/beta/photo/upload",
+            data={"file": (_io.BytesIO(_make_sample_png_bytes((90, 60, 180))), "book.png")},
+            content_type="multipart/form-data",
+        ).get_json()
+        assert r_up["ok"] is True
+        pid = r_up["item"]["id"]
+        assert len(r_up["item"]["candidates"]) >= 1
+
+    r_q = client.get("/api/beta/photo/queue").get_json()
+    assert r_q["ok"] is True and len(r_q["items"]) == 1
+
+    # 確認入庫並勾選實拍當封面
+    r_cfm = client.post("/api/beta/photo/confirm", json={
+        "id": pid,
+        "destination": "purchased_physical",
+        "use_photo_as_cover": True,
+        "book": {"title": "測試異世界物語 (05)", "volume": "5", "edition": "普通版", "author": "作者甲", "publisher": "台灣角川", "isbn": "9786264001234"},
+    }).get_json()
+    assert r_cfm["ok"] is True
+    assert r_cfm["saved_cover"].startswith("/api/covers/isbn_9786264001234.webp")
+    assert len(client.get("/api/beta/photo/queue").get_json()["items"]) == 0
+
+
+def test_v430_bookwalker_ebook_newbooks_ingest_and_cross_match(tmp_path, monkeypatch):
+    """v4.3.0：BOOK☆WALKER 擴充套件同步電子新書（與實體新書跨載體比對＋新增獨立電子新書）與 CORS 驗證。"""
+    monkeypatch.setattr("core.paths.get_app_root", lambda: tmp_path)
+    monkeypatch.setattr("core.paths.get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr("core.paths.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("core.config.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("core.cover_vault.get_data_dir", lambda: tmp_path / "data")
+
+    flask_app = app_module.create_app()
+    client = flask_app.test_client()
+    st = app_module.LocalStorage()
+    st.set_kv("latest_fetch", {
+        "fetched_at": "2026-12-25 10:00:00",
+        "raw_count": 1,
+        "deduped_count": 1,
+        "books": [
+            {
+                "book_key": "測試輕小說::v3::normal",
+                "series_key": "測試輕小說",
+                "series_name": "測試輕小說",
+                "title": "測試輕小說 (03)",
+                "volume_label": "3",
+                "edition": "普通版",
+                "publisher": "東立",
+                "store": "博客來",
+                "target_sheet": "physical",
+                "publish_date": "2026-12-28",
+            }
+        ],
+        "reports": [],
+    })
+
+    resp = client.post(
+        "/api/books/ingest_ebook_newbooks",
+        headers={"Origin": "https://www.bookwalker.com.tw"},
+        json={
+            "items": [
+                {
+                    "title": "測試輕小說 (03)",
+                    "author": "作者甲",
+                    "publisher": "東立",
+                    "sale_price": 180,
+                    "url": "https://www.bookwalker.com.tw/product/111111",
+                    "category": "輕小說",
+                    "store": "BOOK☆WALKER",
+                },
+                {
+                    "title": "獨佔電子漫畫 (01)",
+                    "author": "作者乙",
+                    "publisher": "台灣角川",
+                    "sale_price": 115,
+                    "url": "https://www.bookwalker.com.tw/product/222222",
+                    "category": "漫畫",
+                    "store": "BOOK☆WALKER",
+                },
+            ]
+        },
+    )
+    assert resp.status_code == 200
+    assert resp.headers.get("Access-Control-Allow-Origin") == "https://www.bookwalker.com.tw"
+    data = resp.get_json()
+    assert data["ok"] is True
+    assert data["matched_existing"] == 1
+    assert data["added"] == 1
+
+    saved_books = (st.get_kv("latest_fetch") or {}).get("books") or []
+    assert len(saved_books) == 2
+    phys = next(b for b in saved_books if b["store"] == "博客來")
+    assert phys["has_ebook_release"] is True
+    assert phys["ebook_url"] == "https://www.bookwalker.com.tw/product/111111"
+    eb = next(b for b in saved_books if b["store"] == "BOOK☆WALKER")
+    assert eb["target_sheet"] == "ebook" and eb["has_ebook_release"] is True
+
+    # 驗證 manifest.json 含有 bookwalker 網域權限
+    manifest = json.loads((ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
+    hp = manifest.get("host_permissions") or []
+    assert any("www.bookwalker.com.tw" in h for h in hp)
+    assert any("member.bookwalker.com.tw" in h for h in hp)

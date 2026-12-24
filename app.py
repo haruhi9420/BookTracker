@@ -100,7 +100,8 @@ from core.organizer import (
     prepare_legacy_purchased_migration,
     reannotate_book_dicts,
 )
-from core.paths import get_app_root, get_bundle_root, get_logs_dir
+from core.paths import get_app_root, get_bundle_root, get_data_dir, get_logs_dir
+from core.photo_recognizer import get_lan_ipv4, recognize_book_photo
 from core.scheduler import (
     AutoRefreshManager,
     get_windows_task_status,
@@ -112,7 +113,7 @@ from core.storage import LocalStorage
 from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible
 from core.tray import start_system_tray
 
-APP_VERSION = "4.2.0"
+APP_VERSION = "4.3.0"
 
 # 背景長任務狀態（例如批量補齊舊書資訊）
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -160,17 +161,29 @@ def create_app() -> Flask:
         "https://www.melonbooks.co.jp",
         "https://ec.toranoana.jp",
         "https://ecs.toranoana.jp",
+        "https://www.bookwalker.com.tw",
+        "https://member.bookwalker.com.tw",
+        "https://bookwalker.jp",
     )
 
     @app.after_request
     def _add_extension_cors(resp: Response) -> Response:
         origin = str(request.headers.get("Origin") or "").strip()
         if origin and any(origin.startswith(pfx) for pfx in _EXT_ALLOWED_ORIGINS):
-            if request.path.startswith("/api/doujin/") or request.path.startswith("/api/covers/") or request.path == "/api/config":
+            if (
+                request.path.startswith("/api/doujin/")
+                or request.path.startswith("/api/covers/")
+                or request.path.startswith("/api/books/ingest_ebook")
+                or request.path == "/api/config"
+            ):
                 resp.headers["Access-Control-Allow-Origin"] = origin
                 resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
                 resp.headers["Access-Control-Allow-Headers"] = "Content-Type"
         return resp
+
+    @app.route("/api/books/ingest_ebook_newbooks", methods=["OPTIONS"])
+    def _bw_cors_preflight():
+        return Response(status=204)
 
     @app.route("/api/doujin/<path:_sub>", methods=["OPTIONS"])
     def _doujin_cors_preflight(_sub: str):
@@ -6513,22 +6526,25 @@ def create_app() -> Flask:
         circles_to_merge: List[Dict[str, Any]] = []
         works_to_cache: List[Dict[str, Any]] = []
 
+        source_kind = str(data.get("source_kind") or "doujin").strip().lower()
+        is_bw_import = (source_kind == "bookwalker")
         for raw in items[:150]:
             if not isinstance(raw, dict):
                 continue
             title = str(raw.get("title") or "").strip()
             if not title:
                 continue
-            circle_name = str(raw.get("circle_name") or raw.get("circle") or "").strip()
+            circle_name = "" if is_bw_import else str(raw.get("circle_name") or raw.get("circle") or "").strip()
+            pub_raw = str(raw.get("publisher") or "").strip()
             authors_raw = raw.get("authors") or raw.get("author") or ""
             author_str = " / ".join(authors_raw) if isinstance(authors_raw, list) else str(authors_raw).strip()
-            store = str(raw.get("store") or "").strip() or "同人書店"
+            store = str(raw.get("store") or "").strip() or ("BOOK☆WALKER" if is_bw_import else "同人書店")
             url = str(raw.get("url") or "").strip()
             cover_url = str(raw.get("cover_url") or raw.get("image_url") or "").strip()
             price_val = raw.get("price") or raw.get("sale_price") or raw.get("list_price") or ""
             order_date = str(raw.get("order_date") or raw.get("purchased_date") or "").strip()[:10]
             rel_date = str(raw.get("release_date") or raw.get("publish_date") or "").strip()[:10]
-            is_ebook_item = bool(raw.get("is_ebook", False)) or (dest == "ebook")
+            is_ebook_item = bool(raw.get("is_ebook", False)) or is_bw_import or (dest == "ebook")
             media_type = "電子書" if is_ebook_item else "實體書"
             rec_id = generate_record_id()
 
@@ -6536,7 +6552,7 @@ def create_app() -> Flask:
                 {
                     "title": title,
                     "author": author_str,
-                    "publisher": circle_name or store,
+                    "publisher": pub_raw or circle_name or store,
                     "publish_date": rel_date,
                     "list_price": price_val,
                     "sale_price": price_val,
@@ -6564,26 +6580,27 @@ def create_app() -> Flask:
                         daemon=True,
                     ).start()
 
-            if circle_name:
-                circles_to_merge.append({
+            if not is_bw_import:
+                if circle_name:
+                    circles_to_merge.append({
+                        "circle_name": circle_name,
+                        "authors": authors_raw,
+                        "melon_circle_id": raw.get("melon_circle_id", ""),
+                        "tora_circle_id": raw.get("tora_circle_id", ""),
+                    })
+                works_to_cache.append({
+                    "store": "melonbooks" if "melonbooks" in url.lower() or "哈密瓜" in store else ("toranoana" if "toranoana" in url.lower() or "虎之穴" in store else "doujin"),
+                    "product_id": raw.get("product_id", ""),
+                    "title": title,
                     "circle_name": circle_name,
-                    "authors": authors_raw,
                     "melon_circle_id": raw.get("melon_circle_id", ""),
                     "tora_circle_id": raw.get("tora_circle_id", ""),
+                    "authors": authors_raw,
+                    "price": price_val,
+                    "release_date": rel_date,
+                    "url": url,
+                    "cover_url": cover_url,
                 })
-            works_to_cache.append({
-                "store": "melonbooks" if "melonbooks" in url.lower() or "哈密瓜" in store else ("toranoana" if "toranoana" in url.lower() or "虎之穴" in store else "doujin"),
-                "product_id": raw.get("product_id", ""),
-                "title": title,
-                "circle_name": circle_name,
-                "melon_circle_id": raw.get("melon_circle_id", ""),
-                "tora_circle_id": raw.get("tora_circle_id", ""),
-                "authors": authors_raw,
-                "price": price_val,
-                "release_date": rel_date,
-                "url": url,
-                "cover_url": cover_url,
-            })
 
         if circles_to_merge:
             merged_c, _, _ = merge_doujin_circle_records(cfg.get("doujin_circles") or [], circles_to_merge)
@@ -6802,6 +6819,500 @@ def create_app() -> Flask:
             "tasks": tasks[:25],
         })
 
+    # ==================== v4.3.0 BOOK☆WALKER 電子書新書匯入 ＋ [Beta 實驗室] 手機拍照本機辨識 API ====================
+    @app.route("/api/books/ingest_ebook_newbooks", methods=["POST"])
+    def api_ingest_ebook_newbooks():
+        """
+        v4.3.0：接收擴充套件由 BOOK☆WALKER 新書／預購頁面同步的電子書清單：
+        - 若與現有實體新書命中同書（正規化系列＋集數或書名），自動在既有實體新書卡片標上 `has_ebook_release=True` 與電子書連結／價錢；
+        - 未命中實體新書者以獨立 `BOOK☆WALKER` 電子新書卡片併入「🆕 每日新書勾選」，套用完整關注／追蹤／黑名單與防重！
+        """
+        data = request.get_json(force=True) or {}
+        raw_items = data.get("items") if isinstance(data.get("items"), list) else []
+        if not raw_items:
+            return jsonify({"ok": False, "error": "沒有可同步的電子新書項目"}), 400
+
+        cfg = load_config()
+        phys_pubs, ebook_pubs, def_target = _routing_cfg(cfg)
+        latest = dict(storage.get_kv("latest_fetch") or {})
+        existing = list(latest.get("books") or [])
+
+        def _norm_nb(s: str) -> str:
+            return re.sub(r"[\s　\-－_~～!！?？:：()（）\[\]【】「」『』/／・.。、,，]+", "", unicodedata.normalize("NFKC", str(s or "")).lower())
+
+        by_bk: Dict[str, Dict[str, Any]] = {}
+        by_norm_title: Dict[str, Dict[str, Any]] = {}
+        for eb in existing:
+            if not isinstance(eb, dict):
+                continue
+            bk = str(eb.get("book_key") or "").strip()
+            if bk:
+                by_bk[bk] = eb
+            nt = _norm_nb(str(eb.get("title") or ""))
+            if nt:
+                by_norm_title[nt] = eb
+
+        today_s = datetime.now().strftime("%Y-%m-%d")
+        matched_existing = 0
+        added_new = 0
+        new_ebook_dicts: List[Dict[str, Any]] = []
+
+        for raw in raw_items[:150]:
+            if not isinstance(raw, dict):
+                continue
+            title = str(raw.get("title") or "").strip()
+            if not title:
+                continue
+            cat = str(raw.get("category") or "輕小說").strip()
+            if cat not in ("輕小說", "漫畫"):
+                cat = "輕小說"
+            badges = [str(x).strip() for x in (raw.get("badges") or []) if str(x).strip()]
+            b_item = BookItem.from_raw(
+                {
+                    "title": title,
+                    "author": str(raw.get("author") or "").strip(),
+                    "publisher": str(raw.get("publisher") or "").strip(),
+                    "publish_date": str(raw.get("publish_date") or today_s).strip()[:10],
+                    "list_price": raw.get("list_price"),
+                    "sale_price": raw.get("sale_price") if raw.get("sale_price") not in (None, "") else raw.get("list_price"),
+                    "store": "BOOK☆WALKER",
+                    "url": str(raw.get("url") or "").strip(),
+                    "image_url": str(raw.get("image_url") or raw.get("cover_url") or "").strip(),
+                    "category": cat,
+                    "note": " ".join(badges),
+                },
+                default_store="BOOK☆WALKER",
+                physical_publishers=phys_pubs,
+            )
+            d = b_item.to_dict()
+            d["is_ebook_source"] = True
+            d["has_ebook_release"] = True
+            d["ebook_store"] = "BOOK☆WALKER"
+            d["ebook_url"] = d.get("url") or ""
+            d["ebook_price"] = d.get("sale_price") or d.get("list_price") or ""
+            d["ebook_badges"] = badges
+            d["target_sheet"] = "ebook"
+
+            hit = by_bk.get(d["book_key"]) or by_norm_title.get(_norm_nb(title))
+            if hit:
+                hit["has_ebook_release"] = True
+                hit["ebook_store"] = "BOOK☆WALKER"
+                hit["ebook_url"] = d["ebook_url"]
+                hit["ebook_price"] = d["ebook_price"]
+                if badges:
+                    hit["ebook_badges"] = badges
+                if not hit.get("image_url") and d.get("image_url"):
+                    hit["image_url"] = d["image_url"]
+                matched_existing += 1
+            else:
+                by_bk[d["book_key"]] = d
+                by_norm_title[_norm_nb(title)] = d
+                new_ebook_dicts.append(d)
+                added_new += 1
+
+        combined = existing + new_ebook_dicts
+        state = storage.get_kv("sheet_state") or {}
+        index = _build_index_for_cfg(cfg, state, storage.get_kv("legacy_data"))
+        reannotated = reannotate_book_dicts(combined, index)
+        vip_cfg = cfg.get("vip_watch") or {}
+        bl_cfg = cfg.get("blacklist") or {}
+        series_history_targets = build_series_history_targets(state)
+        for r in reannotated:
+            if not isinstance(r, dict):
+                continue
+            if r.get("store") == "BOOK☆WALKER":
+                r["target_sheet"] = "ebook"
+                r["target_source"] = "ebook_store"
+                r["is_ebook_source"] = True
+                r["has_ebook_release"] = True
+            elif not r.get("target_sheet"):
+                tgt, tgt_src = _resolve_book_target(
+                    cfg,
+                    r.get("publisher", ""),
+                    title=r.get("title", ""),
+                    series_name=r.get("series_name", ""),
+                    series_key=r.get("series_key", ""),
+                    history_targets=series_history_targets,
+                )
+                r["target_sheet"] = tgt
+                r["target_source"] = tgt_src
+            is_vip, vip_reasons = match_vip_watch(r, vip_cfg)
+            is_bl, bl_reasons = match_blacklist(
+                r,
+                bl_cfg,
+                exempt_genre=bool(is_vip or r.get("is_tracked")),
+            )
+            r["is_vip"] = is_vip
+            r["vip_reasons"] = vip_reasons
+            r["is_blacklisted"] = is_bl
+            r["blacklist_reasons"] = bl_reasons
+        latest["books"] = reannotated
+        latest["deduped_count"] = len(reannotated)
+        latest["raw_count"] = max(int(latest.get("raw_count") or 0), len(reannotated))
+        if not latest.get("fetched_at"):
+            latest["fetched_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        storage.set_kv("latest_fetch", latest)
+        storage.set_kv("bw_ebook_synced_at", datetime.now().strftime("%Y-%m-%d %H:%M"))
+        logger.success(
+            "新書",
+            "books.ingest_bw_ebook",
+            f"📘 已同步 BOOK☆WALKER 電子新書：新增 {added_new} 本電子新刊、為 {matched_existing} 本現有新書加上「📱 已有電子書」標記",
+        )
+        return jsonify({
+            "ok": True,
+            "added": added_new,
+            "matched_existing": matched_existing,
+            "total_books": len(reannotated),
+        })
+
+    def _get_beta_photo_cfg() -> Dict[str, Any]:
+        cfg = load_config()
+        bp = dict(cfg.get("beta_photo") or {})
+        if bp.get("enabled") and not str(bp.get("access_token") or "").strip():
+            bp["access_token"] = uuid.uuid4().hex[:12]
+            save_config({"beta_photo": bp})
+        return bp
+
+    def _is_beta_photo_authorized() -> bool:
+        # 本機 127.0.0.1 直接放行；區網來源必須帶正確 access_token
+        ra = str(request.remote_addr or "")
+        if ra in ("127.0.0.1", "::1", "localhost"):
+            return True
+        bp = _get_beta_photo_cfg()
+        tok = str(bp.get("access_token") or "").strip()
+        got = str(request.args.get("token") or request.headers.get("X-BT-Photo-Token") or (request.form.get("token") if request.form else "") or "").strip()
+        return bool(tok and got and got == tok)
+
+    @app.route("/mobile-photo", methods=["GET"])
+    def page_beta_mobile_photo():
+        """v4.3.0 [Beta 實驗室] 輕量手機拍照上傳頁（僅於開啟 Beta 開關且通過安全碼驗證時開放）。"""
+        bp = _get_beta_photo_cfg()
+        if not bp.get("enabled"):
+            return Response("<h3>BookTracker Beta 拍照辨識功能尚未開啟</h3><p>請至電腦端「⚙️ 設定 → 🧪 Beta 實驗室功能」啟用後再試。</p>", status=403, mimetype="text/html; charset=utf-8")
+        if not _is_beta_photo_authorized():
+            return Response("<h3>存取碼無效</h3><p>請重新掃描電腦端顯示的最新 QR Code。</p>", status=403, mimetype="text/html; charset=utf-8")
+        tok = str(bp.get("access_token") or "")
+        html_doc = f"""<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>📸 BookTracker Beta 手機拍照辨識</title>
+<style>
+body{{margin:0;padding:14px;background:#0f172a;color:#f8fafc;font-family:-apple-system,"Microsoft JhengHei",sans-serif;}}
+.card{{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:12px;margin-bottom:12px;}}
+.btn{{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:10px 14px;border-radius:10px;border:none;background:#2563eb;color:#fff;font-weight:800;font-size:15px;width:100%;cursor:pointer;}}
+.btn.g{{background:#16a34a;}} .btn.s{{background:#334155;font-size:13px;padding:7px 10px;width:auto;}}
+.cand{{padding:8px;border-radius:8px;border:1px solid #475569;background:#0b1220;margin-top:6px;}}
+.muted{{color:#94a3b8;font-size:12px;}}
+</style></head><body>
+<h2 style="margin:0 0 8px;">📸 BookTracker 拍照找書 <span style="font-size:12px;background:#7c3aed;padding:2px 8px;border-radius:99px;">Beta</span></h2>
+<div class="card">
+  <div class="muted" style="margin-bottom:8px;">拍書籍封面或封底條碼，自動壓縮傳給本機電腦多層辨識並查出候選書目（也可在電腦端一次勾選確認）。</div>
+  <label class="btn">📷 拍照／從相簿選書本照片<input id="cam-in" type="file" accept="image/*" capture="environment" multiple style="display:none"/></label>
+  <div id="up-st" style="margin-top:8px;font-size:13px;color:#fde68a;"></div>
+</div>
+<div id="q-list"></div>
+<script>
+const TOK={json.dumps(tok)};
+async function compressFile(file){{
+  return new Promise((res,rej)=>{{
+    const img=new Image(); const u=URL.createObjectURL(file);
+    img.onload=()=>{{
+      URL.revokeObjectURL(u);
+      const maxW=1024; let w=img.width,h=img.height;
+      if(w>maxW){{h=Math.round(h*(maxW/w));w=maxW;}}
+      const c=document.createElement("canvas"); c.width=w; c.height=h;
+      c.getContext("2d").drawImage(img,0,0,w,h);
+      c.toBlob(b=>b?res(b):rej(new Error("壓縮失敗")),"image/jpeg",0.84);
+    }};
+    img.onerror=()=>rej(new Error("讀圖失敗")); img.src=u;
+  }});
+}}
+document.getElementById("cam-in").addEventListener("change",async(e)=>{{
+  const files=[...(e.target.files||[])]; e.target.value="";
+  const st=document.getElementById("up-st");
+  for(let i=0;i<files.length;i++){{
+    st.textContent=`⏳ 上傳與辨識第 ${{i+1}}/${{files.length}} 張照片中...`;
+    try{{
+      const blob=await compressFile(files[i]);
+      const fd=new FormData(); fd.append("file",blob,"book.jpg"); fd.append("token",TOK);
+      const r=await fetch("/api/beta/photo/upload?token="+encodeURIComponent(TOK),{{method:"POST",body:fd}});
+      const d=await r.json();
+      if(!r.ok||!d.ok) throw new Error(d.error||"上傳失敗");
+      st.textContent=`✅ 第 ${{i+1}} 張辨識完成（命中 ${{(d.item.candidates||[]).length}} 筆候選書）`;
+      await loadQ();
+    }}catch(err){{ st.textContent="❌ "+err.message; }}
+  }}
+}});
+async function loadQ(){{
+  const r=await fetch("/api/beta/photo/queue?token="+encodeURIComponent(TOK));
+  const d=await r.json(); if(!d.ok) return;
+  const box=document.getElementById("q-list");
+  const pending=(d.items||[]).filter(x=>x.status!=="confirmed");
+  if(!pending.length){{ box.innerHTML='<div class="card muted">目前無待確認照片。</div>'; return; }}
+  box.innerHTML=pending.map(it=>`<div class="card">
+    <div style="display:flex;gap:10px;">
+      <img src="/api/beta/photo/image/${{it.id}}?token=${{encodeURIComponent(TOK)}}" style="width:64px;height:90px;object-fit:cover;border-radius:6px;"/>
+      <div style="flex:1;min-width:0;">
+        <div style="font-weight:800;font-size:13px;color:#93c5fd;">引擎：${{(it.engines_used||[]).join(" + ")||"未辨識出文字"}}</div>
+        <div class="muted">關鍵字：${{(it.queries||[]).join(" / ")||it.isbn||"（請於電腦端手動補搜）"}}</div>
+      </div>
+    </div>
+    ${{(it.candidates||[]).slice(0,3).map((c,ci)=>`<div class="cand">
+      <div style="font-weight:700;font-size:13px;">${{c.title||""}}</div>
+      <div class="muted">${{c.publisher||""}}｜${{c.author||""}}｜$${{c.sale_price||c.list_price||""}}</div>
+      <div style="display:flex;gap:6px;margin-top:6px;">
+        <button class="btn g s" onclick="confirmIt('${{it.id}}',${{ci}},'purchased')">✅ 收入已購買</button>
+        <button class="btn s" onclick="confirmIt('${{it.id}}',${{ci}},'physical')">📦 實體待購</button>
+        <button class="btn s" onclick="confirmIt('${{it.id}}',${{ci}},'ebook')">📱 電子待購</button>
+      </div>
+    </div>`).join("")||'<div class="muted" style="margin-top:6px;">查無候選書，請在電腦端工作台微調關鍵字。</div>'}}
+  </div>`).join("");
+}}
+window.confirmIt=async(id,ci,dest)=>{{
+  const r=await fetch("/api/beta/photo/confirm?token="+encodeURIComponent(TOK),{{method:"POST",headers:{{"Content-Type":"application/json"}},body:JSON.stringify({{id,candidate_index:ci,destination:dest,use_photo_as_cover:true}})}});
+  const d=await r.json(); alert(d.ok?"✅ 已寫入書單並保存實拍封面！":"❌ "+(d.error||"失敗")); loadQ();
+}};
+loadQ();
+</script></body></html>"""
+        return Response(html_doc, mimetype="text/html; charset=utf-8")
+
+    @app.route("/api/beta/photo/status", methods=["GET"])
+    def api_beta_photo_status():
+        cfg = load_config()
+        bp = _get_beta_photo_cfg()
+        port = int(cfg.get("port") or 8765)
+        lan_ip = get_lan_ipv4()
+        tok = str(bp.get("access_token") or "")
+        mobile_url = f"http://{lan_ip}:{port}/mobile-photo?token={tok}" if bp.get("enabled") else ""
+        local_url = f"http://127.0.0.1:{port}/mobile-photo?token={tok}" if bp.get("enabled") else ""
+        q = list(storage.get_kv("beta_photo_queue") or [])
+        pending_cnt = sum(1 for x in q if x.get("status") != "confirmed")
+        return jsonify({
+            "ok": True,
+            "enabled": bool(bp.get("enabled", False)),
+            "lan_enabled": bool(bp.get("lan_enabled", False)),
+            "has_gemini_key": bool(str(bp.get("gemini_api_key") or "").strip()),
+            "ocr_lang": str(bp.get("ocr_lang") or "zh-Hant"),
+            "lan_ip": lan_ip,
+            "port": port,
+            "access_token": tok if bp.get("enabled") else "",
+            "mobile_url": mobile_url,
+            "mobile_upload_url": mobile_url,
+            "local_upload_url": local_url,
+            "queue_count": pending_cnt,
+            "pending_count": pending_cnt,
+            "total_count": len(q),
+        })
+
+    @app.route("/api/beta/photo/upload", methods=["POST"])
+    def api_beta_photo_upload():
+        bp = _get_beta_photo_cfg()
+        if not bp.get("enabled"):
+            return jsonify({"ok": False, "error": "Beta 拍照辨識功能尚未開啟"}), 403
+        if not _is_beta_photo_authorized():
+            return jsonify({"ok": False, "error": "存取碼無效"}), 403
+
+        raw_bytes = b""
+        mime_t = "image/jpeg"
+        if request.content_type and "multipart/form-data" in request.content_type.lower():
+            f = request.files.get("file")
+            if f:
+                raw_bytes = f.read()
+                mime_t = f.mimetype or "image/jpeg"
+        else:
+            data = request.get_json(silent=True) or {}
+            b64 = str(data.get("image_base64") or "").strip()
+            if "," in b64:
+                b64 = b64.split(",", 1)[1]
+            if b64:
+                try:
+                    raw_bytes = base64.b64decode(b64)
+                except Exception:
+                    return jsonify({"ok": False, "error": "圖片 Base64 格式錯誤"}), 400
+        if not raw_bytes or len(raw_bytes) < 100:
+            return jsonify({"ok": False, "error": "未收到有效圖片資料"}), 400
+
+        inbox_dir = get_data_dir() / "photo_inbox"
+        inbox_dir.mkdir(parents=True, exist_ok=True)
+        pid = uuid.uuid4().hex[:10]
+        img_path = inbox_dir / f"{pid}.jpg"
+        img_path.write_bytes(raw_bytes)
+
+        rec = recognize_book_photo(
+            img_path,
+            raw_bytes,
+            gemini_api_key=str(bp.get("gemini_api_key") or ""),
+            ocr_lang=str(bp.get("ocr_lang") or "zh-Hant"),
+            mime_type=mime_t,
+        )
+        cfg = load_config()
+        candidates: List[Dict[str, Any]] = []
+        seen_t = set()
+        if rec.get("isbn"):
+            r_isbn = lookup_barcode_online(rec["isbn"], rec["isbn"], cfg, compare_all=True)
+            for c in (r_isbn.get("candidates") or []):
+                t = str(c.get("title") or "").strip()
+                if t and t not in seen_t:
+                    seen_t.add(t)
+                    candidates.append(c)
+        if not candidates:
+            for q in (rec.get("queries") or [])[:2]:
+                r_q = lookup_barcode_online(q, rec.get("isbn", ""), cfg, compare_all=True)
+                for c in (r_q.get("candidates") or []):
+                    t = str(c.get("title") or "").strip()
+                    if t and t not in seen_t:
+                        seen_t.add(t)
+                        candidates.append(c)
+                if len(candidates) >= 6:
+                    break
+        # 若 Gemini 有直接辨識出書目但書店查不到（例如同人誌），補一張 AI 辨識候選卡
+        ai_m = rec.get("ai_meta") or {}
+        if ai_m.get("title") and ai_m["title"] not in seen_t:
+            candidates.insert(0, {
+                "title": ai_m.get("title", ""),
+                "volume_label": ai_m.get("volume_label", ""),
+                "author": ai_m.get("author", ""),
+                "publisher": ai_m.get("publisher") or ai_m.get("circle") or "",
+                "circle": ai_m.get("circle", ""),
+                "isbn": ai_m.get("isbn", ""),
+                "store": "Gemini Vision 辨識",
+                "image_url": "",
+                "url": "",
+            })
+
+        entry = {
+            "id": pid,
+            "uploaded_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "status": "pending",
+            "isbn": rec.get("isbn", ""),
+            "queries": rec.get("queries") or [],
+            "ocr_text": rec.get("ocr_text", ""),
+            "engines_used": rec.get("engines_used") or [],
+            "candidates": candidates[:8],
+        }
+        q_list = list(storage.get_kv("beta_photo_queue") or [])
+        q_list.insert(0, entry)
+        storage.set_kv("beta_photo_queue", q_list[:30])
+        logger.info("Beta拍照", "beta.photo.upload", f"📸 收到拍照辨識上傳（{pid}）：引擎 {', '.join(entry['engines_used']) or '無'}，命中 {len(entry['candidates'])} 筆候選")
+        return jsonify({"ok": True, "item": entry})
+
+    @app.route("/api/beta/photo/queue", methods=["GET"])
+    def api_beta_photo_queue():
+        bp = _get_beta_photo_cfg()
+        if not bp.get("enabled"):
+            return jsonify({"ok": False, "error": "Beta 拍照辨識功能尚未開啟"}), 403
+        if not _is_beta_photo_authorized():
+            return jsonify({"ok": False, "error": "存取碼無效"}), 403
+        return jsonify({"ok": True, "items": list(storage.get_kv("beta_photo_queue") or [])})
+
+    @app.route("/api/beta/photo/image/<pid>", methods=["GET"])
+    def api_beta_photo_image(pid: str):
+        if not re.match(r"^[A-Za-z0-9_\-]{4,32}$", str(pid or "")):
+            return Response(status=404)
+        if not _is_beta_photo_authorized():
+            return Response(status=403)
+        p = get_data_dir() / "photo_inbox" / f"{pid}.jpg"
+        if not p.exists():
+            return Response(status=404)
+        return send_file(str(p), mimetype="image/jpeg")
+
+    @app.route("/api/beta/photo/confirm", methods=["POST"])
+    def api_beta_photo_confirm():
+        bp = _get_beta_photo_cfg()
+        if not bp.get("enabled"):
+            return jsonify({"ok": False, "error": "Beta 拍照辨識功能尚未開啟"}), 403
+        if not _is_beta_photo_authorized():
+            return jsonify({"ok": False, "error": "存取碼無效"}), 403
+        data = request.get_json(force=True) or {}
+        pid = str(data.get("id") or "").strip()
+        dest = str(data.get("destination") or "purchased").strip().lower()
+        use_photo_cover = bool(data.get("use_photo_as_cover", False))
+        q_list = list(storage.get_kv("beta_photo_queue") or [])
+        item = next((x for x in q_list if x.get("id") == pid), None)
+        if not item:
+            return jsonify({"ok": False, "error": "找不到該筆拍照紀錄"}), 404
+        cand = data.get("book")
+        if not isinstance(cand, dict):
+            ci = int(data.get("candidate_index") or 0)
+            cands = item.get("candidates") or []
+            if ci < 0 or ci >= len(cands):
+                return jsonify({"ok": False, "error": "無效的候選書索引"}), 400
+            cand = cands[ci]
+        title = str(cand.get("title") or "").strip()
+        if not title:
+            return jsonify({"ok": False, "error": "書名不可為空"}), 400
+
+        cfg = load_config()
+        phys_pubs = cfg.get("physical_publishers") or ["東立"]
+        rec_id = generate_record_id()
+        b_obj = BookItem.from_raw(
+            {
+                "title": title,
+                "author": cand.get("author", ""),
+                "publisher": cand.get("publisher", ""),
+                "publish_date": cand.get("publish_date", ""),
+                "list_price": cand.get("list_price", ""),
+                "sale_price": cand.get("sale_price", ""),
+                "isbn": cand.get("isbn") or item.get("isbn", ""),
+                "store": cand.get("store") or "拍照辨識",
+                "url": cand.get("url", ""),
+                "image_url": cand.get("image_url", ""),
+            },
+            default_store="拍照辨識",
+            physical_publishers=phys_pubs,
+        ).to_dict()
+        b_obj["record_id"] = rec_id
+        b_obj["circle"] = str(cand.get("circle") or "").strip()
+        is_pur_dest = dest in ("purchased", "purchased_physical", "purchased_ebook")
+        is_eb_dest = dest in ("ebook", "purchased_ebook")
+        b_obj["media_type"] = "電子書" if is_eb_dest else "實體書"
+        b_obj["purchased_date"] = datetime.now().strftime("%Y-%m-%d")
+
+        gas = get_gas()
+        if gas.is_configured():
+            try:
+                if is_pur_dest:
+                    gas.merge_purchased([b_obj])
+                else:
+                    tgt = "ebook" if is_eb_dest else ("physical" if dest == "physical" else "auto")
+                    gas.add_books([b_obj], target_sheet=tgt)
+                threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
+            except GasClientError as exc:
+                return jsonify({"ok": False, "error": str(exc)}), 400
+
+        # 若勾選「用這張實拍圖存成永久封面」
+        local_cov = ""
+        if use_photo_cover:
+            p_img = get_data_dir() / "photo_inbox" / f"{pid}.jpg"
+            if p_img.exists():
+                ckey = cover_key_for_book(isbn=b_obj.get("isbn", ""), book_key=b_obj.get("book_key", ""), title=title, record_id=rec_id)
+                if ckey:
+                    saved_p = save_cover_bytes(p_img.read_bytes(), ckey, max_width=360, quality=84, overwrite=True)
+                    if saved_p:
+                        local_cov = f"/api/covers/{ckey}.webp?v={int(saved_p.stat().st_mtime)}"
+                        custom_keys = list(storage.get_kv("custom_cover_keys") or [])
+                        if ckey not in custom_keys:
+                            custom_keys.append(ckey)
+                            storage.set_kv("custom_cover_keys", custom_keys)
+
+        q_next = [x for x in q_list if x.get("id") != pid]
+        storage.set_kv("beta_photo_queue", q_next)
+        logger.success("Beta拍照", "beta.photo.confirm", f"📸 已確認拍照辨識書目《{title}》寫入 {dest}")
+        return jsonify({"ok": True, "title": title, "destination": dest, "local_cover_url": local_cov, "saved_cover": local_cov})
+
+    @app.route("/api/beta/photo/delete", methods=["POST"])
+    def api_beta_photo_delete():
+        data = request.get_json(force=True) or {}
+        pid = str(data.get("id") or "").strip()
+        q_list = [x for x in (storage.get_kv("beta_photo_queue") or []) if x.get("id") != pid]
+        storage.set_kv("beta_photo_queue", q_list)
+        p = get_data_dir() / "photo_inbox" / f"{pid}.jpg"
+        if p.exists():
+            try:
+                p.unlink()
+            except OSError:
+                pass
+        return jsonify({"ok": True, "remaining": len(q_list)})
+
     @app.route("/api/calendar/ics", methods=["GET", "POST"])
     def api_calendar_ics():
         """v4.0.0：產生 RFC 5545 `.ics` 行事曆檔（支援單本點擊匯出或縮小範圍／自訂勾選批次匯出）。"""
@@ -6940,12 +7451,14 @@ def main() -> None:
     if not args.no_browser and cfg.get("auto_open_browser", True):
         threading.Timer(0.9, lambda: webbrowser.open(url)).start()
 
+    bp_cfg = cfg.get("beta_photo") or {}
+    bind_host = "0.0.0.0" if (bp_cfg.get("enabled") and bp_cfg.get("lan_enabled")) else "127.0.0.1"
     try:
         from waitress import serve
 
-        serve(app, host="127.0.0.1", port=port, threads=8)
+        serve(app, host=bind_host, port=port, threads=8)
     except ImportError:
-        app.run(host="127.0.0.1", port=port, debug=False, use_reloader=False)
+        app.run(host=bind_host, port=port, debug=False, use_reloader=False)
 
 
 if __name__ == "__main__":

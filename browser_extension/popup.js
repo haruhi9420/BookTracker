@@ -58,6 +58,18 @@ document.getElementById("btn-check-auth").addEventListener("click", () => {
   });
 });
 
+document.getElementById("btn-sync-bw-nb")?.addEventListener("click", () => {
+  const st = document.getElementById("bw-sync-status");
+  if (st) st.textContent = "⏳ 正在抓取 BOOK☆WALKER 輕小說＋漫畫＋預購新書...";
+  chrome.runtime.sendMessage({ type: "sync_bw_newbooks" }, (r) => {
+    if (r && r.ok) {
+      st.innerHTML = `<span style="color:#86efac;">✅ 同步完成！新增 ${r.added || 0} 本電子新刊，為 ${r.matched_existing || 0} 本現有新書標上「📱 已有電子書」！</span>`;
+    } else {
+      st.innerHTML = `<span style="color:#fca5a5;">⚠️ ${(r && r.error) || "同步失敗（建議先開任一 BOOK☆WALKER 分頁再重試）"}</span>`;
+    }
+  });
+});
+
 document.getElementById("btn-save").addEventListener("click", async () => {
   const base = document.getElementById("inp-base").value.trim().replace(/\/+$/, "") || DEFAULT_BASE;
   await chrome.storage.local.set({ bt_api_base: base });

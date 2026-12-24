@@ -273,6 +273,70 @@ async function runOneIdleCrawlStep() {
   }
 }
 
+function parseBookwalkerListHtml(html, defaultCat) {
+  const clean = (s) => String(s || "").replace(/<[^>]+>/g, " ").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#039;/g, "'").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
+  const out = [];
+  const seen = new Set();
+  const chunks = String(html || "").split(/class=["'][^"']*book_package[^"']*["']/i).slice(1);
+  for (const ck of chunks) {
+    const seg = ck.slice(0, 3200);
+    const mPid = seg.match(/href=["'][^"']*\/product\/(\d+)/i);
+    if (!mPid) continue;
+    const pid = mPid[1];
+    if (seen.has(pid)) continue;
+    const mTitle = seg.match(/<h4[^>]*class=["'][^"']*bookname[^"']*["'][^>]*>([\s\S]*?)<\/h4>/i);
+    const title = mTitle ? clean(mTitle[1]) : "";
+    if (!title) continue;
+    seen.add(pid);
+    const mAuth = seg.match(/<h5[^>]*class=["'][^"']*booknamesub[^"']*["'][^>]*>([\s\S]*?)<\/h5>/i);
+    const mCurP = seg.match(/class=["'][^"']*bprice-current[^"']*["'][^>]*>([\s\S]*?)<\/span>/i);
+    const mOrigP = seg.match(/class=["'][^"']*bprice-origin[^"']*["'][^>]*>([\s\S]*?)<\/del>/i);
+    const pCur = mCurP ? parseInt(clean(mCurP[1]).replace(/[^\d]/g, ""), 10) || "" : "";
+    const pOrig = mOrigP ? parseInt(clean(mOrigP[1]).replace(/[^\d]/g, ""), 10) || "" : "";
+    const badges = [];
+    if (/紙電同步/.test(seg)) badges.push("紙電同步");
+    if (/已完結/.test(seg)) badges.push("已完結");
+    out.push({
+      title,
+      author: mAuth ? clean(mAuth[1]) : "",
+      list_price: pOrig || pCur,
+      sale_price: pCur || pOrig,
+      category: defaultCat,
+      badges,
+      url: `https://www.bookwalker.com.tw/product/${pid}`,
+      image_url: `https://taiwan-image.bookwalker.com.tw/product/${pid}/${pid}_1.jpg`,
+    });
+  }
+  return out;
+}
+
+async function syncBookwalkerNewbooksFromBrowser() {
+  const targets = [
+    { url: "https://www.bookwalker.com.tw/search?order=sell_desc&m=3", cat: "輕小說" },
+    { url: "https://www.bookwalker.com.tw/search?order=sell_desc&m=2", cat: "漫畫" },
+    { url: "https://www.bookwalker.com.tw/block/47", cat: "輕小說" },
+  ];
+  const all = [];
+  const seen = new Set();
+  for (const t of targets) {
+    try {
+      const resp = await fetch(t.url, { credentials: "include" });
+      if (!resp.ok || resp.status === 202) continue;
+      const html = await resp.text();
+      for (const it of parseBookwalkerListHtml(html, t.cat)) {
+        if (!seen.has(it.url)) {
+          seen.add(it.url);
+          all.push(it);
+        }
+      }
+    } catch (_) {}
+  }
+  if (!all.length) {
+    return { ok: false, error: "目前未讀到新書列表（請先在瀏覽器開啟任一 BOOK☆WALKER 頁面通過驗證後再按一次，或直接點頁面上的同步橫幅）" };
+  }
+  return await callLocalApi("/api/books/ingest_ebook_newbooks", "POST", { items: all });
+}
+
 chrome.runtime.onInstalled.addListener(() => {
   chrome.alarms.create("bt_doujin_idle_crawl", { periodInMinutes: 2 });
 });
@@ -297,6 +361,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "check_auth_now") {
     Promise.all([checkStoreAuth("melonbooks"), checkStoreAuth("toranoana")])
       .then(([m, t]) => sendResponse({ ok: true, store_auth: { melonbooks: m, toranoana: t } }))
+      .catch((err) => sendResponse({ ok: false, error: String(err) }));
+    return true;
+  }
+  if (msg.type === "sync_bw_newbooks") {
+    syncBookwalkerNewbooksFromBrowser()
+      .then((res) => sendResponse(res))
       .catch((err) => sendResponse({ ok: false, error: String(err) }));
     return true;
   }

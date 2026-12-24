@@ -22,6 +22,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "尖端官網",
         "長鴻官網",
         "台灣東販官網",
+        "BOOK☆WALKER",
     ],
     "dedup_priority": ["price", "store", "completeness"],
     "enrich_weights": {
@@ -44,6 +45,13 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "reviewed_series": [],
     "normalized_ignored_groups": [],
     "book_category_overrides": {},
+    "beta_photo": {
+        "enabled": False,
+        "lan_enabled": False,
+        "access_token": "",
+        "gemini_api_key": "",
+        "ocr_lang": "zh-Hant",
+    },
     "doujin_settings": {
         "notify_any_owned_circle_author": True,
         "notify_new_releases_discord": False,
@@ -384,6 +392,12 @@ def get_sanitized_config(cfg: Dict[str, Any] | None = None) -> Dict[str, Any]:
             notif["discord_webhook_url"] = "https://discord.com/api/webhooks/***REDACTED***"
         if notif.get("release_discord_webhook_url"):
             notif["release_discord_webhook_url"] = "https://discord.com/api/webhooks/***REDACTED***"
+    bp = c.get("beta_photo")
+    if isinstance(bp, dict):
+        if bp.get("gemini_api_key"):
+            bp["gemini_api_key"] = "***REDACTED***"
+        if bp.get("access_token"):
+            bp["access_token"] = "***REDACTED***"
     return c
 
 
@@ -405,6 +419,7 @@ PORTABLE_RULE_KEYS = (
     "ignored_similar_pairs",
     "reviewed_series",
     "normalized_ignored_groups",
+    "book_category_overrides",
     "doujin_settings",
     "doujin_circles",
     "monthly_budget_limit",
