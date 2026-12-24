@@ -13,7 +13,9 @@ from core.models import BookItem, is_placeholder_cover
 from core.normalizer import (
     classify_purchase_target,
     expand_history_title_keys,
+    get_row_series_name,
     int_to_roman,
+    make_series_key,
     normalize_isbn,
     normalize_publisher,
     parse_book_title,
@@ -87,9 +89,10 @@ def build_sheet_index(
     # series_key -> 統計與來源資訊
     series_map: Dict[str, Dict[str, Any]] = {}
 
-    def touch_series(parsed, source_label: str, is_bought: bool = False, is_wishlist: bool = False):
-        canon_name = resolve_series_alias(parsed.series_name, series_aliases)
-        sk = parse_book_title(canon_name).series_key if canon_name != parsed.series_name else parsed.series_key
+    def touch_series(parsed, source_label: str, is_bought: bool = False, is_wishlist: bool = False, explicit_series: str = ""):
+        base_name = str(explicit_series or "").strip() or parsed.series_name
+        canon_name = resolve_series_alias(base_name, series_aliases)
+        sk = make_series_key(canon_name) if (explicit_series or canon_name != parsed.series_name) else parsed.series_key
         if not sk or len(sk) < 2:
             return
         entry = series_map.get(sk)
@@ -97,7 +100,7 @@ def build_sheet_index(
             st_val = status_lookup.get(sk, "ongoing")
             entry = {
                 "series_key": sk,
-                "series_name": canon_name or parsed.series_name,
+                "series_name": canon_name or base_name,
                 "max_volume_num": -1.0,
                 "max_volume_label": "",
                 "sources": set(),
@@ -108,7 +111,9 @@ def build_sheet_index(
                 "note": "",
             }
             series_map[sk] = entry
-        if canon_name != parsed.series_name:
+        if explicit_series:
+            entry["series_name"] = canon_name or explicit_series
+        elif canon_name != parsed.series_name:
             entry["series_name"] = canon_name
         elif len(parsed.series_name) > len(entry["series_name"]) and len(parsed.series_name) <= 45:
             entry["series_name"] = parsed.series_name
@@ -126,6 +131,7 @@ def build_sheet_index(
         title = str(row.get("書名") or "").strip()
         if not title:
             continue
+        exp_ser = str(row.get("系列名") or "").strip()
         isbn = normalize_isbn(str(row.get("ISBN") or ""))
         detail = {
             "sheet": "已購買清單(新)",
@@ -140,7 +146,7 @@ def build_sheet_index(
             bought_volume_keys.add(p.base_volume_key)
             bought_book_keys.add(p.book_key)
             bought_vol_details.setdefault(p.base_volume_key, detail)
-            touch_series(p, "已購買清單(新)", is_bought=True)
+            touch_series(p, "已購買清單(新)", is_bought=True, explicit_series=exp_ser)
 
     # 2. 舊「已購買」分頁（若使用者在 extra_sheet_roles 明確設為 ignore 則尊重忽略）
     if roles_map.get("已購買", "purchased") != "ignore":
@@ -171,6 +177,7 @@ def build_sheet_index(
         title = str(row.get("書名") or "").strip()
         if not title:
             continue
+        exp_ser = str(row.get("系列名") or "").strip()
         p = parse_book_title(title)
         isbn = normalize_isbn(str(row.get("ISBN") or ""))
         detail = {
@@ -185,13 +192,14 @@ def build_sheet_index(
         wishlist_book_keys.add(p.book_key)
         wishlist_volume_keys.add(p.base_volume_key)
         wishlist_vol_details.setdefault(p.base_volume_key, detail)
-        touch_series(p, "待購買清單", is_wishlist=True)
+        touch_series(p, "待購買清單", is_wishlist=True, explicit_series=exp_ser)
 
     # 3B. 新「電子書待購買清單」（電子書）
     for row in state.get("ebook_wishlist") or []:
         title = str(row.get("書名") or "").strip()
         if not title:
             continue
+        exp_ser = str(row.get("系列名") or "").strip()
         p = parse_book_title(title)
         isbn = normalize_isbn(str(row.get("ISBN") or ""))
         detail = {
@@ -206,7 +214,7 @@ def build_sheet_index(
         ebook_wishlist_book_keys.add(p.book_key)
         ebook_wishlist_volume_keys.add(p.base_volume_key)
         ebook_vol_details.setdefault(p.base_volume_key, detail)
-        touch_series(p, "電子書待購買清單", is_wishlist=True)
+        touch_series(p, "電子書待購買清單", is_wishlist=True, explicit_series=exp_ser)
 
     # 4. v3.0.0 通用「自動偵測額外試算表分頁歸類」（支援 ignore / tracking_only / wishlist / purchased）
     if legacy_data and isinstance(legacy_data.get("extra_sheets"), dict) and roles_map:

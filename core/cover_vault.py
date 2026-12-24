@@ -16,7 +16,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
 
 import requests
 
@@ -110,34 +110,90 @@ def migrate_local_cover(old_key: str, new_key: str, *, overwrite: bool = False) 
         return None
 
 
+_MELON_WARN_HINT_RE = re.compile(
+    r"(?:now_printing|noimage|no_image|18ban|adult_alert|r18_alert|caution|restricted|cdn-contents\.toranoana\.jp)",
+    re.IGNORECASE,
+)
+
+
+def sanitize_melonbooks_cover_url(url: str) -> str:
+    """
+    v4.4.0：清理哈密瓜（Melonbooks）與日文書店封面網址：
+    1. 補齊協定相對網址 `//melonbooks.akamaized.net/...` -> `https://...`
+    2. 哈密瓜 `resize_image.php` 的 `&c=1` 為 18 禁警示遮罩圖參數！剝除 `c=1`／`aa=1`／`sp=1` 還原乾淨原圖網址
+    3. 攔截 `now_printing`／`18ban`／虎之穴佔位圖等警示圖檔
+    """
+    u = str(url or "").strip()
+    if not u:
+        return ""
+    if u.startswith("//"):
+        u = "https:" + u
+    if _MELON_WARN_HINT_RE.search(u):
+        return ""
+    parsed = urlparse(u)
+    host = (parsed.netloc or "").lower()
+    if ("melonbooks.akamaized.net" in host or "melonbooks.co.jp" in host) and "resize_image.php" in parsed.path.lower():
+        qs = parse_qs(parsed.query, keep_blank_values=False)
+        img_vals = qs.get("image") or []
+        if img_vals and img_vals[0].strip():
+            # 僅保留乾淨原圖 image=<id>.jpg，徹底去除 &c=1（R18 警示遮罩）與 &aa=1
+            clean_q = urlencode({"image": img_vals[0].strip()})
+            return urlunparse(("https", parsed.netloc, parsed.path, "", clean_q, ""))
+    return u
+
+
+def _build_cover_request_headers(target_url: str, referer_url: str = "") -> Dict[str, str]:
+    parsed = urlparse(target_url)
+    ref_host = urlparse(referer_url) if referer_url else parsed
+    referer = f"{ref_host.scheme}://{ref_host.netloc}/" if ref_host.netloc else f"{parsed.scheme}://{parsed.netloc}/"
+    hdr = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+        "Accept-Language": "zh-TW,zh;q=0.9,ja;q=0.8,en;q=0.7",
+        "Referer": referer,
+    }
+    host_l = (parsed.netloc or "").lower()
+    if "melonbooks.co.jp" in host_l or "melonbooks.akamaized.net" in host_l:
+        hdr["Referer"] = "https://www.melonbooks.co.jp/"
+        hdr["Cookie"] = "AUTH_ADULT=1; adult_view=1"
+    elif "toranoana.jp" in host_l:
+        hdr["Referer"] = "https://ec.toranoana.jp/"
+        hdr["Cookie"] = "adflg=0"
+    return hdr
+
+
 def extract_cover_url_from_page(page_url: str, timeout: int = 10) -> str:
     """
     從直接圖片網址或書店商品頁網址（博客來、誠品、金石堂、哈密瓜、虎之穴、Amazon 等）擷取主封面圖片網址。
     """
     u = str(page_url or "").strip()
+    if u.startswith("//"):
+        u = "https:" + u
     if not u or not (u.startswith("http://") or u.startswith("https://")):
         return ""
     if _DIRECT_IMG_HINT_RE.search(u):
-        return u
+        return sanitize_melonbooks_cover_url(u)
     try:
         from bs4 import BeautifulSoup
 
         parsed = urlparse(u)
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/*;q=0.8",
-            "Accept-Language": "zh-TW,zh;q=0.9,ja;q=0.8,en;q=0.7",
-            "Referer": f"{parsed.scheme}://{parsed.netloc}/",
-        }
+        headers = _build_cover_request_headers(u, u)
+        headers["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,image/*;q=0.8"
         resp = requests.get(u, headers=headers, timeout=timeout, allow_redirects=True)
         ctype = (resp.headers.get("Content-Type") or "").lower()
         if ctype.startswith("image/"):
-            return resp.url or u
+            return sanitize_melonbooks_cover_url(resp.url or u)
         if resp.status_code != 200 or not resp.text:
             return ""
         soup = BeautifulSoup(resp.text, "html.parser")
 
         candidates = []
+        # 0. 哈密瓜商品詳情頁優先抓主圖輪播（無 &c=1 遮罩）
+        if "melonbooks.co.jp" in (parsed.netloc or "").lower():
+            for img in soup.select(".item-img .slider figure img, .item-img img"):
+                src = str(img.get("src") or img.get("data-src") or "").strip()
+                if src:
+                    candidates.append(src)
         # 1. OpenGraph / Twitter meta image
         for attr_name, attr_val in (("property", "og:image"), ("name", "twitter:image"), ("itemprop", "image")):
             tag = soup.find("meta", attrs={attr_name: attr_val})
@@ -169,11 +225,11 @@ def extract_cover_url_from_page(page_url: str, timeout: int = 10) -> str:
             if not src:
                 continue
             cls_s = " ".join(img.get("class") or []).lower()
-            if "cover" in cls_s or "book.com.tw/image/getimage" in src.lower() or "ecdnimg.toranoana.jp" in src.lower():
+            if "cover" in cls_s or "book.com.tw/image/getimage" in src.lower() or "ecdnimg.toranoana.jp" in src.lower() or "melonbooks.akamaized.net" in src.lower():
                 candidates.append(src)
 
         for cand in candidates:
-            full = urljoin(resp.url or u, cand)
+            full = sanitize_melonbooks_cover_url(urljoin(resp.url or u, cand))
             if full and not is_placeholder_cover(full) and (full.startswith("http://") or full.startswith("https://")):
                 return full
         return ""
@@ -199,23 +255,18 @@ def save_cover_from_url_or_page(
     回傳 (local_cover_url_with_ver, resolved_image_url)。
     """
     raw = str(url_or_page or "").strip()
+    if raw.startswith("//"):
+        raw = "https:" + raw
     if not raw:
         return None, ""
-    img_url = extract_cover_url_from_page(raw, timeout=timeout)
+    img_url = sanitize_melonbooks_cover_url(extract_cover_url_from_page(raw, timeout=timeout))
     if not img_url:
         return None, ""
     k = str(key or "").strip() or cover_key_for_book(isbn=isbn, book_key=book_key, title=title, record_id=record_id)
     if not k:
         return None, img_url
     try:
-        parsed = urlparse(img_url)
-        ref_host = urlparse(raw)
-        referer = f"{ref_host.scheme}://{ref_host.netloc}/" if ref_host.netloc else f"{parsed.scheme}://{parsed.netloc}/"
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-            "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
-            "Referer": referer,
-        }
+        headers = _build_cover_request_headers(img_url, raw)
         resp = requests.get(img_url, headers=headers, timeout=timeout)
         if resp.status_code != 200 or not resp.content or len(resp.content) < 400:
             return None, img_url
@@ -286,7 +337,7 @@ def save_cover_from_url(
     """
     下載外部封面圖片並轉存為本機永久 WebP 縮圖，成功回傳 `/api/covers/<key>.webp`，失敗回傳 None。
     """
-    u = str(url or "").strip()
+    u = sanitize_melonbooks_cover_url(str(url or "").strip())
     if not u or is_placeholder_cover(u) or not (u.startswith("http://") or u.startswith("https://")):
         return None
     k = str(key or "").strip() or cover_key_for_book(isbn=isbn, book_key=book_key, title=title, record_id=record_id)
@@ -297,10 +348,7 @@ def save_cover_from_url(
         return f"/api/covers/{k}.webp"
 
     try:
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
-        }
+        headers = _build_cover_request_headers(u, u)
         resp = requests.get(u, headers=headers, timeout=timeout)
         if resp.status_code != 200 or not resp.content or len(resp.content) < 400:
             return None

@@ -58,6 +58,21 @@ document.getElementById("btn-check-auth").addEventListener("click", () => {
   });
 });
 
+document.getElementById("btn-audit-store")?.addEventListener("click", () => {
+  const st = document.getElementById("audit-status");
+  const btn = document.getElementById("btn-audit-store");
+  if (btn) btn.disabled = true;
+  if (st) st.textContent = "⏳ 正在逐本核對哈密瓜／虎之穴詳情頁（請勿關閉瀏覽器）...";
+  chrome.runtime.sendMessage({ type: "audit_store_books" }, (r) => {
+    if (btn) btn.disabled = false;
+    if (r && r.ok) {
+      st.innerHTML = `<span style="color:#86efac;">✅ 校正完成（共掃描 ${r.scanned || 0} 本）！商業社歸位 ${r.fixed_commercial || 0} 本、移出誤登社團 ${r.removed_circles || 0} 個、補齊繪師 ${r.fixed_authors || 0} 本、重抓無遮罩封面 ${r.fixed_covers || 0} 張！</span>`;
+    } else {
+      st.innerHTML = `<span style="color:#fca5a5;">⚠️ ${(r && r.error) || "校正失敗，請確認本機 BookTracker 已開啟且商店已登入"}</span>`;
+    }
+  });
+});
+
 document.getElementById("btn-sync-bw-nb")?.addEventListener("click", () => {
   const st = document.getElementById("bw-sync-status");
   if (st) st.textContent = "⏳ 正在抓取 BOOK☆WALKER 輕小說＋漫畫＋預購新書...";

@@ -166,6 +166,52 @@ def is_final_volume_title(title: str) -> bool:
     return False
 
 
+_JPY_STORE_RE = re.compile(r"(?:melonbooks|メロンブックス|哈密瓜|toranoana|とらのあな|虎之穴|bookwalker\.jp|booth\.pm|dlsite|comic\s*zin|同人)", re.IGNORECASE)
+_TWD_STORE_RE = re.compile(r"(?:博客來|誠品|金石堂|東立|台灣角川|青文|尖端|長鴻|台灣東販|讀墨|readmoo|三民|讀冊|taaze|bookwalker\.com\.tw)", re.IGNORECASE)
+
+
+def is_jpy_book(row_or_dict: Optional[Dict[str, Any]]) -> bool:
+    """v4.4.0：判斷單筆書籍價格是否為日幣（¥）計價（哈密瓜、虎之穴、日本站點或價格含 ¥／円）。"""
+    if not isinstance(row_or_dict, dict):
+        return False
+    store = str(row_or_dict.get("書店來源") or row_or_dict.get("store") or "").strip()
+    url = str(row_or_dict.get("連結") or row_or_dict.get("url") or "").strip().lower()
+    raw_p = f"{row_or_dict.get('定價') or row_or_dict.get('list_price') or ''} {row_or_dict.get('優惠價') or row_or_dict.get('sale_price') or ''}"
+    if any(sym in raw_p for sym in ("¥", "￥", "円", "JPY", "jpy")):
+        return True
+    if any(dom in url for dom in ("melonbooks.co.jp", "toranoana.jp", "bookwalker.jp", "booth.pm", "dlsite.com", "amazon.co.jp")):
+        return True
+    if _JPY_STORE_RE.search(store) and not _TWD_STORE_RE.search(store):
+        return True
+    return False
+
+
+def get_row_series_name(
+    row: Optional[Dict[str, Any]],
+    series_aliases: Optional[Dict[str, str]] = None,
+) -> Tuple[str, str]:
+    """
+    v4.4.0：統一取得書籍的「系列名」與正規化鍵 `(series_name, series_key)`：
+    1. 最高優先：採用表單獨立第 24 欄 `X 系列名`（`row["系列名"]` / `row["series_name"]`），徹底與書名分離。
+    2. 次順位：若欄位尚未填寫，以 `parse_book_title(書名)` 精準拆解。
+    3. 兩者皆統一套用 `series_aliases` 別名轉換。
+    """
+    if not isinstance(row, dict):
+        return "", ""
+    explicit = str(row.get("系列名") or row.get("series_name") or "").strip()
+    if explicit:
+        canon = resolve_series_alias(explicit, series_aliases)
+        sk = make_series_key(canon or explicit)
+        return (canon or explicit), sk
+    title = str(row.get("書名") or row.get("title") or "").strip()
+    if not title:
+        return "", ""
+    parsed = parse_book_title(title)
+    canon = resolve_series_alias(parsed.series_name, series_aliases)
+    sk = make_series_key(canon) if canon != parsed.series_name else parsed.series_key
+    return (canon or parsed.series_name), sk
+
+
 def resolve_series_alias(series_name: str, series_aliases: Optional[Dict[str, str]] = None) -> str:
     """依使用者設定的 series_aliases 將異名／副標系列正規化為統一主系列名。"""
     s = str(series_name or "").strip()
@@ -315,6 +361,8 @@ def extract_row_structured_fields(row: Dict[str, Any]) -> Dict[str, Any]:
         "loan": loan,
         "circle": circle,
         "record_id": record_id,
+        "series_name": str(row.get("系列名") or row.get("series_name") or "").strip(),
+        "is_jpy": is_jpy_book(row),
         "cover_url": cover_url,
         "clean_note": legacy["clean_note"],
     }

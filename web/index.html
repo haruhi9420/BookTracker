@@ -970,11 +970,37 @@
       padding: 6px 10px;
       border-radius: 8px;
     }
-    .status-pill.active-vip {
+    .status-pill.active-vip,
+    .special-toggle-pill.active-vip {
       background: linear-gradient(135deg, #f59e0b, #d97706);
       border-color: #fde047;
       color: #fffbeb;
       box-shadow: 0 0 10px rgba(251, 191, 36, 0.45);
+    }
+    .special-toggle-pill {
+      padding: 5px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: #0b1220;
+      color: var(--muted);
+      font-size: 0.8rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.14s;
+    }
+    .special-toggle-pill:hover { color: #f8fafc; border-color: #fbbf24; }
+    .fx-bar {
+      margin-top: 12px;
+      padding: 11px 14px;
+      border-radius: 12px;
+      border: 1px solid rgba(56, 189, 248, 0.42);
+      background: linear-gradient(135deg, rgba(14, 116, 144, 0.18), rgba(15, 23, 42, 0.72));
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 0.83rem;
     }
     .card-quick-acts {
       display: inline-flex;
@@ -2011,7 +2037,7 @@
       <div class="header-top-row">
         <div class="brand" style="margin-bottom:0;">
           📚 BookTracker 追書小幫手
-          <span id="header-version-badge" class="badge badge-blue" style="font-size:0.74rem;vertical-align:middle;">v4.3.3</span>
+          <span id="header-version-badge" class="badge badge-blue" style="font-size:0.74rem;vertical-align:middle;">v4.4.0</span>
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <button type="button" id="btn-sync-pill" class="sync-pill" onclick="handleSyncPillClick()" title="Local-First 雲端同步狀態（有待上傳變更時點擊立即推送）">🟢 已同步雲端</button>
@@ -2149,7 +2175,7 @@
           <button class="status-pill" data-status="normal">🆕 只看一般新書 (0)</button>
           <button class="status-pill" data-status="wishlist">📋 只看需確認／已在待購 (0)</button>
           <button class="status-pill" data-status="purchased">⚠️ 只看已購買過 (0)</button>
-          <button type="button" id="btn-nb-special-only" class="status-pill" onclick="toggleNbSpecialOnly()" title="僅顯示特裝版／限定版／首刷附錄版">🎁 只看特裝／限定版</button>
+          <button type="button" id="btn-nb-special-only" class="special-toggle-pill" onclick="toggleNbSpecialOnly()" title="僅顯示特裝版／限定版／首刷附錄版">🎁 只看特裝／限定版</button>
         </div>
 
         <div id="fetch-meta" style="margin-top:10px;font-size:0.85rem;color:var(--muted);">
@@ -2699,10 +2725,21 @@
     <section id="tab-stats" class="tab-panel">
       <div class="card">
         <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">
-          <h2 style="margin:0;">💰 購書預算與藏書消費統計儀表板</h2>
+          <h2 style="margin:0;">💰 購書預算與藏書消費統計儀表板（台幣 NT$ ／ 日圓 ¥ 雙幣分計）</h2>
           <div class="toolbar">
-            <button id="btn-export-excel" class="btn btn-success btn-sm">📥 匯出完整藏書 23 欄 Excel（.xlsx）離線備份</button>
+            <button id="btn-export-excel" class="btn btn-success btn-sm">📥 匯出完整藏書 24 欄 Excel（.xlsx）離線備份</button>
           </div>
+        </div>
+        <div id="stats-fx-bar" class="fx-bar">
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+            <strong style="color:#7dd3fc;">💱 日幣換算台幣參考匯率：</strong>
+            <span>1 ¥ ＝ NT$</span>
+            <input type="number" id="stats-jpy-rate-inp" step="0.0005" min="0.05" max="2" value="0.21" style="width:92px;padding:4px 7px;font-size:0.84rem;" />
+            <button type="button" class="btn btn-sm btn-primary" onclick="saveStatsJpyRate()">💾 套用重算</button>
+            <button type="button" id="btn-apply-bot-rate" class="btn btn-sm btn-success" onclick="applyBotSpotJpyRate()" style="display:none;">📥 套用台銀即期賣出</button>
+            <button type="button" id="btn-refresh-bot-rate" class="btn btn-sm" onclick="refreshBotJpyRate(true)">🔄 刷新台銀匯率</button>
+          </div>
+          <div id="stats-bot-fx-info" style="font-size:0.79rem;color:#cbd5e1;">🏦 台灣銀行日圓牌告匯率：載入中...</div>
         </div>
         <div id="stats-kpi-grid" class="kpi-grid"></div>
         <div id="stats-budget-card" style="display:none;margin-top:12px;padding:12px 14px;border-radius:12px;border:1px solid var(--border);background:rgba(15,23,42,0.55);"></div>
@@ -3411,6 +3448,7 @@
       </div>
       <div class="bv-grid">
         <div class="bv-field full"><label for="eb-title">書名（必填）</label><input type="text" id="eb-title" /></div>
+        <div class="bv-field full"><label for="eb-series">📚 獨立系列名（獨立欄位 X・書架／追蹤／斷集統一基準，留空自動推算）</label><input type="text" id="eb-series" placeholder="留空將依書名與別名自動推算；填入後將鎖定本冊所屬系列，不因書名副標或特典而分裂" /></div>
         <div class="bv-field"><label for="eb-vol">集數</label><input type="text" id="eb-vol" /></div>
         <div class="bv-field"><label for="eb-edition">版本</label><input type="text" id="eb-edition" /></div>
         <div class="bv-field"><label for="eb-author">作者</label><input type="text" id="eb-author" /></div>
@@ -4075,13 +4113,18 @@
         r._daysLent = daysLent;
         r._vipInfo = isRowMatchedVip(r["書名"], r["作者"]);
         r._vipSort = r._vipInfo.isVip;
-        r._seriesCache = extractSeriesNameFromTitle(r["書名"] || "");
-        r._searchHay = `${r["書名"] || ""} ${r._seriesCache} ${r["作者"] || ""} ${r["出版社"] || ""} ${r["ISBN"] || ""} ${r["購買日期"] || ""} ${r["備註"] || ""} ${r["載體類型"] || ""} ${r["閱讀進度"] || ""} ${r["書櫃位置"] || ""} ${r["書況"] || ""} ${r["借閱狀態"] || ""} ${r["社團"] || ""}`.toLowerCase();
+        r._seriesCache = getRowSeriesNameJs(r);
+        r._seriesKeyCache = _normSeriesLookup(r._seriesCache);
+        r._isJpy = isJpyBookJs(r);
+        r._searchHay = `${r["書名"] || ""} ${r["系列名"] || ""} ${r._seriesCache} ${r["作者"] || ""} ${r["出版社"] || ""} ${r["ISBN"] || ""} ${r["購買日期"] || ""} ${r["備註"] || ""} ${r["載體類型"] || ""} ${r["閱讀進度"] || ""} ${r["書櫃位置"] || ""} ${r["書況"] || ""} ${r["借閱狀態"] || ""} ${r["社團"] || ""}`.toLowerCase();
       });
       [st.wishlist || [], st.ebook_wishlist || []].forEach(arr => {
         arr.forEach(r => {
           r._rel = getReleaseMeta(r["出版日"]);
-          r._searchHay = `${r["書名"] || ""} ${r["出版社"] || ""} ${r["作者"] || ""} ${r["ISBN"] || ""} ${r["社團"] || ""} ${r["備註"] || ""}`.toLowerCase();
+          r._seriesCache = getRowSeriesNameJs(r);
+          r._seriesKeyCache = _normSeriesLookup(r._seriesCache);
+          r._isJpy = isJpyBookJs(r);
+          r._searchHay = `${r["書名"] || ""} ${r["系列名"] || ""} ${r._seriesCache} ${r["出版社"] || ""} ${r["作者"] || ""} ${r["ISBN"] || ""} ${r["社團"] || ""} ${r["備註"] || ""}`.toLowerCase();
         });
       });
     }
@@ -4124,7 +4167,7 @@
       const data = await resp.json();
       if (!resp.ok || data.ok === false) {
         if (data && data.gas_version_mismatch) {
-          showGasVersionMismatchBanner(data.cloud_gas_version || "舊版", data.expected_gas_version || state.appVersion || "4.3.3");
+          showGasVersionMismatchBanner(data.cloud_gas_version || "舊版", data.expected_gas_version || state.appVersion || "4.4.0");
         }
         const err = new Error(data.error || `HTTP ${resp.status}`);
         err.payload = data;
@@ -4442,8 +4485,9 @@
         wishlist: `📋 只看需確認／已在待購 (${counts.wishlist})`,
         purchased: `⚠️ 只看已購買過 (${counts.purchased})`,
       };
-      document.querySelectorAll("#status-filter-bar .status-pill").forEach(btn => {
+      document.querySelectorAll("#status-filter-bar .status-pill[data-status]").forEach(btn => {
         const st = btn.dataset.status;
+        if (!st) return;
         btn.textContent = labels[st] || st;
         btn.className = "status-pill" + (st === state.activeStatusFilter ? ` active-${st}` : "");
       });
@@ -4854,8 +4898,9 @@
       }
     });
 
-    document.querySelectorAll("#status-filter-bar .status-pill").forEach(btn => {
+    document.querySelectorAll("#status-filter-bar .status-pill[data-status]").forEach(btn => {
       btn.addEventListener("click", () => {
+        if (!btn.dataset.status) return;
         state.activeStatusFilter = btn.dataset.status || "all";
         renderBooks();
       });
@@ -5267,9 +5312,14 @@
 
       const releasedRows = kwRows.filter(r => !r._rel.isUnreleased);
       const unreleasedRows = kwRows.filter(r => r._rel.isUnreleased);
-      const sumCost = (arr) => arr.reduce((acc, r) => acc + (Number(String(r["優惠價"] || r["定價"] || "").replace(/[^\d]/g, "")) || 0), 0);
-      const relCost = sumCost(releasedRows);
-      const unrelCost = sumCost(unreleasedRows);
+      const sumCostByCurr = (arr) => arr.reduce((acc, r) => {
+        const p = Number(String(r["優惠價"] || r["定價"] || "").replace(/[^\d]/g, "")) || 0;
+        if (isJpyBookJs(r)) acc.jpy += p;
+        else acc.twd += p;
+        return acc;
+      }, { twd: 0, jpy: 0 });
+      const relCost = sumCostByCurr(releasedRows);
+      const unrelCost = sumCostByCurr(unreleasedRows);
 
       const relMode = state.wishlistReleaseFilter || "released";
       document.querySelectorAll("#wl-release-bar .wl-rel-pill[data-rel]").forEach(btn => {
@@ -5309,10 +5359,16 @@
       if (lbl) {
         const curName = isEbookTab ? "電子書待購買清單" : "實體待購買清單";
         const fmtN = (n) => Number(n || 0).toLocaleString("zh-TW");
+        const fmtPair = (c) => {
+          const parts = [];
+          if (c.twd > 0 || c.jpy === 0) parts.push(`NT$${fmtN(c.twd)}`);
+          if (c.jpy > 0) parts.push(`¥${fmtN(c.jpy)}`);
+          return parts.join(" ＋ ");
+        };
         const sortNote = state.wishlistSort.col
           ? ` ｜ 排序：${_SORT_COL_LABELS[state.wishlistSort.col] || state.wishlistSort.col}${state.wishlistSort.dir === "desc" ? " ▼降冪" : " ▲升冪"}`
           : " ｜ 點擊任一欄位標題可切換升冪 ▲／降冪 ▼";
-        lbl.textContent = `顯示 ${rows.length} 本「${curName}」｜ ✅ 已發售 $${fmtN(relCost)}（${releasedRows.length} 本）＋ ⏳ 尚未發售預購 $${fmtN(unrelCost)}（${unreleasedRows.length} 本）${sortNote}`;
+        lbl.textContent = `顯示 ${rows.length} 本「${curName}」｜ ✅ 已發售 ${fmtPair(relCost)}（${releasedRows.length} 本）＋ ⏳ 尚未發售預購 ${fmtPair(unrelCost)}（${unreleasedRows.length} 本）${sortNote}`;
       }
       if (!rows.length) {
         const emptyHint = relMode === "released" && unreleasedRows.length > 0
@@ -5346,8 +5402,8 @@
             <td>${esc(r["作者"])}</td>
             <td>${esc(r["出版社"])}</td>
             <td>${esc(r["出版日"])}</td>
-            <td>${esc(r["定價"])}</td>
-            <td>${esc(r["優惠價"])}</td>
+            <td>${esc(fmtBookPriceJs(r, r["定價"]))}</td>
+            <td>${esc(fmtBookPriceJs(r, r["優惠價"]))}</td>
             <td>${esc(r["書店來源"])}</td>
             <td>${esc(r["加入日期"])}</td>
             <td><code>${esc(r["ISBN"] || "")}</code></td>
@@ -5658,6 +5714,8 @@
       const sheetLbls = { physical: "📦 待購買清單（實體）", ebook: "📱 電子書待購買清單", purchased: "📚 已購買清單(新)" };
       document.getElementById("eb-sheet-badge").textContent = sheetLbls[sheetType] || sheetType;
       document.getElementById("eb-title").value = r["書名"] || "";
+      const ebSerEl = document.getElementById("eb-series");
+      if (ebSerEl) ebSerEl.value = r["系列名"] || "";
       document.getElementById("eb-vol").value = r["集數"] || "";
       document.getElementById("eb-edition").value = r["版本"] || "普通版";
       document.getElementById("eb-author").value = r["作者"] || "";
@@ -5728,6 +5786,7 @@
       }
       const updates = {
         title,
+        series_name: (document.getElementById("eb-series")?.value || "").trim(),
         volume_label: document.getElementById("eb-vol").value.trim(),
         edition: document.getElementById("eb-edition").value.trim() || "普通版",
         author: document.getElementById("eb-author").value.trim(),
@@ -6233,11 +6292,62 @@
     });
 
     // ==================== Tab: Purchased List (Physical / Ebook + VIP) ====================
+    function isJpyBookJs(r) {
+      if (!r || typeof r !== "object") return false;
+      const store = String(r["書店來源"] || r.store || "").toLowerCase();
+      const url = String(r["連結"] || r.url || "").toLowerCase();
+      const pub = String(r["出版社"] || r.publisher || "").toLowerCase();
+      const circle = String(r["社團"] || r.circle || "").trim();
+      const priceTxt = `${r["優惠價"] ?? r.sale_price ?? ""} ${r["定價"] ?? r.list_price ?? ""}`;
+      if (/[¥￥円]/.test(priceTxt)) return true;
+      if (circle) return true;
+      const hay = `${store} ${url} ${pub}`;
+      return /(?:melonbooks|toranoana|メロンブックス|とらのあな|哈密瓜|虎之穴|dlsite|booth\.pm|fanza|bookwalker\.jp|amazon\.co\.jp|\.co\.jp\/)/.test(hay);
+    }
+
+    function fmtBookPriceJs(r, val) {
+      const raw = String(val ?? "").trim();
+      if (!raw) return "";
+      const num = Number(raw.replace(/[^\d]/g, ""));
+      if (!Number.isFinite(num) || num <= 0) return raw;
+      const sym = isJpyBookJs(r) ? "¥" : "$";
+      return `${sym}${num.toLocaleString("zh-TW")}`;
+    }
+
     function extractSeriesNameFromTitle(title) {
       let s = String(title || "").trim();
-      s = s.replace(/[\(\[（【][^)\]）】]*(?:限定|特裝|首刷|完結|END|完|全|\d+)[^)\]）】]*[\)\]）】]/gi, "");
+      s = s.replace(/[\(\[（【][^)\]）】]*(?:限定|特裝|首刷|附錄|特典|書卡|豪華|完結|END|完|全|\d+)[^)\]）】]*[\)\]）】]/gi, "");
+      s = s.replace(/\s*(?:首刷附錄版|首刷限定版|首刷特典版|首刷版|特裝版|限定版|豪華限定版|豪華版|附書卡|附特典|完全版|愛藏版|典藏版|電子書|小說版|漫畫版|輕小說|小說|完結|完)\s*$/gi, "");
       s = s.replace(/\s*(?:第?\s*\d+(?:\.\d+)?\s*[集冊卷話]?|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+)\s*$/g, "");
+      s = s.replace(/\s*(?:首刷附錄版|首刷限定版|首刷特典版|首刷版|特裝版|限定版|豪華限定版|豪華版|附書卡|附特典|完全版|愛藏版|典藏版|電子書|小說版|漫畫版|輕小說|小說|完結|完)\s*$/gi, "");
       return s.trim() || String(title || "").trim();
+    }
+
+    function resolveSeriesAliasJs(seriesName) {
+      let cur = String(seriesName || "").trim();
+      if (!cur) return "";
+      const aliases = (state.config && state.config.series_aliases) || {};
+      const keys = Object.keys(aliases);
+      if (!keys.length) return cur;
+      const normMap = {};
+      keys.forEach(k => {
+        const nk = _normSeriesLookup(k);
+        if (nk) normMap[nk] = aliases[k];
+      });
+      for (let hop = 0; hop < 5; hop++) {
+        let nxt = aliases[cur] || normMap[_normSeriesLookup(cur)] || "";
+        nxt = String(nxt || "").trim();
+        if (!nxt || nxt === cur) break;
+        cur = nxt;
+      }
+      return cur;
+    }
+
+    function getRowSeriesNameJs(r) {
+      if (!r || typeof r !== "object") return "";
+      const explicit = String(r["系列名"] || "").trim();
+      const base = explicit || extractSeriesNameFromTitle(r["書名"] || "");
+      return resolveSeriesAliasJs(base);
     }
 
     function isRowMatchedVip(title, author) {
@@ -6403,7 +6513,7 @@
             <td>${esc(r["作者"] || "")}</td>
             <td>${esc(r["出版社"] || "")}</td>
             <td>${esc(r["出版日"] || "")}</td>
-            <td>${esc(r["優惠價"] || r["定價"] || "")}</td>
+            <td>${esc(fmtBookPriceJs(r, r["優惠價"] || r["定價"] || ""))}</td>
             <td><code>${esc(r["ISBN"] || "")}</code></td>
             <td>
               <div class="row-act-wrap">
@@ -8360,37 +8470,112 @@
     });
 
     // ==================== 統計儀表板・斷集偵測・發售月曆・年度回顧・Excel 備份・乾淨分享包 ====================
+    function _renderBotFxBanner(botInfo) {
+      const infoEl = document.getElementById("stats-bot-fx-info");
+      const btnApply = document.getElementById("btn-apply-bot-rate");
+      state._botJpyRate = botInfo || null;
+      if (!infoEl) return;
+      if (botInfo && botInfo.ok && botInfo.spot_sell > 0) {
+        const cashTxt = botInfo.cash_sell ? `｜現金賣出 <strong>${botInfo.cash_sell}</strong>` : "";
+        const timeTxt = botInfo.fetched_at ? `（更新 ${esc(String(botInfo.fetched_at).slice(5, 16))}）` : "";
+        infoEl.innerHTML = `🏦 <strong>台灣銀行（BOT）日圓牌告</strong>：即期賣出 <strong style="color:#86efac;">${botInfo.spot_sell}</strong>${cashTxt} <span style="color:var(--muted);">${timeTxt}</span>`;
+        if (btnApply) {
+          btnApply.style.display = "inline-flex";
+          btnApply.textContent = `📥 套用台銀即期 (${botInfo.spot_sell})`;
+        }
+      } else {
+        infoEl.innerHTML = `🏦 台灣銀行日圓牌告匯率：<span style="color:#fde68a;">${esc((botInfo && botInfo.error) || "暫無法連線（仍可使用自訂匯率試算）")}</span>`;
+        if (btnApply) btnApply.style.display = "none";
+      }
+    }
+
+    window.saveStatsJpyRate = async () => {
+      const inp = document.getElementById("stats-jpy-rate-inp");
+      const val = parseFloat(inp ? inp.value : "0.21");
+      if (!Number.isFinite(val) || val <= 0 || val > 5) {
+        return showToast("請輸入合理匯率數值（例：0.21）", true);
+      }
+      try {
+        const res = await api("/api/fx/rate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jpy_to_twd_rate: val }),
+        });
+        if (state.config) state.config.jpy_to_twd_rate = res.jpy_to_twd_rate;
+        showToast(`💱 已套用參考匯率 1 ¥ = NT$${res.jpy_to_twd_rate}，已即時重算統計儀表板！`);
+        await loadAnalyticsOverview();
+      } catch (e) { showToast("更新匯率失敗：" + e.message, true); }
+    };
+
+    window.applyBotSpotJpyRate = async () => {
+      const spot = state._botJpyRate && state._botJpyRate.spot_sell;
+      if (!spot || spot <= 0) return showToast("尚未取得台銀即期賣出匯率，請先點擊刷新", true);
+      const inp = document.getElementById("stats-jpy-rate-inp");
+      if (inp) inp.value = String(spot);
+      await saveStatsJpyRate();
+    };
+
+    window.refreshBotJpyRate = async (force = true) => {
+      const btn = document.getElementById("btn-refresh-bot-rate");
+      if (btn) { btn.disabled = true; btn.textContent = "⏳ 讀取台銀..."; }
+      try {
+        const res = await api(`/api/fx/bot_jpy${force ? "?force=1" : ""}`);
+        const bot = res.bot || res;
+        _renderBotFxBanner(bot);
+        if (bot.ok && bot.spot_sell > 0) showToast(`🏦 已更新台灣銀行日圓牌告：即期賣出 ${bot.spot_sell}`);
+        else showToast(`⚠️ 讀取台銀匯率失敗：${bot.error || "未知錯誤"}`, true);
+      } catch (e) {
+        showToast("讀取台銀匯率失敗：" + e.message, true);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "🔄 刷新台銀匯率"; }
+      }
+    };
+
     async function loadAnalyticsOverview() {
       try {
         const res = await api("/api/analytics/overview");
         const st = res.stats || {};
         state.allGaps = res.gaps || [];
+        const jpyRate = Number(res.jpy_to_twd_rate || st.jpy_to_twd_rate || 0.21);
+        const rateInp = document.getElementById("stats-jpy-rate-inp");
+        if (rateInp && document.activeElement !== rateInp) rateInp.value = String(jpyRate);
+        _renderBotFxBanner(res.bot_jpy_rate);
 
-        // 1. KPI 卡片（含已發售可買 vs 未發售預購拆解）
+        // 1. KPI 卡片（含台幣 NT$ ＋ 日圓 ¥ 分計與折合參考值）
         const fmt = (n) => Number(n || 0).toLocaleString("zh-TW");
+        const fmtMoney = (twd, jpy) => {
+          const t = Number(twd || 0), j = Number(jpy || 0);
+          if (j > 0 && t > 0) return `NT$${fmt(t)} ＋ ¥${fmt(j)}`;
+          if (j > 0) return `¥${fmt(j)}`;
+          return `NT$${fmt(t)}`;
+        };
+        const refNote = (jpy, refTwd) => (Number(jpy || 0) > 0 ? `｜折合參考 ≈ NT$${fmt(refTwd)}` : "");
+
+        const pRefTwd = Number(st.physical_wishlist_cost || 0) + Math.round(Number(st.physical_wishlist_jpy || 0) * jpyRate);
+        const eRefTwd = Number(st.ebook_wishlist_cost || 0) + Math.round(Number(st.ebook_wishlist_jpy || 0) * jpyRate);
         const pRelTxt = (st.physical_unreleased_count > 0)
-          ? `✅ 已發售 $${fmt(st.physical_released_cost)}（${fmt(st.physical_released_count)}本）｜⏳ 預購 $${fmt(st.physical_unreleased_cost)}（${fmt(st.physical_unreleased_count)}本）`
-          : `共 ${fmt(st.physical_wishlist_count)} 本皆已發售可買`;
+          ? `✅ 已發售 ${fmtMoney(st.physical_released_cost, st.physical_released_jpy)}（${fmt(st.physical_released_count)}本）｜⏳ 預購 ${fmtMoney(st.physical_unreleased_cost, st.physical_unreleased_jpy)}（${fmt(st.physical_unreleased_count)}本）${refNote(st.physical_wishlist_jpy, pRefTwd)}`
+          : `共 ${fmt(st.physical_wishlist_count)} 本皆已發售可買${refNote(st.physical_wishlist_jpy, pRefTwd)}`;
         const eRelTxt = (st.ebook_unreleased_count > 0)
-          ? `✅ 已發售 $${fmt(st.ebook_released_cost)}（${fmt(st.ebook_released_count)}本）｜⏳ 預購 $${fmt(st.ebook_unreleased_cost)}（${fmt(st.ebook_unreleased_count)}本）`
-          : `共 ${fmt(st.ebook_wishlist_count)} 本皆已發售可買`;
+          ? `✅ 已發售 ${fmtMoney(st.ebook_released_cost, st.ebook_released_jpy)}（${fmt(st.ebook_released_count)}本）｜⏳ 預購 ${fmtMoney(st.ebook_unreleased_cost, st.ebook_unreleased_jpy)}（${fmt(st.ebook_unreleased_count)}本）${refNote(st.ebook_wishlist_jpy, eRefTwd)}`
+          : `共 ${fmt(st.ebook_wishlist_count)} 本皆已發售可買${refNote(st.ebook_wishlist_jpy, eRefTwd)}`;
         const rsObj = st.reading_stats || {};
         const specObj = st.special_edition_stats || {};
         document.getElementById("stats-kpi-grid").innerHTML = `
           <div class="kpi-card">
             <div class="k-lbl">📦 實體待購預算</div>
-            <div class="k-val">$${fmt(st.physical_wishlist_cost)}</div>
+            <div class="k-val" style="font-size:${st.physical_wishlist_jpy > 0 ? "1.18rem" : ""};">${fmtMoney(st.physical_wishlist_cost, st.physical_wishlist_jpy)}</div>
             <div class="k-sub">${pRelTxt}</div>
           </div>
           <div class="kpi-card">
             <div class="k-lbl">📱 電子書待購預算</div>
-            <div class="k-val">$${fmt(st.ebook_wishlist_cost)}</div>
+            <div class="k-val" style="font-size:${st.ebook_wishlist_jpy > 0 ? "1.18rem" : ""};">${fmtMoney(st.ebook_wishlist_cost, st.ebook_wishlist_jpy)}</div>
             <div class="k-sub">${eRelTxt}</div>
           </div>
           <div class="kpi-card">
             <div class="k-lbl">📚 累積已購藏書花費</div>
-            <div class="k-val" style="color:#86efac;">$${fmt(st.purchased_total_cost)}</div>
-            <div class="k-sub">共 ${fmt(st.purchased_count)} 本（🏷️ 折扣省下 $${fmt(st.purchased_saved)}）</div>
+            <div class="k-val" style="color:#86efac;font-size:${st.purchased_total_jpy > 0 ? "1.18rem" : ""};">${fmtMoney(st.purchased_total_cost, st.purchased_total_jpy)}</div>
+            <div class="k-sub">共 ${fmt(st.purchased_count)} 本（🏷️ 折扣省下 NT$${fmt(st.purchased_saved)}）${refNote(st.purchased_total_jpy, st.purchased_total_twd_ref)}</div>
           </div>
           <div class="kpi-card">
             <div class="k-lbl">📖 閱讀進度／積書率</div>
@@ -8400,7 +8585,7 @@
           <div class="kpi-card">
             <div class="k-lbl">✨ 特裝版 vs 普通版</div>
             <div class="k-val" style="color:#c4b5fd;">${fmt(specObj.special_count)} 本</div>
-            <div class="k-sub">特裝 $${fmt(specObj.special_cost)} ｜ 普通 ${fmt(specObj.normal_count)} 本 ($${fmt(specObj.normal_cost)})</div>
+            <div class="k-sub">特裝 ${fmtMoney(specObj.special_cost, specObj.special_jpy)} ｜ 普通 ${fmt(specObj.normal_count)} 本 (${fmtMoney(specObj.normal_cost, specObj.normal_jpy)})</div>
           </div>
           <div class="kpi-card">
             <div class="k-lbl">🔍 偵測到斷集系列</div>
@@ -8409,16 +8594,17 @@
           </div>
         `;
 
-        // 1B. 每月購書預算警戒條（同步更新統計頁與待購頁）
+        // 1B. 每月購書預算警戒條（同步更新統計頁與待購頁，日幣依設定匯率折合參考計入）
         const mb = st.monthly_budget || {};
         const renderBudgetHtml = () => {
           if (!mb.limit || mb.limit <= 0) return "";
           const barCol = mb.status === "over" ? "#ef4444" : (mb.status === "warn" ? "#f59e0b" : "#22c55e");
           const tag = mb.status === "over" ? "🔴 已超標！" : (mb.status === "warn" ? "🟡 接近上限" : "🟢 預算充裕");
+          const hasJpy = (mb.spent_jpy > 0 || mb.released_wishlist_jpy > 0);
           return `
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:5px;">
               <strong>💰 ${esc(mb.month)} 每月購書預算進度：${tag}（${mb.pct}%）</strong>
-              <span style="color:#cbd5e1;">本月已買 $${fmt(mb.spent)} ＋ 已發售待購 $${fmt(mb.released_wishlist)} ＝ <strong>$${fmt(mb.projected)}</strong> ／ 上限 $${fmt(mb.limit)}</span>
+              <span style="color:#cbd5e1;">本月已買 ${fmtMoney(mb.spent, mb.spent_jpy)} ＋ 已發售待購 ${fmtMoney(mb.released_wishlist, mb.released_wishlist_jpy)} ＝ <strong>${hasJpy ? "折合參考 ≈ " : ""}NT$${fmt(mb.projected_twd_ref ?? mb.projected)}</strong> ／ 上限 NT$${fmt(mb.limit)}</span>
             </div>
             <div class="bar-track" style="height:10px;"><div class="bar-fill" style="width:${Math.min(100, mb.pct)}%;background:${barCol};"></div></div>
           `;
@@ -8469,7 +8655,7 @@
               <div class="bar-row">
                 <span style="font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(p.publisher)}</span>
                 <div class="bar-track"><div class="bar-fill" style="width:${Math.max(4, Math.round(p.total / maxPub * 100))}%"></div></div>
-                <span style="text-align:right;color:var(--muted);">${p.total} 本 ($${fmt(p.cost)})</span>
+                <span style="text-align:right;color:var(--muted);">${p.total} 本 (${fmtMoney(p.cost, p.jpy_cost)})</span>
               </div>
             `).join("")
           : `<div style="color:var(--muted);font-size:0.82rem;">尚未同步試算表資料</div>`;
@@ -8482,7 +8668,7 @@
               <div class="bar-row">
                 <span style="font-weight:700;">${esc(m.month)}</span>
                 <div class="bar-track"><div class="bar-fill" style="background:linear-gradient(90deg,#8b5cf6,#ec4899);width:${Math.max(5, Math.round(m.count / maxMon * 100))}%"></div></div>
-                <span style="text-align:right;color:var(--muted);">${m.count} 本 ($${fmt(m.cost)})</span>
+                <span style="text-align:right;color:var(--muted);">${m.count} 本 (${fmtMoney(m.cost, m.jpy_cost)})</span>
               </div>
             `).join("")
           : `<div style="color:var(--muted);font-size:0.82rem;">尚無含日期的已購買紀錄</div>`;
@@ -8498,6 +8684,7 @@
               const cls = u.days_left === 0 ? "d0" : (u.days_left === 1 ? "d1" : "");
               const bdgCls = u.days_left === 0 ? "badge-danger-solid" : (u.days_left === 1 ? "badge-warn-solid" : "badge-blue");
               const titleHtml = u.url ? `<a href="${esc(u.url)}" target="_blank">${esc(u.title)}</a>` : esc(u.title);
+              const uPriceTxt = u.price ? ` ｜ ${isJpyBookJs(u) ? "¥" : "$"}${fmt(u.price)}` : "";
               return `
                 <div class="upcoming-item ${cls}">
                   <div>
@@ -8507,7 +8694,7 @@
                     <strong>${titleHtml}</strong>
                   </div>
                   <div style="font-size:0.78rem;color:#cbd5e1;">
-                    ${esc(u.publisher || "未標示")} ｜ ${esc(u.edition || "普通版")}${u.price ? ` ｜ $${u.price}` : ""} ｜ ${esc(u.source_label)}
+                    ${esc(u.publisher || "未標示")} ｜ ${esc(u.edition || "普通版")}${uPriceTxt} ｜ ${esc(u.source_label)}
                   </div>
                 </div>
               `;
@@ -8709,7 +8896,7 @@
         <div class="conflict-item" style="border-color:${borderMap[b._calKind] || "var(--border)"};">
           <strong>${i + 1}. ${b._calPrefix}${b.url ? `<a href="${esc(b.url)}" target="_blank">${esc(b.title)}</a>` : esc(b.title)}</strong>
           <div style="font-size:0.8rem;color:var(--muted);margin-top:2px;">
-            <span style="color:${borderMap[b._calKind] || "#94a3b8"};font-weight:700;">${esc(b._calStatusLabel || "")}</span> ｜ ${esc(b.publisher || "未標示")} ｜ ${esc(b.author || "")} ｜ $${b.sale_price || "?"} ｜ ${esc(b.store || "")}
+            <span style="color:${borderMap[b._calKind] || "#94a3b8"};font-weight:700;">${esc(b._calStatusLabel || "")}</span> ｜ ${esc(b.publisher || "未標示")} ｜ ${esc(b.author || "")} ｜ ${b.sale_price ? esc(fmtBookPriceJs(b, b.sale_price)) : "?"} ｜ ${esc(b.store || "")}
           </div>
         </div>
       `).join("") || `<div style="color:var(--muted);padding:12px;">當日無發售資料</div>`;
@@ -8954,14 +9141,19 @@
         return;
       }
       const fmt = (n) => Number(n || 0).toLocaleString("zh-TW");
+      const spentDisp = (rec.total_spent_jpy > 0)
+        ? (rec.total_spent > 0 ? `NT$${fmt(rec.total_spent)} ＋ ¥${fmt(rec.total_spent_jpy)}` : `¥${fmt(rec.total_spent_jpy)}`)
+        : `NT$${fmt(rec.total_spent)}`;
+      const refSub = rec.total_spent_jpy > 0 ? `｜折合參考 ≈ NT$${fmt(rec.total_spent_twd_ref)}` : "";
       const topPubs = (rec.top_publishers || []).map((p, i) => `<span class="badge badge-blue" style="margin:2px;">#${i + 1} ${esc(p.name)}（${p.count}本）</span>`).join("") || "—";
       const topAuthors = (rec.top_authors || []).map((a, i) => `<span class="badge badge-purple" style="margin:2px;">#${i + 1} ${esc(a.name)}（${a.count}本）</span>`).join("") || "—";
-      const mostExp = rec.most_expensive ? `《${esc(rec.most_expensive.title)}》（$${fmt(rec.most_expensive.price)}・${esc(rec.most_expensive.publisher)}）` : "—";
+      const mostExpSym = (rec.most_expensive && rec.most_expensive.currency === "JPY") ? "¥" : "$";
+      const mostExp = rec.most_expensive ? `《${esc(rec.most_expensive.title)}》（${mostExpSym}${fmt(rec.most_expensive.price)}・${esc(rec.most_expensive.publisher)}）` : "—";
       const peakMo = rec.peak_month ? `${esc(rec.peak_month.month)}（入手 ${rec.peak_month.count} 本）` : "—";
       body.innerHTML = `
         <div class="kpi-grid" style="margin-bottom:10px;">
           <div class="kpi-card"><div class="k-lbl">📚 ${esc(rec.year)} 年總入手</div><div class="k-val">${fmt(rec.total_books)} 本</div><div class="k-sub">📦 實體 ${fmt(rec.physical_count)} ｜ 📱 電子 ${fmt(rec.ebook_count)} ｜ ✨ 特裝 ${fmt(rec.special_count)}</div></div>
-          <div class="kpi-card"><div class="k-lbl">💰 年度總花費</div><div class="k-val" style="color:#86efac;">$${fmt(rec.total_spent)}</div><div class="k-sub">🏷️ 累積折扣省下 $${fmt(rec.total_saved)}</div></div>
+          <div class="kpi-card"><div class="k-lbl">💰 年度總花費</div><div class="k-val" style="color:#86efac;font-size:${rec.total_spent_jpy > 0 ? "1.12rem" : ""};">${spentDisp}</div><div class="k-sub">🏷️ 累積折扣省下 NT$${fmt(rec.total_saved)}${refSub}</div></div>
           <div class="kpi-card"><div class="k-lbl">🔥 單月買最多</div><div class="k-val" style="font-size:1.15rem;color:#fde68a;">${peakMo}</div><div class="k-sub">💎 最貴單品：${mostExp}</div></div>
         </div>
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;font-size:0.82rem;">
@@ -10088,6 +10280,7 @@
         ? "⏳ 正在執行精準單列刪除與書名寫入，並同步追蹤系列..."
         : "⏳ 批次寫入 Google 試算表並縮減追蹤系列中...";
       try {
+        const masterSeriesVal = (document.getElementById("nb-master-series")?.value || "").trim();
         const res = await api("/api/sheet/normalize_books", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -10104,6 +10297,7 @@
               new_title: r.new_title,
               new_volume_label: r.new_vol,
               new_edition: r.new_edition,
+              new_series: masterSeriesVal,
             })),
             delete_items: nbWizard.deleteRows.map(r => ({
               sheet_type: r.sheet_type,
@@ -10436,6 +10630,9 @@
               publisher: r["出版社"] || "",
               publish_date: r["出版日"] || "",
               sale_price: r["優惠價"] || r["定價"] || "",
+              store: r["書店來源"] || "",
+              url: r["連結"] || "",
+              circle: r["社團"] || "",
             });
             if (wlHits.length >= 20) break;
           }
@@ -10470,7 +10667,7 @@
       }
       if (wlHits.length) {
         parts.push(`<div style="margin-bottom:10px;"><strong style="color:#93c5fd;">🛒 待購買清單（${wlHits.length} 筆）</strong>` +
-          wlHits.map(w => `<div style="padding:6px 8px;margin-top:4px;border-radius:8px;background:rgba(37,99,235,0.14);border:1px solid rgba(59,130,246,0.35);"><strong>${esc(w.title)}</strong> <span style="color:#cbd5e1;font-size:0.78rem;">[${esc(w.sheet)}] ${esc(w.publisher)}｜出版日 ${esc(w.publish_date || "未定")}｜$${esc(w.sale_price)}</span></div>`).join("") + `</div>`);
+          wlHits.map(w => `<div style="padding:6px 8px;margin-top:4px;border-radius:8px;background:rgba(37,99,235,0.14);border:1px solid rgba(59,130,246,0.35);"><strong>${esc(w.title)}</strong> <span style="color:#cbd5e1;font-size:0.78rem;">[${esc(w.sheet)}] ${esc(w.publisher)}｜出版日 ${esc(w.publish_date || "未定")}｜${esc(fmtBookPriceJs(w, w.sale_price) || "—")}</span></div>`).join("") + `</div>`);
       }
       if (nbHits.length) {
         parts.push(`<div style="margin-bottom:10px;"><strong style="color:#fde68a;">🆕 本期新書（${nbHits.length} 筆）</strong>` +
@@ -10562,7 +10759,7 @@
       upgBanner.style.display = "flex";
       const tEl = document.getElementById("gas-upgrade-banner-title");
       if (tEl) {
-        tEl.textContent = `⛔ Google Apps Script 版本不符（雲端 v${cloudVer || "未知"} ≠ 主程式 v${expectedVer || state.appVersion || "4.3.3"}）— 已全面鎖定試算表改動！`;
+        tEl.textContent = `⛔ Google Apps Script 版本不符（雲端 v${cloudVer || "未知"} ≠ 主程式 v${expectedVer || state.appVersion || "4.4.0"}）— 已全面鎖定試算表改動！`;
       }
       const pill = document.getElementById("btn-sync-pill");
       if (pill) {
@@ -10581,7 +10778,7 @@
         }
         if (!code) return showToast("找不到 Code.gs 原始碼", true);
         await navigator.clipboard.writeText(code);
-        showToast(`📋 已複製最新版 Code.gs（v${state.appVersion || "4.3.3"}）！請貼入 Apps Script 並以「新版本」部署。`);
+        showToast(`📋 已複製最新版 Code.gs（v${state.appVersion || "4.4.0"}）！請貼入 Apps Script 並以「新版本」部署。`);
       } catch (e) {
         showToast("複製失敗：" + e.message, true);
       }
@@ -10594,7 +10791,13 @@
         const res = await api("/api/gas/verify_version", { method: "POST" });
         if (res.sync) updateSyncStatusUI(res.sync);
         if (res.matched) {
-          showToast(`✅ 驗證通過！雲端 GAS v${res.cloud_gas_version} 與主程式完全一致，已解鎖試算表寫入！`);
+          try {
+            localStorage.setItem("bt_gas_version_unlocked", JSON.stringify({
+              version: res.cloud_gas_version || state.appVersion || "4.4.0",
+              ts: Date.now(),
+            }));
+          } catch (_) {}
+          showToast(`✅ 驗證通過！雲端 GAS v${res.cloud_gas_version} 與主程式完全一致，已全站永久解鎖試算表寫入！`);
           await refreshSheetState();
         } else {
           showToast(`⛔ 雲端目前仍為 v${res.cloud_gas_version || "未知"}（主程式需要 v${res.expected_gas_version}），請確認 GAS 部署時版本有選「新版本」！`, true);
@@ -10679,6 +10882,14 @@
         pollSyncStatus();
       }
     };
+
+    // v4.3.4：跨瀏覽器分頁即時解鎖同步（任一分頁驗證通過，其他已開啟分頁立即隱藏紅框橫幅並更新狀態）
+    window.addEventListener("storage", (ev) => {
+      if (ev.key === "bt_gas_version_unlocked") {
+        pollSyncStatus();
+        loadCachedSheetState();
+      }
+    });
 
     // v4.3.3 防呆補強 ②：本機尚有待上傳變更或正在推送時，關閉瀏覽器分頁前跳出提醒避免未同步就切手機
     window.addEventListener("beforeunload", (e) => {
@@ -11197,16 +11408,31 @@
 
       const purRaw = state.sheetState.purchased || [];
       if (purRaw.length && !purRaw[0]._tags) prepareSheetRenderCache();
-      const raw = purRaw.map((r, i) => {
+      // v4.4.0：先統一每一套非同人系列的「書架類別」（只要同系列任一冊判定為輕小說，整套皆歸輕小說，徹底杜絕同系列分裂成兩套造成假缺集）
+      const rawPre = purRaw.map((r, i) => {
         const attrs = r._tags || extractRowAttrsJs(r);
-        const series = r._seriesCache || extractSeriesNameFromTitle(r["書名"] || "");
+        const series = r._seriesCache || getRowSeriesNameJs(r);
+        const seriesKey = r._seriesKeyCache || _normSeriesLookup(series) || series;
         const bookCat = classifyBookShelfCategory(r, attrs);
         const circleName = String(attrs.circle || (bookCat === "doujin" ? (r["出版社"] || "") : "")).trim();
         const sensitive = isBookSensitive(r, attrs, bookCat);
-        r._shelfGroupKey = `${bookCat}::${series}`;
         return {
-          r, i, kind: r._kind || classifyPurchasedRow(r), attrs, series, bookCat, circleName, sensitive,
+          r, i, kind: r._kind || classifyPurchasedRow(r), attrs, series, seriesKey, bookCat, circleName, sensitive,
         };
+      });
+      const unifiedSeriesCat = {};
+      rawPre.forEach(x => {
+        if (x.bookCat === "doujin" || !x.seriesKey) return;
+        if (x.bookCat === "novel") unifiedSeriesCat[x.seriesKey] = "novel";
+        else if (!unifiedSeriesCat[x.seriesKey]) unifiedSeriesCat[x.seriesKey] = x.bookCat;
+      });
+      const raw = rawPre.map(x => {
+        if (x.bookCat !== "doujin" && x.seriesKey && unifiedSeriesCat[x.seriesKey]) {
+          x.bookCat = unifiedSeriesCat[x.seriesKey];
+        }
+        x.groupKey = x.bookCat === "doujin" ? `doujin::${x.seriesKey}` : x.seriesKey;
+        x.r._shelfGroupKey = x.groupKey;
+        return x;
       });
 
       // 更新四大分類頁籤計數
@@ -11338,11 +11564,11 @@
       }
 
       if (state.shelfMode === "series") {
-        // v4.2.0 / v4.3.0 依 (藏書類別, 系列名) 分開堆疊 ＋ 集數範圍・缺集徽章・完結徽章
+        // v4.4.0：與「追蹤系列」100% 同源分組（優先獨立 X 系列名 + 別名 + 統一系列類別，絕不因書名副標或小說/漫畫推測差異分裂）
         const stMap = (state.config && state.config.series_statuses) || {};
         const map = new Map();
         filtered.forEach(x => {
-          const gk = `${x.bookCat}::${x.series}`;
+          const gk = x.groupKey || x.seriesKey || x.series;
           if (!map.has(gk)) {
             map.set(gk, {
               groupKey: gk, name: x.series, items: [], cover: "", pub: x.r["出版社"] || "",
@@ -11354,6 +11580,8 @@
           g.items.push(x);
           if (g.kind !== x.kind) g.kind = "dual";
           if (!g.cover && x.r._cover_url) g.cover = x.r._cover_url;
+          if (!g.pub && x.r["出版社"]) g.pub = x.r["出版社"];
+          if (!g.author && x.r["作者"]) g.author = x.r["作者"];
           if (x.sensitive) g.sensitive = true;
           const vn = _extractIntVolForShelf(x.r);
           if (vn !== null) g.volSet.add(vn);
@@ -11421,7 +11649,7 @@
         return;
       }
 
-      if (bar) bar.textContent = `${catNames[state.shelfCategory]}｜📖 單冊視角：顯示 ${Math.min(filtered.length, lim)} / 共 ${filtered.length} 冊（點擊書封直接編輯 23 欄與修正封面）`;
+      if (bar) bar.textContent = `${catNames[state.shelfCategory]}｜📖 單冊視角：顯示 ${Math.min(filtered.length, lim)} / 共 ${filtered.length} 冊（點擊書封直接編輯 24 欄與修正封面）`;
       grid.innerHTML = filtered.slice(0, lim).map((x, idx) => {
         const pStyle = PUB_STYLE[x.r["出版社"]] || { grad: x.bookCat === "doujin" ? "linear-gradient(145deg,#831843,#1e1b4b)" : (x.bookCat === "novel" ? "linear-gradient(145deg,#92400e,#0f172a)" : "linear-gradient(145deg,#1e3a8a,#0f172a)") };
         const img = x.r._cover_url
@@ -11922,7 +12150,7 @@
       const ymd = ds.replace(/-/g, "");
       const d2 = new Date(new Date(ds + "T00:00:00Z").getTime() + 86400000).toISOString().slice(0, 10).replace(/-/g, "");
       const summary = `📚 ${b.title}${b.publisher ? ` [${b.publisher}]` : ""}`;
-      const det = [b.publisher ? `出版社：${b.publisher}` : "", b.sale_price ? `價格：NT$${b.sale_price}` : "", b.url ? `連結：${b.url}` : ""].filter(Boolean).join("\n");
+      const det = [b.publisher ? `出版社：${b.publisher}` : "", b.sale_price ? `價格：${fmtBookPriceJs(b, b.sale_price)}` : "", b.url ? `連結：${b.url}` : ""].filter(Boolean).join("\n");
       return `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent(summary)}&dates=${ymd}/${d2}&details=${encodeURIComponent(det)}`;
     }
 
@@ -11937,7 +12165,7 @@
       document.getElementById("cim-body").innerHTML = `
         <div class="conflict-item" style="margin-bottom:12px;">
           <strong>${b._calPrefix || ""}${esc(b.title)}</strong>
-          <div style="font-size:0.82rem;color:#cbd5e1;margin-top:4px;">發售日：<strong>${esc(ds)}</strong> ｜ ${esc(b.publisher || "未知社")} ｜ ${esc(b._calStatusLabel || "")} ${b.sale_price ? `｜ $${esc(b.sale_price)}` : ""}</div>
+          <div style="font-size:0.82rem;color:#cbd5e1;margin-top:4px;">發售日：<strong>${esc(ds)}</strong> ｜ ${esc(b.publisher || "未知社")} ｜ ${esc(b._calStatusLabel || "")} ${b.sale_price ? `｜ ${esc(fmtBookPriceJs(b, b.sale_price))}` : ""}</div>
         </div>
         <div style="display:flex;flex-direction:column;gap:8px;">
           <a class="btn btn-primary" style="text-decoration:none;justify-content:center;" href="${icsUrl}">🍎 下載單本 .ics 檔（Apple 行事曆／Outlook・含前一天提醒）</a>
@@ -12026,10 +12254,7 @@
       } catch (e) { showToast("匯出失敗：" + e.message, true); }
     };
 
-    document.querySelector('.tab-btn[data-tab="bookshelf"]')?.addEventListener("click", () => {
-      renderBookshelfWall();
-      loadCoverVaultStats();
-    });
+    // bookshelf tab rendering is handled cleanly by the unified .tab-btn switcher above
   </script>
 </body>
 </html>

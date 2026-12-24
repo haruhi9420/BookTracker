@@ -368,17 +368,58 @@ def test_v433_mid_flight_new_op_not_overwritten_during_flush(tmp_path):
     assert len(eng.get_outbox()) == 1
 
 
+def test_v434_single_click_unlock_persists_across_all_tabs(tmp_path, monkeypatch):
+    """v4.3.4：模擬版本不符鎖定後升級雲端 GAS，驗證點一次同步／重驗後切換所有分頁絕不再反覆跳回紅框鎖定！"""
+    gas = _MockCloudGas(offline=False)
+    flask_app, storage = _make_v433_env(tmp_path, monkeypatch, gas)
+    client = flask_app.test_client()
+
+    # 1. 故意讓本機快取與 sync_engine 記憶體卡在舊版 4.3.2（重現切分頁反覆跳紅條 Bug 條件）
+    st_old = storage.get_kv("sheet_state")
+    st_old["version"] = "4.3.2"
+    storage.set_kv("sheet_state", st_old)
+    flask_app.sync_engine.set_cloud_gas_version("4.3.2")
+    assert flask_app.sync_engine.get_status()["gas_version_locked"] is True
+    assert flask_app.sync_engine.get_status()["state"] == "upgrade_required"
+
+    # 2. 雲端已升級成最新版 APP_VERSION，使用者點一次「同步試算表」(/api/sheet/state)
+    r_state = client.get("/api/sheet/state").get_json()
+    assert r_state["ok"] is True
+    assert r_state["sync_status"]["gas_version_locked"] is False
+    assert r_state["sync_status"]["state"] != "upgrade_required"
+
+    # 3. 連續切換「待購買／已購買／表單管理」觸發 /api/sheet/sync_if_changed、/api/sheet/cached_state、/api/sync/status
+    for ep, method in (
+        ("/api/sheet/sync_if_changed", "POST"),
+        ("/api/sheet/cached_state", "GET"),
+        ("/api/sync/status", "GET"),
+    ):
+        resp = (client.post(ep, json={"force_check": True}) if method == "POST" else client.get(ep)).get_json()
+        sync_obj = resp.get("sync_status") or resp.get("sync")
+        assert sync_obj["gas_version_locked"] is False, f"{ep} 不應殘留版本鎖定！"
+        assert sync_obj["gas_version_matched"] is True
+        assert sync_obj["state"] != "upgrade_required"
+
+    # 4. 即使沒按同步，只要切分頁觸發 check_revision（revision 相同不重載全表），也能自動同步新版號並全站解鎖！
+    flask_app.sync_engine.set_cloud_gas_version("4.3.2")
+    assert flask_app.sync_engine.get_status()["gas_version_locked"] is True
+    r_chk = client.post("/api/sheet/sync_if_changed", json={"force_check": True}).get_json()
+    assert r_chk["sync_status"]["gas_version_locked"] is False
+    assert r_chk["sync_status"]["cloud_gas_version"] == app_mod.APP_VERSION
+
+
 def test_v433_version_sync_and_guards_present():
-    """v4.3.3：嚴格檢查主程式、GAS、擴充套件、前端與預設 3 秒防抖全數對齊。"""
-    assert app_mod.APP_VERSION == "4.3.3"
+    """v4.4.0：嚴格檢查主程式、GAS、擴充套件、前端與預設 3 秒防抖、跨分頁廣播全數對齊。"""
+    assert app_mod.APP_VERSION == "4.4.0"
     assert DEFAULT_CONFIG["local_first"]["debounce_sec"] == 3
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "4.3.3";' in gas_src
+    assert 'const GAS_VERSION = "4.4.0";' in gas_src
     assert 'kind === "batch_patch"' in gas_src
     assert "Array.isArray(op.books)" in gas_src
     assert "Array.isArray(op.items)" in gas_src
     manifest = json.loads((ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "4.3.3"
+    assert manifest["version"] == "4.4.0"
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert "v4.3.3" in html
+    assert "v4.4.0" in html
     assert 'addEventListener("beforeunload"' in html
+    assert "bt_gas_version_unlocked" in html

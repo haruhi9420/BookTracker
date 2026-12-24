@@ -178,20 +178,72 @@ class LocalFirstSyncEngine:
         lf = cfg.get("local_first") or {}
         return bool(lf.get("enabled", True))
 
+    def set_cloud_gas_version(self, cloud_ver: str, *, auto_flush_if_pending: bool = False) -> bool:
+        """
+        v4.3.4 單一真相雲端 GAS 版本同步：
+        任一端點（verify_version / get_state / check_revision / ping / flush_now）讀到最新雲端版本時，
+        同步更新記憶體 _cloud_gas_version 與 SQLite sheet_state["version"]，
+        若與主程式版號一致立即解除 upgrade_required 鎖定，避免切換任何分頁重複跳回鎖定橫幅！
+        """
+        ver = str(cloud_ver or "").strip()
+        if not ver:
+            return False
+        matched = (
+            is_gas_version_exact_match(ver, self.expected_gas_version)
+            if self.expected_gas_version
+            else is_gas_v4_compatible(ver)
+        )
+        should_flush = False
+        with self._lock:
+            self._cloud_gas_version = ver
+            if matched:
+                has_out = bool(self.get_outbox())
+                if self._state == "upgrade_required":
+                    self._state = "pending" if has_out else "synced"
+                    self._last_error = ""
+                if auto_flush_if_pending and has_out and not self._flushing:
+                    should_flush = True
+            else:
+                self._state = "upgrade_required"
+        try:
+            st_kv = self.storage.get_kv("sheet_state")
+            if isinstance(st_kv, dict) and str(st_kv.get("version") or "").strip() != ver:
+                st_kv["version"] = ver
+                self.storage.set_kv("sheet_state", st_kv)
+        except Exception:
+            pass
+        if should_flush:
+            with self._lock:
+                self._schedule_timer_locked(delay=0.3)
+        return matched
+
     def get_status(self) -> Dict[str, Any]:
         outbox = self.get_outbox()
         missing = self.get_missing_rows()
+        st_kv = self.storage.get_kv("sheet_state") or {}
+        # 優先以最新同步的記憶體版本為準，若尚未設定則讀 SQLite；兩者均透過 set_cloud_gas_version 保持一致
+        kv_ver = str(st_kv.get("version") or "").strip()
+        mem_ver = str(self._cloud_gas_version or "").strip()
+        exp_ver = self.expected_gas_version
+        # 若其中一方已與預期版號一致（例如剛解鎖），優先採一致版號避免舊快取反咬
+        if exp_ver and kv_ver and is_gas_version_exact_match(kv_ver, exp_ver):
+            cloud_ver = kv_ver
+            if mem_ver != kv_ver:
+                self._cloud_gas_version = kv_ver
+        else:
+            cloud_ver = mem_ver or kv_ver
+        matched = True
+        if cloud_ver:
+            matched = is_gas_version_exact_match(cloud_ver, exp_ver) if exp_ver else is_gas_v4_compatible(cloud_ver)
         state = self._state
+        if matched and state == "upgrade_required":
+            state = "pending" if outbox else "synced"
+            self._state = state
+            self._last_error = ""
         if self._flushing:
             state = "syncing"
         elif outbox and state == "synced":
             state = "pending"
-        st_kv = self.storage.get_kv("sheet_state") or {}
-        cloud_ver = str(self._cloud_gas_version or st_kv.get("version") or "").strip()
-        exp_ver = self.expected_gas_version
-        matched = True
-        if cloud_ver:
-            matched = is_gas_version_exact_match(cloud_ver, exp_ver) if exp_ver else is_gas_v4_compatible(cloud_ver)
         return {
             "enabled": self.is_enabled(),
             "state": "upgrade_required" if (cloud_ver and not matched) else state,
@@ -204,6 +256,7 @@ class LocalFirstSyncEngine:
             "gas_version_matched": matched,
             "gas_version_locked": bool(cloud_ver) and (not matched),
             "v4_compatible": is_gas_v4_compatible(cloud_ver) if cloud_ver else True,
+            "protection_enabled": bool(st_kv.get("protection_enabled", False)),
             "last_sync_at": self._last_sync_at or str(self.storage.get_kv("sheet_state_synced_at") or ""),
             "last_error": self._last_error,
         }
@@ -296,7 +349,8 @@ class LocalFirstSyncEngine:
             # 防線 #5：GAS 版本閘門檢查（方案 A：若指定 expected_gas_version 則嚴格比對完全一致，否則要求 >= 4.0.0）
             rev_info = gas.check_revision() or {}
             ver = str(rev_info.get("version") or "").strip()
-            self._cloud_gas_version = ver
+            if ver:
+                self.set_cloud_gas_version(ver, auto_flush_if_pending=False)
             ver_mismatch = (
                 (bool(self.expected_gas_version) and bool(ver) and not is_gas_version_exact_match(ver, self.expected_gas_version))
                 or (not self.expected_gas_version and bool(ver) and not is_gas_v4_compatible(ver))

@@ -63,6 +63,7 @@
 
     let circleName = "";
     let toraCircleId = "";
+    let publisher = "";
     const authors = [];
     let releaseDate = "";
     let eventName = "";
@@ -83,6 +84,9 @@
           const cm = String(a.getAttribute("href") || "").match(/\/cot\/circle\/(\d+)/);
           if (cm) toraCircleId = cm[1];
         }
+      } else if (th.includes("出版社") || th.includes("メーカー") || th.includes("レーベル")) {
+        const a = tdEl.querySelector("a");
+        if (!publisher) publisher = textOf(a) || td;
       } else if (th.includes("作家")) {
         const links = [...tdEl.querySelectorAll('a[name="spec-actor"], a')].map(textOf).filter(Boolean);
         (links.length ? links : td.split(/[,、/\n]+/)).forEach((x) => {
@@ -98,12 +102,15 @@
       }
     });
 
+    const isCommercial = !circleName && Boolean(publisher);
     const item = {
       store: isEbook ? "虎之穴(電子)" : "虎之穴",
       product_id: productId,
       title,
-      circle_name: circleName,
-      tora_circle_id: toraCircleId,
+      circle_name: isCommercial ? "" : circleName,
+      tora_circle_id: isCommercial ? "" : toraCircleId,
+      publisher,
+      is_commercial: isCommercial,
       authors,
       price,
       release_date: releaseDate,
@@ -115,10 +122,12 @@
     };
 
     const match = await api("/api/doujin/match", "POST", item);
-    api("/api/doujin/works/ingest", "POST", {
-      circles: circleName ? [{ circle_name: circleName, authors, tora_circle_id: toraCircleId }] : [],
-      works: [item],
-    });
+    if (!isCommercial) {
+      api("/api/doujin/works/ingest", "POST", {
+        circles: circleName ? [{ circle_name: circleName, authors, tora_circle_id: toraCircleId }] : [],
+        works: [item],
+      });
+    }
 
     const banner = document.createElement("div");
     let cls = "bt-ext-banner";

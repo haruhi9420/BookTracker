@@ -21,6 +21,8 @@ import zipfile
 
 from core.normalizer import (
     extract_row_structured_fields,
+    is_jpy_book,
+    make_series_key,
     normalize_isbn,
     normalize_publisher,
     parse_book_title,
@@ -271,8 +273,9 @@ def compute_collection_stats(
     sheet_state: Optional[Dict[str, Any]],
     today_str: Optional[str] = None,
     monthly_budget_limit: int = 0,
+    jpy_to_twd_rate: float = 0.21,
 ) -> Dict[str, Any]:
-    """依據 Google 試算表目前狀態計算購書預算（含已發售／未發售預購、每月警戒線）、積書率、久借提醒與年度藏書回顧。"""
+    """依據 Google 試算表目前狀態計算購書預算（分幣別 TWD／JPY ＋ 可調匯率參考換算）、積書率、久借提醒與年度藏書回顧。"""
     st = sheet_state or {}
     phys_rows = st.get("wishlist") or []
     ebook_rows = st.get("ebook_wishlist") or []
@@ -281,11 +284,17 @@ def compute_collection_stats(
     this_year = today_ymd[:4]
     this_ym = today_ymd[:7]
     try:
+        rate = float(jpy_to_twd_rate)
+        if not (0.01 <= rate <= 10.0):
+            rate = 0.21
+    except Exception:
+        rate = 0.21
+    try:
         today_dt = datetime.strptime(today_ymd[:10], "%Y-%m-%d").date()
     except Exception:
         today_dt = datetime.now().date()
 
-    def _agg(rows: List[Dict[str, Any]]) -> Tuple[int, int, int, int, int, int, int, int]:
+    def _agg(rows: List[Dict[str, Any]]) -> Dict[str, int]:
         cnt = 0
         list_sum = 0
         sale_sum = 0
@@ -294,6 +303,10 @@ def compute_collection_stats(
         rel_sale = 0
         unrel_cnt = 0
         unrel_sale = 0
+        jpy_cnt = 0
+        jpy_sale = 0
+        jpy_rel_sale = 0
+        jpy_unrel_sale = 0
         for r in rows:
             if not str(r.get("書名") or "").strip():
                 continue
@@ -302,26 +315,48 @@ def compute_collection_stats(
             sp = _to_price(r.get("優惠價"))
             eff = sp or lp
             list_eff = lp or sp
-            list_sum += list_eff
-            sale_sum += eff
-            if list_eff > eff > 0:
-                saved_sum += list_eff - eff
-            if _is_unreleased_date(r.get("出版日"), today_ymd):
-                unrel_cnt += 1
-                unrel_sale += eff
+            unrel = _is_unreleased_date(r.get("出版日"), today_ymd)
+            if is_jpy_book(r):
+                jpy_cnt += 1
+                jpy_sale += eff
+                if unrel:
+                    unrel_cnt += 1
+                    jpy_unrel_sale += eff
+                else:
+                    rel_cnt += 1
+                    jpy_rel_sale += eff
             else:
-                rel_cnt += 1
-                rel_sale += eff
-        return cnt, list_sum, sale_sum, saved_sum, rel_cnt, rel_sale, unrel_cnt, unrel_sale
+                list_sum += list_eff
+                sale_sum += eff
+                if list_eff > eff > 0:
+                    saved_sum += list_eff - eff
+                if unrel:
+                    unrel_cnt += 1
+                    unrel_sale += eff
+                else:
+                    rel_cnt += 1
+                    rel_sale += eff
+        return {
+            "cnt": cnt, "list_sum": list_sum, "sale_sum": sale_sum, "saved_sum": saved_sum,
+            "rel_cnt": rel_cnt, "rel_sale": rel_sale, "unrel_cnt": unrel_cnt, "unrel_sale": unrel_sale,
+            "jpy_cnt": jpy_cnt, "jpy_sale": jpy_sale, "jpy_rel_sale": jpy_rel_sale, "jpy_unrel_sale": jpy_unrel_sale,
+        }
 
-    p_cnt, p_list, p_sale, p_saved, p_rel_cnt, p_rel_sale, p_unrel_cnt, p_unrel_sale = _agg(phys_rows)
-    e_cnt, e_list, e_sale, e_saved, e_rel_cnt, e_rel_sale, e_unrel_cnt, e_unrel_sale = _agg(ebook_rows)
-    b_cnt, b_list, b_sale, b_saved, _, _, _, _ = _agg(pur_rows)
+    p_agg = _agg(phys_rows)
+    e_agg = _agg(ebook_rows)
+    b_agg = _agg(pur_rows)
+    p_cnt, p_list, p_sale, p_saved = p_agg["cnt"], p_agg["list_sum"], p_agg["sale_sum"], p_agg["saved_sum"]
+    p_rel_cnt, p_rel_sale, p_unrel_cnt, p_unrel_sale = p_agg["rel_cnt"], p_agg["rel_sale"], p_agg["unrel_cnt"], p_agg["unrel_sale"]
+    e_cnt, e_list, e_sale, e_saved = e_agg["cnt"], e_agg["list_sum"], e_agg["sale_sum"], e_agg["saved_sum"]
+    e_rel_cnt, e_rel_sale, e_unrel_cnt, e_unrel_sale = e_agg["rel_cnt"], e_agg["rel_sale"], e_agg["unrel_cnt"], e_agg["unrel_sale"]
+    b_cnt, b_list, b_sale, b_saved = b_agg["cnt"], b_agg["list_sum"], b_agg["sale_sum"], b_agg["saved_sum"]
 
     year_cnt = 0
     year_cost = 0
+    year_jpy = 0
     cur_month_spent = 0
-    month_map: Dict[str, Dict[str, int]] = defaultdict(lambda: {"count": 0, "cost": 0})
+    cur_month_jpy = 0
+    month_map: Dict[str, Dict[str, int]] = defaultdict(lambda: {"count": 0, "cost": 0, "jpy_cost": 0})
 
     # v3.0.0：閱讀進度與積書率、久借未還、特裝 vs 普通版、年度藏書回顧
     read_cnt = 0
@@ -331,8 +366,10 @@ def compute_collection_stats(
     overdue_loans: List[Dict[str, Any]] = []
     special_cnt = 0
     special_cost = 0
+    special_jpy = 0
     normal_cnt = 0
     normal_cost = 0
+    normal_jpy = 0
     yearly_raw: Dict[str, Dict[str, Any]] = {}
 
     def _get_year_bucket(yr: str) -> Dict[str, Any]:
@@ -344,6 +381,7 @@ def compute_collection_stats(
                 "physical_count": 0,
                 "ebook_count": 0,
                 "total_spent": 0,
+                "total_spent_jpy": 0,
                 "total_saved": 0,
                 "special_count": 0,
                 "pubs": defaultdict(int),
@@ -362,17 +400,24 @@ def compute_collection_stats(
         sp = _to_price(r.get("優惠價"))
         eff = sp or lp
         list_eff = lp or sp
-        saved_one = (list_eff - eff) if (list_eff > eff > 0) else 0
+        row_jpy = is_jpy_book(r)
+        saved_one = (list_eff - eff) if ((not row_jpy) and list_eff > eff > 0) else 0
         note_tags = extract_row_structured_fields(r)
 
         edition = str(r.get("版本") or "").strip()
         is_spec = bool(edition and edition != "普通版")
         if is_spec:
             special_cnt += 1
-            special_cost += eff
+            if row_jpy:
+                special_jpy += eff
+            else:
+                special_cost += eff
         else:
             normal_cnt += 1
-            normal_cost += eff
+            if row_jpy:
+                normal_jpy += eff
+            else:
+                normal_cost += eff
 
         rs = note_tags["read_status"]
         if rs == "read":
@@ -414,22 +459,34 @@ def compute_collection_stats(
 
         if pdate.startswith(this_year):
             year_cnt += 1
-            year_cost += eff
+            if row_jpy:
+                year_jpy += eff
+            else:
+                year_cost += eff
         if pdate.startswith(this_ym):
-            cur_month_spent += eff
+            if row_jpy:
+                cur_month_jpy += eff
+            else:
+                cur_month_spent += eff
         m = re.match(r"^(20\d{2})-(\d{2})", pdate)
         if m:
             yr_s, mo_s = m.group(1), m.group(2)
             ym = f"{yr_s}-{mo_s}"
             month_map[ym]["count"] += 1
-            month_map[ym]["cost"] += eff
+            if row_jpy:
+                month_map[ym]["jpy_cost"] += eff
+            else:
+                month_map[ym]["cost"] += eff
             yb = _get_year_bucket(yr_s)
             yb["total_books"] += 1
             if note_tags["is_ebook"]:
                 yb["ebook_count"] += 1
             else:
                 yb["physical_count"] += 1
-            yb["total_spent"] += eff
+            if row_jpy:
+                yb["total_spent_jpy"] += eff
+            else:
+                yb["total_spent"] += eff
             yb["total_saved"] += saved_one
             if is_spec:
                 yb["special_count"] += 1
@@ -439,8 +496,9 @@ def compute_collection_stats(
             if au_n:
                 yb["authors"][au_n] += 1
             yb["months"][ym] += 1
-            if eff > 0 and (not yb["most_expensive"] or eff > yb["most_expensive"]["price"]):
-                yb["most_expensive"] = {"title": title, "price": eff, "publisher": pub_n}
+            eff_twd_cmp = int(round(eff * rate)) if row_jpy else eff
+            if eff > 0 and (not yb["most_expensive"] or eff_twd_cmp > yb["most_expensive"].get("twd_ref", yb["most_expensive"]["price"])):
+                yb["most_expensive"] = {"title": title, "price": eff, "currency": "JPY" if row_jpy else "TWD", "twd_ref": eff_twd_cmp, "publisher": pub_n}
 
     pub_map: Dict[str, Dict[str, Any]] = {}
     for bucket, rows in (("physical", phys_rows), ("ebook", ebook_rows), ("purchased", pur_rows)):
@@ -448,14 +506,18 @@ def compute_collection_stats(
             if not str(r.get("書名") or "").strip():
                 continue
             pub = normalize_publisher(str(r.get("出版社") or "")) or "未標示"
-            rec = pub_map.setdefault(pub, {"publisher": pub, "physical": 0, "ebook": 0, "purchased": 0, "total": 0, "cost": 0})
+            rec = pub_map.setdefault(pub, {"publisher": pub, "physical": 0, "ebook": 0, "purchased": 0, "total": 0, "cost": 0, "jpy_cost": 0})
             rec[bucket] += 1
             rec["total"] += 1
-            rec["cost"] += _to_price(r.get("優惠價")) or _to_price(r.get("定價"))
+            p_eff = _to_price(r.get("優惠價")) or _to_price(r.get("定價"))
+            if is_jpy_book(r):
+                rec["jpy_cost"] += p_eff
+            else:
+                rec["cost"] += p_eff
 
     top_pubs = sorted(pub_map.values(), key=lambda x: (-x["total"], x["publisher"]))[:12]
     recent_months = [
-        {"month": ym, "count": month_map[ym]["count"], "cost": month_map[ym]["cost"]}
+        {"month": ym, "count": month_map[ym]["count"], "cost": month_map[ym]["cost"], "jpy_cost": month_map[ym]["jpy_cost"]}
         for ym in sorted(month_map.keys())[-12:]
     ]
 
@@ -470,6 +532,8 @@ def compute_collection_stats(
             "physical_count": yb["physical_count"],
             "ebook_count": yb["ebook_count"],
             "total_spent": yb["total_spent"],
+            "total_spent_jpy": yb["total_spent_jpy"],
+            "total_spent_twd_ref": yb["total_spent"] + int(round(yb["total_spent_jpy"] * rate)),
             "total_saved": yb["total_saved"],
             "special_count": yb["special_count"],
             "top_publishers": [{"name": k, "count": v} for k, v in sorted(yb["pubs"].items(), key=lambda kv: -kv[1])[:5]],
@@ -480,38 +544,58 @@ def compute_collection_stats(
 
     budget_lim = max(0, int(monthly_budget_limit or 0))
     rel_wl_total = p_rel_sale + e_rel_sale
+    rel_wl_jpy = p_agg["jpy_rel_sale"] + e_agg["jpy_rel_sale"]
+    spent_twd_ref = cur_month_spent + int(round(cur_month_jpy * rate))
+    rel_wl_twd_ref = rel_wl_total + int(round(rel_wl_jpy * rate))
     projected = cur_month_spent + rel_wl_total
-    budget_pct = int(round(projected * 100 / budget_lim)) if budget_lim > 0 else 0
-    budget_status = "disabled" if budget_lim <= 0 else ("over" if projected > budget_lim else ("warn" if budget_pct >= 80 else "ok"))
+    projected_twd_ref = spent_twd_ref + rel_wl_twd_ref
+    budget_pct = int(round(projected_twd_ref * 100 / budget_lim)) if budget_lim > 0 else 0
+    budget_status = "disabled" if budget_lim <= 0 else ("over" if projected_twd_ref > budget_lim else ("warn" if budget_pct >= 80 else "ok"))
 
     old_unread_books.sort(key=lambda x: -x["days_held"])
     overdue_loans.sort(key=lambda x: -x["days_lent"])
     backlog_pct = round(unread_cnt * 100.0 / b_cnt, 1) if b_cnt > 0 else 0.0
 
+    wl_total_jpy = p_agg["jpy_sale"] + e_agg["jpy_sale"]
+    pur_total_jpy = b_agg["jpy_sale"]
+
     return {
+        "jpy_to_twd_rate": rate,
         "physical_wishlist_count": p_cnt,
         "physical_wishlist_cost": p_sale,
+        "physical_wishlist_jpy": p_agg["jpy_sale"],
         "physical_released_count": p_rel_cnt,
         "physical_released_cost": p_rel_sale,
+        "physical_released_jpy": p_agg["jpy_rel_sale"],
         "physical_unreleased_count": p_unrel_cnt,
         "physical_unreleased_cost": p_unrel_sale,
+        "physical_unreleased_jpy": p_agg["jpy_unrel_sale"],
         "ebook_wishlist_count": e_cnt,
         "ebook_wishlist_cost": e_sale,
+        "ebook_wishlist_jpy": e_agg["jpy_sale"],
         "ebook_released_count": e_rel_cnt,
         "ebook_released_cost": e_rel_sale,
+        "ebook_released_jpy": e_agg["jpy_rel_sale"],
         "ebook_unreleased_count": e_unrel_cnt,
         "ebook_unreleased_cost": e_unrel_sale,
+        "ebook_unreleased_jpy": e_agg["jpy_unrel_sale"],
         "wishlist_total_count": p_cnt + e_cnt,
         "wishlist_total_cost": p_sale + e_sale,
+        "wishlist_total_jpy": wl_total_jpy,
+        "wishlist_total_twd_ref": (p_sale + e_sale) + int(round(wl_total_jpy * rate)),
         "wishlist_total_list": p_list + e_list,
         "wishlist_saved": p_saved + e_saved,
         "purchased_count": b_cnt,
         "purchased_total_cost": b_sale,
+        "purchased_total_jpy": pur_total_jpy,
+        "purchased_total_twd_ref": b_sale + int(round(pur_total_jpy * rate)),
         "purchased_total_list": b_list,
         "purchased_saved": b_saved,
         "this_year": this_year,
         "this_year_count": year_cnt,
         "this_year_cost": year_cost,
+        "this_year_jpy": year_jpy,
+        "this_year_twd_ref": year_cost + int(round(year_jpy * rate)),
         "total_books": p_cnt + e_cnt + b_cnt,
         "by_publisher": top_pubs,
         "by_month": recent_months,
@@ -519,16 +603,24 @@ def compute_collection_stats(
             "month": this_ym,
             "limit": budget_lim,
             "spent": cur_month_spent,
+            "spent_jpy": cur_month_jpy,
+            "spent_twd_ref": spent_twd_ref,
             "released_wishlist": rel_wl_total,
+            "released_wishlist_jpy": rel_wl_jpy,
+            "released_wishlist_twd_ref": rel_wl_twd_ref,
             "projected": projected,
+            "projected_twd_ref": projected_twd_ref,
+            "jpy_to_twd_rate": rate,
             "pct": budget_pct,
             "status": budget_status,
         },
         "special_edition_stats": {
             "special_count": special_cnt,
             "special_cost": special_cost,
+            "special_jpy": special_jpy,
             "normal_count": normal_cnt,
             "normal_cost": normal_cost,
+            "normal_jpy": normal_jpy,
         },
         "reading_stats": {
             "read_count": read_cnt,
@@ -601,25 +693,28 @@ def detect_volume_gaps(
         if ks:
             status_lookup[ks] = str(v or "").strip().lower()
 
-    def _add(title: str, vols: List[int], pub: str, bucket: str):
+    def _add(title: str, vols: List[int], pub: str, bucket: str, explicit_series: str = ""):
         if not title or not vols:
             return
         p = parse_book_title(title)
-        canon_name = resolve_series_alias(p.series_name, series_aliases)
-        sk = parse_book_title(canon_name).series_key if canon_name != p.series_name else p.series_key
+        base_name = str(explicit_series or "").strip() or p.series_name
+        canon_name = resolve_series_alias(base_name, series_aliases)
+        sk = make_series_key(canon_name) if (explicit_series or canon_name != p.series_name) else p.series_key
         if not sk or len(sk) < 2:
             return
         rec = series_data.setdefault(
             sk,
             {
                 "series_key": sk,
-                "series_name": canon_name or p.series_name,
+                "series_name": canon_name or base_name,
                 "publisher": "",
                 "purchased_vols": set(),
                 "wishlist_vols": set(),
             },
         )
-        if canon_name != p.series_name:
+        if explicit_series:
+            rec["series_name"] = canon_name or explicit_series
+        elif canon_name != p.series_name:
             rec["series_name"] = canon_name
         elif len(p.series_name) > len(rec["series_name"]) and len(p.series_name) <= 40:
             rec["series_name"] = p.series_name
@@ -632,11 +727,11 @@ def detect_volume_gaps(
                 rec["wishlist_vols"].add(vol)
 
     for r in st.get("wishlist") or []:
-        _add(str(r.get("書名") or ""), _extract_int_vols(r), str(r.get("出版社") or ""), "wishlist")
+        _add(str(r.get("書名") or ""), _extract_int_vols(r), str(r.get("出版社") or ""), "wishlist", str(r.get("系列名") or ""))
     for r in st.get("ebook_wishlist") or []:
-        _add(str(r.get("書名") or ""), _extract_int_vols(r), str(r.get("出版社") or ""), "wishlist")
+        _add(str(r.get("書名") or ""), _extract_int_vols(r), str(r.get("出版社") or ""), "wishlist", str(r.get("系列名") or ""))
     for r in st.get("purchased") or []:
-        _add(str(r.get("書名") or ""), _extract_int_vols(r), str(r.get("出版社") or ""), "purchased")
+        _add(str(r.get("書名") or ""), _extract_int_vols(r), str(r.get("出版社") or ""), "purchased", str(r.get("系列名") or ""))
     for t in st.get("legacy_bought_titles") or []:
         _add(str(t or ""), _extract_int_vols({"書名": t}), "", "purchased")
     if legacy_data:
@@ -783,13 +878,13 @@ def export_sheets_to_xlsx(sheet_state: Dict[str, Any], output_path: Path) -> Pat
         "已購買", "書名", "集數", "版本", "作者", "出版社", "出版日", "定價", "優惠價",
         "書店來源", "連結", "加入日期", "備註",
         "載體類型", "閱讀進度", "個人評分", "書櫃位置", "書況", "借閱狀態", "社團",
-        "ISBN", "辨識鍵", "系統ID",
+        "ISBN", "辨識鍵", "系統ID", "系列名",
     ]
     pur_headers = [
         "購買日期", "書名", "集數", "版本", "作者", "出版社", "出版日", "定價", "優惠價",
         "書店來源", "連結", "加入日期", "備註",
         "載體類型", "閱讀進度", "個人評分", "書櫃位置", "書況", "借閱狀態", "社團",
-        "ISBN", "辨識鍵", "系統ID",
+        "ISBN", "辨識鍵", "系統ID", "系列名",
     ]
 
     specs = [
@@ -1083,8 +1178,9 @@ def find_similar_book_groups(
                 "sale_price": price_str,
                 "store": str(r.get("書店來源") or "").strip(),
                 "note": str(r.get("備註") or "").strip(),
-                "parsed_series": p.series_name or title,
-                "parsed_series_key": p.series_key or re.sub(r"\s+", "", title).lower(),
+                "orig_series": str(r.get("系列名") or "").strip(),
+                "parsed_series": str(r.get("系列名") or "").strip() or p.series_name or title,
+                "parsed_series_key": make_series_key(str(r.get("系列名") or "").strip()) if str(r.get("系列名") or "").strip() else (p.series_key or re.sub(r"\s+", "", title).lower()),
                 "volume_num": p.volume_num if p.volume_num is not None else 9999.0,
                 "is_dup": False,
                 "dup_reason": "",

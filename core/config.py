@@ -62,6 +62,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     },
     "doujin_circles": [],
     "monthly_budget_limit": 0,
+    "jpy_to_twd_rate": 0.21,
     "favorite_publishers": ["東立", "台灣角川", "青文", "台灣東販"],
     "enabled_scrapers": {
         "books": True,

@@ -57,6 +57,7 @@ from core.cover_vault import (
     purge_scheduled_orphans_now,
     reconcile_orphan_covers,
     resolve_local_cover_path,
+    sanitize_melonbooks_cover_url,
     save_cover_bytes,
     save_cover_from_url,
     save_cover_from_url_or_page,
@@ -80,6 +81,7 @@ from core.normalizer import (
     extract_row_structured_fields,
     format_loan_column,
     generate_record_id,
+    get_row_series_name,
     is_final_volume_title,
     normalize_isbn,
     normalize_publisher,
@@ -113,7 +115,7 @@ from core.storage import LocalStorage
 from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible, is_gas_version_exact_match
 from core.tray import start_system_tray
 
-APP_VERSION = "4.3.3"
+APP_VERSION = "4.4.0"
 
 # 背景長任務狀態（例如批量補齊舊書資訊）
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -176,6 +178,7 @@ def create_app() -> Flask:
         "/api/barcode/scan",
         "/api/doujin/import_orders",
         "/api/doujin/purge_cancelled",
+        "/api/doujin/apply_store_audit",
         "/api/beta/photo/confirm",
         "/api/config/cloud_backup",
     }
@@ -306,9 +309,12 @@ def create_app() -> Flask:
         return state_obj
 
     def _cache_newbook_covers_async(books_list: List[Dict[str, Any]]) -> None:
-        """背景將新書封面壓縮保存至 data/covers/ 永久 WebP 圖庫（限量每次最多 60 張以免拖慢網路）。"""
+        """背景將新書封面壓縮保存至 data/covers/ 永久 WebP 圖庫（限量每次最多 60 張以免拖慢網路，完成寫入 LOG）。"""
         def _worker():
+            t0 = time.monotonic()
             saved_cnt = 0
+            skipped_cnt = 0
+            failed_cnt = 0
             custom_keys = set(storage.get_kv("custom_cover_keys") or [])
             for b in books_list[:60]:
                 img = str(b.get("image_url") or "").strip()
@@ -320,18 +326,26 @@ def create_app() -> Flask:
                     title=str(b.get("title") or ""),
                 )
                 if key in custom_keys or resolve_local_cover_path(key):
+                    skipped_cnt += 1
                     continue
                 if save_cover_from_url(img, key):
                     saved_cnt += 1
                     time.sleep(0.08)
-            if saved_cnt > 0:
-                logger.info("封面", "cover_vault.newbooks_cached", f"已永久保存 {saved_cnt} 張新書 WebP 封面至本機圖庫 data/covers/")
+                else:
+                    failed_cnt += 1
+            if saved_cnt > 0 or failed_cnt > 0:
+                logger.info(
+                    "封面",
+                    "cover_vault.newbooks_cached",
+                    f"🖼️ 背景新書封面下載完成（{time.monotonic() - t0:.1f}s）：新存 {saved_cnt} 張、已有略過 {skipped_cnt} 張、失敗 {failed_cnt} 張",
+                )
 
         threading.Thread(target=_worker, daemon=True).start()
 
     def _sync_mobile_newbooks_async(books_list: List[Dict[str, Any]], cfg_obj: Dict[str, Any], state_obj: Dict[str, Any]) -> None:
-        """將特別關注／追蹤續集／當月前 80 本新書與預算摘要同步至雲端供手機 App 顯示。"""
+        """將特別關注／追蹤續集／當月前 80 本新書與預算摘要同步至雲端供手機 App 顯示（完成寫入 LOG）。"""
         def _worker():
+            t0 = time.monotonic()
             try:
                 gas = get_gas()
                 if not gas.is_configured():
@@ -367,8 +381,9 @@ def create_app() -> Flask:
                     "newbooks": slim,
                     "budget": {"monthly_limit": int(cfg_obj.get("monthly_budget_limit") or 0)},
                 })
-            except Exception:
-                pass
+                logger.info("同步", "mobile.newbooks_sync.done", f"📱 背景手機新書快照同步完成：已同步 {len(slim)} 本（{time.monotonic() - t0:.1f}s）")
+            except Exception as exc:
+                logger.warn("同步", "mobile.newbooks_sync.warn", f"📱 背景手機新書快照同步失敗：{exc}")
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -650,6 +665,10 @@ def create_app() -> Flask:
         storage.set_kv("sheet_state", state_obj)
         storage.set_kv("sheet_state_synced_at", now_str)
         last_rev_check_ts[0] = time.monotonic()
+        # v4.3.4：只要抓回雲端最新 state 帶回 version，立即同步至 sync_engine 避免切分頁殘留舊版鎖定！
+        st_ver = str((state_obj or {}).get("version") or "").strip()
+        if st_ver:
+            sync_engine.set_cloud_gas_version(st_ver, auto_flush_if_pending=True)
         if (state_obj.get("purchased") or state_obj.get("wishlist") or state_obj.get("ebook_wishlist")):
             try:
                 run_orphan_cover_reconcile(state_obj, force=False)
@@ -814,6 +833,8 @@ def create_app() -> Flask:
             rec_id = str(b.get("record_id") or "").strip() or generate_record_id()
             b["record_id"] = rec_id
             b["media_type"] = inc_mt
+            ser_val = str(b.get("series_name") or b.get("系列名") or "").strip() or parse_book_title(title).series_name
+            b["series_name"] = ser_val
             new_row = {
                 "購買日期": str(b.get("purchased_date") or today_str),
                 "書名": title,
@@ -838,6 +859,7 @@ def create_app() -> Flask:
                 "ISBN": normalize_isbn(str(b.get("isbn") or "")),
                 "辨識鍵": bk,
                 "系統ID": rec_id,
+                "系列名": ser_val,
             }
             pur_rows.append(new_row)
             by_key[bk] = new_row
@@ -880,6 +902,8 @@ def create_app() -> Flask:
             b["target_sheet"] = tgt
             mt = "電子書" if tgt == "ebook" else "實體書"
             b["media_type"] = mt
+            ser_val = str(b.get("series_name") or b.get("系列名") or "").strip() or parse_book_title(title).series_name
+            b["series_name"] = ser_val
             row = {
                 "已購買": False,
                 "書名": title,
@@ -904,6 +928,7 @@ def create_app() -> Flask:
                 "ISBN": normalize_isbn(str(b.get("isbn") or "")),
                 "辨識鍵": bk,
                 "系統ID": rec_id,
+                "系列名": ser_val,
             }
             cache_k = "ebook_wishlist" if tgt == "ebook" else "wishlist"
             state_obj.setdefault(cache_k, []).append(row)
@@ -966,6 +991,11 @@ def create_app() -> Flask:
             try:
                 rev_info = gas.check_revision()
                 cloud_rev = int((rev_info or {}).get("revision") or 0)
+                cloud_ver = str((rev_info or {}).get("version") or "").strip()
+                if cloud_ver:
+                    sync_engine.set_cloud_gas_version(cloud_ver, auto_flush_if_pending=True)
+                    if isinstance(cached, dict):
+                        cached["version"] = cloud_ver
                 last_rev_check_ts[0] = time.monotonic()
                 if not cached or (cloud_rev > 0 and cloud_rev != local_rev):
                     fresh = refresh_sheet_state_safe()
@@ -3495,8 +3525,9 @@ def create_app() -> Flask:
                             "title": new_title,
                             "cover_url": resolved_img,
                         }])
-                except Exception:
-                    pass
+                        logger.info("封面", "cover.cloud_index.done", f"☁️ 背景封面索引已回寫雲端試算表：《{new_title or new_ckey}》")
+                except Exception as exc:
+                    logger.warn("封面", "cover.cloud_index.warn", f"☁️ 背景封面索引回寫失敗：《{new_title or new_ckey}》({exc})")
 
             threading.Thread(target=_sync_cov_bg, daemon=True).start()
 
@@ -3635,6 +3666,7 @@ def create_app() -> Flask:
             "circle": "社團",
             "isbn": "ISBN",
             "book_key": "辨識鍵",
+            "series_name": "系列名",
         }
         orig_row_snap = None
         matched_row = None
@@ -5206,8 +5238,11 @@ def create_app() -> Flask:
         token = data.get("gas_token") if "gas_token" in data else cfg.get("gas_token", "")
         try:
             res = GasClient(url, token).ping()
+            ping_ver = str((res or {}).get("version") or "").strip()
+            if ping_ver:
+                sync_engine.set_cloud_gas_version(ping_ver, auto_flush_if_pending=True)
             logger.success("試算表", "gas.ping.ok", f"Google 試算表連線成功：{res.get('spreadsheet_name', '')}（GAS v{res.get('version', '?')}）")
-            return jsonify({"ok": True, "info": res})
+            return jsonify({"ok": True, "info": res, "sync_status": sync_engine.get_status()})
         except GasClientError as exc:
             logger.error("試算表", "gas.ping.fail", f"Google 試算表連線失敗：{exc}")
             return jsonify({"ok": False, "error": str(exc)}), 400
@@ -5750,10 +5785,11 @@ def create_app() -> Flask:
                 if item.image_url:
                     ckey = cover_key_for_book(isbn=item.isbn, book_key=item.book_key, title=item.title, record_id=rec_id)
                     if ckey:
-                        threading.Thread(
-                            target=lambda u=item.image_url, k=ckey: save_cover_from_url_or_page(u, k, overwrite=False),
-                            daemon=True,
-                        ).start()
+                        def _bg_barcode_cov(u=item.image_url, k=ckey, t_lbl=item.title):
+                            loc_u, _ = save_cover_from_url_or_page(u, k, overwrite=False)
+                            if loc_u:
+                                logger.info("封面", "barcode.cover_cached", f"🖼️ 條碼入庫背景封面下載完成：《{t_lbl}》")
+                        threading.Thread(target=_bg_barcode_cov, daemon=True).start()
                 logger.success("條碼槍", "barcode.commit_new.local", f"⚡ 核對後秒錄入「{kind_label}」：《{item.title}》（ISBN {item.isbn}｜排隊同步雲端）")
                 return jsonify({
                     "ok": True,
@@ -6167,11 +6203,13 @@ def create_app() -> Flask:
             vol_tag = f"v{tmp_item.volume_label}" if tmp_item.volume_label else "v0"
             new_book_key = f"{tmp_item.series_key}::{vol_tag}::{ed_tag}"
 
+            new_series = str(it.get("new_series_name") or it.get("new_series") or "").strip() or tmp_item.series_name
             updates = {
                 "title": new_title,
                 "volume_label": tmp_item.volume_label,
                 "edition": tmp_item.edition or "普通版",
                 "book_key": new_book_key,
+                "series_name": new_series,
             }
             # v3.0.5：採單次原子請求 batch_normalize_and_delete，於記憶體同時定位刪除與更新，保留精準 row_num！
             gas_items.append({
@@ -6317,6 +6355,8 @@ def create_app() -> Flask:
                         rows[hit_i]["集數"] = upd["volume_label"]
                         rows[hit_i]["版本"] = upd["edition"]
                         rows[hit_i]["辨識鍵"] = upd["book_key"]
+                        if upd.get("series_name"):
+                            rows[hit_i]["系列名"] = upd["series_name"]
 
             latest_rev = upd_res.get("revision") or del_res.get("revision")
             if latest_rev:
@@ -6546,7 +6586,7 @@ def create_app() -> Flask:
                 for k in (
                     "書名", "title", "作者", "author", "出版社", "publisher",
                     "備註", "note", "ISBN", "isbn",
-                    "書櫃位置", "借閱狀態", "社團", "書況", "載體類型", "閱讀進度",
+                    "書櫃位置", "借閱狀態", "社團", "書況", "載體類型", "閱讀進度", "系列名",
                 )
             ).lower()
             return ql in hay
@@ -6623,15 +6663,106 @@ def create_app() -> Flask:
             "tracked": tr_hits,
         })
 
+    def fetch_bot_jpy_rate(force: bool = False) -> Dict[str, Any]:
+        """v4.4.0：抓取台灣銀行（BOT）官方當日牌告日圓（JPY）匯率（CSV 零認證，每日快取至 SQLite 並記錄 LOG）。"""
+        today_s = datetime.now().strftime("%Y-%m-%d")
+        cached = storage.get_kv("bot_jpy_rate_cache") or {}
+        if not force and cached.get("date") == today_s and cached.get("spot_sell"):
+            return dict(cached)
+        t0 = time.monotonic()
+        try:
+            r = requests.get(
+                "https://rate.bot.com.tw/xrt/flcsv/0/day",
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+                timeout=8,
+            )
+            r.raise_for_status()
+            text = r.content.decode("utf-8-sig", errors="replace")
+            for line in text.splitlines():
+                cols = [c.strip() for c in line.split(",")]
+                if cols and cols[0].upper() == "JPY" and len(cols) >= 14:
+                    def _f(idx: int) -> float:
+                        try:
+                            return round(float(cols[idx]), 5)
+                        except Exception:
+                            return 0.0
+                    # BOT CSV 欄位: 0=幣別, 2=現金買入, 3=即期買入, 12=現金賣出, 13=即期賣出
+                    cash_buy = _f(2)
+                    spot_buy = _f(3)
+                    cash_sell = _f(12)
+                    spot_sell = _f(13)
+                    data_out = {
+                        "ok": True,
+                        "currency": "JPY",
+                        "source": "台灣銀行牌告匯率",
+                        "date": today_s,
+                        "fetched_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                        "cash_buy": cash_buy,
+                        "spot_buy": spot_buy,
+                        "cash_sell": cash_sell,
+                        "spot_sell": spot_sell,
+                        "recommended_rate": spot_sell or cash_sell or 0.21,
+                    }
+                    storage.set_kv("bot_jpy_rate_cache", data_out)
+                    logger.info(
+                        "匯率",
+                        "fx.bot_jpy.fetched",
+                        f"💱 已更新台灣銀行日圓牌告匯率（{time.monotonic() - t0:.1f}s）：即期賣出 {spot_sell}／現金賣出 {cash_sell}",
+                    )
+                    return data_out
+        except Exception as exc:
+            logger.warn("匯率", "fx.bot_jpy.warn", f"💱 抓取台灣銀行日圓匯率失敗（改沿用快取／預設值）：{exc}")
+        if cached.get("spot_sell") or cached.get("cash_sell"):
+            return {**cached, "stale": True}
+        return {
+            "ok": False,
+            "currency": "JPY",
+            "source": "台灣銀行牌告匯率（離線預設）",
+            "date": today_s,
+            "fetched_at": "",
+            "cash_buy": 0.0,
+            "spot_buy": 0.0,
+            "cash_sell": 0.0,
+            "spot_sell": 0.0,
+            "recommended_rate": 0.21,
+        }
+
+    @app.route("/api/fx/bot_jpy", methods=["GET"])
+    def api_fx_bot_jpy():
+        force = request.args.get("force") == "1"
+        cfg = load_config()
+        res = fetch_bot_jpy_rate(force=force)
+        return jsonify({
+            **res,
+            "ok": bool(res.get("ok", True)),
+            "bot": res,
+            "user_rate": float(cfg.get("jpy_to_twd_rate") or 0.21),
+        })
+
+    @app.route("/api/fx/rate", methods=["POST"])
+    def api_fx_save_rate():
+        data = request.get_json(force=True) or {}
+        try:
+            rate = round(float(data.get("jpy_to_twd_rate")), 5)
+            if not (0.01 <= rate <= 10.0):
+                raise ValueError("匯率須介於 0.01 ～ 10.0")
+        except Exception as exc:
+            return jsonify({"ok": False, "error": f"日幣匯率格式無效：{exc}"}), 400
+        save_config({"jpy_to_twd_rate": rate})
+        logger.info("匯率", "fx.rate.save", f"💱 已更新個人預算日幣換算匯率：1 JPY = {rate} TWD")
+        return jsonify({"ok": True, "jpy_to_twd_rate": rate})
+
     @app.route("/api/analytics/overview", methods=["GET"])
     def api_analytics_overview():
         cfg = load_config()
         state = storage.get_kv("sheet_state", {}) or {}
         legacy = storage.get_kv("legacy_data")
         latest = storage.get_kv("latest_fetch", {}) or {}
+        user_rate = float(cfg.get("jpy_to_twd_rate") or 0.21)
         stats = compute_collection_stats(
             state,
             monthly_budget_limit=int(cfg.get("monthly_budget_limit") or 0),
+            jpy_to_twd_rate=user_rate,
         )
         gaps = detect_volume_gaps(
             state,
@@ -6641,12 +6772,17 @@ def create_app() -> Flask:
         )
         upcoming = compute_upcoming_releases(state, latest.get("books") or [], days_ahead=14, vip_cfg=cfg.get("vip_watch"))
         health = storage.get_scraper_health()
+        bot_cached = storage.get_kv("bot_jpy_rate_cache") or {}
+        if bot_cached.get("date") != datetime.now().strftime("%Y-%m-%d"):
+            threading.Thread(target=lambda: fetch_bot_jpy_rate(force=False), daemon=True).start()
         return jsonify({
             "ok": True,
             "stats": stats,
             "gaps": gaps,
             "upcoming": upcoming,
             "scraper_health": health,
+            "jpy_to_twd_rate": user_rate,
+            "bot_jpy_rate": bot_cached,
         })
 
     @app.route("/api/export/excel", methods=["GET"])
@@ -6794,26 +6930,17 @@ def create_app() -> Flask:
         except GasClientError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400
         cloud_ver = str(rev_info.get("version") or "").strip()
-        state = storage.get_kv("sheet_state") or {}
         if cloud_ver:
-            state["version"] = cloud_ver
-            storage.set_kv("sheet_state", state)
-            sync_engine._cloud_gas_version = cloud_ver
+            sync_engine.set_cloud_gas_version(cloud_ver, auto_flush_if_pending=True)
         matched = bool(cloud_ver) and is_gas_version_exact_match(cloud_ver, APP_VERSION)
         if matched:
-            sync_engine._state = "pending" if sync_engine.get_outbox() else "synced"
-            sync_engine._last_error = ""
-            logger.success("安全閘門", "gas.version_verified", f"✅ 雲端 GAS v{cloud_ver} 與主程式 v{APP_VERSION} 完全一致，已解鎖試算表寫入！")
+            last_rev_check_ts[0] = time.monotonic()
+            logger.success("安全閘門", "gas.version_verified", f"✅ 雲端 GAS v{cloud_ver} 與主程式 v{APP_VERSION} 完全一致，已全站解鎖試算表寫入！")
         else:
             sync_engine._state = "upgrade_required"
             sync_engine._last_error = f"雲端 GAS 為 v{cloud_ver or '未知'}，與主程式 v{APP_VERSION} 不符"
             logger.warn("安全閘門", "gas.version_mismatch", sync_engine._last_error)
         st = sync_engine.get_status()
-        st["sheet_version"] = cloud_ver
-        st["expected_gas_version"] = APP_VERSION
-        st["gas_version_matched"] = matched
-        st["gas_version_locked"] = not matched
-        st["v4_compatible"] = is_gas_v4_compatible(cloud_ver) if cloud_ver else True
         return jsonify({
             "ok": True,
             "matched": matched,
@@ -6822,19 +6949,12 @@ def create_app() -> Flask:
             "expected_gas_version": APP_VERSION,
             "revision": rev_info.get("revision"),
             "sync": st,
+            "sync_status": st,
         })
 
     @app.route("/api/sync/status", methods=["GET"])
     def api_sync_status():
-        state = storage.get_kv("sheet_state") or {}
         st = sync_engine.get_status()
-        cloud_ver = str(state.get("version") or st.get("cloud_gas_version") or "").strip()
-        st["sheet_version"] = cloud_ver
-        st["expected_gas_version"] = APP_VERSION
-        st["protection_enabled"] = bool(state.get("protection_enabled", False))
-        st["v4_compatible"] = is_gas_v4_compatible(cloud_ver) if cloud_ver else True
-        st["gas_version_matched"] = is_gas_version_exact_match(cloud_ver, APP_VERSION) if cloud_ver else True
-        st["gas_version_locked"] = bool(cloud_ver) and (not st["gas_version_matched"])
         return jsonify({"ok": True, "sync": st})
 
     @app.route("/api/sync/flush", methods=["POST"])
@@ -7059,8 +7179,9 @@ def create_app() -> Flask:
                             "title": title,
                             "cover_url": resolved_img_url,
                         }])
-                except Exception:
-                    pass
+                        logger.info("封面", "cover.override.cloud_done", f"☁️ 手動封面網址已背景同步至雲端試算表：《{title or ckey}》")
+                except Exception as exc:
+                    logger.warn("封面", "cover.override.cloud_warn", f"☁️ 手動封面雲端同步失敗：《{title or ckey}》({exc})")
 
             threading.Thread(target=_sync_cov, daemon=True).start()
 
@@ -7458,19 +7579,23 @@ def create_app() -> Flask:
 
         source_kind = str(data.get("source_kind") or "doujin").strip().lower()
         is_bw_import = (source_kind == "bookwalker")
+        bg_cover_jobs: List[tuple] = []
         for raw in items[:150]:
             if not isinstance(raw, dict):
                 continue
             title = str(raw.get("title") or "").strip()
             if not title:
                 continue
-            circle_name = "" if is_bw_import else str(raw.get("circle_name") or raw.get("circle") or "").strip()
+            raw_circle = str(raw.get("circle_name") or raw.get("circle") or "").strip()
             pub_raw = str(raw.get("publisher") or "").strip()
+            is_commercial = bool(raw.get("is_commercial", False)) or (bool(pub_raw) and not raw_circle)
+            circle_name = "" if (is_bw_import or is_commercial) else raw_circle
             authors_raw = raw.get("authors") or raw.get("author") or ""
             author_str = " / ".join(authors_raw) if isinstance(authors_raw, list) else str(authors_raw).strip()
             store = str(raw.get("store") or "").strip() or ("BOOK☆WALKER" if is_bw_import else "同人書店")
             url = str(raw.get("url") or "").strip()
-            cover_url = str(raw.get("cover_url") or raw.get("image_url") or "").strip()
+            cover_url = sanitize_melonbooks_cover_url(str(raw.get("cover_url") or raw.get("image_url") or "").strip())
+            cover_b64 = str(raw.get("cover_base64") or "").strip()
             price_val = raw.get("price") or raw.get("sale_price") or raw.get("list_price") or ""
             order_date = str(raw.get("order_date") or raw.get("purchased_date") or "").strip()[:10]
             rel_date = str(raw.get("release_date") or raw.get("publish_date") or "").strip()[:10]
@@ -7482,7 +7607,7 @@ def create_app() -> Flask:
                 {
                     "title": title,
                     "author": author_str,
-                    "publisher": pub_raw if is_bw_import else (pub_raw or circle_name or store),
+                    "publisher": pub_raw if (is_bw_import or is_commercial) else (pub_raw or circle_name or store),
                     "publish_date": rel_date,
                     "list_price": price_val,
                     "sale_price": price_val,
@@ -7502,16 +7627,19 @@ def create_app() -> Flask:
             d["target_sheet"] = "ebook" if is_ebook_item else "physical"
             payload_books.append(d)
 
-            if cover_url:
-                ckey = cover_key_for_book(isbn=d.get("isbn", ""), book_key=d.get("book_key", ""), title=title, record_id=rec_id)
-                if ckey:
-                    threading.Thread(
-                        target=lambda u=cover_url, k=ckey: save_cover_from_url_or_page(u, k, overwrite=False),
-                        daemon=True,
-                    ).start()
+            ckey = cover_key_for_book(isbn=d.get("isbn", ""), book_key=d.get("book_key", ""), title=title, record_id=rec_id)
+            if ckey and cover_b64:
+                try:
+                    raw_b = base64.b64decode(cover_b64.split(",", 1)[1] if "," in cover_b64 else cover_b64)
+                    save_cover_bytes(raw_b, ckey, max_width=360, quality=84, overwrite=True)
+                except Exception:
+                    pass
+            elif ckey and cover_url:
+                bg_cover_jobs.append((cover_url, ckey, title))
 
             if not is_bw_import:
-                if circle_name:
+                # 嚴格僅將真正的同人社團（非商業出版社）寫入同人社團↔作者表
+                if circle_name and not is_commercial:
                     circles_to_merge.append({
                         "circle_name": circle_name,
                         "authors": authors_raw,
@@ -7531,6 +7659,25 @@ def create_app() -> Flask:
                     "url": url,
                     "cover_url": cover_url,
                 })
+
+        if bg_cover_jobs:
+            def _run_import_covers(jobs_list=list(bg_cover_jobs)):
+                t_c = time.monotonic()
+                ok_c = 0
+                fail_c = 0
+                for cu, ck, _t in jobs_list:
+                    loc_u, _ = save_cover_from_url_or_page(cu, ck, overwrite=True)
+                    if loc_u:
+                        ok_c += 1
+                    else:
+                        fail_c += 1
+                    time.sleep(0.08)
+                logger.info(
+                    "封面",
+                    "import.covers_bg.done",
+                    f"🖼️ 擴充套件匯入背景封面下載完成（{time.monotonic() - t_c:.1f}s）：成功 {ok_c} 張、失敗 {fail_c} 張",
+                )
+            threading.Thread(target=_run_import_covers, daemon=True).start()
 
         if circles_to_merge:
             merged_c, _, _ = merge_doujin_circle_records(cfg.get("doujin_circles") or [], circles_to_merge)
@@ -7598,6 +7745,240 @@ def create_app() -> Flask:
         except GasClientError as exc:
             logger.error("同人", "doujin.import_orders.fail", f"同人匯入寫入試算表失敗：{exc}")
             return jsonify({"ok": False, "error": str(exc)}), 400
+
+    @app.route("/api/doujin/store_audit_targets", methods=["GET"])
+    def api_doujin_store_audit_targets():
+        """v4.4.0：列出試算表快取中所有指向哈密瓜／虎之穴商品詳情頁的書籍，供擴充套件用已登入 R18 狀態逐筆校正（出版社 vs 社團・繪師・無遮罩封面）。"""
+        store_filter = str(request.args.get("store") or "all").strip().lower()
+        state = storage.get_kv("sheet_state") or {}
+        targets: List[Dict[str, Any]] = []
+        for stype, lfield in (("purchased", "purchased"), ("physical", "wishlist"), ("ebook", "ebook_wishlist")):
+            for r in (state.get(lfield) or []):
+                url = str(r.get("連結") or "").strip()
+                st_id, pid = extract_product_id_from_url(url)
+                if not st_id or not pid:
+                    continue
+                if store_filter not in ("", "all") and st_id != store_filter:
+                    continue
+                targets.append({
+                    "sheet_type": stype,
+                    "store": st_id,
+                    "product_id": pid,
+                    "url": url,
+                    "record_id": str(r.get("系統ID") or "").strip(),
+                    "book_key": str(r.get("辨識鍵") or r.get("書名") or "").strip(),
+                    "orig_title": str(r.get("書名") or "").strip(),
+                    "orig_isbn": normalize_isbn(str(r.get("ISBN") or "")),
+                    "cur_publisher": str(r.get("出版社") or "").strip(),
+                    "cur_circle": str(r.get("社團") or "").strip(),
+                    "cur_author": str(r.get("作者") or "").strip(),
+                })
+        return jsonify({"ok": True, "count": len(targets), "targets": targets})
+
+    @app.route("/api/doujin/apply_store_audit", methods=["POST"])
+    def api_doujin_apply_store_audit():
+        """
+        v4.4.0：套用哈密瓜／虎之穴商品頁校正結果（一鍵修復舊表誤判）：
+        - 商業成年漫畫（頁面上寫 出版社／レーベル、無 サークル名）：清空誤填的 T 社團、回寫正確 F 出版社、移出同人社團設定表。
+        - 同人本（頁面上寫 サークル名）：確認 T 社團、補齊空白 E 作者，並同步更新社團↔繪師對照表。
+        - 無論商業或同人，皆以無遮罩 R18 圖片覆蓋舊警示封面並寫入 LOG。
+        - 全程自動保存「♻️ 操作還原中心」快照，安全可一鍵還原！
+        """
+        data = request.get_json(force=True) or {}
+        items = data.get("items") if isinstance(data.get("items"), list) else []
+        if not items:
+            return jsonify({"ok": False, "error": "沒有待套用的校正結果"}), 400
+
+        state = storage.get_kv("sheet_state") or {}
+        cfg = load_config()
+        field_map = {"purchased": "purchased", "physical": "wishlist", "ebook": "ebook_wishlist"}
+
+        gas_patch_items: List[Dict[str, Any]] = []
+        revert_updates: List[Dict[str, Any]] = []
+        circles_to_upsert: List[Dict[str, Any]] = []
+        commercial_names_to_drop: set = set()
+        cover_jobs: List[tuple] = []
+        fixed_commercial = 0
+        fixed_authors = 0
+        fixed_covers = 0
+
+        for it in items[:250]:
+            if not isinstance(it, dict):
+                continue
+            stype = str(it.get("sheet_type") or "purchased").strip().lower()
+            lf = field_map.get(stype, "purchased")
+            rid = str(it.get("record_id") or "").strip()
+            bk = str(it.get("book_key") or "").strip()
+            ot = str(it.get("orig_title") or it.get("title") or "").strip()
+            oi = normalize_isbn(str(it.get("orig_isbn") or ""))
+            matched_row = None
+            for r in (state.get(lf) or []):
+                if (rid and str(r.get("系統ID") or "").strip() == rid) or (bk and str(r.get("辨識鍵") or "").strip() == bk) or (ot and str(r.get("書名") or "").strip() == ot):
+                    matched_row = r
+                    if not rid:
+                        rid = str(r.get("系統ID") or "").strip()
+                    break
+            if matched_row is None:
+                continue
+
+            is_commercial = bool(it.get("is_commercial", False))
+            new_pub = str(it.get("publisher") or "").strip()
+            new_circle = "" if is_commercial else str(it.get("circle_name") or it.get("circle") or "").strip()
+            authors_raw = it.get("authors") or it.get("author") or []
+            new_author = " / ".join(authors_raw) if isinstance(authors_raw, list) else str(authors_raw).strip()
+            new_date = str(it.get("release_date") or "").strip()[:10]
+
+            cur_pub = str(matched_row.get("出版社") or "").strip()
+            cur_cir = str(matched_row.get("社團") or "").strip()
+            cur_au = str(matched_row.get("作者") or "").strip()
+            cur_pd = str(matched_row.get("出版日") or "").strip()
+
+            updates: Dict[str, Any] = {}
+            rev_u: Dict[str, Any] = {}
+            if is_commercial:
+                if cur_cir:
+                    updates["circle"] = ""
+                    rev_u["circle"] = cur_cir
+                    commercial_names_to_drop.add(cur_cir.lower())
+                    fixed_commercial += 1
+                if new_pub and new_pub != cur_pub:
+                    updates["publisher"] = new_pub
+                    rev_u["publisher"] = cur_pub
+                    commercial_names_to_drop.add(new_pub.lower())
+            else:
+                if new_circle and new_circle != cur_cir:
+                    updates["circle"] = new_circle
+                    rev_u["circle"] = cur_cir
+                if new_circle:
+                    circles_to_upsert.append({
+                        "circle_name": new_circle,
+                        "authors": authors_raw,
+                        "melon_circle_id": str(it.get("melon_circle_id") or "").strip(),
+                        "tora_circle_id": str(it.get("tora_circle_id") or "").strip(),
+                    })
+            if new_author and not cur_au:
+                updates["author"] = new_author
+                rev_u["author"] = cur_au
+                fixed_authors += 1
+            if new_date and not cur_pd:
+                updates["publish_date"] = new_date
+                rev_u["publish_date"] = cur_pd
+
+            if updates:
+                col_rev_map = {"circle": "社團", "publisher": "出版社", "author": "作者", "publish_date": "出版日"}
+                for uk, cname in col_rev_map.items():
+                    if uk in updates:
+                        matched_row[cname] = updates[uk]
+                gas_patch_items.append({
+                    "sheet_type": stype,
+                    "record_id": rid,
+                    "book_key": bk or str(matched_row.get("辨識鍵") or ""),
+                    "orig_title": ot or str(matched_row.get("書名") or ""),
+                    "orig_isbn": oi or normalize_isbn(str(matched_row.get("ISBN") or "")),
+                    "updates": updates,
+                })
+                revert_updates.append({
+                    "sheet_type": stype,
+                    "record_id": rid,
+                    "book_key": bk or str(matched_row.get("辨識鍵") or ""),
+                    "orig_title": ot or str(matched_row.get("書名") or ""),
+                    "orig_isbn": oi or normalize_isbn(str(matched_row.get("ISBN") or "")),
+                    "updates": rev_u,
+                })
+
+            # 無遮罩 R18 封面覆蓋
+            ckey = cover_key_for_book(
+                isbn=normalize_isbn(str(matched_row.get("ISBN") or "")),
+                book_key=str(matched_row.get("辨識鍵") or ""),
+                title=str(matched_row.get("書名") or ""),
+                record_id=rid,
+            )
+            cov_b64 = str(it.get("cover_base64") or "").strip()
+            cov_u = sanitize_melonbooks_cover_url(str(it.get("cover_url") or "").strip())
+            if ckey and cov_b64:
+                try:
+                    raw_b = base64.b64decode(cov_b64.split(",", 1)[1] if "," in cov_b64 else cov_b64)
+                    if save_cover_bytes(raw_b, ckey, max_width=360, quality=84, overwrite=True):
+                        fixed_covers += 1
+                except Exception:
+                    pass
+            elif ckey and cov_u:
+                cover_jobs.append((cov_u, ckey, str(matched_row.get("書名") or "")))
+
+        # 清理誤登的商業出版社、補齊同人社團繪師
+        cur_circles = list(cfg.get("doujin_circles") or [])
+        removed_circles = 0
+        if commercial_names_to_drop:
+            next_c = []
+            for c in cur_circles:
+                if str(c.get("circle_name") or "").strip().lower() in commercial_names_to_drop:
+                    removed_circles += 1
+                else:
+                    next_c.append(c)
+            cur_circles = next_c
+        if circles_to_upsert:
+            cur_circles, _, _ = merge_doujin_circle_records(cur_circles, circles_to_upsert)
+        if removed_circles or circles_to_upsert:
+            save_config({"doujin_circles": cur_circles})
+
+        undo_id = ""
+        if gas_patch_items:
+            _save_sheet_state_with_meta(state)
+            if revert_updates:
+                u_rec = _push_undo_snapshot(
+                    op_type="batch_update",
+                    label=f"🧹 哈密瓜／虎之穴舊表校正（{len(gas_patch_items)} 本）",
+                    summary=f"修正商業社誤判 {fixed_commercial} 本、補齊作者 {fixed_authors} 本",
+                    revert_updates=revert_updates,
+                )
+                undo_id = u_rec["id"]
+            if _can_use_local_first(state):
+                sync_engine.enqueue({
+                    "op": "batch_patch",
+                    "sheet_type": "purchased",
+                    "items": gas_patch_items,
+                    "orig_title": f"商店舊表校正 {len(gas_patch_items)} 本",
+                })
+            elif get_gas().is_configured():
+                try:
+                    get_gas().batch_update_books(gas_patch_items)
+                except GasClientError as exc:
+                    return jsonify({"ok": False, "error": str(exc)}), 400
+
+        if cover_jobs:
+            def _bg_audit_covers(jobs=list(cover_jobs)):
+                t0 = time.monotonic()
+                ok_n = 0
+                fail_n = 0
+                for cu, ck, _t in jobs:
+                    loc_u, _ = save_cover_from_url_or_page(cu, ck, overwrite=True)
+                    if loc_u:
+                        ok_n += 1
+                    else:
+                        fail_n += 1
+                    time.sleep(0.08)
+                logger.info(
+                    "封面",
+                    "doujin.audit_covers.done",
+                    f"🖼️ 哈密瓜／虎之穴校正背景重抓無遮罩封面完成（{time.monotonic() - t0:.1f}s）：成功 {ok_n} 張、失敗 {fail_n} 張",
+                )
+            threading.Thread(target=_bg_audit_covers, daemon=True).start()
+
+        logger.success(
+            "同人",
+            "doujin.store_audit.applied",
+            f"🧹 商店舊表校正完成：更新 {len(gas_patch_items)} 本（商業社歸位 {fixed_commercial} 本、移出誤登社團 {removed_circles} 個、補齊繪師 {fixed_authors} 本、重抓封面 {fixed_covers + len(cover_jobs)} 張）",
+        )
+        return jsonify({
+            "ok": True,
+            "updated": len(gas_patch_items),
+            "fixed_commercial": fixed_commercial,
+            "removed_circles": removed_circles,
+            "fixed_authors": fixed_authors,
+            "fixed_covers": fixed_covers + len(cover_jobs),
+            "undo_id": undo_id,
+            "sync_status": sync_engine.get_status(),
+        })
 
     @app.route("/api/doujin/purge_cancelled", methods=["POST"])
     def api_doujin_purge_cancelled():

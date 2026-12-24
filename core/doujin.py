@@ -331,6 +331,28 @@ def build_doujin_catalog(
         owned_items: List[Dict[str, Any]] = list(idx["owned_by_circle"].get(ck) or [])
         wl_items: List[Dict[str, Any]] = list(idx["wl_by_circle"].get(ck) or [])
 
+        # v4.4.0：自動從試算表該社團已購／待購書籍的「作者」欄與商店作品快取回補社團繪師名單（徹底解決有社團名但繪師空白問題！）
+        known_works_dict: Dict[str, Dict[str, Any]] = {}
+        for src_list in (
+            works_by_ck.get(ck) or [],
+            works_by_melon.get(c.get("melon_circle_id") or "") or [],
+            works_by_tora.get(c.get("tora_circle_id") or "") or [],
+        ):
+            for w in src_list:
+                wk_id = str(w.get("key") or w.get("url") or w.get("title") or "").strip()
+                if wk_id:
+                    known_works_dict[wk_id] = w
+
+        extra_authors: List[str] = list(c.get("authors") or [])
+        disc_info = idx["discovered_circles"].get(ck)
+        if disc_info:
+            extra_authors.extend(sorted(disc_info.get("authors") or []))
+        for w_item in known_works_dict.values():
+            extra_authors.extend(split_author_names(w_item.get("authors") or w_item.get("author") or []))
+        merged_authors = split_author_names(extra_authors)
+        if merged_authors:
+            c = {**c, "authors": merged_authors}
+
         # 若社團名沒寫在試算表 T 欄，但試算表 E 欄作者命中此社團筆名，也一併統計（去重）
         seen_owned_t = {normalize_doujin_key(x["title"]) for x in owned_items}
         seen_wl_t = {normalize_doujin_key(x["title"]) for x in wl_items}
@@ -350,16 +372,6 @@ def build_doujin_catalog(
                 if tk not in seen_wl_t:
                     seen_wl_t.add(tk)
                     wl_items.append(item)
-
-        # 彙整此社團在哈密瓜／虎之穴已知作品
-        known_works_dict: Dict[str, Dict[str, Any]] = {}
-        for src_list in (
-            works_by_ck.get(ck) or [],
-            works_by_melon.get(c.get("melon_circle_id") or "") or [],
-            works_by_tora.get(c.get("tora_circle_id") or "") or [],
-        ):
-            for w in src_list:
-                known_works_dict[w["key"]] = w
 
         known_cnt = len(known_works_dict)
         owned_cnt = len(owned_items)

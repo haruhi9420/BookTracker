@@ -36,33 +36,72 @@
   function isCancelledStatus(raw) {
     return /(?:キャンセル|注文取消|取消済|取消し|取り消し|返品|無効)/i.test(String(raw || ""));
   }
+  function cleanMelonCoverUrl(rawUrl) {
+    let u = String(rawUrl || "").trim();
+    if (!u) return "";
+    if (u.startsWith("//")) u = "https:" + u;
+    if (/(?:now_printing|noimage|no_image|18ban|adult_alert|caution)/i.test(u)) return "";
+    try {
+      const parsed = new URL(u, location.origin);
+      if (parsed.hostname.includes("melonbooks") && parsed.pathname.includes("resize_image.php")) {
+        const imgParam = parsed.searchParams.get("image");
+        if (imgParam) {
+          // 剝除 &c=1（18禁警示遮罩圖參數）與 &aa=1，還原真實無遮罩封面
+          return `https://${parsed.hostname}${parsed.pathname}?image=${encodeURIComponent(imgParam)}`;
+        }
+      }
+      return parsed.href;
+    } catch (_) {
+      return u;
+    }
+  }
 
-  // ==================== 1. 商品詳情頁 (/detail/detail.php) ====================
-  async function handleDetailPage() {
-    const titleEl = document.querySelector(".item-header h1.page-header") || document.querySelector("h1.page-header");
-    const title = textOf(titleEl);
-    if (!title) return;
-
-    const pidMatch = location.search.match(/product_id=(\d+)/);
-    const productId = pidMatch ? pidMatch[1] : "";
-    const circleLink = document.querySelector('.item-header p.author-name a[href*="circle_id="]') || document.querySelector('a[href*="circle_id="]');
-    let circleName = textOf(circleLink);
-    const cidMatch = circleLink ? String(circleLink.getAttribute("href") || "").match(/circle_id=(\d+)/) : null;
-    const melonCircleId = cidMatch ? cidMatch[1] : "";
-
+  function parseDetailDoc(doc) {
+    let circleName = "";
+    let melonCircleId = "";
+    let publisher = "";
+    let labelName = "";
     const authors = [];
-    let releaseDate = parseDateJp(textOf(document.querySelector(".product-info__release-date")));
+    let releaseDate = parseDateJp(textOf(doc.querySelector(".product-info__release-date")));
     let eventName = "";
     let genre = "";
-    let isEbook = location.href.includes("category_id=79") || title.includes("【電子") || textOf(document.body).includes("電子書籍");
+    const bodyTxt = textOf(doc.body);
+    const title = textOf(doc.querySelector(".item-header h1.page-header") || doc.querySelector("h1.page-header"));
+    let isEbook = title.includes("【電子") || bodyTxt.includes("電子書籍");
 
-    document.querySelectorAll(".table-wrapper table tr").forEach((tr) => {
+    // 嚴格看連結路徑：只有 circle_id= 才是同人社團，maker_id= 是商業出版社！
+    const headerLink = doc.querySelector(".item-header p.author-name a[href]");
+    if (headerLink) {
+      const href = String(headerLink.getAttribute("href") || "");
+      const txt = textOf(headerLink);
+      if (href.includes("circle_id=")) {
+        circleName = txt;
+        const cm = href.match(/circle_id=(\d+)/);
+        if (cm) melonCircleId = cm[1];
+      } else if (href.includes("maker_id=")) {
+        publisher = txt;
+      }
+    }
+
+    doc.querySelectorAll(".table-wrapper table tr").forEach((tr) => {
       const th = textOf(tr.querySelector("th"));
       const tdEl = tr.querySelector("td");
       const td = textOf(tdEl);
       if (!th || !td) return;
-      if (th.includes("サークル名") && !circleName) circleName = td;
-      else if (th.includes("作家名")) {
+      if (th.includes("サークル名")) {
+        const a = tdEl && tdEl.querySelector('a[href*="circle_id="]');
+        circleName = textOf(a) || td;
+        if (a && !melonCircleId) {
+          const cm = String(a.getAttribute("href") || "").match(/circle_id=(\d+)/);
+          if (cm) melonCircleId = cm[1];
+        }
+      } else if (th.includes("出版社")) {
+        const a = tdEl && tdEl.querySelector("a");
+        publisher = textOf(a) || td;
+      } else if (th.includes("レーベル")) {
+        const a = tdEl && tdEl.querySelector('a[href*="label_id="], a[href*="maker_id="], a');
+        labelName = textOf(a) || td;
+      } else if (th.includes("作家名")) {
         const links = tdEl ? [...tdEl.querySelectorAll("a")].map(textOf).filter(Boolean) : [];
         (links.length ? links : td.split(/[,、/\n]+/)).forEach((a) => {
           const x = a.trim();
@@ -76,9 +115,50 @@
       }
     });
 
-    const price = parseYen(textOf(document.querySelector(".price .price--value")));
-    const imgEl = document.querySelector(".item-img .slider figure.slick-slide a img") || document.querySelector('meta[property="og:image"]');
-    const coverUrl = imgEl ? (imgEl.getAttribute("src") || imgEl.getAttribute("content") || "") : "";
+    const isCommercial = !circleName && Boolean(publisher || labelName);
+    const finalPub = publisher || (isCommercial ? labelName : "");
+    const imgEl = doc.querySelector(".item-img .slider figure.slick-slide a img")
+      || doc.querySelector(".item-img img")
+      || doc.querySelector('meta[property="og:image"]');
+    const rawCover = imgEl ? (imgEl.getAttribute("src") || imgEl.getAttribute("content") || "") : "";
+    const coverUrl = cleanMelonCoverUrl(rawCover);
+    const price = parseYen(textOf(doc.querySelector(".price .price--value")));
+
+    return {
+      title,
+      circle_name: isCommercial ? "" : circleName,
+      melon_circle_id: isCommercial ? "" : melonCircleId,
+      publisher: finalPub,
+      label_name: labelName,
+      is_commercial: isCommercial,
+      authors,
+      release_date: releaseDate,
+      event_name: eventName,
+      genre,
+      is_ebook: isEbook,
+      price,
+      cover_url: coverUrl,
+    };
+  }
+
+  // ==================== 1. 商品詳情頁 (/detail/detail.php) ====================
+  async function handleDetailPage() {
+    const titleEl = document.querySelector(".item-header h1.page-header") || document.querySelector("h1.page-header");
+    const title = textOf(titleEl);
+    if (!title) return;
+
+    const pidMatch = location.search.match(/product_id=(\d+)/);
+    const productId = pidMatch ? pidMatch[1] : "";
+    const meta = parseDetailDoc(document);
+    const circleName = meta.circle_name;
+    const melonCircleId = meta.melon_circle_id;
+    const publisher = meta.publisher;
+    const isCommercial = meta.is_commercial;
+    const authors = meta.authors;
+    const releaseDate = meta.release_date;
+    const isEbook = location.href.includes("category_id=79") || meta.is_ebook;
+    const price = meta.price;
+    const coverUrl = meta.cover_url;
 
     const item = {
       store: "Melonbooks",
@@ -86,22 +166,26 @@
       title,
       circle_name: circleName,
       melon_circle_id: melonCircleId,
+      publisher,
+      is_commercial: isCommercial,
       authors,
       price,
       release_date: releaseDate,
-      event_name: eventName,
-      genre,
+      event_name: meta.event_name,
+      genre: meta.genre,
       is_ebook: isEbook,
       url: location.href.split("#")[0],
       cover_url: coverUrl,
     };
 
     const match = await api("/api/doujin/match", "POST", item);
-    // 背景順便把此商品與社團資料補進本機目錄快取
-    api("/api/doujin/works/ingest", "POST", {
-      circles: circleName ? [{ circle_name: circleName, authors, melon_circle_id: melonCircleId }] : [],
-      works: [item],
-    });
+    // 僅真正的同人社團（非商業出版社）才寫入社團對應快取
+    if (!isCommercial) {
+      api("/api/doujin/works/ingest", "POST", {
+        circles: circleName ? [{ circle_name: circleName, authors, melon_circle_id: melonCircleId }] : [],
+        works: [item],
+      });
+    }
 
     const banner = document.createElement("div");
     let cls = "bt-ext-banner";
@@ -121,6 +205,10 @@
       ? `<span class="bt-ext-pill sig">${esc(match.any_owned_reason)}</span>`
       : "";
 
+    const originDesc = isCommercial
+      ? `出版社（商業誌）：<strong>${esc(publisher || "未標示")}</strong>`
+      : `社團（同人誌）：<strong>${esc(circleName || "未標示")}</strong>`;
+
     banner.className = cls;
     banner.innerHTML = `
       <div class="bt-ext-row">
@@ -129,13 +217,13 @@
         ${sigHtml}
       </div>
       <div style="margin-top:4px;font-size:12px;color:#cbd5e1;">
-        社團：<strong>${esc(circleName || "未標示")}</strong> ｜ 作者：${esc(authors.join(" / ") || "未標示")} ${releaseDate ? `｜ 發行日：${esc(releaseDate)}` : ""} ${price ? `｜ ¥${price}` : ""}
+        ${originDesc} ｜ 作者：${esc(authors.join(" / ") || "未標示")} ${releaseDate ? `｜ 發行日：${esc(releaseDate)}` : ""} ${price ? `｜ ¥${price}` : ""}
       </div>
       <div class="bt-ext-actions">
         <button type="button" class="bt-ext-btn green" data-dest="purchased">✅ 一鍵收錄「已購買」</button>
         <button type="button" class="bt-ext-btn blue" data-dest="physical">📦 加入「實體待購」</button>
         <button type="button" class="bt-ext-btn teal" data-dest="ebook">📱 加入「電子待購」</button>
-        ${circleName ? `<button type="button" class="bt-ext-btn amber" data-act="save-circle">📌 收錄社團↔作者</button>` : ""}
+        ${(circleName && !isCommercial) ? `<button type="button" class="bt-ext-btn amber" data-act="save-circle">📌 收錄社團↔作者</button>` : ""}
         <span class="bt-ext-msg" style="font-size:12px;color:#fde68a;align-self:center;"></span>
       </div>
     `;
@@ -217,7 +305,7 @@
         melon_circle_id: melonCircleId,
         authors,
         url: pid ? `https://www.melonbooks.co.jp/detail/detail.php?product_id=${pid}` : a.href,
-        cover_url: img ? (img.getAttribute("data-src") || img.getAttribute("src") || "") : "",
+        cover_url: img ? cleanMelonCoverUrl(img.getAttribute("data-src") || img.getAttribute("src") || "") : "",
       });
       cardEls.push(li);
     });
@@ -409,6 +497,8 @@
         let pid = "";
         let title = "";
         let circle = "";
+        let publisher = "";
+        let isCommercial = false;
         let price = "";
         let url = "";
         let itemCancelled = orderCancelled;
@@ -421,11 +511,19 @@
         }
         infoRows.forEach((tr) => {
           const th = textOf(tr.querySelector("th"));
-          const td = textOf(tr.querySelector("td"));
+          const tdEl = tr.querySelector("td");
+          const td = textOf(tdEl);
           if (th.includes("商品番号") && !pid) pid = td.replace(/[^\d]/g, "");
           else if (th.includes("商品名") && td) title = td;
-          else if ((th.includes("レーベル") || th.includes("サークル")) && td) circle = td;
-          else if (th.includes("価格") && td) price = parseYen(td);
+          else if ((th.includes("サークル") || th.includes("レーベル") || th.includes("出版社")) && td) {
+            const aHref = String((tdEl && tdEl.querySelector("a") && tdEl.querySelector("a").getAttribute("href")) || "");
+            if (th.includes("サークル") || aHref.includes("circle_id=")) {
+              circle = td;
+            } else {
+              publisher = td;
+              isCommercial = true;
+            }
+          } else if (th.includes("価格") && td) price = parseYen(td);
           else if ((th.includes("入荷状況") || th.includes("発送状況") || th.includes("注文状況") || th.includes("ステータス") || th.includes("状態")) && isCancelledStatus(td)) {
             itemCancelled = true;
           }
@@ -449,13 +547,16 @@
           return;
         }
         const img = prod.querySelector("img.lazyload_product, img");
-        const cover = img ? (img.getAttribute("data-src") || img.getAttribute("src") || "") : "";
+        const cover = img ? cleanMelonCoverUrl(img.getAttribute("data-src") || img.getAttribute("src") || "") : "";
         if (title) {
           orders.push({
             store: isDl ? "Melonbooks(電子)" : "Melonbooks",
             product_id: pid,
             title,
-            circle_name: circle,
+            circle_name: isCommercial ? "" : circle,
+            publisher,
+            is_commercial: isCommercial,
+            authors: [],
             price,
             order_date: orderDate,
             is_ebook: isDl,
@@ -500,10 +601,33 @@
       const btn = e.currentTarget;
       const msg = banner.querySelector(".bt-ext-msg");
       btn.disabled = true;
-      msg.textContent = "⏳ 正在匯入至 BookTracker 與 Google 試算表...";
+      // v4.4.0：用目前登入且開 R18 的瀏覽器逐筆溫和補抓詳情頁（補齊作家名、精準區分社團 vs 商業出版社、無遮罩封面）
+      const parser = new DOMParser();
+      for (let i = 0; i < orders.length; i++) {
+        const o = orders[i];
+        if (!o.url) continue;
+        msg.textContent = `⏳ 正在補抓詳情（作家名・社團/出版社・無遮罩封面） ${i + 1}/${orders.length}...`;
+        try {
+          const resp = await fetch(o.url, { credentials: "include" });
+          if (resp.ok) {
+            const html = await resp.text();
+            const doc = parser.parseFromString(html, "text/html");
+            const dMeta = parseDetailDoc(doc);
+            o.is_commercial = dMeta.is_commercial;
+            o.circle_name = dMeta.circle_name;
+            o.melon_circle_id = dMeta.melon_circle_id;
+            if (dMeta.publisher) o.publisher = dMeta.publisher;
+            if (dMeta.authors && dMeta.authors.length) o.authors = dMeta.authors;
+            if (dMeta.release_date) o.release_date = dMeta.release_date;
+            if (dMeta.cover_url) o.cover_url = dMeta.cover_url;
+          }
+        } catch (_) {}
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      msg.textContent = "⏳ 正在寫入 BookTracker 與 Google 試算表...";
       const res = await api("/api/doujin/import_orders", "POST", { destination: "purchased", items: orders });
       msg.textContent = (res && res.ok)
-        ? `✅ 匯入完成！新增 ${res.added} 本（略過已存在 ${res.skipped} 本）`
+        ? `✅ 匯入完成！新增 ${res.added} 本（略過已存在 ${res.skipped} 本・已補齊作家名與無遮罩封面）`
         : `❌ 匯入失敗：${(res && res.error) || "請確認本機 BookTracker 已開啟"}`;
       btn.disabled = false;
     });

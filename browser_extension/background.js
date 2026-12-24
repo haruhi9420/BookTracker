@@ -337,6 +337,163 @@ async function syncBookwalkerNewbooksFromBrowser() {
   return await callLocalApi("/api/books/ingest_ebook_newbooks", "POST", { items: all });
 }
 
+function cleanMelonCoverUrlBg(rawUrl) {
+  let u = String(rawUrl || "").trim();
+  if (!u) return "";
+  if (u.startsWith("//")) u = "https:" + u;
+  if (/(?:now_printing|noimage|no_image|18ban|adult_alert|caution)/i.test(u)) return "";
+  try {
+    const parsed = new URL(u);
+    if (parsed.hostname.includes("melonbooks") && parsed.pathname.includes("resize_image.php")) {
+      const imgParam = parsed.searchParams.get("image");
+      if (imgParam) {
+        return `https://${parsed.hostname}${parsed.pathname}?image=${encodeURIComponent(imgParam)}`;
+      }
+    }
+    return parsed.href;
+  } catch (_) {
+    return u;
+  }
+}
+
+function parseMelonDetailHtmlBg(html) {
+  const clean = (s) => String(s || "").replace(/<[^>]+>/g, " ").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
+  let circleName = "";
+  let melonCircleId = "";
+  let publisher = "";
+  let labelName = "";
+  const authors = [];
+  let releaseDate = "";
+  const reRow = /<tr[^>]*>[\s\S]*?<th[^>]*>([\s\S]*?)<\/th>[\s\S]*?<td[^>]*>([\s\S]*?)<\/td>[\s\S]*?<\/tr>/gi;
+  let m;
+  while ((m = reRow.exec(html)) !== null) {
+    const th = clean(m[1]);
+    const tdHtml = m[2];
+    const td = clean(tdHtml);
+    if (!th || !td) continue;
+    if (th.includes("サークル名")) {
+      const mc = tdHtml.match(/circle_id=(\d+)/i);
+      if (mc) melonCircleId = mc[1];
+      const ma = tdHtml.match(/<a[^>]*circle_id=[^>]*>([\s\S]*?)<\/a>/i);
+      circleName = ma ? clean(ma[1]) : td;
+    } else if (th.includes("出版社")) {
+      const ma = tdHtml.match(/<a[^>]*>([\s\S]*?)<\/a>/i);
+      publisher = ma ? clean(ma[1]) : td;
+    } else if (th.includes("レーベル")) {
+      const ma = tdHtml.match(/<a[^>]*>([\s\S]*?)<\/a>/i);
+      labelName = ma ? clean(ma[1]) : td;
+    } else if (th.includes("作家名")) {
+      const reA = /<a[^>]*text_type=author[^>]*>([\s\S]*?)<\/a>/gi;
+      let ma;
+      while ((ma = reA.exec(tdHtml)) !== null) {
+        const nm = clean(ma[1]);
+        if (nm && !authors.includes(nm)) authors.push(nm);
+      }
+      if (!authors.length) {
+        td.split(/[,、/\n]+/).forEach((x) => { const s = x.trim(); if (s && !authors.includes(s)) authors.push(s); });
+      }
+    } else if (th.includes("発行日") && !releaseDate) {
+      const md = td.match(/(20\d{2}|19\d{2})[\/\-年](\d{1,2})[\/\-月](\d{1,2})/);
+      if (md) releaseDate = `${md[1]}-${String(md[2]).padStart(2, "0")}-${String(md[3]).padStart(2, "0")}`;
+    }
+  }
+  const isCommercial = !circleName && Boolean(publisher || labelName);
+  const finalPub = publisher || (isCommercial ? labelName : "");
+  const mSlider = html.match(/src=["']([^"']*melonbooks\.akamaized\.net\/user_data\/packages\/resize_image\.php\?[^"']+)["']/i)
+    || html.match(/property=["']og:image["'][^>]*content=["']([^"']+)["']/i);
+  const coverUrl = mSlider ? cleanMelonCoverUrlBg(mSlider[1].replace(/&amp;/g, "&")) : "";
+  return {
+    is_commercial: isCommercial,
+    circle_name: isCommercial ? "" : circleName,
+    melon_circle_id: isCommercial ? "" : melonCircleId,
+    publisher: finalPub,
+    authors,
+    release_date: releaseDate,
+    cover_url: coverUrl,
+  };
+}
+
+function parseToraDetailHtmlBg(html) {
+  const clean = (s) => String(s || "").replace(/<[^>]+>/g, " ").replace(/&amp;/g, "&").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
+  let circleName = "";
+  let toraCircleId = "";
+  let publisher = "";
+  const authors = [];
+  let releaseDate = "";
+  const reRow = /<tr[^>]*>[\s\S]*?<t[hd][^>]*>([\s\S]*?)<\/t[hd]>[\s\S]*?<td[^>]*>([\s\S]*?)<\/td>[\s\S]*?<\/tr>/gi;
+  let m;
+  while ((m = reRow.exec(html)) !== null) {
+    const th = clean(m[1]);
+    const tdHtml = m[2];
+    const td = clean(tdHtml);
+    if (th.includes("サークル")) {
+      const mc = tdHtml.match(/\/cot\/circle\/(\d+)/i);
+      if (mc) toraCircleId = mc[1];
+      const ma = tdHtml.match(/<a[^>]*\/cot\/circle\/[^>]*>([\s\S]*?)<\/a>/i);
+      circleName = ma ? clean(ma[1]) : td;
+    } else if (th.includes("出版社") || th.includes("メーカー") || th.includes("レーベル")) {
+      if (!publisher) publisher = td;
+    } else if (th.includes("作家")) {
+      const reA = /<a[^>]*spec-actor[^>]*>([\s\S]*?)<\/a>/gi;
+      let ma;
+      while ((ma = reA.exec(tdHtml)) !== null) {
+        const nm = clean(ma[1]);
+        if (nm && !authors.includes(nm)) authors.push(nm);
+      }
+      if (!authors.length) {
+        td.split(/[,、/\n]+/).forEach((x) => { const s = x.trim(); if (s && !authors.includes(s)) authors.push(s); });
+      }
+    } else if (th.includes("発行日") && !releaseDate) {
+      const md = td.match(/(20\d{2}|19\d{2})[\/\-年](\d{1,2})[\/\-月](\d{1,2})/);
+      if (md) releaseDate = `${md[1]}-${String(md[2]).padStart(2, "0")}-${String(md[3]).padStart(2, "0")}`;
+    }
+  }
+  const isCommercial = !circleName && Boolean(publisher);
+  const mImg = html.match(/https?:\/\/ecdnimg\.toranoana\.jp\/[^\s"'<>]+/i);
+  return {
+    is_commercial: isCommercial,
+    circle_name: isCommercial ? "" : circleName,
+    tora_circle_id: isCommercial ? "" : toraCircleId,
+    publisher,
+    authors,
+    release_date: releaseDate,
+    cover_url: mImg ? mImg[0] : "",
+  };
+}
+
+async function auditExistingStoreBooks() {
+  const res = await callLocalApi("/api/doujin/store_audit_targets", "GET");
+  if (!res || !res.ok) return res || { ok: false, error: "無法取得待校正清單" };
+  const targets = Array.isArray(res.targets) ? res.targets : [];
+  if (!targets.length) {
+    return { ok: true, scanned: 0, updated: 0, fixed_commercial: 0, removed_circles: 0, fixed_authors: 0, fixed_covers: 0 };
+  }
+  const audited = [];
+  for (let i = 0; i < targets.length; i++) {
+    const t = targets[i];
+    try {
+      const resp = await fetch(t.url, { credentials: "include", redirect: "follow" });
+      if (!resp.ok) continue;
+      const html = await resp.text();
+      const parsed = t.store === "melonbooks" ? parseMelonDetailHtmlBg(html) : parseToraDetailHtmlBg(html);
+      audited.push({
+        sheet_type: t.sheet_type,
+        record_id: t.record_id,
+        book_key: t.book_key,
+        orig_title: t.orig_title,
+        orig_isbn: t.orig_isbn,
+        ...parsed,
+      });
+    } catch (_) {}
+    await new Promise((r) => setTimeout(r, 180));
+  }
+  if (!audited.length) {
+    return { ok: false, error: "無法讀取商品頁（請確認哈密瓜／虎之穴已登入並開啟 R18）" };
+  }
+  const applied = await callLocalApi("/api/doujin/apply_store_audit", "POST", { items: audited });
+  return { ...applied, scanned: audited.length };
+}
+
 chrome.runtime.onInstalled.addListener(() => {
   chrome.alarms.create("bt_doujin_idle_crawl", { periodInMinutes: 2 });
 });
@@ -366,6 +523,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   if (msg.type === "sync_bw_newbooks") {
     syncBookwalkerNewbooksFromBrowser()
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: String(err) }));
+    return true;
+  }
+  if (msg.type === "audit_store_books") {
+    auditExistingStoreBooks()
       .then((res) => sendResponse(res))
       .catch((err) => sendResponse({ ok: false, error: String(err) }));
     return true;
