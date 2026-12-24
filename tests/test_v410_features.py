@@ -13,10 +13,12 @@ from PIL import Image
 
 import app as app_module
 from core.analytics import export_sheets_to_xlsx, find_similar_book_groups
-from core.cover_vault import cover_key_for_book, extract_cover_url_from_page
+from core.cover_vault import cover_key_for_book, extract_cover_url_from_page, reconcile_orphan_covers, save_cover_bytes
 from core.doujin import (
     build_doujin_catalog,
+    detect_circle_new_releases,
     extract_product_id_from_url,
+    filter_active_doujin_new_releases,
     match_doujin_item,
     merge_doujin_circle_records,
     merge_doujin_works_cache,
@@ -230,7 +232,7 @@ def test_flask_v410_routes_cover_override_global_search_batch_cn_and_doujin(tmp_
     resp_ping = client.get("/api/doujin/ping", headers={"Origin": "https://www.melonbooks.co.jp"})
     assert resp_ping.status_code == 200
     assert resp_ping.headers.get("Access-Control-Allow-Origin") == "https://www.melonbooks.co.jp"
-    assert resp_ping.get_json()["app_version"] == "4.1.1"
+    assert resp_ping.get_json()["app_version"] == "4.2.0"
 
     r_dc = client.post("/api/doujin/circles", json={"circle_name": "微光社團", "authors": ["測試作者"], "melon_circle_id": "7777"}).get_json()
     assert r_dc["ok"] is True and r_dc["added"] == 1
@@ -243,7 +245,7 @@ def test_browser_extension_and_web_ui_v410_structure():
     ext_dir = ROOT / "browser_extension"
     manifest = json.loads((ext_dir / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["manifest_version"] == 3
-    assert manifest["version"] == "4.1.1"
+    assert manifest["version"] == "4.2.0"
     for fname in ("background.js", "content_melonbooks.js", "content_toranoana.js", "content_style.css", "popup.html", "popup.js", "README.md"):
         assert (ext_dir / fname).exists()
 
@@ -262,9 +264,16 @@ def test_browser_extension_and_web_ui_v410_structure():
     assert 'id="undo-tab-cloud"' in html
     assert 'id="eb-cover-url-input"' in html
     assert 'id="eb-cover-search-query"' in html
+    assert 'id="shelf-circle-search"' in html
+    assert 'id="btn-shelf-safe-mode"' in html
+    assert 'id="btn-shelf-missing-cover"' in html
+    assert 'id="btn-nb-search-ignore"' in html
+    assert 'id="chk-nb-auto-ignore-done"' in html
+    assert 'id="dj-auth-status-bar"' in html
+    assert 'id="dj-new-releases-box"' in html
 
     gs = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "4.1.1";' in gs
+    assert 'const GAS_VERSION = "4.2.0";' in gs
     assert ".bk-cov.has-cover .bk-cov-fb{display:none}" in gs
 
 
@@ -460,3 +469,105 @@ def test_doujin_purge_cancelled_check_and_delete_protects_reordered(tmp_path, mo
     assert len(rem) == 1 and rem[0]["書名"] == "重訂成功同人本B"
     hist = st.get_kv("sheet_undo_history") or []
     assert len(hist) >= 1 and hist[0]["id"] == r_del["undo_id"]
+
+
+def test_v420_orphan_covers_48h_schedule_and_rescue(tmp_path, monkeypatch):
+    """v4.2.0：孤兒封面空書單防呆、48 小時排程登記、期間救回自動取消、逾時永久刪除。"""
+    monkeypatch.setattr("core.cover_vault.get_data_dir", lambda: tmp_path / "data")
+    png = _make_sample_png_bytes((50, 180, 90))
+    p_used = save_cover_bytes(png, "isbn_9780000000001", overwrite=True)
+    p_orphan = save_cover_bytes(png, "isbn_9780000000002", overwrite=True)
+    assert p_used and p_orphan and p_orphan.exists()
+
+    # 1. 安全防呆：active_keys 為空時不排程也不刪檔
+    r_empty = reconcile_orphan_covers([], {}, grace_hours=48, now_ts=100000.0)
+    assert r_empty["skipped"] is True and p_orphan.exists()
+
+    # 2. 首次偵測孤兒封面 -> 進入 48 小時排程（不立刻刪）
+    r1 = reconcile_orphan_covers(["isbn_9780000000001"], {}, grace_hours=48, now_ts=100000.0)
+    assert r1["newly_scheduled"] == 1 and r1["deleted_count"] == 0 and p_orphan.exists()
+    sched = r1["schedule_map"]
+
+    # 3. 24 小時後仍在緩衝期（不刪）
+    r2 = reconcile_orphan_covers(["isbn_9780000000001"], sched, grace_hours=48, now_ts=100000.0 + 24 * 3600)
+    assert r2["deleted_count"] == 0 and r2["pending_count"] == 1 and p_orphan.exists()
+
+    # 4. 期間若書被救回 -> 自動移出排程
+    r_rescue = reconcile_orphan_covers(["isbn_9780000000001", "isbn_9780000000002"], sched, grace_hours=48, now_ts=100000.0 + 30 * 3600)
+    assert r_rescue["rescued"] == 1 and r_rescue["pending_count"] == 0
+
+    # 5. 重新排程後滿 48 小時 -> 自動刪除釋放空間
+    r_re = reconcile_orphan_covers(["isbn_9780000000001"], {}, grace_hours=48, now_ts=200000.0)
+    r_del = reconcile_orphan_covers(["isbn_9780000000001"], r_re["schedule_map"], grace_hours=48, now_ts=200000.0 + 49 * 3600)
+    assert r_del["deleted_count"] == 1 and not p_orphan.exists() and p_used.exists()
+
+
+def test_v420_normalize_subtitle_no_false_dup_and_search_group_key():
+    """v4.2.0：本傳 vs 續篇副標同集數不再誤判紅字重複，且 all_books 每筆皆附帶 group_key 供搜尋頁忽略。"""
+    state = {
+        "purchased": [
+            {"書名": "測試物語 (01)", "集數": "1", "版本": "普通版", "ISBN": ""},
+            {"書名": "測試物語 (02)", "集數": "2", "版本": "普通版", "ISBN": ""},
+            {"書名": "測試物語-after the end (01)", "集數": "1", "版本": "普通版", "ISBN": ""},
+            {"書名": "測試物語-after the end (02)", "集數": "2", "版本": "普通版", "ISBN": ""},
+        ],
+        "wishlist": [],
+        "ebook_wishlist": [],
+    }
+    res = find_similar_book_groups(state, include_wishlist=False)
+    assert all(not b["is_dup"] for b in res["all_books"])
+    assert all(b.get("group_key") for b in res["all_books"])
+
+
+def test_v420_doujin_new_releases_baseline_auth_and_category_override(tmp_path, monkeypatch):
+    """v4.2.0：同人社團新刊防初次轟炸基準線、登入狀態回報、藏書類別覆寫與批次整理忽略 API。"""
+    monkeypatch.setattr("core.paths.get_app_root", lambda: tmp_path)
+    monkeypatch.setattr("core.paths.get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr("core.paths.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("core.config.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("core.cover_vault.get_data_dir", lambda: tmp_path / "data")
+
+    flask_app = app_module.create_app()
+    client = flask_app.test_client()
+
+    # 登錄關注社團
+    client.post("/api/doujin/circles", json={"circle_name": "夜空工坊", "authors": ["夜空"], "melon_circle_id": "55501"})
+
+    # 第 1 次掃描（建基準線，不觸發新刊通知）
+    r1 = client.post("/api/doujin/works/ingest", json={
+        "works": [{"store": "melonbooks", "product_id": "800001", "title": "夜空舊刊1", "circle_name": "夜空工坊", "melon_circle_id": "55501"}]
+    }).get_json()
+    assert r1["ok"] is True and r1["new_releases_count"] == 0
+
+    # 第 2 次掃描冒出全新 product_id -> 觸發新刊通知
+    r2 = client.post("/api/doujin/works/ingest", json={
+        "works": [
+            {"store": "melonbooks", "product_id": "800001", "title": "夜空舊刊1", "circle_name": "夜空工坊", "melon_circle_id": "55501"},
+            {"store": "melonbooks", "product_id": "800002", "title": "夜空全新刊2", "circle_name": "夜空工坊", "melon_circle_id": "55501"},
+        ]
+    }).get_json()
+    assert r2["ok"] is True and r2["new_releases_count"] == 1
+    assert r2["new_releases"][0]["title"] == "夜空全新刊2"
+
+    # 登入與 R18 狀態回報
+    ra = client.post("/api/doujin/auth_status", json={"store": "melonbooks", "logged_in": True, "r18_ok": True, "reason": "正常"}).get_json()
+    assert ra["ok"] is True and ra["store_auth"]["melonbooks"]["logged_in"] is True
+
+    # overview 應同時包含新刊提醒與登入狀態
+    ov = client.get("/api/doujin/overview").get_json()
+    assert len(ov["new_releases"]) == 1 and ov["store_auth"]["melonbooks"]["r18_ok"] is True
+
+    # 標記已看過新刊
+    rd = client.post("/api/doujin/new_releases/dismiss", json={"key": "melonbooks::800002"}).get_json()
+    assert rd["ok"] is True and rd["remaining"] == 0
+
+    # 書架藏書類別手動覆寫
+    rc = client.post("/api/books/category_override", json={"key": "bt_test1", "category": "novel"}).get_json()
+    assert rc["ok"] is True and rc["book_category_overrides"]["bt_test1"] == "novel"
+
+    # 批次整理精靈忽略 API
+    rig = client.post("/api/sheet/normalize_ignore", json={
+        "action": "add",
+        "groups": [{"key": "grp_a", "label": "系列A", "book_count": 5, "dup_count": 0}],
+    }).get_json()
+    assert rig["ok"] is True and rig["added_count"] == 1

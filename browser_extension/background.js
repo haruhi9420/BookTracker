@@ -7,7 +7,12 @@
 
 const DEFAULT_BASE = "http://127.0.0.1:8765";
 let lastStoreActivityTs = Date.now();
-let lastCrawlStatus = { running: false, last_run: "", last_target: "", last_result: "" };
+let lastKeepaliveTs = 0;
+let lastCrawlStatus = { running: false, last_run: "", last_target: "", last_result: "", new_releases_found: 0 };
+let storeAuthCache = {
+  melonbooks: { logged_in: null, r18_ok: null, checked_at: "", reason: "" },
+  toranoana: { logged_in: null, r18_ok: null, checked_at: "", reason: "" },
+};
 
 async function getApiBase() {
   try {
@@ -129,11 +134,79 @@ function parseToraCircleHtml(html, circleId) {
   };
 }
 
+function detectStoreAuthFromHtml(store, html, finalUrl) {
+  const u = String(finalUrl || "").toLowerCase();
+  const h = String(html || "");
+  if (store === "melonbooks") {
+    const isLoginPage = u.includes("/mypage/login") || /name=["']login_id["']|会員ログイン/i.test(h);
+    const hasLogoutOrMy = /ログアウト|mypage\/history\.php|マイページ/i.test(h);
+    const r18Blocked = /18歳未満|年齢認証|adult_auth/i.test(h) && !/r18_mode|adult_view=1|成人向け表示中/i.test(h);
+    const loggedIn = !isLoginPage && hasLogoutOrMy;
+    return {
+      logged_in: loggedIn,
+      r18_ok: loggedIn && !r18Blocked,
+      reason: !loggedIn ? "尚未登入或 Session 已過期" : (r18Blocked ? "已登入但未開啟 R18 顯示" : "已登入（R18 正常）"),
+    };
+  }
+  const isToraLogin = u.includes("/login") || u.includes("auth.toranoana") || /会員ログイン|ログインID/i.test(h);
+  const hasToraMy = /ログアウト|マイページ|注文履歴/i.test(h);
+  const toraR18Blocked = /18歳未満の方の閲覧|年齢確認/i.test(h);
+  const loggedIn = !isToraLogin && hasToraMy;
+  return {
+    logged_in: loggedIn,
+    r18_ok: loggedIn && !toraR18Blocked,
+    reason: !loggedIn ? "尚未登入或 Session 已過期" : (toraR18Blocked ? "已登入但未通過 R18 確認" : "已登入（R18 正常）"),
+  };
+}
+
+async function checkStoreAuth(store) {
+  const checkUrl = store === "melonbooks"
+    ? "https://www.melonbooks.co.jp/mypage/"
+    : "https://ec.toranoana.jp/tora_r/ec/mypage/";
+  try {
+    const resp = await fetch(checkUrl, { credentials: "include", redirect: "follow" });
+    const html = await resp.text();
+    const det = detectStoreAuthFromHtml(store, html, resp.url || checkUrl);
+    const nowStr = new Date().toLocaleTimeString();
+    storeAuthCache[store] = { ...det, checked_at: nowStr };
+    try { await chrome.storage.local.set({ bt_store_auth: storeAuthCache }); } catch (_) {}
+    await callLocalApi("/api/doujin/auth_status", "POST", { store, ...det }).catch(() => null);
+    updateExtBadge();
+    return storeAuthCache[store];
+  } catch (err) {
+    return { logged_in: false, r18_ok: false, checked_at: new Date().toLocaleTimeString(), reason: String(err).slice(0, 60) };
+  }
+}
+
+function updateExtBadge() {
+  try {
+    const expired = (storeAuthCache.melonbooks.logged_in === false) || (storeAuthCache.toranoana.logged_in === false);
+    if (lastCrawlStatus.new_releases_found > 0) {
+      chrome.action.setBadgeText({ text: "NEW" });
+      chrome.action.setBadgeBackgroundColor({ color: "#ec4899" });
+    } else if (expired) {
+      chrome.action.setBadgeText({ text: "!" });
+      chrome.action.setBadgeBackgroundColor({ color: "#ef4444" });
+    } else {
+      chrome.action.setBadgeText({ text: "" });
+    }
+  } catch (_) {}
+}
+
 async function runOneIdleCrawlStep() {
   if (lastCrawlStatus.running) return;
   try {
     const q = await callLocalApi("/api/doujin/crawl_queue", "GET");
-    if (!q || !q.ok || !q.enabled || !Array.isArray(q.tasks) || !q.tasks.length) {
+    if (!q || !q.ok) return;
+
+    // 1. 低頻自然保活＋登入狀態檢查（每 30 分鐘最多檢查一次，絕不存帳密）
+    if (q.keepalive_enabled !== false && (Date.now() - lastKeepaliveTs) > 30 * 60 * 1000) {
+      lastKeepaliveTs = Date.now();
+      await checkStoreAuth("melonbooks");
+      await checkStoreAuth("toranoana");
+    }
+
+    if (!q.enabled || !Array.isArray(q.tasks) || !q.tasks.length) {
       return;
     }
     const idleMs = (Number(q.idle_sec) || 300) * 1000;
@@ -147,24 +220,52 @@ async function runOneIdleCrawlStep() {
     );
     if (viewingStore) return;
 
-    const task = q.tasks[0];
+    // 過濾掉已偵測登出之商店任務（自動暫停、絕不硬撞風控）
+    const task = q.tasks.find((t) => {
+      const st = t.store || (t.kind === "melon_circle" ? "melonbooks" : "toranoana");
+      return storeAuthCache[st]?.logged_in !== false;
+    });
+    if (!task) {
+      lastCrawlStatus.last_result = "⚠️ 商店已登出，自動暫停巡檢";
+      updateExtBadge();
+      return;
+    }
+
+    const stKey = task.store || (task.kind === "melon_circle" ? "melonbooks" : "toranoana");
     lastCrawlStatus.running = true;
     lastCrawlStatus.last_target = `${task.circle_name || task.circle_id} (${task.kind})`;
 
-    const resp = await fetch(task.url, { credentials: "include" });
+    const resp = await fetch(task.url, { credentials: "include", redirect: "follow" });
     if (resp.ok) {
       const html = await resp.text();
+      const authChk = detectStoreAuthFromHtml(stKey, html, resp.url || task.url);
+      if (!authChk.logged_in) {
+        storeAuthCache[stKey] = { ...authChk, checked_at: new Date().toLocaleTimeString() };
+        await callLocalApi("/api/doujin/auth_status", "POST", { store: stKey, ...authChk }).catch(() => null);
+        lastCrawlStatus.last_result = `⚠️ ${stKey} 登入已過期，已自動暫停`;
+        updateExtBadge();
+        return;
+      }
       const parsed = task.kind === "melon_circle"
         ? parseMelonCircleHtml(html, task.circle_id)
         : parseToraCircleHtml(html, task.circle_id);
       if ((parsed.circles && parsed.circles.length) || (parsed.works && parsed.works.length)) {
-        await callLocalApi("/api/doujin/works/ingest", "POST", parsed);
+        const ing = await callLocalApi("/api/doujin/works/ingest", "POST", parsed);
+        const newCnt = Number((ing && ing.new_releases_count) || 0);
+        if (newCnt > 0) {
+          lastCrawlStatus.new_releases_found += newCnt;
+          lastCrawlStatus.last_result = `🆕 發現 ${newCnt} 本社團新刊！（共 ${parsed.works.length} 筆）`;
+        } else {
+          lastCrawlStatus.last_result = `✅ 已更新 ${parsed.works.length} 筆作品`;
+        }
+      } else {
+        lastCrawlStatus.last_result = "✅ 本輪無變動";
       }
-      lastCrawlStatus.last_result = `✅ 已更新 ${parsed.works.length} 筆作品`;
     } else {
       lastCrawlStatus.last_result = `⚠️ HTTP ${resp.status}`;
     }
     lastCrawlStatus.last_run = new Date().toLocaleTimeString();
+    updateExtBadge();
   } catch (err) {
     lastCrawlStatus.last_result = `⚠️ ${String(err).slice(0, 60)}`;
   } finally {
@@ -190,8 +291,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return false;
   }
   if (msg.type === "get_crawl_status") {
-    sendResponse({ ok: true, status: lastCrawlStatus });
+    sendResponse({ ok: true, status: lastCrawlStatus, store_auth: storeAuthCache });
     return false;
+  }
+  if (msg.type === "check_auth_now") {
+    Promise.all([checkStoreAuth("melonbooks"), checkStoreAuth("toranoana")])
+      .then(([m, t]) => sendResponse({ ok: true, store_auth: { melonbooks: m, toranoana: t } }))
+      .catch((err) => sendResponse({ ok: false, error: String(err) }));
+    return true;
   }
   if (msg.type === "api_call") {
     callLocalApi(msg.path, msg.method || "GET", msg.body !== undefined ? msg.body : null)

@@ -12,8 +12,10 @@ import io
 import json
 import re
 import shutil
+import time
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 from urllib.parse import urljoin, urlparse
 
 import requests
@@ -312,14 +314,153 @@ def save_cover_from_url(
         return None
 
 
-def get_vault_stats() -> Dict[str, Any]:
-    """回傳本機封面圖庫統計（張數與總佔用 MB）。"""
+def get_vault_stats(schedule_map: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """回傳本機封面圖庫統計（張數、總佔用 MB 與排程待刪孤兒張數）。"""
     d = get_covers_dir()
     files = list(d.glob("*.webp"))
+    existing_stems = {f.stem for f in files if f.is_file()}
     total_bytes = sum(f.stat().st_size for f in files if f.is_file())
+    pending_cnt = 0
+    if isinstance(schedule_map, dict):
+        pending_cnt = sum(1 for k in schedule_map.keys() if k in existing_stems)
     return {
         "count": len(files),
         "total_bytes": total_bytes,
         "total_mb": round(total_bytes / (1024 * 1024), 2),
+        "pending_orphan_count": pending_cnt,
         "dir": str(d),
+    }
+
+
+def reconcile_orphan_covers(
+    active_keys: Iterable[str],
+    schedule_map: Optional[Dict[str, Any]] = None,
+    *,
+    grace_hours: int = 48,
+    now_ts: Optional[float] = None,
+) -> Dict[str, Any]:
+    """
+    v4.2.0：孤兒封面圖檔偵測與 2 天（48 小時）安全刪除排程：
+    - 安全防呆：若 active_keys 為空（尚未同步試算表或無書單），立即略過不刪任何圖檔。
+    - 掃描 data/covers/*.webp：
+      * 仍在 active_keys 中：若先前誤進排程則自動移出救回（rescued）。
+      * 不在 active_keys 中：首次偵測登記進 schedule_map[key] = now_ts；超過 grace_hours（預設 48h）才永久刪除！
+    """
+    active_set: Set[str] = {str(k or "").strip() for k in active_keys if str(k or "").strip()}
+    sched: Dict[str, float] = {}
+    for k, v in (schedule_map or {}).items():
+        ks = str(k or "").strip()
+        if not ks:
+            continue
+        try:
+            sched[ks] = float(v)
+        except (TypeError, ValueError):
+            continue
+
+    if not active_set:
+        return {
+            "skipped": True,
+            "reason": "no_active_books",
+            "active_count": 0,
+            "newly_scheduled": 0,
+            "rescued": 0,
+            "deleted_count": 0,
+            "deleted_keys": [],
+            "freed_bytes": 0,
+            "pending_count": len(sched),
+            "pending_items": [],
+            "schedule_map": sched,
+        }
+
+    now = float(now_ts if now_ts is not None else time.time())
+    grace_sec = max(1, int(grace_hours)) * 3600.0
+    d = get_covers_dir()
+    files = [f for f in d.glob("*.webp") if f.is_file()]
+    existing_stems = {f.stem for f in files}
+
+    # 清除硬碟上已不存在的過時排程鍵
+    for k in list(sched.keys()):
+        if k not in existing_stems:
+            sched.pop(k, None)
+
+    newly_scheduled = 0
+    rescued = 0
+    deleted_keys: List[str] = []
+    freed_bytes = 0
+    pending_items: List[Dict[str, Any]] = []
+
+    for f in files:
+        stem = f.stem
+        if stem in active_set:
+            if stem in sched:
+                sched.pop(stem, None)
+                rescued += 1
+            continue
+        first_seen = sched.get(stem)
+        if first_seen is None:
+            sched[stem] = now
+            newly_scheduled += 1
+            remain_h = round(grace_sec / 3600.0, 1)
+            pending_items.append({
+                "key": stem,
+                "scheduled_at": datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M"),
+                "delete_after": datetime.fromtimestamp(now + grace_sec).strftime("%Y-%m-%d %H:%M"),
+                "remaining_hours": remain_h,
+                "size_kb": round(f.stat().st_size / 1024.0, 1),
+            })
+        elif (now - first_seen) >= grace_sec:
+            try:
+                sz = f.stat().st_size
+                f.unlink()
+                deleted_keys.append(stem)
+                freed_bytes += sz
+                sched.pop(stem, None)
+            except OSError:
+                pass
+        else:
+            remain_h = max(0.1, round((grace_sec - (now - first_seen)) / 3600.0, 1))
+            pending_items.append({
+                "key": stem,
+                "scheduled_at": datetime.fromtimestamp(first_seen).strftime("%Y-%m-%d %H:%M"),
+                "delete_after": datetime.fromtimestamp(first_seen + grace_sec).strftime("%Y-%m-%d %H:%M"),
+                "remaining_hours": remain_h,
+                "size_kb": round(f.stat().st_size / 1024.0, 1),
+            })
+
+    pending_items.sort(key=lambda x: x["remaining_hours"])
+    return {
+        "skipped": False,
+        "active_count": len(active_set),
+        "newly_scheduled": newly_scheduled,
+        "rescued": rescued,
+        "deleted_count": len(deleted_keys),
+        "deleted_keys": deleted_keys,
+        "freed_bytes": freed_bytes,
+        "pending_count": len(pending_items),
+        "pending_items": pending_items[:100],
+        "schedule_map": sched,
+    }
+
+
+def purge_scheduled_orphans_now(schedule_map: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """立即清理目前所有已進入孤兒排程的 .webp 圖檔（供使用者於設定頁手動提前釋放空間）。"""
+    sched = dict(schedule_map or {})
+    d = get_covers_dir()
+    deleted_keys: List[str] = []
+    freed_bytes = 0
+    for k in list(sched.keys()):
+        p = resolve_local_cover_path(k)
+        if p is not None:
+            try:
+                freed_bytes += p.stat().st_size
+                p.unlink()
+                deleted_keys.append(k)
+            except OSError:
+                continue
+        sched.pop(k, None)
+    return {
+        "deleted_count": len(deleted_keys),
+        "deleted_keys": deleted_keys,
+        "freed_bytes": freed_bytes,
+        "schedule_map": sched,
     }

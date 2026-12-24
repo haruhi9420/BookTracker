@@ -43,8 +43,11 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "ignored_similar_pairs": [],
     "reviewed_series": [],
     "normalized_ignored_groups": [],
+    "book_category_overrides": {},
     "doujin_settings": {
         "notify_any_owned_circle_author": True,
+        "notify_new_releases_discord": False,
+        "keepalive_enabled": True,
         "bg_crawl_enabled": False,
         "bg_crawl_interval_sec": 90,
         "bg_crawl_idle_sec": 300,

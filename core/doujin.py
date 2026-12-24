@@ -518,3 +518,139 @@ def match_doujin_item(
         "sample_owned_titles": [x["title"] for x in creator_owned_list[:8]],
         "matched_circle": matched_circle_cfg,
     }
+
+
+def detect_circle_new_releases(
+    existing_cache: Optional[Dict[str, Dict[str, Any]]],
+    incoming_works: Optional[List[Dict[str, Any]]],
+    sheet_state: Optional[Dict[str, Any]],
+    circles_cfg: Optional[List[Dict[str, Any]]] = None,
+    baseline_circles: Optional[List[str]] = None,
+) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """
+    v4.2.0：偵測已收／已登錄社團在哈密瓜或虎之穴的「全新上架同人新刊」：
+    - 防初次轟炸基準線（baseline_circles）：某社團第 1 次被掃描到的舊作品僅建檔為基準線，不觸發新刊提醒；
+      第 2 次以後若該社團冒出先前未見過、且不在已購／待購清單的全新 product_id，即標記為新刊通知！
+    回傳 (new_alerts, updated_baseline_circles)。
+    """
+    cache = existing_cache or {}
+    idx = _collect_sheet_doujin_index(sheet_state)
+    baseline_set: Set[str] = {str(x).strip() for x in (baseline_circles or []) if str(x).strip()}
+
+    # 既存快取中已見過任何作品的社團自動視為已建基準線
+    for w in cache.values():
+        if not isinstance(w, dict):
+            continue
+        for ck in _circle_identity_keys(w):
+            baseline_set.add(ck)
+
+    # 收集使用者「已收或已登錄」的社團鍵集合
+    watched_keys: Set[str] = set()
+    for c in (circles_cfg or []):
+        for ck in _circle_identity_keys(c):
+            watched_keys.add(ck)
+    for ck in idx["owned_by_circle"].keys():
+        watched_keys.add(f"name::{ck}")
+
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+    new_alerts: List[Dict[str, Any]] = []
+    touched_circle_keys: Set[str] = set()
+    seen_new_keys: Set[str] = set()
+
+    for w in (incoming_works or []):
+        if not isinstance(w, dict):
+            continue
+        title = str(w.get("title") or "").strip()
+        if not title:
+            continue
+        store = str(w.get("store") or "").strip().lower()
+        pid = str(w.get("product_id") or "").strip()
+        url = str(w.get("url") or "").strip()
+        if not pid and url:
+            st_u, pid_u = extract_product_id_from_url(url)
+            if not store and st_u:
+                store = st_u
+            if pid_u:
+                pid = pid_u
+        if not store:
+            store = "doujin"
+        wkey = f"{store}::{pid}" if pid else f"{store}::{normalize_doujin_key(title)}"
+        c_keys = _circle_identity_keys(w)
+        touched_circle_keys |= c_keys
+        if wkey in cache or wkey in seen_new_keys:
+            continue
+
+        # 僅針對「已建立基準線」且「屬於已收藏或已登錄社團」發送新刊提醒
+        has_baseline = any(ck in baseline_set for ck in c_keys)
+        is_watched = any(ck in watched_keys for ck in c_keys)
+        if not (has_baseline and is_watched):
+            continue
+
+        # 已購買或已在待購清單則不重複提醒
+        tk = normalize_doujin_key(title)
+        if (pid and (f"{store}::{pid}" in idx["owned_by_pid"] or f"{store}::{pid}" in idx["wl_by_pid"])):
+            continue
+        if tk and (tk in idx["owned_by_title"] or tk in idx["wl_by_title"]):
+            continue
+
+        seen_new_keys.add(wkey)
+        new_alerts.append({
+            "key": wkey,
+            "store": store,
+            "product_id": pid,
+            "title": title,
+            "circle_name": str(w.get("circle_name") or "").strip(),
+            "authors": split_author_names(w.get("authors") or w.get("author") or []),
+            "price": w.get("price") if w.get("price") not in (None, "") else "",
+            "release_date": str(w.get("release_date") or "").strip(),
+            "is_r18": bool(w.get("is_r18", False)),
+            "url": url,
+            "cover_url": str(w.get("cover_url") or "").strip(),
+            "detected_at": now_str,
+        })
+
+    baseline_set |= touched_circle_keys
+    return new_alerts, sorted(baseline_set)
+
+
+def _circle_identity_keys(obj: Dict[str, Any]) -> Set[str]:
+    out: Set[str] = set()
+    mc = re.sub(r"[^\d]", "", str(obj.get("melon_circle_id") or ""))
+    tc = re.sub(r"[^\d]", "", str(obj.get("tora_circle_id") or ""))
+    cn = normalize_doujin_key(obj.get("circle_name") or obj.get("name") or "")
+    if mc:
+        out.add(f"melon::{mc}")
+    if tc:
+        out.add(f"tora::{tc}")
+    if cn:
+        out.add(f"name::{cn}")
+    return out
+
+
+def filter_active_doujin_new_releases(
+    stored_alerts: Optional[List[Dict[str, Any]]],
+    sheet_state: Optional[Dict[str, Any]],
+    dismissed_keys: Optional[List[str]] = None,
+) -> List[Dict[str, Any]]:
+    """過濾掉已標記已看、或已經入手／加入待購的社團新刊提醒。"""
+    idx = _collect_sheet_doujin_index(sheet_state)
+    dismissed = {str(x).strip() for x in (dismissed_keys or []) if str(x).strip()}
+    out: List[Dict[str, Any]] = []
+    seen: Set[str] = set()
+    for a in (stored_alerts or []):
+        if not isinstance(a, dict):
+            continue
+        k = str(a.get("key") or "").strip()
+        if not k or k in dismissed or k in seen:
+            continue
+        store = str(a.get("store") or "").lower()
+        pid = str(a.get("product_id") or "").strip()
+        tk = normalize_doujin_key(a.get("title") or "")
+        if pid and (f"{store}::{pid}" in idx["owned_by_pid"] or f"{store}::{pid}" in idx["wl_by_pid"]):
+            continue
+        if tk and (tk in idx["owned_by_title"] or tk in idx["wl_by_title"]):
+            continue
+        seen.add(k)
+        out.append(a)
+    out.sort(key=lambda x: str(x.get("detected_at") or ""), reverse=True)
+    return out[:60]

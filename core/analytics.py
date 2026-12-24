@@ -1170,7 +1170,7 @@ def find_similar_book_groups(
             if similar:
                 _union(ka, kb)
 
-    # 彙整每個連通元件
+    # 彙整每個連通元件（同步幫 all_books 每本書附上所屬 group_key / group_dup_count，供關鍵字搜尋頁與步驟 3 直接標記已整理！）
     comp_sks: Dict[str, List[str]] = defaultdict(list)
     for sk in sk_list:
         comp_sks[_find(sk)].append(sk)
@@ -1191,9 +1191,34 @@ def find_similar_book_groups(
         books_in_grp: List[Dict[str, Any]] = []
         for msk in members:
             books_in_grp.extend(by_sk[msk])
-        if len(books_in_grp) < 2:
+        if not books_in_grp:
             continue
         distinct_series = sorted({b["parsed_series"] for b in books_in_grp})
+        suggested_series = min(distinct_series, key=lambda s: (len(s), s))
+        group_key = _norm_match_str(suggested_series) or str(root_sk).lower()
+
+        # v4.2.0 修正：不再把「不同副標／續篇」（例如本傳 vs -after the end／外傳）只因同集數就誤判為紅字疑似重複！
+        # 只有「相同正規化純字元系列鍵（僅差空白／標點）」＋同分頁＋同集數＋同版本才視為群組內重複。
+        grp_sv_cnt: Dict[Tuple[str, str, str, str], int] = defaultdict(int)
+        for b in books_in_grp:
+            p_norm = norm_map.get(b["parsed_series_key"], b["parsed_series_key"])
+            grp_sv_cnt[(b["sheet_type"], p_norm, _vol_dup_sig(b), b["orig_edition"] or "普通版")] += 1
+        for b in books_in_grp:
+            p_norm = norm_map.get(b["parsed_series_key"], b["parsed_series_key"])
+            c_g = grp_sv_cnt[(b["sheet_type"], p_norm, _vol_dup_sig(b), b["orig_edition"] or "普通版")]
+            if not b["is_dup"] and c_g >= 2:
+                b["is_dup"] = True
+                b["dup_reason"] = f"同系列同集數疑似重複（{c_g} 筆）"
+
+        dup_cnt = sum(1 for b in books_in_grp if b.get("is_dup"))
+        for b in books_in_grp:
+            b["group_key"] = group_key
+            b["group_label"] = suggested_series
+            b["group_book_count"] = len(books_in_grp)
+            b["group_dup_count"] = dup_cnt
+
+        if len(books_in_grp) < 2:
+            continue
         has_split = len(members) >= 2
         # 檢查同系列內書名格式是否不一致（如沒符合「系列名 (01)」或夾雜空白/全形括號/沒補零）
         fmt_sigs = set()
@@ -1213,25 +1238,11 @@ def find_similar_book_groups(
             if not re.search(r" \((?:\d{2,}(?:\.\d+)?|全)\)", t):
                 non_std_cnt += 1
         has_fmt_mix = (len(fmt_sigs) >= 2) or (non_std_cnt > 0 and len(books_in_grp) >= 2)
-        # 群組內跨相近系列鍵再檢查一次「同分頁＋同集數＋同版本」是否重複（例如分裂成兩個系列名但其實錄了同一集）
-        grp_sv_cnt: Dict[Tuple[str, str, str], int] = defaultdict(int)
-        for b in books_in_grp:
-            grp_sv_cnt[(b["sheet_type"], _vol_dup_sig(b), b["orig_edition"] or "普通版")] += 1
-        for b in books_in_grp:
-            c_g = grp_sv_cnt[(b["sheet_type"], _vol_dup_sig(b), b["orig_edition"] or "普通版")]
-            if not b["is_dup"] and c_g >= 2:
-                b["is_dup"] = True
-                b["dup_reason"] = f"群組內同集數疑似重複（{c_g} 筆）"
-
-        dup_cnt = sum(1 for b in books_in_grp if b.get("is_dup"))
         has_dups = dup_cnt >= 2
         if not has_split and not has_fmt_mix and not has_dups:
             continue
 
         books_in_grp.sort(key=lambda b: (b["volume_num"], b["orig_title"], b.get("row_num", 0)))
-        # 推薦主系列名：取最短且乾淨的解析系列名
-        suggested_series = min(distinct_series, key=lambda s: (len(s), s))
-        group_key = _norm_match_str(suggested_series) or str(root_sk).lower()
         ig_rec = ignored_map.get(group_key)
         if ig_rec is not None:
             prev_dup = int(ig_rec.get("dup_count") or 0)

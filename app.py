@@ -54,6 +54,8 @@ from core.cover_vault import (
     get_local_cover_url,
     get_vault_stats,
     migrate_local_cover,
+    purge_scheduled_orphans_now,
+    reconcile_orphan_covers,
     resolve_local_cover_path,
     save_cover_bytes,
     save_cover_from_url,
@@ -61,7 +63,9 @@ from core.cover_vault import (
 )
 from core.doujin import (
     build_doujin_catalog,
+    detect_circle_new_releases,
     extract_product_id_from_url,
+    filter_active_doujin_new_releases,
     match_doujin_item,
     merge_doujin_circle_records,
     merge_doujin_works_cache,
@@ -108,7 +112,7 @@ from core.storage import LocalStorage
 from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible
 from core.tray import start_system_tray
 
-APP_VERSION = "4.1.1"
+APP_VERSION = "4.2.0"
 
 # 背景長任務狀態（例如批量補齊舊書資訊）
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -473,12 +477,74 @@ def create_app() -> Flask:
 
     last_rev_check_ts = [0.0]
     rev_check_lock = threading.Lock()
+    last_orphan_check_ts = [0.0]
+
+    def _collect_active_cover_keys(state_obj: Dict[str, Any] | None = None) -> set:
+        st = state_obj if isinstance(state_obj, dict) else (storage.get_kv("sheet_state") or {})
+        keys = set()
+        for field in ("purchased", "wishlist", "ebook_wishlist"):
+            for r in (st.get(field) or []):
+                if not isinstance(r, dict):
+                    continue
+                k = cover_key_for_book(
+                    isbn=str(r.get("ISBN") or ""),
+                    book_key=str(r.get("辨識鍵") or ""),
+                    title=str(r.get("書名") or ""),
+                    record_id=str(r.get("系統ID") or ""),
+                )
+                if k:
+                    keys.add(k)
+        # 一併納入近期本機新書快取，避免剛抓的新書封面被誤標成孤兒
+        if keys:
+            for nb in (storage.get_books() or []):
+                if not isinstance(nb, dict):
+                    continue
+                k = cover_key_for_book(
+                    isbn=str(nb.get("isbn") or ""),
+                    book_key=str(nb.get("book_key") or ""),
+                    title=str(nb.get("title") or ""),
+                )
+                if k:
+                    keys.add(k)
+        return keys
+
+    def run_orphan_cover_reconcile(state_obj: Dict[str, Any] | None = None, *, force: bool = False, grace_hours: int = 48) -> Dict[str, Any]:
+        """v4.2.0：安全比對無對應書籍之孤兒封面圖檔，標記 48 小時緩衝排程並清理逾期檔案。"""
+        now_m = time.monotonic()
+        if not force and (now_m - last_orphan_check_ts[0]) < 600.0:
+            sched = storage.get_kv("orphan_cover_schedule") or {}
+            return {"ok": True, "throttled": True, "pending_count": len(sched)}
+        active_keys = _collect_active_cover_keys(state_obj)
+        sched_cur = storage.get_kv("orphan_cover_schedule") or {}
+        res = reconcile_orphan_covers(active_keys, sched_cur, grace_hours=grace_hours)
+        if not res.get("skipped"):
+            last_orphan_check_ts[0] = now_m
+            storage.set_kv("orphan_cover_schedule", res["schedule_map"])
+            if res.get("deleted_count", 0) > 0:
+                mb = res.get("freed_bytes", 0) / (1024 * 1024)
+                logger.info(
+                    "封面",
+                    "cover_vault.orphan_cleaned",
+                    f"🧹 已自動清理 {res['deleted_count']} 張逾 2 天未使用的孤兒封面圖檔（釋放 {mb:.2f} MB）",
+                )
+            elif res.get("newly_scheduled", 0) > 0:
+                logger.info(
+                    "封面",
+                    "cover_vault.orphan_scheduled",
+                    f"⏳ 偵測到 {res['newly_scheduled']} 張閒置封面圖檔，已排入 2 天後自動刪除排程（期間書單救回將自動取消）",
+                )
+        return {"ok": True, **{k: v for k, v in res.items() if k != "schedule_map"}}
 
     def _save_sheet_state_with_meta(state_obj: Dict[str, Any]) -> Dict[str, Any]:
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         storage.set_kv("sheet_state", state_obj)
         storage.set_kv("sheet_state_synced_at", now_str)
         last_rev_check_ts[0] = time.monotonic()
+        if (state_obj.get("purchased") or state_obj.get("wishlist") or state_obj.get("ebook_wishlist")):
+            try:
+                run_orphan_cover_reconcile(state_obj, force=False)
+            except Exception:
+                pass
         return state_obj
 
     def _push_undo_snapshot(
@@ -5047,19 +5113,47 @@ def create_app() -> Flask:
 
     @app.route("/api/sheet/normalize_ignore", methods=["POST"])
     def api_sheet_normalize_ignore():
-        """v4.1.0：將整理精靈的指定群組標記為「✅ 已整理完成／不再顯示」，或從排除清單中一鍵還原。"""
+        """v4.1.0 / v4.2.0：將單筆或多筆整理精靈群組標記為「✅ 已整理完成／不再顯示」，或一鍵還原。"""
         data = request.get_json(force=True) or {}
         action = str(data.get("action") or "add").strip().lower()
-        key = str(data.get("key") or "").strip().lower()
-        label = str(data.get("label") or key).strip()
-        book_count = int(data.get("book_count") or 0)
-        dup_count = int(data.get("dup_count") or 0)
         cfg = load_config()
         cur = list(cfg.get("normalized_ignored_groups") or [])
         if action == "clear":
             saved = save_config({"normalized_ignored_groups": []})
             logger.info("試算表", "normalize.ignore.clear", "已清空書名一致化整理精靈的所有已排除群組")
             return jsonify({"ok": True, "ignored_groups": saved.get("normalized_ignored_groups") or []})
+
+        raw_groups = data.get("groups")
+        if action == "add" and isinstance(raw_groups, list) and raw_groups:
+            nxt = list(cur)
+            added_labels = []
+            now_s = datetime.now().strftime("%Y-%m-%d %H:%M")
+            for g in raw_groups:
+                if not isinstance(g, dict):
+                    continue
+                gk = str(g.get("key") or "").strip().lower()
+                if not gk:
+                    continue
+                glbl = str(g.get("label") or gk).strip()
+                nxt = [x for x in nxt if str(x.get("key") or "").lower() != gk]
+                nxt.insert(0, {
+                    "key": gk,
+                    "label": glbl,
+                    "book_count": int(g.get("book_count") or 0),
+                    "dup_count": int(g.get("dup_count") or 0),
+                    "ignored_at": now_s,
+                })
+                added_labels.append(glbl)
+            if not added_labels:
+                return jsonify({"ok": False, "error": "缺少有效群組識別鍵 key"}), 400
+            saved = save_config({"normalized_ignored_groups": nxt})
+            logger.success("試算表", "normalize.ignore.batch_add", f"已批次標記 {len(added_labels)} 組群組為已整理完成（{', '.join(added_labels[:4])}）")
+            return jsonify({"ok": True, "added_count": len(added_labels), "ignored_groups": saved.get("normalized_ignored_groups") or []})
+
+        key = str(data.get("key") or "").strip().lower()
+        label = str(data.get("label") or key).strip()
+        book_count = int(data.get("book_count") or 0)
+        dup_count = int(data.get("dup_count") or 0)
         if not key:
             return jsonify({"ok": False, "error": "缺少群組識別鍵 key"}), 400
         if action == "remove":
@@ -5880,7 +5974,58 @@ def create_app() -> Flask:
 
     @app.route("/api/covers/stats", methods=["GET"])
     def api_cover_vault_stats():
-        return jsonify({"ok": True, "vault": get_vault_stats()})
+        sched = storage.get_kv("orphan_cover_schedule") or {}
+        return jsonify({"ok": True, "vault": get_vault_stats(sched)})
+
+    @app.route("/api/covers/orphans", methods=["GET"])
+    def api_cover_orphans():
+        """v4.2.0：立即掃描並回傳目前進入 48 小時刪除排程的孤兒封面清單。"""
+        res = run_orphan_cover_reconcile(force=True)
+        sched = storage.get_kv("orphan_cover_schedule") or {}
+        res["vault"] = get_vault_stats(sched)
+        return jsonify(res)
+
+    @app.route("/api/covers/orphans/cleanup", methods=["POST"])
+    def api_cover_orphans_cleanup():
+        """v4.2.0：執行孤兒封面排程掃描；若 force_now=True 則提前立即刪除所有已入排程的閒置圖檔。"""
+        data = request.get_json(silent=True) or {}
+        force_now = bool(data.get("force_now", False))
+        recon = run_orphan_cover_reconcile(force=True)
+        if force_now:
+            sched = storage.get_kv("orphan_cover_schedule") or {}
+            purged = purge_scheduled_orphans_now(sched)
+            storage.set_kv("orphan_cover_schedule", purged["schedule_map"])
+            if purged["deleted_count"] > 0:
+                mb = purged["freed_bytes"] / (1024 * 1024)
+                logger.info("封面", "cover_vault.orphan_manual_purge", f"🧹 手動提前清理 {purged['deleted_count']} 張閒置封面圖檔（釋放 {mb:.2f} MB）")
+            return jsonify({
+                "ok": True,
+                "deleted_count": purged["deleted_count"],
+                "freed_bytes": purged["freed_bytes"],
+                "vault": get_vault_stats(purged["schedule_map"]),
+            })
+        sched = storage.get_kv("orphan_cover_schedule") or {}
+        recon["vault"] = get_vault_stats(sched)
+        return jsonify(recon)
+
+    @app.route("/api/books/category_override", methods=["POST"])
+    def api_book_category_override():
+        """v4.2.0：為單筆書籍手動指定藏書書架類別（novel / manga / doujin，或空字串恢復自動判定）。"""
+        data = request.get_json(force=True) or {}
+        key = str(data.get("key") or data.get("record_id") or data.get("book_key") or "").strip()
+        cat = str(data.get("category") or "").strip().lower()
+        if not key:
+            return jsonify({"ok": False, "error": "缺少書籍識別鍵"}), 400
+        if cat not in ("", "auto", "novel", "manga", "doujin"):
+            return jsonify({"ok": False, "error": f"無效的藏書類別：{cat}"}), 400
+        cfg = load_config()
+        ov = dict(cfg.get("book_category_overrides") or {})
+        if cat in ("", "auto"):
+            ov.pop(key, None)
+        else:
+            ov[key] = cat
+        saved = save_config({"book_category_overrides": ov})
+        return jsonify({"ok": True, "book_category_overrides": saved.get("book_category_overrides") or {}})
 
     @app.route("/api/covers/override", methods=["POST"])
     def api_cover_override():
@@ -6141,9 +6286,15 @@ def create_app() -> Flask:
             works_cache=works_cache,
             doujin_settings=cfg.get("doujin_settings") or {},
         )
+        stored_alerts = storage.get_kv("doujin_new_releases") or []
+        dismissed = storage.get_kv("doujin_new_releases_dismissed") or []
+        active_releases = filter_active_doujin_new_releases(stored_alerts, state, dismissed)
+        store_auth = storage.get_kv("doujin_store_auth") or {}
         return jsonify({
             "ok": True,
             **cat,
+            "new_releases": active_releases,
+            "store_auth": store_auth,
             "extension_dir": str(get_app_root() / "browser_extension"),
         })
 
@@ -6185,6 +6336,10 @@ def create_app() -> Flask:
         cur = dict(cfg.get("doujin_settings") or {})
         if "notify_any_owned_circle_author" in data:
             cur["notify_any_owned_circle_author"] = bool(data["notify_any_owned_circle_author"])
+        if "notify_new_releases_discord" in data:
+            cur["notify_new_releases_discord"] = bool(data["notify_new_releases_discord"])
+        if "keepalive_enabled" in data:
+            cur["keepalive_enabled"] = bool(data["keepalive_enabled"])
         if "bg_crawl_enabled" in data:
             cur["bg_crawl_enabled"] = bool(data["bg_crawl_enabled"])
         if "bg_crawl_interval_sec" in data:
@@ -6211,24 +6366,132 @@ def create_app() -> Flask:
 
     @app.route("/api/doujin/works/ingest", methods=["POST"])
     def api_doujin_works_ingest():
-        """接收擴充套件在社團頁／商品頁／關注名單／背景慢爬收集到的社團、繪師與作品目錄。"""
+        """接收擴充套件在社團頁／商品頁／關注名單／背景慢爬收集到的社團、繪師與作品目錄，並偵測已收社團新刊。"""
         data = request.get_json(force=True) or {}
         cfg = load_config()
         in_circles = data.get("circles") if isinstance(data.get("circles"), list) else []
         in_works = data.get("works") if isinstance(data.get("works"), list) else []
         added_c = 0
         updated_c = 0
+        circles_now = list(cfg.get("doujin_circles") or [])
         if in_circles:
-            merged_c, added_c, updated_c = merge_doujin_circle_records(cfg.get("doujin_circles") or [], in_circles)
+            merged_c, added_c, updated_c = merge_doujin_circle_records(circles_now, in_circles)
             save_config({"doujin_circles": merged_c})
+            circles_now = merged_c
         added_w = 0
+        new_alerts: List[Dict[str, Any]] = []
         if in_works:
             cur_w = storage.get_kv("doujin_works_cache") or {}
+            state = storage.get_kv("sheet_state") or {}
+            baseline = storage.get_kv("doujin_baseline_circles") or []
+            new_alerts, next_baseline = detect_circle_new_releases(
+                cur_w,
+                in_works,
+                state,
+                circles_cfg=circles_now,
+                baseline_circles=baseline,
+            )
+            storage.set_kv("doujin_baseline_circles", next_baseline)
             next_w, added_w = merge_doujin_works_cache(cur_w, in_works)
             storage.set_kv("doujin_works_cache", next_w)
+
+            if new_alerts:
+                stored_alerts = list(storage.get_kv("doujin_new_releases") or [])
+                existing_ak = {str(x.get("key") or "") for x in stored_alerts}
+                fresh_push = [a for a in new_alerts if a["key"] not in existing_ak]
+                if fresh_push:
+                    stored_alerts = (fresh_push + stored_alerts)[:100]
+                    storage.set_kv("doujin_new_releases", stored_alerts)
+                    logger.success(
+                        "同人",
+                        "doujin.new_release.found",
+                        f"🆕 偵測到 {len(fresh_push)} 本已收社團同人新刊：{'、'.join(a['title'] for a in fresh_push[:3])}",
+                    )
+                    if bool((cfg.get("doujin_settings") or {}).get("notify_new_releases_discord", False)):
+                        lines = [
+                            f"・**[{a.get('circle_name') or a.get('store')}]** [{a['title']}]({a.get('url') or ''})"
+                            for a in fresh_push[:6]
+                        ]
+                        dispatch_notification(
+                            cfg,
+                            f"🎨 BookTracker 發現 {len(fresh_push)} 本已收社團同人新刊！",
+                            "\n".join(lines),
+                            color=0xEC4899,
+                        )
         if added_c or updated_c or added_w:
             logger.info("同人", "doujin.ingest", f"擴充套件同步同人資料：社團 +{added_c}/更新 {updated_c}、作品目錄 +{added_w}")
-        return jsonify({"ok": True, "circles_added": added_c, "circles_updated": updated_c, "works_added": added_w})
+        return jsonify({
+            "ok": True,
+            "circles_added": added_c,
+            "circles_updated": updated_c,
+            "works_added": added_w,
+            "new_releases_count": len(new_alerts),
+            "new_releases": new_alerts[:20],
+        })
+
+    @app.route("/api/doujin/new_releases/dismiss", methods=["POST"])
+    def api_doujin_new_releases_dismiss():
+        """將單筆或全部同人社團新刊提醒標記為已看過。"""
+        data = request.get_json(force=True) or {}
+        key = str(data.get("key") or "").strip()
+        dismiss_all = bool(data.get("all", False))
+        dismissed = list(storage.get_kv("doujin_new_releases_dismissed") or [])
+        stored = list(storage.get_kv("doujin_new_releases") or [])
+        if dismiss_all:
+            for a in stored:
+                k = str(a.get("key") or "").strip()
+                if k and k not in dismissed:
+                    dismissed.append(k)
+            storage.set_kv("doujin_new_releases_dismissed", dismissed[-500:])
+            storage.set_kv("doujin_new_releases", [])
+            return jsonify({"ok": True, "remaining": 0})
+        if key:
+            if key not in dismissed:
+                dismissed.append(key)
+                storage.set_kv("doujin_new_releases_dismissed", dismissed[-500:])
+            stored = [a for a in stored if str(a.get("key") or "") != key]
+            storage.set_kv("doujin_new_releases", stored)
+        return jsonify({"ok": True, "remaining": len(stored)})
+
+    @app.route("/api/doujin/auth_status", methods=["GET", "POST"])
+    def api_doujin_auth_status():
+        """v4.2.0：記錄與查詢哈密瓜／虎之穴登入與 R18 狀態（絕不儲存帳密，過期時自動暫停慢爬並可選通知）。"""
+        cur = dict(storage.get_kv("doujin_store_auth") or {})
+        if request.method == "GET":
+            return jsonify({"ok": True, "store_auth": cur})
+        data = request.get_json(force=True) or {}
+        store = str(data.get("store") or "").strip().lower()
+        if store not in ("melonbooks", "toranoana"):
+            return jsonify({"ok": False, "error": "store 必須為 melonbooks 或 toranoana"}), 400
+        prev = cur.get(store) or {}
+        logged_in = bool(data.get("logged_in", False))
+        r18_ok = bool(data.get("r18_ok", False))
+        now_s = datetime.now().strftime("%Y-%m-%d %H:%M")
+        entry = {
+            "store": store,
+            "logged_in": logged_in,
+            "r18_ok": r18_ok,
+            "reason": str(data.get("reason") or "").strip(),
+            "checked_at": now_s,
+            "last_alert_date": str(prev.get("last_alert_date") or ""),
+        }
+        today_s = datetime.now().strftime("%Y-%m-%d")
+        if (not logged_in) and entry["last_alert_date"] != today_s:
+            cfg = load_config()
+            sname = "哈密瓜書店（Melonbooks）" if store == "melonbooks" else "虎之穴（Toranoana）"
+            login_url = "https://www.melonbooks.co.jp/mypage/login.php" if store == "melonbooks" else "https://ec.toranoana.jp/tora_r/ec/mypage/"
+            logger.warn("同人", f"doujin.auth.expired.{store}", f"⚠️ 偵測到 {sname} 登入已過期，背景社團慢爬已自動暫停（請手動重登）")
+            if bool((cfg.get("doujin_settings") or {}).get("notify_new_releases_discord", False)):
+                dispatch_notification(
+                    cfg,
+                    f"⚠️ {sname} 登入狀態已過期",
+                    f"擴充套件已自動暫停該店背景社團巡檢（絕不硬撞風控）。\n請開啟瀏覽器手動重新登入：{login_url}",
+                    color=0xF59E0B,
+                )
+            entry["last_alert_date"] = today_s
+        cur[store] = entry
+        storage.set_kv("doujin_store_auth", cur)
+        return jsonify({"ok": True, "store_auth": cur})
 
     @app.route("/api/doujin/import_orders", methods=["POST"])
     def api_doujin_import_orders():
@@ -6508,10 +6771,15 @@ def create_app() -> Flask:
         circles = list(cfg.get("doujin_circles") or [])
         tasks: List[Dict[str, Any]] = []
         sorted_c = sorted(circles, key=lambda x: str(x.get("last_crawled_at") or ""))
-        for c in sorted_c[:20]:
+        today_prefix = datetime.now().strftime("%Y-%m-%d")
+        for c in sorted_c[:30]:
+            last_c = str(c.get("last_crawled_at") or "")
+            if last_c.startswith(today_prefix):
+                continue
             if c.get("melon_circle_id"):
                 tasks.append({
                     "kind": "melon_circle",
+                    "store": "melonbooks",
                     "circle_name": c.get("circle_name", ""),
                     "circle_id": c["melon_circle_id"],
                     "url": f"https://www.melonbooks.co.jp/circle/index.php?circle_id={c['melon_circle_id']}",
@@ -6519,6 +6787,7 @@ def create_app() -> Flask:
             if c.get("tora_circle_id"):
                 tasks.append({
                     "kind": "tora_circle",
+                    "store": "toranoana",
                     "circle_name": c.get("circle_name", ""),
                     "circle_id": c["tora_circle_id"],
                     "url": f"https://ec.toranoana.jp/tora_r/ec/cot/circle/{c['tora_circle_id']}/all/",
@@ -6526,8 +6795,10 @@ def create_app() -> Flask:
         return jsonify({
             "ok": True,
             "enabled": bool(d_settings.get("bg_crawl_enabled", False)),
+            "keepalive_enabled": bool(d_settings.get("keepalive_enabled", True)),
             "interval_sec": int(d_settings.get("bg_crawl_interval_sec") or 90),
             "idle_sec": int(d_settings.get("bg_crawl_idle_sec") or 300),
+            "store_auth": storage.get_kv("doujin_store_auth") or {},
             "tasks": tasks[:25],
         })
 
@@ -6591,6 +6862,7 @@ def create_app() -> Flask:
 
     app.run_fetch_books = run_fetch_books  # type: ignore[attr-defined]
     app.run_daily_drip_backfill = run_daily_drip_backfill  # type: ignore[attr-defined]
+    app.run_orphan_cover_reconcile = run_orphan_cover_reconcile  # type: ignore[attr-defined]
     app.sync_engine = sync_engine  # type: ignore[attr-defined]
     app.check_release_countdown = check_and_dispatch_release_countdown  # type: ignore[attr-defined]
     app.scheduler = scheduler  # type: ignore[attr-defined]
@@ -6647,6 +6919,8 @@ def main() -> None:
     threading.Timer(6.0, lambda: app.check_release_countdown(False)).start()  # type: ignore[attr-defined]
     # v4.1.0：開程式 18 秒後自動檢查今日是否尚未跑過每日滴灌，若尚未執行便依設定本數於背景自動補一批（一天最多 1 次）
     threading.Timer(18.0, lambda: app.run_daily_drip_backfill(False)).start()  # type: ignore[attr-defined]
+    # v4.2.0：開程式 25 秒後自動檢查孤兒封面 48 小時刪除排程（安全防呆：空書單絕不刪除）
+    threading.Timer(25.0, lambda: app.run_orphan_cover_reconcile(force=True)).start()  # type: ignore[attr-defined]
 
     def _graceful_quit() -> None:
         try:

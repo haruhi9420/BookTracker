@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "BookTracker 同人追書伴侶（Melonbooks & Toranoana）",
-  "version": "4.1.1",
-  "description": "搭配本機 BookTracker v4.1.1，於哈密瓜書店（Melonbooks）與虎之穴（Toranoana，含 R18）即時提示已購／待購／社團作者簽名本提醒，並一鍵匯入購買紀錄與社團繪師對應表。",
+  "version": "4.2.0",
+  "description": "搭配本機 BookTracker v4.2.0，於哈密瓜書店（Melonbooks）與虎之穴（Toranoana，含 R18）即時提示已購／待購／簽名本提醒、登入狀態保活偵測與已收社團新刊通知，並一鍵匯入購買紀錄與排除取消單。",
   "permissions": [
     "storage",
     "alarms",

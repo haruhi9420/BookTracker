@@ -1,9 +1,28 @@
 const DEFAULT_BASE = "http://127.0.0.1:8765";
 
+function renderAuthBox(auth) {
+  const box = document.getElementById("auth-status-box");
+  if (!box) return;
+  const fmt = (name, st, loginUrl) => {
+    if (!st || st.logged_in === null || st.logged_in === undefined) {
+      return `<div>${name}：<span style="color:#94a3b8;">⚪ 尚未檢測</span></div>`;
+    }
+    if (st.logged_in) {
+      const r18 = st.r18_ok ? "（R18 正常）" : "（⚠️ 請確認 R18 開關）";
+      return `<div>${name}：<span style="color:#86efac;">🟢 已登入${r18}</span> <span style="color:#64748b;">${st.checked_at || ""}</span></div>`;
+    }
+    return `<div>${name}：<span style="color:#fca5a5;">🔴 未登入／過期</span> <a href="${loginUrl}" target="_blank" style="color:#93c5fd;">前往登入 ↗</a></div>`;
+  };
+  box.innerHTML =
+    fmt("🍈 哈密瓜", auth && auth.melonbooks, "https://www.melonbooks.co.jp/mypage/login.php") +
+    fmt("🐯 虎之穴", auth && auth.toranoana, "https://ec.toranoana.jp/tora_r/ec/mypage/");
+}
+
 async function loadState() {
-  const res = await chrome.storage.local.get(["bt_api_base"]);
+  const res = await chrome.storage.local.get(["bt_api_base", "bt_store_auth"]);
   const base = res.bt_api_base || DEFAULT_BASE;
   document.getElementById("inp-base").value = base;
+  if (res.bt_store_auth) renderAuthBox(res.bt_store_auth);
   await checkConn();
 }
 
@@ -14,7 +33,7 @@ async function checkConn() {
   chrome.runtime.sendMessage({ type: "api_call", path: "/api/doujin/ping", method: "GET" }, (r) => {
     if (r && r.ok) {
       const ds = r.doujin_settings || {};
-      st.innerHTML = `<strong style="color:#86efac;">🟢 已連線 BookTracker v${r.app_version || "4.1.1"}</strong><br/><span class="muted">已登錄社團：${r.circles_count || 0} 個｜任一本提醒：${ds.notify_any_owned_circle_author !== false ? "開啟" : "關閉"}</span>`;
+      st.innerHTML = `<strong style="color:#86efac;">🟢 已連線 BookTracker v${r.app_version || "4.2.0"}</strong><br/><span class="muted">已登錄社團：${r.circles_count || 0} 個｜任一本提醒：${ds.notify_any_owned_circle_author !== false ? "開啟" : "關閉"}</span>`;
     } else {
       st.innerHTML = `<strong style="color:#fca5a5;">🔴 尚未連線本機 BookTracker</strong><br/><span class="muted">請先啟動 BookTracker.exe 再重試</span>`;
     }
@@ -23,15 +42,25 @@ async function checkConn() {
     if (r && r.status) {
       const s = r.status;
       cs.textContent = s.last_run
-        ? `背景慢爬：${s.last_run} ${s.last_target} (${s.last_result})`
-        : "背景慢爬：待機中（需於 BookTracker「同人社團」分頁開啟）";
+        ? `背景巡檢：${s.last_run} ${s.last_target} (${s.last_result})`
+        : "背景巡檢：待機中（需於 BookTracker「同人社團」分頁開啟）";
     }
+    if (r && r.store_auth) renderAuthBox(r.store_auth);
   });
 }
 
+document.getElementById("btn-check-auth").addEventListener("click", () => {
+  const box = document.getElementById("auth-status-box");
+  if (box) box.textContent = "⏳ 正在檢測哈密瓜與虎之穴登入／R18 狀態...";
+  chrome.runtime.sendMessage({ type: "check_auth_now" }, (r) => {
+    if (r && r.ok) renderAuthBox(r.store_auth);
+    else if (box) box.textContent = "⚠️ 檢測失敗，請確認網路連線。";
+  });
+});
+
 document.getElementById("btn-save").addEventListener("click", async () => {
-  const val = (document.getElementById("inp-base").value || DEFAULT_BASE).trim().replace(/\/+$/, "");
-  await chrome.storage.local.set({ bt_api_base: val });
+  const base = document.getElementById("inp-base").value.trim().replace(/\/+$/, "") || DEFAULT_BASE;
+  await chrome.storage.local.set({ bt_api_base: base });
   await checkConn();
 });
 
