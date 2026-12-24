@@ -1604,6 +1604,129 @@
       .bv-top { flex-direction: column; }
       .bv-grid { grid-template-columns: 1fr; }
     }
+    /* ==================== v4.0.0 藏書書架牆 & Sync Status Pill ==================== */
+    .sync-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 11px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 800;
+      border: 1px solid #334155;
+      background: rgba(15, 23, 42, 0.85);
+      color: #86efac;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .sync-pill.st-pending { border-color: #f59e0b; background: rgba(120, 53, 15, 0.38); color: #fde68a; }
+    .sync-pill.st-offline { border-color: #ef4444; background: rgba(127, 29, 29, 0.42); color: #fecaca; }
+    .sync-pill.st-upgrade { border-color: #c084fc; background: rgba(88, 28, 135, 0.42); color: #f3e8ff; }
+    .shelf-wall {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(158px, 1fr));
+      gap: 14px;
+      margin-top: 10px;
+    }
+    .shelf-wall.sz-sm { grid-template-columns: repeat(auto-fill, minmax(126px, 1fr)); gap: 10px; }
+    .shelf-wall.sz-lg { grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: 16px; }
+    .shelf-card {
+      background: #0b1220;
+      border: 1px solid #334155;
+      border-radius: 12px;
+      overflow: hidden;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      transition: transform 0.14s, border-color 0.14s, box-shadow 0.14s;
+    }
+    .shelf-card:hover {
+      transform: translateY(-3px);
+      border-color: #60a5fa;
+      box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+    }
+    .shelf-card.series-stack {
+      box-shadow: 4px 4px 0 #1e293b, 5px 5px 0 #475569;
+    }
+    .shelf-card.is-lent { border-color: #c084fc; }
+    .shelf-cov {
+      width: 100%;
+      aspect-ratio: 2 / 3;
+      position: relative;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 10px;
+      text-align: center;
+      background: linear-gradient(145deg, #1e3a8a, #0f172a);
+    }
+    .shelf-cov img {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    .shelf-cov-fb {
+      z-index: 1;
+      font-size: 0.82rem;
+      font-weight: 800;
+      color: #eff6ff;
+      line-height: 1.3;
+      word-break: break-word;
+    }
+    .shelf-cov-pill {
+      position: absolute;
+      top: 6px;
+      right: 6px;
+      z-index: 2;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 0.7rem;
+      font-weight: 800;
+      background: rgba(15, 23, 42, 0.9);
+      border: 1px solid #60a5fa;
+      color: #bfdbfe;
+    }
+    .shelf-cov-media {
+      position: absolute;
+      top: 6px;
+      left: 6px;
+      z-index: 2;
+      padding: 2px 6px;
+      border-radius: 6px;
+      font-size: 0.68rem;
+      font-weight: 800;
+      background: rgba(15, 23, 42, 0.85);
+      color: #f8fafc;
+    }
+    .shelf-meta {
+      padding: 8px 10px 10px;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 4px;
+    }
+    .shelf-title {
+      font-size: 0.83rem;
+      font-weight: 800;
+      color: #f8fafc;
+      line-height: 1.28;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .shelf-sub {
+      font-size: 0.72rem;
+      color: #94a3b8;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
   </style>
 </head>
 <body>
@@ -1611,10 +1734,11 @@
     <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:8px;">
       <div class="brand" style="margin-bottom:0;">
         📚 BookTracker 追書小幫手
-        <span id="header-version-badge" class="badge badge-blue" style="font-size:0.74rem;vertical-align:middle;">v3.0.5</span>
-        <small>9 大書源｜漫畫 & 輕小說藏書管家</small>
+        <span id="header-version-badge" class="badge badge-blue" style="font-size:0.74rem;vertical-align:middle;">v4.0.0</span>
+        <small>9 大書源｜Local-First 23 欄藏書書架管家</small>
       </div>
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <button type="button" id="btn-sync-pill" class="sync-pill" onclick="handleSyncPillClick()" title="Local-First 雲端同步狀態（有待上傳變更時點擊立即推送）">🟢 已同步雲端</button>
         <button type="button" id="btn-global-search" class="btn btn-sm" title="快捷鍵 Ctrl+K：瞬間跨已購／待購／新書／追蹤一次搜尋">🔍 全域速查 (Ctrl+K)</button>
         <button type="button" id="btn-open-sheet-top" class="btn btn-sm btn-success" onclick="openGoogleSheetTab()" title="於新分頁直接開啟 Google 試算表（自動跳至目前分頁）">📊 開啟 Google 試算表 ↗</button>
       </div>
@@ -1624,6 +1748,7 @@
       <button class="tab-btn" data-tab="sheet">📊 表單管理與條碼入庫</button>
       <button class="tab-btn" data-tab="wishlist">🛒 待購買清單</button>
       <button class="tab-btn" data-tab="purchased">📚 已購買清單</button>
+      <button class="tab-btn" data-tab="bookshelf">🖼️ 藏書書架牆</button>
       <button class="tab-btn" data-tab="tracked">⭐ 追蹤系列來源</button>
       <button class="tab-btn" data-tab="stats">📈 統計・斷集・月曆</button>
       <button class="tab-btn" data-tab="settings">⚙️ 外附模組與系統設定</button>
@@ -1634,6 +1759,15 @@
   <div id="toast"></div>
 
   <main>
+    <!-- v4.0.0 GAS 升級提示橫幅 & 雲端異常消失列警報 -->
+    <div id="gas-upgrade-banner" style="display:none;padding:11px 15px;border-radius:12px;border:1.5px solid #c084fc;background:rgba(88,28,135,0.34);margin-bottom:12px;font-size:0.85rem;color:#f3e8ff;">
+      <strong>⚠️ 偵測到您的 Google Apps Script 尚未升級至 v4.0.0：</strong>
+      為了啟用 23 欄獨立屬性、Local-First 毫秒同步與 5 分頁行動 App，請至「⚙️ 外附模組與系統設定」複製新版 <code>Code.gs</code> 並於 GAS 部署新版本！
+    </div>
+    <div id="missing-rows-banner" style="display:none;padding:11px 15px;border-radius:12px;border:2px solid #ef4444;background:rgba(127,29,29,0.38);margin-bottom:12px;font-size:0.85rem;color:#fecaca;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+      <span id="missing-rows-text">⚠️ 偵測到雲端試算表有書籍列未經變更紀錄異常消失！</span>
+      <button type="button" class="btn btn-sm btn-danger" onclick="openMissingRowsModal()">🛡️ 立即檢視並決定刪除或一鍵補回</button>
+    </div>
     <!-- ==================== TAB 1: 每日新書勾選 ==================== -->
     <section id="tab-newbooks" class="tab-panel active">
       <div id="setup-wizard-banner" class="wizard-banner">
@@ -1785,6 +1919,8 @@
           <button id="btn-refresh-sheet" class="btn btn-primary">🔄 同步試算表</button>
           <button id="btn-sort-sheets" class="btn">🔢 重新依集數排序（小 → 大）</button>
           <button id="btn-transfer-checked-sheet" class="btn btn-success">📦 將試算表已勾選項目轉移至「已購買清單(新)」</button>
+          <button type="button" id="btn-sheet-protect-on" class="btn btn-sm" style="border-color:#22c55e;color:#86efac;" onclick="toggleSheetProtection(true)" title="鎖定試算表防止手滑誤刪／誤改，僅放行待購清單 A 欄自由打勾">🔒 啟用分頁保護鎖</button>
+          <button type="button" id="btn-sheet-protect-off" class="btn btn-sm" style="border-color:#f59e0b;color:#fde68a;" onclick="toggleSheetProtection(false)" title="暫時解除分頁保護鎖，恢復自由手動編輯">🔓 解除保護鎖</button>
         </div>
         <details style="margin-top:10px;padding:8px 12px;border-radius:10px;border:1px solid var(--border);background:rgba(15,23,42,0.45);">
           <summary style="cursor:pointer;font-size:0.84rem;font-weight:700;color:#cbd5e1;">
@@ -2029,6 +2165,63 @@
       </div>
     </section>
 
+    <!-- ==================== TAB: 🖼️ 藏書書架牆 (v4.0.0) ==================== -->
+    <section id="tab-bookshelf" class="tab-panel">
+      <div class="card">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;">
+          <div>
+            <h2 style="margin:0;">🖼️ 藏書書架牆（永久本機 WebP 封面・套書堆疊 ⇄ 單冊書架）</h2>
+            <div style="font-size:0.82rem;color:var(--muted);margin-top:2px;">
+              點擊套書卡片可展開該系列全部藏書；點擊單本封面可直接編輯 23 欄屬性（載體／閱讀／評分／書櫃／借閱／社團／純備註）。
+            </div>
+          </div>
+          <div class="toolbar">
+            <span id="shelf-vault-pill" class="badge badge-blue" style="font-size:0.78rem;">💾 本機永久封面：載入中...</span>
+            <button type="button" id="btn-shelf-drip-now" class="btn btn-sm btn-accent" onclick="triggerDripBackfillNow()" title="背景溫和補齊一批缺漏封面與書目並永久存成 WebP">🐢 立即滴灌補舊書封面</button>
+          </div>
+        </div>
+
+        <div class="toolbar" style="margin-bottom:8px;gap:7px;">
+          <button type="button" id="btn-shelf-mode-series" class="subtab-btn active" onclick="setBookshelfMode('series')">📦 套書卡片（預設）</button>
+          <button type="button" id="btn-shelf-mode-single" class="subtab-btn" onclick="setBookshelfMode('single')">📖 單冊書架</button>
+          <select id="shelf-filter-media" onchange="renderBookshelfWall()">
+            <option value="all">全部載體</option>
+            <option value="physical">📦 實體書</option>
+            <option value="ebook">📱 電子書</option>
+            <option value="lent">🤝 借出中</option>
+          </select>
+          <select id="shelf-filter-read" onchange="renderBookshelfWall()">
+            <option value="all">全部閱讀進度</option>
+            <option value="unread">📕 未看</option>
+            <option value="reading">📖 閱讀中</option>
+            <option value="read">✅ 已讀</option>
+          </select>
+          <select id="shelf-filter-pub" onchange="renderBookshelfWall()">
+            <option value="">全部出版社</option>
+          </select>
+          <select id="shelf-sort-field" onchange="renderBookshelfWall()">
+            <option value="buy_date">排序：購買日期</option>
+            <option value="publish_date">排序：出版日期</option>
+            <option value="series">排序：系列名稱</option>
+            <option value="title">排序：書名</option>
+            <option value="publisher">排序：出版社</option>
+            <option value="rating">排序：個人評分</option>
+            <option value="location">排序：書櫃位置</option>
+            <option value="circle">排序：社團名稱</option>
+          </select>
+          <button type="button" id="btn-shelf-sort-dir" class="btn btn-sm" onclick="toggleBookshelfSortDir()" title="切換升冪／降冪">▼ 降冪</button>
+          <select id="shelf-card-size" onchange="renderBookshelfWall()" title="調整書封卡片大小">
+            <option value="sm">小卡 (S)</option>
+            <option value="md" selected>中卡 (M)</option>
+            <option value="lg">大卡 (L)</option>
+          </select>
+          <input type="text" id="shelf-search" placeholder="搜尋書名／系列／作者／社團／書櫃／ISBN..." style="min-width:210px;flex:1;" oninput="renderBookshelfWall()" />
+        </div>
+        <div id="shelf-summary-bar" style="font-size:0.82rem;color:#93c5fd;margin-bottom:6px;"></div>
+        <div id="shelf-wall-grid" class="shelf-wall"></div>
+      </div>
+    </section>
+
     <!-- ==================== TAB 3: 追蹤系列來源 ==================== -->
     <section id="tab-tracked" class="tab-panel">
       <div class="card">
@@ -2134,13 +2327,14 @@
             <label style="display:inline-flex;align-items:center;gap:5px;font-size:0.82rem;color:#99f6e4;font-weight:700;cursor:pointer;margin-right:6px;">
               <input type="checkbox" id="chk-cal-mine-only" /> 🎯 只看我的書（關注／待購／追蹤）
             </label>
+            <button type="button" class="btn btn-sm btn-accent" onclick="openCalIcsExportModal()" title="縮小範圍（僅特別關注／未發售待購／逐本自訂勾選）匯出 .ics 行事曆檔，支援 iOS Apple 行事曆與 Google 行事曆">📥 匯出 .ics 行事曆（縮小範圍／自訂勾選）</button>
             <button id="btn-cal-prev" class="btn btn-sm">◀ 上個月</button>
             <strong id="cal-month-label" style="min-width:105px;text-align:center;color:#93c5fd;"></strong>
             <button id="btn-cal-today" class="btn btn-sm">本月</button>
             <button id="btn-cal-next" class="btn btn-sm">下個月 ▶</button>
           </div>
         </div>
-        <div style="font-size:0.8rem;color:var(--muted);margin-top:4px;">👑 金色框 = 特別關注 ｜ 🛒 青綠框 = 已在待購清單（自動合併實體／電子待購）｜ ⭐ 紫色框 = 追蹤續集 ｜ ✅ 綠框 = 已購買 ｜ 點擊書名直達書店</div>
+        <div style="font-size:0.8rem;color:var(--muted);margin-top:4px;">👑 金色框 = 特別關注 ｜ 🛒 青綠框 = 已在待購清單 ｜ ⭐ 紫色框 = 追蹤續集 ｜ ✅ 綠框 = 已購買 ｜ <strong>點擊月曆上任一本書可單獨加入 Apple / Google 行事曆或前往書店</strong></div>
         <div id="release-calendar" class="cal-grid"></div>
       </div>
     </section>
@@ -2298,6 +2492,52 @@
           <span style="font-size:0.85rem;color:var(--muted);margin-left:10px;">📋 後台 LOG 上限筆數（超過自動裁切舊紀錄）：</span>
           <input type="number" id="cfg-log-max" value="1000" min="100" max="20000" step="100" style="width:105px;" />
           <span style="font-size:0.82rem;color:var(--muted);">筆（100 ～ 20,000）</span>
+        </div>
+      </div>
+
+      <!-- v4.0.0：書架牆預設・每日滴灌補舊書・Local-First 本地優先・保護鎖與封面圖庫 -->
+      <div class="card" style="border-color:#3b82f6;">
+        <h2>🚀 v4.0.0 書架牆・每日滴灌補舊書・Local-First 同步與分頁保護鎖</h2>
+        <div class="form-grid">
+          <label>🐢 每日自動分段滴灌補舊書</label>
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
+            <label style="display:inline-flex;align-items:center;gap:6px;">
+              <input type="checkbox" id="cfg-drip-enabled" checked /> 每日自動刷新後，於背景溫和補齊缺漏封面與舊書資料
+            </label>
+            <span>每日上限：</span>
+            <input type="number" id="cfg-drip-limit" value="20" min="1" max="100" style="width:76px;" />
+            <span>本（預設 20 本，查無則冷卻 30 天）</span>
+            <button type="button" class="btn btn-sm btn-accent" onclick="triggerDripBackfillNow()">🐢 立即補一批</button>
+          </div>
+
+          <label>🖼️ 書架牆預設視角</label>
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
+            <select id="cfg-shelf-mode" style="max-width:260px;">
+              <option value="series">📦 套書卡片（預設・不洗版）</option>
+              <option value="single">📖 單冊書架展開</option>
+            </select>
+            <span id="cfg-vault-stats" style="font-size:0.82rem;color:#93c5fd;">💾 本機永久封面圖庫：統計中...</span>
+          </div>
+
+          <label>⚡ Local-First 本地優先同步</label>
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
+            <label style="display:inline-flex;align-items:center;gap:6px;">
+              <input type="checkbox" id="cfg-lf-enabled" checked /> 編輯／借還先秒存本機 SQLite，防抖批次推送雲端（需 GAS v4.0.0）
+            </label>
+            <span>防抖延遲：</span>
+            <input type="number" id="cfg-lf-debounce" value="6" min="2" max="30" style="width:68px;" />
+            <span>秒</span>
+          </div>
+
+          <label>🔒 Google 試算表分頁保護鎖</label>
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+            <button type="button" class="btn btn-sm btn-success" onclick="toggleSheetProtection(true)">🔒 啟用分頁保護鎖（待購放行 A 欄勾選）</button>
+            <button type="button" class="btn btn-sm btn-warn" onclick="toggleSheetProtection(false)">🔓 暫時解除保護鎖（自由手動編輯）</button>
+            <span id="cfg-protect-status" style="font-size:0.8rem;color:var(--muted);">保護鎖啟動後可大幅防止在 Google Sheets 誤刪列或改壞欄位。</span>
+          </div>
+        </div>
+        <div class="toolbar" style="margin-top:12px;">
+          <button type="button" id="btn-save-v4-opts" class="btn btn-primary" onclick="saveAllConfig()">💾 儲存 v4.0.0 偏好設定</button>
         </div>
       </div>
 
@@ -2684,8 +2924,19 @@
         <div class="bv-field"><label for="eb-store">書店／會場來源</label><input type="text" id="eb-store" /></div>
         <div class="bv-field"><label for="eb-isbn">ISBN / 條碼</label><input type="text" id="eb-isbn" /></div>
         <div class="bv-field full"><label for="eb-url">商品連結</label><input type="text" id="eb-url" /></div>
+        <div class="bv-field" id="eb-media-wrap">
+          <label for="eb-media-type">📦 載體類型（獨立欄位 N）</label>
+          <select id="eb-media-type">
+            <option value="實體書">📦 實體書</option>
+            <option value="電子書">📱 電子書</option>
+          </select>
+        </div>
+        <div class="bv-field" id="eb-circle-wrap">
+          <label for="eb-circle">🎨 社團名稱（同人誌用・獨立欄位 T）</label>
+          <input type="text" id="eb-circle" placeholder="一般商業書可留空" />
+        </div>
         <div class="bv-field" id="eb-read-wrap">
-          <label for="eb-read-status">📖 閱讀進度（自動寫入備註標籤）</label>
+          <label for="eb-read-status">📖 閱讀進度（獨立欄位 O）</label>
           <select id="eb-read-status">
             <option value="">不標記</option>
             <option value="unread">📕 未看（積書）</option>
@@ -2694,7 +2945,7 @@
           </select>
         </div>
         <div class="bv-field" id="eb-rating-wrap">
-          <label for="eb-rating">⭐ 個人評分</label>
+          <label for="eb-rating">⭐ 個人評分（獨立欄位 P）</label>
           <select id="eb-rating">
             <option value="0">未評分</option>
             <option value="5">★★★★★（5 星神作）</option>
@@ -2704,12 +2955,16 @@
             <option value="1">★☆☆☆☆（1 星不推）</option>
           </select>
         </div>
-        <div class="bv-field" id="eb-loc-wrap"><label for="eb-location">🗄️ 書櫃收納位置</label><input type="text" id="eb-location" placeholder="例：A櫃-3層 / 防潮箱2" /></div>
+        <div class="bv-field" id="eb-loc-wrap"><label for="eb-location">🗄️ 書櫃收納位置（獨立欄位 Q）</label><input type="text" id="eb-location" placeholder="例：A櫃-3層 / 防潮箱2" /></div>
         <div class="bv-field" id="eb-cond-wrap">
-          <label for="eb-condition">📦 書況／拆封狀態</label>
+          <label for="eb-condition">📦 書況／拆封狀態（獨立欄位 R）</label>
           <input type="text" id="eb-condition" placeholder="例：全新未拆 / 已包書套 / 二手" />
         </div>
-        <div class="bv-field full"><label for="eb-note">備註（可保留 [電子書] 或 [借出:對象|日期] 標籤）</label><input type="text" id="eb-note" /></div>
+        <div class="bv-field full" id="eb-loan-wrap">
+          <label for="eb-loan">🤝 借閱狀態（獨立欄位 S，格式：對象 | YYYY-MM-DD，清空即歸還）</label>
+          <input type="text" id="eb-loan" placeholder="例：小明 | 2026-12-24（未借出留空）" />
+        </div>
+        <div class="bv-field full"><label for="eb-note">📝 個人純備註（欄位 M・不再混雜系統標籤）</label><input type="text" id="eb-note" /></div>
       </div>
       <div class="modal-actions" style="margin-top:12px;display:flex;flex-direction:row;justify-content:flex-end;gap:8px;">
         <button type="button" id="btn-eb-cancel" class="btn">取消</button>
@@ -3118,6 +3373,46 @@
     </div>
   </div>
 
+  <!-- v4.0.0 套書書架展開抽屜彈窗 -->
+  <div id="shelf-series-modal" class="modal-backdrop">
+    <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:860px;width:95%;max-height:90vh;overflow-y:auto;padding:18px 22px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">
+        <h3 id="ssm-title" style="margin:0;color:#93c5fd;">📚 套書收藏明細</h3>
+        <button type="button" class="btn btn-sm" onclick="document.getElementById('shelf-series-modal').classList.remove('open')">關閉</button>
+      </div>
+      <div id="ssm-grid" class="shelf-wall sz-sm"></div>
+    </div>
+  </div>
+
+  <!-- v4.0.0 行事曆單本加入與縮小範圍／自訂勾選匯出 .ics 彈窗 -->
+  <div id="cal-ics-modal" class="modal-backdrop">
+    <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:720px;width:95%;max-height:90vh;overflow-y:auto;padding:18px 22px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+        <h3 id="cim-title" style="margin:0;color:#93c5fd;">📅 匯出新書發售日到個人行事曆（iOS / Android）</h3>
+        <button type="button" class="btn btn-sm" onclick="document.getElementById('cal-ics-modal').classList.remove('open')">關閉</button>
+      </div>
+      <div id="cim-body"></div>
+    </div>
+  </div>
+
+  <!-- v4.0.0 雲端異常消失列確認／補回彈窗 -->
+  <div id="missing-rows-modal" class="modal-backdrop">
+    <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:720px;width:95%;max-height:88vh;overflow-y:auto;border-color:#ef4444;padding:18px 22px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+        <h3 style="margin:0;color:#fecaca;">🛡️ 偵測到雲端試算表有異常消失的書籍列</h3>
+        <button type="button" class="btn btn-sm" onclick="document.getElementById('missing-rows-modal').classList.remove('open')">暫時關閉</button>
+      </div>
+      <div style="font-size:0.84rem;color:#cbd5e1;margin-bottom:10px;">
+        以下書籍原本存在於本機主庫，但在雲端試算表中<strong>沒有變更日誌卻消失了</strong>（可能是手滑刪列）。您要將它們一鍵補回雲端，還是確認這是您親自刪除的？
+      </div>
+      <div id="mrm-list" style="display:flex;flex-direction:column;gap:6px;max-height:45vh;overflow-y:auto;margin-bottom:12px;"></div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-success" onclick="resolveMissingRows('restore')">♻️ 一鍵從本機主庫補回雲端（推薦）</button>
+        <button type="button" class="btn btn-danger" onclick="resolveMissingRows('confirm_delete')">✅ 確認是我刪的（清除警告）</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Floating bottom bar for Tab 1 -->
   <div id="newbooks-action-bar" class="action-bar">
     <div class="toolbar">
@@ -3509,13 +3804,14 @@
           ${b.is_restricted ? `<span class="cover-tag r18">18+</span>` : ""}
         </div>
       `;
-      if (isPlaceholderImg(b.image_url)) {
+      const imgSrc = b.local_cover_url || b.image_url;
+      if (isPlaceholderImg(imgSrc)) {
         return `<div class="cover-wrap">${fallbackHtml}</div>`;
       }
       const jpTag = b.cover_is_jp ? `<span class="cover-tag" title="由日文原書名自動補抓之日版暫代封面">🇯🇵 日版</span>` : "";
       return `
         <div class="cover-wrap">
-          <img class="book-cover" src="${esc(b.image_url)}" alt="" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" />
+          <img class="book-cover" src="${esc(imgSrc)}" alt="" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" />
           <div class="cover-fallback" style="display:none;background:${pubStyle.grad};">
             <div>${esc(shortName)}</div>
             ${volLine ? `<div style="margin-top:2px;color:#fde68a;">${esc(volLine)}</div>` : ""}
@@ -3756,11 +4052,33 @@
       renderBooks();
     }
 
+    const NEWBOOKS_LS_KEY = "bt_newbooks_cache_v4";
+
     async function loadCachedBooks(autoCheckTracked = true) {
       try {
         const data = await api("/api/books");
-        applyBooksData(data, autoCheckTracked);
-      } catch (e) {}
+        if (data && Array.isArray(data.books) && data.books.length > 0) {
+          applyBooksData(data, autoCheckTracked);
+          try { localStorage.setItem(NEWBOOKS_LS_KEY, JSON.stringify({ fetched_at: data.fetched_at, books: data.books, reports: data.reports, raw_count: data.raw_count, deduped_count: data.deduped_count })); } catch (_) {}
+          return;
+        }
+        // 後端暫空時，自動嘗試由瀏覽器 localStorage 雙層離線快取兜底顯示（避免久開變空白）
+        try {
+          const cached = JSON.parse(localStorage.getItem(NEWBOOKS_LS_KEY) || "null");
+          if (cached && Array.isArray(cached.books) && cached.books.length > 0) {
+            applyBooksData(cached, autoCheckTracked);
+            return;
+          }
+        } catch (_) {}
+        applyBooksData(data || { books: [], reports: [] }, autoCheckTracked);
+      } catch (e) {
+        try {
+          const cached = JSON.parse(localStorage.getItem(NEWBOOKS_LS_KEY) || "null");
+          if (cached && Array.isArray(cached.books) && cached.books.length > 0) {
+            applyBooksData(cached, autoCheckTracked);
+          }
+        } catch (_) {}
+      }
     }
 
     document.getElementById("btn-fetch").addEventListener("click", async () => {
@@ -4553,12 +4871,37 @@
       window.open(finalUrl, "_blank", "noopener,noreferrer");
     };
 
-    window.openEditBookModal = (sheetType, idx) => {
+    function extractRowAttrsJs(r) {
+      const nt = parseBookNoteTagsJs(r["備註"] || "");
+      const lendOld = parseLendingTagJs(r["備註"] || "");
+      const mediaCol = String(r["載體類型"] || "").trim();
+      const mediaType = (mediaCol === "電子書" || mediaCol === "實體書") ? mediaCol : (nt.is_ebook ? "電子書" : "");
+      const readMapCn = { "未看": "unread", "閱讀中": "reading", "已讀": "read", unread: "unread", reading: "reading", read: "read" };
+      const readRaw = String(r["閱讀進度"] || "").trim();
+      const readStatus = readRaw ? (readMapCn[readRaw] || "") : (nt.read_status || "");
+      const rateNum = parseInt(String(r["個人評分"] || ""), 10);
+      const rating = (!isNaN(rateNum) && rateNum >= 1 && rateNum <= 5) ? rateNum : (nt.rating || 0);
+      const location = String(r["書櫃位置"] || "").trim() || nt.location || "";
+      const condition = String(r["書況"] || "").trim() || nt.condition || "";
+      const circle = String(r["社團"] || "").trim();
+      let loan = null;
+      const loanCol = String(r["借閱狀態"] || "").trim();
+      if (loanCol) {
+        const ps = loanCol.split("|");
+        loan = { borrower: (ps[0] || "").trim(), date: (ps[1] || "").trim() };
+      } else if (lendOld) {
+        loan = lendOld;
+      }
+      return { mediaType, read_status: readStatus, rating, location, condition, circle, loan };
+    }
+
+    window.openEditBookModal = (sheetType, idx, directRowObj) => {
       const list = (sheetType === "purchased") ? (state._purchasedRendered || []) : (state._wishlistRendered || []);
-      const r = list[idx];
+      const r = directRowObj || list[idx];
       if (!r) return;
       state._editCtx = {
         sheetType,
+        record_id: String(r["系統ID"] || ""),
         book_key: String(r["辨識鍵"] || r["書名"] || ""),
         orig_title: String(r["書名"] || ""),
         orig_isbn: String(r["ISBN"] || ""),
@@ -4574,15 +4917,21 @@
       document.getElementById("eb-buydate").value = r["購買日期"] || "";
       const isPur = (sheetType === "purchased");
       document.getElementById("eb-buydate-wrap").style.display = isPur ? "flex" : "none";
-      ["eb-read-wrap", "eb-rating-wrap", "eb-loc-wrap", "eb-cond-wrap"].forEach(id => {
+      ["eb-read-wrap", "eb-rating-wrap", "eb-loc-wrap", "eb-cond-wrap", "eb-loan-wrap"].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.style.display = isPur ? "flex" : "none";
       });
-      const nt = parseBookNoteTagsJs(r["備註"] || "");
-      document.getElementById("eb-read-status").value = nt.read_status || "";
-      document.getElementById("eb-rating").value = String(nt.rating || 0);
-      document.getElementById("eb-location").value = nt.location || "";
-      document.getElementById("eb-condition").value = nt.condition || "";
+      const attrs = extractRowAttrsJs(r);
+      const mtEl = document.getElementById("eb-media-type");
+      if (mtEl) mtEl.value = attrs.mediaType || (sheetType === "ebook" ? "電子書" : (isPur && classifyPurchasedRow(r) === "ebook" ? "電子書" : "實體書"));
+      const cirEl = document.getElementById("eb-circle");
+      if (cirEl) cirEl.value = attrs.circle || "";
+      document.getElementById("eb-read-status").value = attrs.read_status || "";
+      document.getElementById("eb-rating").value = String(attrs.rating || 0);
+      document.getElementById("eb-location").value = attrs.location || "";
+      document.getElementById("eb-condition").value = attrs.condition || "";
+      const loanEl = document.getElementById("eb-loan");
+      if (loanEl) loanEl.value = attrs.loan ? (attrs.loan.date ? `${attrs.loan.borrower} | ${attrs.loan.date}` : attrs.loan.borrower) : "";
       document.getElementById("eb-list-price").value = r["定價"] || "";
       document.getElementById("eb-sale-price").value = r["優惠價"] || "";
       document.getElementById("eb-store").value = r["書店來源"] || "";
@@ -4600,13 +4949,22 @@
       if (!ctx) return;
       const title = document.getElementById("eb-title").value.trim();
       if (!title) return showToast("書名不可為空", true);
+      const isV4 = isCloudGasV4();
+      const cnReadMap = { unread: "未看", reading: "閱讀中", read: "已讀" };
+      const rsCode = document.getElementById("eb-read-status").value;
+      const ratingVal = parseInt(document.getElementById("eb-rating").value || "0", 10);
+      const locVal = document.getElementById("eb-location").value.trim();
+      const condVal = document.getElementById("eb-condition").value.trim();
+      const mediaVal = document.getElementById("eb-media-type")?.value || "實體書";
+      const circleVal = document.getElementById("eb-circle")?.value.trim() || "";
+      const loanVal = document.getElementById("eb-loan")?.value.trim() || "";
       let finalNote = document.getElementById("eb-note").value.trim();
-      if (ctx.sheetType === "purchased") {
+      if (ctx.sheetType === "purchased" && !isV4) {
         finalNote = updateBookNoteTagsJs(finalNote, {
-          read_status: document.getElementById("eb-read-status").value,
-          rating: parseInt(document.getElementById("eb-rating").value || "0", 10),
-          location: document.getElementById("eb-location").value.trim(),
-          condition: document.getElementById("eb-condition").value.trim(),
+          read_status: rsCode,
+          rating: ratingVal,
+          location: locVal,
+          condition: condVal,
         });
       }
       const updates = {
@@ -4621,20 +4979,28 @@
         store: document.getElementById("eb-store").value.trim(),
         isbn: document.getElementById("eb-isbn").value.trim(),
         url: document.getElementById("eb-url").value.trim(),
+        media_type: mediaVal,
+        circle: circleVal,
         note: finalNote,
       };
       if (ctx.sheetType === "purchased") {
         updates.purchased_date = document.getElementById("eb-buydate").value.trim();
+        updates.read_status = cnReadMap[rsCode] || "";
+        updates.rating = ratingVal > 0 ? ratingVal : "";
+        updates.location = locVal;
+        updates.condition = condVal;
+        updates.loan_status = loanVal;
       }
       const btn = document.getElementById("btn-eb-save");
       btn.disabled = true;
       btn.textContent = "⏳ 儲存中...";
       try {
-        await api("/api/sheet/update_book", {
+        const res = await api("/api/sheet/update_book", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             sheet_type: ctx.sheetType,
+            record_id: ctx.record_id || "",
             book_key: ctx.book_key,
             orig_title: ctx.orig_title,
             orig_isbn: ctx.orig_isbn,
@@ -4642,7 +5008,8 @@
           }),
         });
         document.getElementById("edit-book-modal").classList.remove("open");
-        showToast(`💾 已更新：《${title}》`);
+        if (res && res.sync_status) updateSyncStatusUI(res.sync_status);
+        showToast(res && res.local_first ? `⚡ 已秒存本機並排隊同步雲端：《${title}》` : `💾 已更新：《${title}》`);
         await loadCachedSheetState();
         await loadCachedBooks(false);
       } catch (e) {
@@ -4705,8 +5072,10 @@
         const ov = document.getElementById("sheet-overview");
         if (ov) ov.innerHTML = `<div>已連線！目前所有分頁（舊分頁皆原封不動保留備份）：</div><div style="margin-top:6px;">${sheetsHtml}</div>`;
       }
+      if (res.sync_status) updateSyncStatusUI(res.sync_status);
       renderWishlistTable();
       renderPurchasedTable();
+      renderBookshelfWall();
       renderTrackedTable();
       renderExtraSheetsRolesUI();
     }
@@ -5079,6 +5448,9 @@
     }
 
     function classifyPurchasedRow(r) {
+      const mediaCol = String(r["載體類型"] || "").trim();
+      if (mediaCol === "電子書") return "ebook";
+      if (mediaCol === "實體書") return "physical";
       const note = String(r["備註"] || "");
       if (note.includes("電子書")) return "ebook";
       const pub = String(r["出版社"] || "").trim();
@@ -5094,7 +5466,8 @@
       if (!tbody) return;
       const todayMs = new Date(getLocalTodayStr() + "T00:00:00").getTime();
       const allRows = (state.sheetState.purchased || []).map((r, idx) => {
-        const lend = parseLendingTagJs(r["備註"]);
+        const attrs = extractRowAttrsJs(r);
+        const lend = attrs.loan;
         let daysLent = 0;
         if (lend && lend.date && /^\d{4}-\d{2}-\d{2}/.test(lend.date)) {
           const dMs = new Date(lend.date.slice(0, 10) + "T00:00:00").getTime();
@@ -5106,7 +5479,7 @@
           _kind: classifyPurchasedRow(r),
           _lend: lend,
           _daysLent: daysLent,
-          _tags: parseBookNoteTagsJs(r["備註"]),
+          _tags: attrs,
           _vipSort: isRowMatchedVip(r["書名"], r["作者"]).isVip,
         };
       });
@@ -5795,6 +6168,24 @@
       document.getElementById("cfg-log-max").value = maxEntries;
       document.getElementById("log-quick-max").value = maxEntries;
 
+      // v4.0.0：每日滴灌・書架預設視角・Local-First 本地優先
+      const dbCfg = state.config.drip_backfill || {};
+      const dripEn = document.getElementById("cfg-drip-enabled");
+      if (dripEn) dripEn.checked = dbCfg.enabled !== false;
+      const dripLim = document.getElementById("cfg-drip-limit");
+      if (dripLim) dripLim.value = dbCfg.daily_limit || 20;
+      const spCfg = state.config.shelf_prefs || {};
+      const shelfSel = document.getElementById("cfg-shelf-mode");
+      if (shelfSel) shelfSel.value = (spCfg.default_mode === "single") ? "single" : "series";
+      if (!state._shelfModeUserTouched) {
+        state.shelfMode = (spCfg.default_mode === "single") ? "single" : "series";
+      }
+      const lfCfg = state.config.local_first || {};
+      const lfEn = document.getElementById("cfg-lf-enabled");
+      if (lfEn) lfEn.checked = lfCfg.enabled !== false;
+      const lfDeb = document.getElementById("cfg-lf-debounce");
+      if (lfDeb) lfDeb.value = lfCfg.debounce_sec || 6;
+
       // 主動通知與條碼槍設定
       const notif = state.config.notifications || {};
       document.getElementById("cfg-notif-toast").checked = notif.windows_toast_enabled !== false;
@@ -5920,6 +6311,20 @@
         },
         logging: {
           max_entries: parseInt(document.getElementById("cfg-log-max").value || "1000", 10),
+        },
+        drip_backfill: {
+          ...(state.config.drip_backfill || {}),
+          enabled: document.getElementById("cfg-drip-enabled")?.checked !== false,
+          daily_limit: Math.max(1, Math.min(100, parseInt(document.getElementById("cfg-drip-limit")?.value || "20", 10) || 20)),
+        },
+        shelf_prefs: {
+          ...(state.config.shelf_prefs || {}),
+          default_mode: document.getElementById("cfg-shelf-mode")?.value === "single" ? "single" : "series",
+        },
+        local_first: {
+          ...(state.config.local_first || {}),
+          enabled: document.getElementById("cfg-lf-enabled")?.checked !== false,
+          debounce_sec: Math.max(2, Math.min(30, parseInt(document.getElementById("cfg-lf-debounce")?.value || "6", 10) || 6)),
         },
         notifications: {
           windows_toast_enabled: document.getElementById("cfg-notif-toast").checked,
@@ -7419,9 +7824,9 @@
       for (let d = 1; d <= daysInMonth; d++) {
         const ds = `${yr}-${String(mo + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
         const list = (filteredByDate[ds] || []).slice().sort((a, b) => _calBookRank(b) - _calBookRank(a));
-        const itemsHtml = list.slice(0, 5).map(b => {
+        const itemsHtml = list.slice(0, 5).map((b, bIdx) => {
           const cls = b._calKind !== "normal" ? b._calKind : "";
-          return `<a class="cal-book ${cls}" href="${esc(b.url || '#')}" target="_blank" title="${esc(b.title)}（${esc(b.publisher || '')}｜${esc(b._calStatusLabel || '')}）">${b._calPrefix}${esc(b.title)}</a>`;
+          return `<a class="cal-book ${cls}" href="javascript:void(0)" onclick="openSingleCalIcsModal('${ds}', ${bIdx})" title="${esc(b.title)}（點擊加入 Apple/Google 行事曆或開啟書店頁）">${b._calPrefix}${esc(b.title)}</a>`;
         }).join("") + (list.length > 5 ? `<button type="button" class="cal-more-btn" onclick="openCalDayModal('${ds}')">＋還有 ${list.length - 5} 本（查看全部）</button>` : "");
         cells += `<div class="cal-cell ${ds === todayStr ? "today" : ""}"><div class="cal-day"><span>${d} 日</span>${list.length ? `<span style="color:#93c5fd;cursor:pointer;" onclick="openCalDayModal('${ds}')" title="點此展開當日全部發售書單">(${list.length})</span>` : ""}</div>${itemsHtml}</div>`;
       }
@@ -8961,6 +9366,8 @@
       await loadSchedulerStatus();
       await loadBarcodeStatus();
       await loadLogs();
+      await pollSyncStatus();
+      await loadCoverVaultStats();
       const planRes = await api("/api/sheet/migrate/plan").catch(() => null);
       if (planRes && planRes.plan) renderMigrationPlan(planRes.plan);
       if (state.config.gas_url && qs.get("demo") !== "1") refreshSheetState();
@@ -8969,9 +9376,9 @@
         renderReleaseCalendar();
       }
 
-      // 定期同步排程狀態、條碼槍連刷動態與即時 LOG
+      // 定期同步排程狀態、條碼槍連刷動態、Sync Pill 與即時 LOG
       if (qs.get("demo") !== "1") {
-        setInterval(() => { loadSchedulerStatus(false); }, 5000);
+        setInterval(() => { loadSchedulerStatus(false); pollSyncStatus(); }, 5000);
         setInterval(() => {
           if (document.getElementById("tab-sheet").classList.contains("active")) loadBarcodeStatus();
         }, 700);
@@ -8982,6 +9389,430 @@
         }, 3000);
       }
     })();
+
+    // ==================== v4.0.0：藏書書架牆・Local-First 同步膠囊・保護鎖・滴灌補舊書・單本與自訂 .ics 行事曆 ====================
+    state.shelfMode = state.shelfMode || "series";
+    state.shelfSortDir = "desc";
+    state._syncStatus = {};
+
+    function isCloudGasV4() {
+      const v = String((state.sheetState && state.sheetState.version) || (state._syncStatus && state._syncStatus.sheet_version) || "").trim();
+      if (!v) return false;
+      const p = v.split(".").map(x => parseInt(x, 10) || 0);
+      return (p[0] || 0) >= 4;
+    }
+
+    function updateSyncStatusUI(syncObj) {
+      if (!syncObj) return;
+      state._syncStatus = syncObj;
+      const pill = document.getElementById("btn-sync-pill");
+      if (pill) {
+        pill.className = "sync-pill";
+        const st = syncObj.state || "synced";
+        const pend = Number(syncObj.pending_count || 0);
+        if (st === "upgrade_required" || (syncObj.sheet_version && syncObj.v4_compatible === false)) {
+          pill.classList.add("st-upgrade");
+          pill.textContent = "⚠️ 請升級 GAS v4.0.0";
+        } else if (st === "offline") {
+          pill.classList.add("st-offline");
+          pill.textContent = pend > 0 ? `🔴 離線暫存（待上傳 ${pend} 筆・點我重試）` : "🔴 離線模式";
+        } else if (st === "syncing") {
+          pill.classList.add("st-pending");
+          pill.textContent = `⏳ 正在推送 ${pend} 筆至雲端...`;
+        } else if (pend > 0) {
+          pill.classList.add("st-pending");
+          pill.textContent = `🟡 待上傳 ${pend} 筆（點我立刻推）`;
+        } else {
+          pill.textContent = "🟢 已同步雲端";
+        }
+      }
+      const upgBanner = document.getElementById("gas-upgrade-banner");
+      if (upgBanner) {
+        const needUpg = Boolean(syncObj.sheet_version && syncObj.v4_compatible === false);
+        upgBanner.style.display = needUpg ? "block" : "none";
+      }
+      const missBanner = document.getElementById("missing-rows-banner");
+      if (missBanner) {
+        const mCnt = Number(syncObj.missing_count || 0);
+        if (mCnt > 0) {
+          missBanner.style.display = "flex";
+          const txt = document.getElementById("missing-rows-text");
+          if (txt) txt.textContent = `⚠️ 偵測到雲端試算表有 ${mCnt} 筆書籍未經變更紀錄異常消失（疑手滑誤刪）！`;
+        } else {
+          missBanner.style.display = "none";
+        }
+      }
+      const protSt = document.getElementById("cfg-protect-status");
+      if (protSt && typeof syncObj.protection_enabled === "boolean") {
+        protSt.textContent = syncObj.protection_enabled
+          ? "🔒 目前狀態：已啟用保護鎖（待購清單 A 欄勾選暢通無阻，其餘欄位受防誤刪保護）"
+          : "🔓 目前狀態：未啟用保護鎖（可自由手動編輯所有儲存格）";
+      }
+    }
+
+    async function pollSyncStatus() {
+      try {
+        const res = await api("/api/sync/status");
+        if (res && res.sync) updateSyncStatusUI(res.sync);
+      } catch (_) {}
+    }
+
+    window.handleSyncPillClick = async () => {
+      try {
+        const res = await api("/api/sync/flush", { method: "POST" });
+        if (res.status) updateSyncStatusUI(res.status);
+        showToast(res.pushed > 0 ? `✅ 已立即將 ${res.pushed} 筆本機修改推送至雲端！` : "🟢 本機與雲端已完全同步！");
+        await loadCachedSheetState();
+      } catch (e) {
+        showToast("同步失敗：" + e.message, true);
+        pollSyncStatus();
+      }
+    };
+
+    window.openMissingRowsModal = () => {
+      const rows = (state._syncStatus && state._syncStatus.missing_rows) || [];
+      const box = document.getElementById("mrm-list");
+      box.innerHTML = rows.map(m => `
+        <div class="conflict-item" style="border-color:#f87171;">
+          <strong>[${esc(m.sheet_label || m.sheet_type)}] ${esc(m.title)}</strong>
+          <div style="font-size:0.78rem;color:#cbd5e1;">系統ID：<code>${esc(m.record_id || "無")}</code>｜出版社：${esc((m.row && m.row["出版社"]) || "—")}</div>
+        </div>
+      `).join("") || `<div style="color:var(--muted);">目前無異常消失列。</div>`;
+      document.getElementById("missing-rows-modal").classList.add("open");
+    };
+
+    window.resolveMissingRows = async (action) => {
+      try {
+        const res = await api("/api/sync/missing_resolve", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action }),
+        });
+        document.getElementById("missing-rows-modal").classList.remove("open");
+        showToast(action === "restore" ? `♻️ 已將 ${res.restored || 0} 筆消失書籍補回雲端試算表！` : "✅ 已確認刪除並關閉警告");
+        await pollSyncStatus();
+        await loadCachedSheetState();
+      } catch (e) { showToast("處理失敗：" + e.message, true); }
+    };
+
+    window.toggleSheetProtection = async (enabled) => {
+      try {
+        await api("/api/sheet/protection", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: !!enabled }),
+        });
+        showToast(enabled ? "🔒 已啟用試算表分頁保護鎖（待購 A 欄勾選仍完全暢通）！" : "🔓 已暫時解除分頁保護鎖，可自由編輯試算表！");
+        await pollSyncStatus();
+      } catch (e) { showToast("切換分頁保護鎖失敗（請確認 GAS 已升級至 v4.0.0）：" + e.message, true); }
+    };
+
+    async function loadCoverVaultStats() {
+      try {
+        const res = await api("/api/covers/stats");
+        const v = res && res.vault;
+        if (!v) return;
+        const txt = `💾 本機永久封面：${v.count} 張（${v.total_mb} MB）`;
+        const p1 = document.getElementById("shelf-vault-pill");
+        const p2 = document.getElementById("cfg-vault-stats");
+        if (p1) p1.textContent = txt;
+        if (p2) p2.textContent = txt + "（存於 data/covers/，永不失效）";
+      } catch (_) {}
+    }
+
+    window.triggerDripBackfillNow = async () => {
+      try {
+        const lim = parseInt(document.getElementById("cfg-drip-limit")?.value || "20", 10) || 20;
+        const res = await api("/api/drip/run_now", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ max_books: lim }),
+        });
+        showToast(`🐢 ${res.message || "已於背景啟動本輪滴灌補舊書（最多 " + lim + " 本）"}`);
+        setTimeout(() => { loadCoverVaultStats(); loadCachedSheetState(); }, 6000);
+      } catch (e) { showToast(e.message, true); }
+    };
+
+    // ==================== 電腦端獨立「🖼️ 藏書書架牆」渲染 ====================
+    window.setBookshelfMode = (m) => {
+      state.shelfMode = (m === "single") ? "single" : "series";
+      state._shelfModeUserTouched = true;
+      renderBookshelfWall();
+    };
+    window.toggleBookshelfSortDir = () => {
+      state.shelfSortDir = (state.shelfSortDir === "desc") ? "asc" : "desc";
+      const btn = document.getElementById("btn-shelf-sort-dir");
+      if (btn) btn.textContent = state.shelfSortDir === "desc" ? "▼ 降冪" : "▲ 升冪";
+      renderBookshelfWall();
+    };
+
+    function _shelfSortVal(r, field, attrs) {
+      if (field === "rating") return Number(attrs.rating || 0);
+      if (field === "buy_date") return String(r["購買日期"] || "");
+      if (field === "publish_date") return String(r["出版日"] || "");
+      if (field === "series") return extractSeriesNameFromTitle(r["書名"] || "");
+      if (field === "publisher") return String(r["出版社"] || "");
+      if (field === "location") return String(attrs.location || "");
+      if (field === "circle") return String(attrs.circle || "");
+      return String(r["書名"] || "");
+    }
+
+    function renderBookshelfWall() {
+      const grid = document.getElementById("shelf-wall-grid");
+      if (!grid) return;
+      const sz = document.getElementById("shelf-card-size")?.value || "md";
+      grid.className = "shelf-wall" + (sz === "sm" ? " sz-sm" : (sz === "lg" ? " sz-lg" : ""));
+      document.getElementById("btn-shelf-mode-series")?.classList.toggle("active", state.shelfMode === "series");
+      document.getElementById("btn-shelf-mode-single")?.classList.toggle("active", state.shelfMode === "single");
+
+      const raw = (state.sheetState.purchased || []).map((r, i) => ({
+        r, i, kind: classifyPurchasedRow(r), attrs: extractRowAttrsJs(r), series: extractSeriesNameFromTitle(r["書名"] || ""),
+      }));
+
+      // 更新出版社篩選選單（保留目前選取值）
+      const pubSel = document.getElementById("shelf-filter-pub");
+      if (pubSel) {
+        const curPub = pubSel.value;
+        const pubs = [...new Set(raw.map(x => String(x.r["出版社"] || "").trim()).filter(Boolean))].sort();
+        pubSel.innerHTML = `<option value="">全部出版社 (${pubs.length})</option>` + pubs.map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join("");
+        if (pubs.includes(curPub)) pubSel.value = curPub;
+      }
+
+      const fMedia = document.getElementById("shelf-filter-media")?.value || "all";
+      const fRead = document.getElementById("shelf-filter-read")?.value || "all";
+      const fPub = document.getElementById("shelf-filter-pub")?.value || "";
+      const kw = (document.getElementById("shelf-search")?.value || "").trim().toLowerCase();
+      const sField = document.getElementById("shelf-sort-field")?.value || "buy_date";
+      const mult = state.shelfSortDir === "asc" ? 1 : -1;
+
+      const filtered = raw.filter(x => {
+        if (fMedia === "physical" && x.kind !== "physical") return false;
+        if (fMedia === "ebook" && x.kind !== "ebook") return false;
+        if (fMedia === "lent" && !x.attrs.loan) return false;
+        if (fRead !== "all" && (x.attrs.read_status || "unread") !== fRead) return false;
+        if (fPub && String(x.r["出版社"] || "").trim() !== fPub) return false;
+        if (kw) {
+          const hay = `${x.r["書名"]} ${x.series} ${x.r["作者"]} ${x.r["出版社"]} ${x.attrs.circle} ${x.attrs.location} ${x.r["ISBN"] || ""} ${x.r["備註"] || ""}`.toLowerCase();
+          if (!hay.includes(kw)) return false;
+        }
+        return true;
+      });
+
+      filtered.sort((a, b) => {
+        const va = _shelfSortVal(a.r, sField, a.attrs);
+        const vb = _shelfSortVal(b.r, sField, b.attrs);
+        if (typeof va === "number" && typeof vb === "number") return (va - vb) * mult;
+        return String(va).localeCompare(String(vb), "zh-Hant-TW", { numeric: true }) * mult;
+      });
+
+      state._shelfFiltered = filtered;
+      const bar = document.getElementById("shelf-summary-bar");
+      if (!filtered.length) {
+        if (bar) bar.textContent = "目前書架無符合條件的藏書。";
+        grid.innerHTML = `<div style="grid-column:1/-1;text-align:center;color:var(--muted);padding:32px;">目前沒有符合條件的已購藏書（請先同步試算表或放寬篩選條件）</div>`;
+        return;
+      }
+
+      if (state.shelfMode === "series") {
+        const map = new Map();
+        filtered.forEach(x => {
+          if (!map.has(x.series)) map.set(x.series, { name: x.series, items: [], cover: "", pub: x.r["出版社"] || "", kind: x.kind });
+          const g = map.get(x.series);
+          g.items.push(x);
+          if (!g.cover && x.r._cover_url) g.cover = x.r._cover_url;
+        });
+        const groups = Array.from(map.values());
+        state._shelfGroups = groups;
+        if (bar) bar.textContent = `📦 套書書架視角：顯示 ${groups.length} 套系列（合計 ${filtered.length} 冊藏書・點套書卡片展開逐冊檢視與編輯）`;
+        grid.innerHTML = groups.slice(0, 400).map((g, gi) => {
+          const pStyle = PUB_STYLE[g.pub] || { grad: "linear-gradient(145deg,#1e3a8a,#0f172a)" };
+          const img = g.cover ? `<img src="${esc(g.cover)}" loading="lazy" alt="" onerror="this.style.display='none'" />` : "";
+          return `
+            <div class="shelf-card series-stack" onclick="openShelfSeriesDrawer(${gi})">
+              <div class="shelf-cov" style="background:${pStyle.grad};">
+                ${img}
+                <span class="shelf-cov-media">${g.kind === "ebook" ? "📱 電子" : "📦 實體"}</span>
+                <span class="shelf-cov-pill">共 ${g.items.length} 冊</span>
+                <div class="shelf-cov-fb">${esc(g.name.slice(0, 26))}</div>
+              </div>
+              <div class="shelf-meta">
+                <div class="shelf-title">${esc(g.name)}</div>
+                <div class="shelf-sub">${esc(g.pub || "未知出版社")}</div>
+              </div>
+            </div>
+          `;
+        }).join("");
+        return;
+      }
+
+      if (bar) bar.textContent = `📖 單冊書架視角：顯示 ${Math.min(filtered.length, 400)} / 共 ${filtered.length} 冊（點擊書封直接編輯 23 欄）`;
+      grid.innerHTML = filtered.slice(0, 400).map((x, idx) => {
+        const pStyle = PUB_STYLE[x.r["出版社"]] || { grad: "linear-gradient(145deg,#1e3a8a,#0f172a)" };
+        const img = x.r._cover_url ? `<img src="${esc(x.r._cover_url)}" loading="lazy" alt="" onerror="this.style.display='none'" />` : "";
+        const pill = x.attrs.loan ? "🤝 借出" : (x.attrs.rating > 0 ? "★".repeat(x.attrs.rating) : (x.attrs.read_status === "read" ? "✅ 已讀" : ""));
+        return `
+          <div class="shelf-card ${x.attrs.loan ? "is-lent" : ""}" onclick="openShelfEditBook(${idx})">
+            <div class="shelf-cov" style="background:${pStyle.grad};">
+              ${img}
+              <span class="shelf-cov-media">${x.kind === "ebook" ? "📱" : "📦"}</span>
+              ${pill ? `<span class="shelf-cov-pill">${pill}</span>` : ""}
+              <div class="shelf-cov-fb">${esc(String(x.r["書名"] || "").slice(0, 26))}</div>
+            </div>
+            <div class="shelf-meta">
+              <div class="shelf-title">${esc(x.r["書名"] || "")}</div>
+              <div class="shelf-sub">${esc(x.r["出版社"] || "")}${x.r["購買日期"] ? "｜" + esc(x.r["購買日期"]) : ""}</div>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    window.openShelfEditBook = (filteredIdx) => {
+      const x = (state._shelfFiltered || [])[filteredIdx];
+      if (x) openEditBookModal("purchased", -1, x.r);
+    };
+
+    window.openShelfSeriesDrawer = (groupIdx) => {
+      const g = (state._shelfGroups || [])[groupIdx];
+      if (!g) return;
+      document.getElementById("ssm-title").textContent = `📚 ${g.name}（共 ${g.items.length} 冊・點擊任一冊編輯 23 欄）`;
+      state._drawerItems = g.items;
+      document.getElementById("ssm-grid").innerHTML = g.items.map((x, i) => {
+        const pStyle = PUB_STYLE[x.r["出版社"]] || { grad: "linear-gradient(145deg,#1e3a8a,#0f172a)" };
+        const img = x.r._cover_url ? `<img src="${esc(x.r._cover_url)}" loading="lazy" alt="" onerror="this.style.display='none'" />` : "";
+        return `
+          <div class="shelf-card ${x.attrs.loan ? "is-lent" : ""}" onclick="document.getElementById('shelf-series-modal').classList.remove('open');openEditBookModal('purchased', -1, state._drawerItems[${i}].r)">
+            <div class="shelf-cov" style="background:${pStyle.grad};">
+              ${img}
+              <span class="shelf-cov-media">${x.kind === "ebook" ? "📱" : "📦"}</span>
+              ${x.attrs.rating > 0 ? `<span class="shelf-cov-pill">${"★".repeat(x.attrs.rating)}</span>` : ""}
+              <div class="shelf-cov-fb">${esc(String(x.r["書名"] || "").slice(0, 24))}</div>
+            </div>
+            <div class="shelf-meta">
+              <div class="shelf-title">${esc(x.r["書名"] || "")}</div>
+              <div class="shelf-sub">${esc(x.r["購買日期"] || "未記購買日")}${x.attrs.location ? "｜🗄️" + esc(x.attrs.location) : ""}</div>
+            </div>
+          </div>
+        `;
+      }).join("");
+      document.getElementById("shelf-series-modal").classList.add("open");
+    };
+
+    // ==================== 電腦端單本點擊加入行事曆 & 縮小範圍／自訂勾選匯出 .ics ====================
+    function _buildGoogleCalTemplateUrl(b) {
+      const ds = String(b.publish_date || b._calDate || "").trim().slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(ds)) return "#";
+      const ymd = ds.replace(/-/g, "");
+      const d2 = new Date(new Date(ds + "T00:00:00Z").getTime() + 86400000).toISOString().slice(0, 10).replace(/-/g, "");
+      const summary = `📚 ${b.title}${b.publisher ? ` [${b.publisher}]` : ""}`;
+      const det = [b.publisher ? `出版社：${b.publisher}` : "", b.sale_price ? `價格：NT$${b.sale_price}` : "", b.url ? `連結：${b.url}` : ""].filter(Boolean).join("\n");
+      return `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent(summary)}&dates=${ymd}/${d2}&details=${encodeURIComponent(det)}`;
+    }
+
+    window.openSingleCalIcsModal = (ds, idx) => {
+      const list = ((state._calByDate || {})[ds] || []).slice().sort((a, b) => _calBookRank(b) - _calBookRank(a));
+      const b = list[idx];
+      if (!b) return;
+      const bWithDate = { ...b, publish_date: ds };
+      const icsUrl = `/api/calendar/ics?title=${encodeURIComponent(b.title)}&date=${encodeURIComponent(ds)}&publisher=${encodeURIComponent(b.publisher || "")}&price=${encodeURIComponent(b.sale_price || "")}&url=${encodeURIComponent(b.url || "")}`;
+      const gcalUrl = _buildGoogleCalTemplateUrl(bWithDate);
+      document.getElementById("cim-title").textContent = `📅 單本加入行事曆：《${b.title}》`;
+      document.getElementById("cim-body").innerHTML = `
+        <div class="conflict-item" style="margin-bottom:12px;">
+          <strong>${b._calPrefix || ""}${esc(b.title)}</strong>
+          <div style="font-size:0.82rem;color:#cbd5e1;margin-top:4px;">發售日：<strong>${esc(ds)}</strong> ｜ ${esc(b.publisher || "未知社")} ｜ ${esc(b._calStatusLabel || "")} ${b.sale_price ? `｜ $${esc(b.sale_price)}` : ""}</div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          <a class="btn btn-primary" style="text-decoration:none;justify-content:center;" href="${icsUrl}">🍎 下載單本 .ics 檔（Apple 行事曆／Outlook・含前一天提醒）</a>
+          <a class="btn btn-success" style="text-decoration:none;justify-content:center;" href="${esc(gcalUrl)}" target="_blank" rel="noopener">📆 直接加入 Google 行事曆（Android / 網頁）↗</a>
+          ${b.url ? `<a class="btn" style="text-decoration:none;justify-content:center;" href="${esc(b.url)}" target="_blank" rel="noopener">🔗 開啟書店商品頁 ↗</a>` : ""}
+        </div>
+      `;
+      document.getElementById("cal-ics-modal").classList.add("open");
+    };
+
+    window.openCalIcsExportModal = () => {
+      const today = getLocalTodayStr();
+      const items = [];
+      Object.entries(state._calByDate || {}).forEach(([ds, arr]) => {
+        if (ds >= today) arr.forEach(b => items.push({ ...b, publish_date: ds }));
+      });
+      items.sort((a, b) => a.publish_date.localeCompare(b.publish_date) || _calBookRank(b) - _calBookRank(a));
+      state._calExportItems = items;
+      document.getElementById("cim-title").textContent = "📥 縮小範圍／自訂勾選匯出 .ics 行事曆檔";
+      if (!items.length) {
+        document.getElementById("cim-body").innerHTML = `<div style="color:var(--muted);padding:14px;text-align:center;">本月今日以後暫無可匯出的發售新書（可切換到下個月再匯出）。</div>`;
+        document.getElementById("cal-ics-modal").classList.add("open");
+        return;
+      }
+      document.getElementById("cim-body").innerHTML = `
+        <div class="toolbar" style="margin-bottom:10px;gap:6px;">
+          <button type="button" class="btn btn-sm btn-warn" onclick="selectCalIcsPreset('vip')">👑 僅勾選特別關注</button>
+          <button type="button" class="btn btn-sm btn-success" onclick="selectCalIcsPreset('wl')">🛒 僅勾選待購清單</button>
+          <button type="button" class="btn btn-sm btn-accent" onclick="selectCalIcsPreset('mine')">🎯 勾選全部我的書</button>
+          <button type="button" class="btn btn-sm" onclick="selectCalIcsPreset('none')">取消全選</button>
+        </div>
+        <div style="max-height:46vh;overflow-y:auto;display:flex;flex-direction:column;gap:5px;margin-bottom:12px;">
+          ${items.map((b, i) => `
+            <label style="display:flex;align-items:center;gap:8px;padding:7px 9px;border-radius:8px;background:#0b1220;border:1px solid #334155;cursor:pointer;font-size:0.83rem;">
+              <input type="checkbox" class="cal-ics-chk" data-idx="${i}" ${b._calKind === "vip" ? "checked" : ""} />
+              <span style="color:#93c5fd;white-space:nowrap;">${esc(b.publish_date)}</span>
+              <span style="flex:1;">${b._calPrefix || ""}${esc(b.title)}</span>
+              <span style="font-size:0.74rem;color:var(--muted);">${esc(b.publisher || "")}</span>
+            </label>
+          `).join("")}
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button type="button" class="btn btn-primary" onclick="downloadSelectedCalIcs()">📥 下載已勾選書籍的 .ics 行事曆檔</button>
+        </div>
+      `;
+      document.getElementById("cal-ics-modal").classList.add("open");
+    };
+
+    window.selectCalIcsPreset = (mode) => {
+      const items = state._calExportItems || [];
+      document.querySelectorAll(".cal-ics-chk").forEach(chk => {
+        const b = items[parseInt(chk.dataset.idx, 10)];
+        if (!b) return;
+        if (mode === "vip") chk.checked = (b._calKind === "vip");
+        else if (mode === "wl") chk.checked = (b._calKind === "wl" || b._calKind === "vip");
+        else if (mode === "mine") chk.checked = (b._calKind !== "normal");
+        else chk.checked = false;
+      });
+    };
+
+    window.downloadSelectedCalIcs = async () => {
+      const items = state._calExportItems || [];
+      const picked = [];
+      document.querySelectorAll(".cal-ics-chk:checked").forEach(chk => {
+        const b = items[parseInt(chk.dataset.idx, 10)];
+        if (b) picked.push(b);
+      });
+      if (!picked.length) return showToast("請先勾選至少一本要匯出的書籍！", true);
+      try {
+        const resp = await fetch("/api/calendar/ics", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ books: picked, filename: `BookTracker_發售行事曆_${picked.length}本.ics` }),
+        });
+        const blob = await resp.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `BookTracker_發售行事曆_${picked.length}本.ics`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        document.getElementById("cal-ics-modal").classList.remove("open");
+        showToast(`📅 已匯出 ${picked.length} 本新書的 .ics 行事曆檔！`);
+      } catch (e) { showToast("匯出失敗：" + e.message, true); }
+    };
+
+    document.querySelector('.tab-btn[data-tab="bookshelf"]')?.addEventListener("click", () => {
+      renderBookshelfWall();
+      loadCoverVaultStats();
+    });
   </script>
 </body>
 </html>

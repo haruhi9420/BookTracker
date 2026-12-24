@@ -128,6 +128,20 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "ui_prefs": {
         "selected_publishers": [],
     },
+    "drip_backfill": {
+        "enabled": True,
+        "daily_limit": 20,
+        "cooldown_days": 30,
+    },
+    "shelf_prefs": {
+        "default_mode": "series",
+        "default_sort": "buy_date:desc",
+        "card_size": "md",
+    },
+    "local_first": {
+        "enabled": True,
+        "debounce_sec": 6,
+    },
 }
 
 _NESTED_DICT_KEYS = (
@@ -140,6 +154,9 @@ _NESTED_DICT_KEYS = (
     "notifications",
     "barcode_scanner",
     "ui_prefs",
+    "drip_backfill",
+    "shelf_prefs",
+    "local_first",
 )
 
 
@@ -356,12 +373,15 @@ PORTABLE_RULE_KEYS = (
     "blacklist",
     "barcode_scanner",
     "ui_prefs",
+    "drip_backfill",
+    "shelf_prefs",
+    "local_first",
 )
 
 
 def export_portable_rules(cfg: Dict[str, Any]) -> Dict[str, Any]:
     """匯出不含任何密鑰／Token／Webhook／GAS 網址的純個人規則快照（可供雲端試算表備份與安全移機）。"""
-    out: Dict[str, Any] = {"schema": "booktracker_rules_v3"}
+    out: Dict[str, Any] = {"schema": "booktracker_rules_v4"}
     for k in PORTABLE_RULE_KEYS:
         if k in cfg:
             out[k] = json.loads(json.dumps(cfg[k], ensure_ascii=False))

@@ -709,7 +709,7 @@ def test_v270_edit_move_lend_release_webhook_and_update_check(monkeypatch, tmp_p
         status_code = 204
         def raise_for_status(self): pass
         def json(self):
-            return {"tag_name": "v3.1.0", "name": "BookTracker v3.1.0", "html_url": "https://github.com/haruhi9420/BookTracker/releases/tag/v3.1.0", "published_at": "2026-12-20T00:00:00Z", "body": "New"}
+            return {"tag_name": "v4.9.0", "name": "BookTracker v4.9.0", "html_url": "https://github.com/haruhi9420/BookTracker/releases/tag/v4.9.0", "published_at": "2026-12-20T00:00:00Z", "body": "New"}
 
     monkeypatch.setattr(notif_mod.requests, "post", lambda url, **kw: (posted_urls.append(url), _OkResp())[1])
     monkeypatch.setattr(notif_mod, "send_windows_toast", lambda *a, **kw: False)
@@ -792,7 +792,7 @@ def test_v270_edit_move_lend_release_webhook_and_update_check(monkeypatch, tmp_p
     # GitHub 版本檢查
     r_chk = client.get("/api/system/check_update")
     j_chk = r_chk.get_json()
-    assert r_chk.status_code == 200 and j_chk["has_update"] is True and j_chk["latest_version"] == "3.1.0"
+    assert r_chk.status_code == 200 and j_chk["has_update"] is True and j_chk["latest_version"] == "4.9.0"
 
 
 def test_v280_universal_routing_genre_blacklist_and_release_split(tmp_path, monkeypatch):
@@ -1218,13 +1218,13 @@ def test_v301_mobile_zero_cost_local_lookup_and_purchased_tab():
     code = gs_path.read_text(encoding="utf-8")
     assert f'const GAS_VERSION = "{app_mod.APP_VERSION}";' in code
 
-    # mobileGetWishlists 必須在單次讀取內回傳完整的已購欄位（供手機已購清單零消耗篩選）
-    wl_fn = code.split("function mobileGetWishlists()")[1].split("function mobileBatchTransferPurchased")[0]
+    # mobileGetWishlists + rebuildMobileIndexIfStale_ 必須回傳完整已購欄位與舊表整合
+    wl_fn = code.split("function rebuildMobileIndexIfStale_(")[1].split("function mobileBatchTransferPurchased")[0]
     for field in ("volume:", "edition:", "author:", "sale_price:", "publish_date:", "LEGACY_BOUGHT_SHEET"):
         assert field in wl_fn
 
-    # 解析 buildMobileScannerHtml_ 確保每一行都是合法 JS 字串常值且包含完整 v3.0.1 手機功能
-    m = re.search(r"function buildMobileScannerHtml_\(\)\s*\{\s*return\s*\[(.*?)\]\.join\(\"\"\);", code, re.S)
+    # 解析 buildMobileScannerHtml_ 確保每一行都是合法 JS 字串常值且包含完整 v3.0.1+ / v4.0.0 手機功能
+    m = re.search(r"function buildMobileScannerHtml_\(\)\s*\{[\s\S]*?return\s*\[(.*?)\]\.join\(\"\"\);", code, re.S)
     assert m is not None
     parts = []
     for raw_line in m.group(1).splitlines():
@@ -1233,6 +1233,8 @@ def test_v301_mobile_zero_cost_local_lookup_and_purchased_tab():
             continue
         if '" + GAS_VERSION + "' in s:
             s = s.replace('" + GAS_VERSION + "', app_mod.APP_VERSION)
+        if '" + JSON.stringify(webAppUrl) + "' in s:
+            s = s.replace('" + JSON.stringify(webAppUrl) + "', '\\\"https://example.invalid/exec\\\"')
         parts.append(json.loads(s))
     html = "".join(parts)
 
@@ -1374,7 +1376,7 @@ def test_v302_all_features(tmp_path, monkeypatch):
     monkeypatch.setattr(log_mod, "_GLOBAL_LOGGER", log_mod.ActionLogger(logs_dir=tmp_path / "logs"))
 
     # 1. 檢查版本一致與 GAS Code.gs 包含 v3.0.2+ 全部新功能
-    assert app_mod.APP_VERSION == "3.0.5"
+    assert app_mod.APP_VERSION == "4.0.0"
     gas_text = (Path(__file__).resolve().parents[1] / "gas" / "Code.gs").read_text(encoding="utf-8")
     for token in (
         f'const GAS_VERSION = "{app_mod.APP_VERSION}"',
@@ -1793,14 +1795,14 @@ def test_v304_normalize_duplicate_delete_and_single_row_safety(tmp_path, monkeyp
     root = Path(__file__).resolve().parents[1]
     gas_src = (root / "gas" / "Code.gs").read_text(encoding="utf-8")
     html_src = (root / "web" / "index.html").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "3.0.5";' in gas_src
+    assert 'const GAS_VERSION = "4.0.0";' in gas_src
     assert "function findSingleRowIndex_(" in gas_src
     assert "function batchDeleteBooks_(" in gas_src
     assert 'action === "batch_delete_books"' in gas_src
     assert 'id="nb-del-warning-box"' in html_src
     assert 'id="chk-nb-confirm-delete"' in html_src
     assert "toggleNbRowDelete" in html_src
-    assert app_mod.APP_VERSION == "3.0.5"
+    assert app_mod.APP_VERSION == "4.0.0"
 
 
 def test_v305_atomic_undo_reconcile_and_safe_rewrite(tmp_path, monkeypatch):

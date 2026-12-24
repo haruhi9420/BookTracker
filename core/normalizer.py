@@ -223,6 +223,104 @@ def parse_book_note_tags(note: str) -> Dict[str, Any]:
     }
 
 
+def parse_loan_column(raw: str) -> Optional[Dict[str, str]]:
+    """解析 v4.0.0 獨立「借閱狀態」欄位（支援 '對象 | YYYY-MM-DD' 與舊 '[借出:對象|日期]' 格式）。"""
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    m = _TAG_LOAN_RE.search(s)
+    if m:
+        return {"borrower": m.group(1).strip(), "date": m.group(2).strip()}
+    if "|" in s:
+        parts = s.split("|", 1)
+        b = parts[0].strip()
+        d = parts[1].strip()
+        return {"borrower": b, "date": d} if b else None
+    return {"borrower": s, "date": ""}
+
+
+def format_loan_column(borrower: str, date_str: str = "") -> str:
+    """格式化 v4.0.0 獨立「借閱狀態」欄位文字。"""
+    b = str(borrower or "").replace("|", "").strip()
+    if not b:
+        return ""
+    d = str(date_str or "").strip()
+    return f"{b} | {d}" if d else b
+
+
+def extract_row_structured_fields(row: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    v4.0.0：統一讀取書籍的結構化欄位。
+    最優先讀取 23 欄獨立欄位（載體類型／閱讀進度／個人評分／書櫃位置／書況／借閱狀態／社團／系統ID），
+    若舊資料尚未遷移則自動相容退回解析「備註」欄的舊版中括號標籤！
+    """
+    note_raw = str(row.get("備註") or "")
+    legacy = parse_book_note_tags(note_raw)
+
+    # 1. 載體類型（實體書 / 電子書）
+    mt_raw = str(row.get("載體類型") or "").strip()
+    if mt_raw in ("實體書", "實體", "physical"):
+        media_type = "實體書"
+    elif mt_raw in ("電子書", "電子", "ebook"):
+        media_type = "電子書"
+    elif legacy["is_ebook"]:
+        media_type = "電子書"
+    else:
+        media_type = ""
+
+    # 2. 閱讀進度（unread / reading / read）
+    rs_raw = str(row.get("閱讀進度") or "").strip()
+    rs_low = rs_raw.lower()
+    if rs_raw in _READ_CN_TO_CODE:
+        read_status = _READ_CN_TO_CODE[rs_raw]
+    elif rs_low in ("unread", "reading", "read"):
+        read_status = rs_low
+    else:
+        read_status = legacy["read_status"]
+
+    # 3. 個人評分（0..5）
+    rating = 0
+    rt_raw = row.get("個人評分")
+    if rt_raw not in (None, ""):
+        try:
+            rv = int(str(rt_raw).replace("★", "").strip())
+            if 1 <= rv <= 5:
+                rating = rv
+        except Exception:
+            pass
+    if rating == 0:
+        rating = legacy["rating"]
+
+    # 4. 書櫃位置／書況／借閱狀態／社團／系統ID
+    location = str(row.get("書櫃位置") or "").strip() or legacy["location"]
+    condition = str(row.get("書況") or "").strip() or legacy["condition"]
+    loan = parse_loan_column(str(row.get("借閱狀態") or "")) or legacy["loan"]
+    circle = str(row.get("社團") or "").strip()
+    record_id = str(row.get("系統ID") or row.get("record_id") or "").strip()
+    cover_url = str(row.get("封面網址") or row.get("image_url") or "").strip()
+
+    return {
+        "media_type": media_type,
+        "is_ebook": media_type == "電子書",
+        "read_status": read_status,
+        "read_label": _READ_CODE_TO_CN.get(read_status, ""),
+        "rating": rating,
+        "location": location,
+        "condition": condition,
+        "loan": loan,
+        "circle": circle,
+        "record_id": record_id,
+        "cover_url": cover_url,
+        "clean_note": legacy["clean_note"],
+    }
+
+
+def generate_record_id() -> str:
+    """產生永久唯一書籍系統識別碼（bt_ + 12 碼 hex）。"""
+    import uuid
+    return "bt_" + uuid.uuid4().hex[:12]
+
+
 def update_book_note_tags(
     note: str,
     *,

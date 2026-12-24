@@ -7,8 +7,14 @@ from typing import Any, Dict, List, Optional
 import requests
 
 _RETRYABLE_STATUS = {429, 500, 502, 503, 504}
-_SAFE_RETRY_ACTIONS = {"ping", "check_revision", "get_state", "get_legacy_data", "init_sheets", "sort_sheets"}
-_HEAVY_WRITE_ACTIONS = {"replace_wishlist", "merge_purchased", "refresh_and_fix_sheets", "add_books", "sync_tracked_series"}
+_SAFE_RETRY_ACTIONS = {
+    "ping", "check_revision", "get_state", "get_legacy_data",
+    "init_sheets", "sort_sheets", "get_changes_since", "get_cloud_rollback",
+}
+_HEAVY_WRITE_ACTIONS = {
+    "replace_wishlist", "merge_purchased", "refresh_and_fix_sheets",
+    "add_books", "sync_tracked_series", "apply_sync_batch",
+}
 
 
 class GasClientError(RuntimeError):
@@ -182,6 +188,7 @@ class GasClient:
         titles: Optional[List[str]] = None,
         isbns: Optional[List[str]] = None,
         row_num: int = 0,
+        record_id: str = "",
         orig_date: str = "",
         orig_price: Any = "",
         orig_note: str = "",
@@ -197,6 +204,8 @@ class GasClient:
         }
         if row_num:
             payload["row_num"] = int(row_num)
+        if record_id:
+            payload["record_id"] = str(record_id)
         if orig_date:
             payload["orig_date"] = str(orig_date)
         if orig_price not in (None, ""):
@@ -231,8 +240,9 @@ class GasClient:
         orig_title: str = "",
         orig_isbn: str = "",
         updates: Optional[Dict[str, Any]] = None,
+        record_id: str = "",
     ) -> Dict[str, Any]:
-        """單筆即時編輯指定分頁的書籍欄位（含借出備註更新）。"""
+        """單筆即時編輯指定分頁的書籍欄位（支援 v4.0 23 欄與系統ID 精準鎖定）。"""
         return self._post(
             "update_book",
             {
@@ -240,6 +250,7 @@ class GasClient:
                 "book_key": book_key or "",
                 "orig_title": orig_title or "",
                 "orig_isbn": orig_isbn or "",
+                "record_id": record_id or "",
                 "updates": updates or {},
             },
         ).get("result", {})
@@ -251,6 +262,7 @@ class GasClient:
         book_key: str = "",
         title: str = "",
         isbn: str = "",
+        record_id: str = "",
     ) -> Dict[str, Any]:
         """將待購書籍於「待購買清單（實體）」⇄「電子書待購買清單」間安全搬移。"""
         return self._post(
@@ -261,6 +273,7 @@ class GasClient:
                 "book_key": book_key or "",
                 "title": title or "",
                 "isbn": isbn or "",
+                "record_id": record_id or "",
             },
         ).get("result", {})
 
@@ -291,3 +304,33 @@ class GasClient:
     def load_settings_backup(self) -> Dict[str, Any]:
         """v3.0.0：從試算表隱藏分頁還原個人規則快照。"""
         return self._post("load_settings_backup").get("result", {})
+
+    # ── v4.0.0 Local-First 雙向同步・保護鎖・回滾庫・行動封面與新書 ──────────────────
+
+    def apply_sync_batch(self, ops: List[Dict[str, Any]], source: str = "desktop") -> Dict[str, Any]:
+        """v4.0.0：批次推送具 op_id 冪等保護的欄位級變更至雲端主表。"""
+        return self._post("apply_sync_batch", {"ops": ops or [], "source": source}).get("result", {})
+
+    def get_changes_since(self, since_rev: int = 0) -> Dict[str, Any]:
+        """v4.0.0：向雲端 `_BookTracker同步日誌` 增量拉取 `revision > since_rev` 之變更紀錄。"""
+        return self._post("get_changes_since", {"since_rev": int(since_rev or 0)}).get("result", {})
+
+    def get_cloud_rollback(self, limit: int = 40) -> Dict[str, Any]:
+        """v4.0.0：讀取 `_BookTracker雲端回滾庫` 近期快照（含試算表手動勾選與手機異動）。"""
+        return self._post("get_cloud_rollback", {"limit": int(limit or 40)}).get("result", {})
+
+    def restore_cloud_rollback(self, row_num: int) -> Dict[str, Any]:
+        """v4.0.0：一鍵還原 `_BookTracker雲端回滾庫` 指定列之 23 欄完整資料。"""
+        return self._post("restore_cloud_rollback", {"row_num": int(row_num)}).get("result", {})
+
+    def set_sheet_protection(self, enabled: bool) -> Dict[str, Any]:
+        """v4.0.0：一鍵啟用或暫時解除試算表分頁保護鎖（待購清單放行 A 欄勾選）。"""
+        return self._post("set_sheet_protection", {"enabled": bool(enabled)}).get("result", {})
+
+    def update_cover_urls(self, items: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """v4.0.0：批次寫回封面網址至 `_BookTracker手機精簡索引`（供手機端書架顯示）。"""
+        return self._post("update_cover_urls", {"items": items or []}).get("result", {})
+
+    def sync_mobile_newbooks(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """v4.0.0：將電腦端已抓到的特別關注／追蹤／當月新書與預算摘要同步至雲端供手機檢視。"""
+        return self._post("sync_mobile_newbooks", {"payload": payload or {}}).get("result", {})

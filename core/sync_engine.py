@@ -1,0 +1,334 @@
+"""
+BookTracker v4.0.0 Local-First 雙向同步引擎（5 道同步防線）：
+1. 不可變系統ID (`record_id`) 主鍵鎖定。
+2. 主表為唯一真理 + 版本戳對帳。
+3. 欄位級 Patch 合併（電腦與手機改不同欄位互不蓋寫）。
+4. `op_id` 冪等防重 + 雲端 `LockService` 文件鎖。
+5. GAS `>= 4.0.0` 版本閘門 + 異常消失列偵測與一鍵補回。
+"""
+
+from __future__ import annotations
+
+import re
+import threading
+import time
+import uuid
+from datetime import datetime
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from core.gas_client import GasClient, GasClientError
+from core.storage import LocalStorage
+
+MIN_SYNC_GAS_VERSION = (4, 0, 0)
+
+
+def parse_version_tuple(ver_str: str) -> Tuple[int, int, int]:
+    nums = [int(x) for x in re.findall(r"\d+", str(ver_str or ""))[:3]]
+    while len(nums) < 3:
+        nums.append(0)
+    return (nums[0], nums[1], nums[2])
+
+
+def is_gas_v4_compatible(ver_str: str) -> bool:
+    return parse_version_tuple(ver_str) >= MIN_SYNC_GAS_VERSION
+
+
+def detect_unexpected_missing_rows(
+    prev_state: Dict[str, Any],
+    cloud_state: Dict[str, Any],
+    cloud_changes: Optional[List[Dict[str, Any]]] = None,
+    local_deleted_ids: Optional[set] = None,
+) -> List[Dict[str, Any]]:
+    """
+    偵測「無變更日誌卻憑空消失」的雲端書籍列（例如在 Google Sheets 被手滑刪列）：
+    - 僅比對有 `系統ID` 或 `辨識鍵` 的標準三表（purchased / wishlist / ebook_wishlist）。
+    - 若某列在 prev_state 存在、在 cloud_state 消失，且在 cloud_changes 中沒有對應的
+      delete / transfer / move / revert 紀錄，也沒有在 local_deleted_ids 中，則回報為異常消失列！
+    """
+    if not prev_state or not cloud_state:
+        return []
+
+    def _row_sig(r: Dict[str, Any]) -> Tuple[str, str]:
+        rid = str(r.get("系統ID") or r.get("record_id") or "").strip()
+        bk = str(r.get("辨識鍵") or r.get("book_key") or r.get("書名") or "").strip()
+        return rid, bk
+
+    # 收集雲端所有分頁目前仍存活的 ID 與辨識鍵（跨分頁轉移／搬移不算消失！）
+    alive_ids = set()
+    alive_keys = set()
+    for field in ("purchased", "wishlist", "ebook_wishlist"):
+        for r in (cloud_state.get(field) or []):
+            rid, bk = _row_sig(r)
+            if rid:
+                alive_ids.add(rid)
+            if bk:
+                alive_keys.add(bk)
+
+    # 收集變更日誌中已合法刪除／移轉的紀錄
+    logged_gone_ids = set(local_deleted_ids or set())
+    logged_gone_titles = set()
+    for ch in (cloud_changes or []):
+        act = str(ch.get("action") or "").lower()
+        if act in ("delete", "transfer", "move", "revert"):
+            cid = str(ch.get("record_id") or "").strip()
+            ct = str(ch.get("title") or "").strip()
+            if cid:
+                logged_gone_ids.add(cid)
+            if ct:
+                logged_gone_titles.add(ct)
+
+    sheet_pairs = (
+        ("purchased", "purchased", "已購買清單(新)"),
+        ("physical", "wishlist", "待購買清單"),
+        ("ebook", "ebook_wishlist", "電子書待購買清單"),
+    )
+    missing: List[Dict[str, Any]] = []
+    for stype, field, label in sheet_pairs:
+        for r in (prev_state.get(field) or []):
+            title = str(r.get("書名") or "").strip()
+            if not title:
+                continue
+            rid, bk = _row_sig(r)
+            if rid and rid in alive_ids:
+                continue
+            if (not rid) and bk and bk in alive_keys:
+                continue
+            if rid and rid in logged_gone_ids:
+                continue
+            if bk and bk in logged_gone_ids:
+                continue
+            if title in logged_gone_titles:
+                continue
+            missing.append({
+                "sheet_type": stype,
+                "sheet_label": label,
+                "record_id": rid,
+                "book_key": bk,
+                "title": title,
+                "row": dict(r),
+            })
+    return missing
+
+
+class LocalFirstSyncEngine:
+    """管理本機 SQLite Outbox、防抖批次推送、版本閘門與異常消失列偵測。"""
+
+    def __init__(
+        self,
+        storage: LocalStorage,
+        gas_factory: Callable[[], GasClient],
+        cfg_loader: Callable[[], Dict[str, Any]],
+        logger: Any = None,
+    ):
+        self.storage = storage
+        self.gas_factory = gas_factory
+        self.cfg_loader = cfg_loader
+        self.logger = logger
+        self._lock = threading.Lock()
+        self._timer: Optional[threading.Timer] = None
+        self._flushing = False
+        self._state: str = "synced"  # synced | pending | syncing | offline | upgrade_required
+        self._last_error: str = ""
+        self._last_sync_at: str = ""
+        self._cloud_gas_version: str = ""
+
+    def get_outbox(self) -> List[Dict[str, Any]]:
+        return list(self.storage.get_kv("sync_outbox") or [])
+
+    def _save_outbox(self, ops: List[Dict[str, Any]]) -> None:
+        self.storage.set_kv("sync_outbox", ops)
+
+    def get_missing_rows(self) -> List[Dict[str, Any]]:
+        return list(self.storage.get_kv("unexpected_missing_rows") or [])
+
+    def clear_missing_rows(self) -> None:
+        self.storage.set_kv("unexpected_missing_rows", [])
+
+    def is_enabled(self) -> bool:
+        cfg = self.cfg_loader() or {}
+        lf = cfg.get("local_first") or {}
+        return bool(lf.get("enabled", True))
+
+    def get_status(self) -> Dict[str, Any]:
+        outbox = self.get_outbox()
+        missing = self.get_missing_rows()
+        state = self._state
+        if self._flushing:
+            state = "syncing"
+        elif outbox and state == "synced":
+            state = "pending"
+        return {
+            "enabled": self.is_enabled(),
+            "state": state,
+            "pending_count": len(outbox),
+            "missing_count": len(missing),
+            "missing_rows": missing[:30],
+            "cloud_gas_version": self._cloud_gas_version,
+            "last_sync_at": self._last_sync_at or str(self.storage.get_kv("sheet_state_synced_at") or ""),
+            "last_error": self._last_error,
+        }
+
+    def enqueue(self, op_payload: Dict[str, Any], immediate: bool = False) -> Dict[str, Any]:
+        """將單筆或已組裝好的欄位級變更放入 SQLite Outbox，並啟動防抖定時推送。"""
+        op = dict(op_payload or {})
+        if not op.get("op_id"):
+            op["op_id"] = "op_" + uuid.uuid4().hex[:12]
+        op.setdefault("queued_at", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+        with self._lock:
+            ops = self.get_outbox()
+            ops.append(op)
+            self._save_outbox(ops)
+            self._state = "pending"
+            self._schedule_timer_locked(delay=0.2 if immediate else None)
+        return op
+
+    def _schedule_timer_locked(self, delay: Optional[float] = None) -> None:
+        if self._timer is not None:
+            try:
+                self._timer.cancel()
+            except Exception:
+                pass
+            self._timer = None
+        if delay is None:
+            cfg = self.cfg_loader() or {}
+            lf = cfg.get("local_first") or {}
+            delay = max(1.0, min(float(lf.get("debounce_sec") or 6), 30.0))
+        t = threading.Timer(delay, self.flush_now)
+        t.daemon = True
+        self._timer = t
+        t.start()
+
+    def flush_now(self) -> Dict[str, Any]:
+        """立即執行一次雙向同步：檢查版本閘門 → 拉取增量變更 → 推送 Outbox 批次變更。"""
+        with self._lock:
+            if self._timer is not None:
+                try:
+                    self._timer.cancel()
+                except Exception:
+                    pass
+                self._timer = None
+            if self._flushing:
+                return {"ok": True, "busy": True, "status": self.get_status()}
+            ops = self.get_outbox()
+            if not ops:
+                self._state = "synced"
+                return {"ok": True, "pushed": 0, "status": self.get_status()}
+            self._flushing = True
+
+        try:
+            gas = self.gas_factory()
+            if not gas.is_configured():
+                with self._lock:
+                    self._state = "offline"
+                    self._last_error = "尚未設定 Google Apps Script 網址"
+                return {"ok": False, "error": self._last_error, "status": self.get_status()}
+
+            # 防線 #5：GAS 版本閘門檢查（必須 >= 4.0.0）
+            rev_info = gas.check_revision() or {}
+            ver = str(rev_info.get("version") or "").strip()
+            self._cloud_gas_version = ver
+            if ver and not is_gas_v4_compatible(ver):
+                msg = f"雲端 GAS 目前為 v{ver}，請至 Google Apps Script 升級部署 v4.0.0 後再同步（本機 {len(ops)} 筆修改已安全暫存）"
+                with self._lock:
+                    self._state = "upgrade_required"
+                    self._last_error = msg
+                if self.logger:
+                    self.logger.warn("同步", "sync.upgrade_required", msg)
+                return {"ok": False, "upgrade_required": True, "error": msg, "status": self.get_status()}
+
+            # 先檢查雲端是否已有更新（增量變更日誌）
+            cur_state = self.storage.get_kv("sheet_state") or {}
+            local_rev = int(cur_state.get("revision") or 0)
+            cloud_rev = int(rev_info.get("revision") or 0)
+            remote_changes: List[Dict[str, Any]] = []
+            if cloud_rev > local_rev:
+                try:
+                    ch_res = gas.get_changes_since(local_rev) or {}
+                    remote_changes = list(ch_res.get("changes") or [])
+                except Exception:
+                    remote_changes = []
+
+            # 推送批次變更（帶 op_id 冪等防重）
+            res = gas.apply_sync_batch(ops, source="desktop") or {}
+            res_list = res.get("results") or []
+            failed_ops = []
+            ok_ids = set()
+            local_del_ids = set()
+            for op, r_item in zip(ops, res_list):
+                if r_item.get("ok"):
+                    ok_ids.add(op.get("op_id"))
+                    if str(op.get("op") or "").lower() == "delete":
+                        if op.get("record_id"):
+                            local_del_ids.add(op["record_id"])
+                        if op.get("book_key"):
+                            local_del_ids.add(op["book_key"])
+                else:
+                    failed_ops.append(op)
+            if len(res_list) < len(ops):
+                failed_ops.extend(ops[len(res_list):])
+
+            # 同步後取回雲端最新主表並檢查異常消失列
+            try:
+                fresh = gas.get_state()
+                if isinstance(fresh, dict):
+                    if cur_state and fresh:
+                        missing = detect_unexpected_missing_rows(
+                            cur_state, fresh, remote_changes, local_deleted_ids=local_del_ids
+                        )
+                        if missing:
+                            existing_m = self.get_missing_rows()
+                            seen_m = {(m.get("record_id") or m.get("book_key") or m.get("title")) for m in existing_m}
+                            for m in missing:
+                                sig = m.get("record_id") or m.get("book_key") or m.get("title")
+                                if sig not in seen_m:
+                                    existing_m.append(m)
+                                    seen_m.add(sig)
+                            self.storage.set_kv("unexpected_missing_rows", existing_m)
+                            if self.logger:
+                                self.logger.warn(
+                                    "同步",
+                                    "sync.unexpected_missing",
+                                    f"偵測到 {len(missing)} 筆雲端異常消失列（無變更紀錄），已保留本機原列供您決定確認刪除或一鍵補回！",
+                                )
+                    self.storage.set_kv("sheet_state", fresh)
+                    self.storage.set_kv("sheet_state_synced_at", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+            except Exception:
+                if res.get("revision") and cur_state:
+                    cur_state["revision"] = res["revision"]
+                    self.storage.set_kv("sheet_state", cur_state)
+
+            with self._lock:
+                # 若推送期間又有新 op 進來，保留未送出的新 op + 失敗 op
+                current_ops = self.get_outbox()
+                remaining = [x for x in current_ops if x.get("op_id") not in ok_ids]
+                self._save_outbox(remaining)
+                self._last_sync_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                self._last_error = ""
+                self._state = "pending" if remaining else "synced"
+                if remaining:
+                    self._schedule_timer_locked()
+
+            pushed = int(res.get("applied") or len(ok_ids))
+            if self.logger and pushed > 0:
+                self.logger.success(
+                    "同步",
+                    "sync.flush.done",
+                    f"Local-First 批次同步完成：成功推送 {pushed} 筆變更至雲端（版本 v#{res.get('revision', '?')}）",
+                )
+            return {
+                "ok": True,
+                "pushed": pushed,
+                "skipped_duplicates": int(res.get("skipped_duplicates") or 0),
+                "revision": res.get("revision"),
+                "status": self.get_status(),
+            }
+        except GasClientError as exc:
+            with self._lock:
+                self._state = "offline"
+                self._last_error = str(exc)
+            if self.logger:
+                self.logger.warn("同步", "sync.flush.offline", f"雲端暫時無法連線，已安全暫存於本機 SQLite（待上傳 {len(ops)} 筆）：{exc}")
+            return {"ok": False, "offline": True, "error": str(exc), "status": self.get_status()}
+        finally:
+            with self._lock:
+                self._flushing = False

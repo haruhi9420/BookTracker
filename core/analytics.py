@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import zipfile
 
 from core.normalizer import (
+    extract_row_structured_fields,
     normalize_isbn,
     normalize_publisher,
     parse_book_title,
@@ -362,7 +363,7 @@ def compute_collection_stats(
         eff = sp or lp
         list_eff = lp or sp
         saved_one = (list_eff - eff) if (list_eff > eff > 0) else 0
-        note_tags = parse_book_note_tags(str(r.get("備註") or ""))
+        note_tags = extract_row_structured_fields(r)
 
         edition = str(r.get("版本") or "").strip()
         is_spec = bool(edition and edition != "普通版")
@@ -1058,6 +1059,7 @@ def find_similar_book_groups(
             all_books.append({
                 "uid": f"{stype}::{idx_counter}",
                 "row_num": row_num,
+                "record_id": str(r.get("系統ID") or "").strip(),
                 "sheet_type": stype,
                 "sheet_label": slabel,
                 "orig_title": title,
