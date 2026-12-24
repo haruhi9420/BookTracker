@@ -146,6 +146,24 @@ class LocalFirstSyncEngine:
     def get_outbox(self) -> List[Dict[str, Any]]:
         return list(self.storage.get_kv("sync_outbox") or [])
 
+    def has_pending(self) -> bool:
+        return bool(self.get_outbox())
+
+    def is_flushing(self) -> bool:
+        with self._lock:
+            return bool(self._flushing)
+
+    def wait_until_idle(self, timeout_sec: float = 8.0) -> bool:
+        """等待正在進行中的背景推送結束（最多 timeout_sec 秒），避免關機或拉取雲端與推送互撞。"""
+        deadline = time.monotonic() + max(0.2, float(timeout_sec))
+        while time.monotonic() < deadline:
+            with self._lock:
+                if not self._flushing:
+                    return True
+            time.sleep(0.05)
+        with self._lock:
+            return not self._flushing
+
     def _save_outbox(self, ops: List[Dict[str, Any]]) -> None:
         self.storage.set_kv("sync_outbox", ops)
 
@@ -214,14 +232,44 @@ class LocalFirstSyncEngine:
         if delay is None:
             cfg = self.cfg_loader() or {}
             lf = cfg.get("local_first") or {}
-            delay = max(1.0, min(float(lf.get("debounce_sec") or 6), 30.0))
+            delay = max(1.0, min(float(lf.get("debounce_sec") or 3), 30.0))
         t = threading.Timer(delay, self.flush_now)
         t.daemon = True
         self._timer = t
         t.start()
 
-    def flush_now(self) -> Dict[str, Any]:
+    def flush_before_pull_or_heavy_op(self, wait_timeout: float = 8.0) -> Dict[str, Any]:
+        """
+        v4.3.3 防呆補強 ① & ③（先推再拉 / 重操作前先沖刷）：
+        - 若 Outbox 為空且無進行中推送 → 立即放行（0 額外網路請求）。
+        - 若有進行中推送或待上傳變更 → 等待並強制推送完成；
+          若因離線／GAS 版本不符導致仍有未送出佇列，回傳 ok=False 保護本機狀態不被覆蓋！
+        """
+        self.wait_until_idle(timeout_sec=wait_timeout)
+        if not self.has_pending():
+            return {"ok": True, "flushed": 0, "pending_count": 0, "status": self.get_status()}
+        res = self.flush_now(wait_if_busy=True, wait_timeout=wait_timeout)
+        rem = len(self.get_outbox())
+        if not res.get("ok") or rem > 0:
+            return {
+                "ok": False,
+                "pending_count": rem,
+                "error": res.get("error") or f"仍有 {rem} 筆本機待上傳變更尚未寫入雲端",
+                "offline": bool(res.get("offline")),
+                "gas_version_mismatch": bool(res.get("gas_version_mismatch")),
+                "status": self.get_status(),
+            }
+        return {
+            "ok": True,
+            "flushed": int(res.get("pushed") or 0),
+            "pending_count": 0,
+            "status": self.get_status(),
+        }
+
+    def flush_now(self, wait_if_busy: bool = False, wait_timeout: float = 8.0) -> Dict[str, Any]:
         """立即執行一次雙向同步：檢查版本閘門 → 拉取增量變更 → 推送 Outbox 批次變更。"""
+        if wait_if_busy:
+            self.wait_until_idle(timeout_sec=wait_timeout)
         with self._lock:
             if self._timer is not None:
                 try:
@@ -302,45 +350,59 @@ class LocalFirstSyncEngine:
             if len(res_list) < len(ops):
                 failed_ops.extend(ops[len(res_list):])
 
-            # 同步後取回雲端最新主表並檢查異常消失列
-            try:
-                fresh = gas.get_state()
-                if isinstance(fresh, dict):
-                    if cur_state and fresh:
-                        missing = detect_unexpected_missing_rows(
-                            cur_state, fresh, remote_changes, local_deleted_ids=local_del_ids
-                        )
-                        if missing:
-                            existing_m = self.get_missing_rows()
-                            seen_m = {(m.get("record_id") or m.get("book_key") or m.get("title")) for m in existing_m}
-                            for m in missing:
-                                sig = m.get("record_id") or m.get("book_key") or m.get("title")
-                                if sig not in seen_m:
-                                    existing_m.append(m)
-                                    seen_m.add(sig)
-                            self.storage.set_kv("unexpected_missing_rows", existing_m)
-                            if self.logger:
-                                self.logger.warn(
-                                    "同步",
-                                    "sync.unexpected_missing",
-                                    f"偵測到 {len(missing)} 筆雲端異常消失列（無變更紀錄），已保留本機原列供您決定確認刪除或一鍵補回！",
-                                )
-                    self.storage.set_kv("sheet_state", fresh)
-                    self.storage.set_kv("sheet_state_synced_at", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-            except Exception:
-                if res.get("revision") and cur_state:
-                    cur_state["revision"] = res["revision"]
-                    self.storage.set_kv("sheet_state", cur_state)
-
+            # 檢查推送期間是否又有新 op 進來（先鎖定檢查，避免回讀舊雲端洗掉連刷剛進本機的新書！）
             with self._lock:
-                # 若推送期間又有新 op 進來，保留未送出的新 op + 失敗 op
                 current_ops = self.get_outbox()
                 remaining = [x for x in current_ops if x.get("op_id") not in ok_ids]
                 self._save_outbox(remaining)
+
+            if not remaining:
+                # 所有本機佇列皆已成功上雲：安全回讀雲端最新主表並檢查異常消失列
+                try:
+                    fresh = gas.get_state()
+                    if isinstance(fresh, dict):
+                        if cur_state and fresh:
+                            missing = detect_unexpected_missing_rows(
+                                cur_state, fresh, remote_changes, local_deleted_ids=local_del_ids
+                            )
+                            if missing:
+                                existing_m = self.get_missing_rows()
+                                seen_m = {(m.get("record_id") or m.get("book_key") or m.get("title")) for m in existing_m}
+                                for m in missing:
+                                    sig = m.get("record_id") or m.get("book_key") or m.get("title")
+                                    if sig not in seen_m:
+                                        existing_m.append(m)
+                                        seen_m.add(sig)
+                                self.storage.set_kv("unexpected_missing_rows", existing_m)
+                                if self.logger:
+                                    self.logger.warn(
+                                        "同步",
+                                        "sync.unexpected_missing",
+                                        f"偵測到 {len(missing)} 筆雲端異常消失列（無變更紀錄），已保留本機原列供您決定確認刪除或一鍵補回！",
+                                    )
+                        # 再次確認 get_state() 期間沒有新 op 插入，才覆寫本機快取
+                        if not self.get_outbox():
+                            self.storage.set_kv("sheet_state", fresh)
+                            self.storage.set_kv("sheet_state_synced_at", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+                except Exception:
+                    if res.get("revision") and cur_state:
+                        latest_cur = self.storage.get_kv("sheet_state") or cur_state
+                        latest_cur["revision"] = res["revision"]
+                        self.storage.set_kv("sheet_state", latest_cur)
+            else:
+                # 推送期間有新連刷操作或部分失敗：絕不以雲端舊狀態覆蓋本機，僅更新版本戳並排程續推
+                if res.get("revision"):
+                    latest_cur = self.storage.get_kv("sheet_state") or cur_state
+                    if isinstance(latest_cur, dict):
+                        latest_cur["revision"] = res["revision"]
+                        self.storage.set_kv("sheet_state", latest_cur)
+
+            with self._lock:
+                still_rem = self.get_outbox()
                 self._last_sync_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 self._last_error = ""
-                self._state = "pending" if remaining else "synced"
-                if remaining:
+                self._state = "pending" if still_rem else "synced"
+                if still_rem:
                     self._schedule_timer_locked()
 
             pushed = int(res.get("applied") or len(ok_ids))

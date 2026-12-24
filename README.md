@@ -1,7 +1,7 @@
 # 📚 BookTracker 追書小幫手
 
-![Version](https://img.shields.io/badge/version-v4.3.2-blue?style=flat-square)
-![GAS](https://img.shields.io/badge/Google%20Apps%20Script-v4.3.2-16a34a?style=flat-square)
+![Version](https://img.shields.io/badge/version-v4.3.3-blue?style=flat-square)
+![GAS](https://img.shields.io/badge/Google%20Apps%20Script-v4.3.3-16a34a?style=flat-square)
 ![CI](https://github.com/haruhi9420/BookTracker/actions/workflows/ci.yml/badge.svg)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square)
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0ea5e9?style=flat-square)
@@ -9,8 +9,8 @@
 
 專為台灣漫畫、輕小說與同人誌讀者設計的全方位新書自動追蹤、條碼連刷入庫、23 欄藏書書架牆與永久封面圖庫、同人社團／哈密瓜＆虎之穴伴侶擴充套件、行動 5 分頁書庫 App，以及 Google 試算表 Local-First 雙向同步藏書管家。
 
-採用 **「Local-First 本機優先 SQLite 主庫 ＋ 無黑窗系統匣常駐 `.exe` ＋ 9 大書源並發可熱修 `scrapers/` 模組 ＋ Google Apps Script v4.3.0（23 欄獨立架構・5 道同步防線・5 分頁行動 App）＋ Manifest V3 伴侶擴充套件（哈密瓜・虎之穴・BOOK☆WALKER 電子書）」** 架構：
-- **極速 Local-First ＋ 零依賴雲端**：所有編輯／借還 `<50ms` 秒存本機並防抖批次推雲端；試算表讀寫與手機 5 分頁 App 皆透過個人 Google Apps Script 橋接完成。
+採用 **「全面 Local-First 本機優先 SQLite 主庫（3 秒批次推送＋三道跨端防呆鎖）＋ 無黑窗系統匣常駐 `.exe` ＋ 9 大書源並發可熱修 `scrapers/` 模組 ＋ Google Apps Script v4.3.3（23 欄獨立架構・5 道同步防線・5 分頁行動 App）＋ Manifest V3 伴侶擴充套件（哈密瓜・虎之穴・BOOK☆WALKER 電子書）」** 架構：
+- **極速全面 Local-First ＋ 零依賴雲端**：電腦端條碼槍連刷入庫、新書勾選寫入、待購轉已購、誤刷退回、搬移、刪除、批次編輯與擴充套件匯入全面 `<50ms` 秒存本機並於 3 秒後打包推送雲端；內建「先推再拉」硬鎖、關頁／退出防忘推送與重操作前置沖刷三重防呆！
 - **外部爬蟲可熱修**：未來任一書店網站改版時，只需修改 `scrapers/` 內對應 `.py` 檔並於網頁點「重新載入」，完全不用重包 `.exe`。
 - **偏好集中與一鍵換機**：所有個人規則集中記憶於 `config.json`，並支援 **匯出不含密鑰的純規則 JSON** 或 **備份至試算表隱藏分頁 `_BookTracker設定備份`**，重灌／換電腦 10 秒無痛還原！
 
@@ -37,6 +37,15 @@
 ---
 
 ## 📜 版本更新紀錄（Changelog）
+
+### 🔹 v4.3.3（2026-12-25）— 電腦端全面 Local-First 毫秒入庫・3 秒自動打包推送・三道跨端防呆鎖
+- **⚡ 電腦端 95% 日常操作全面升級 Local-First（`<50ms` 秒存零卡頓）**：
+  - **條碼槍連刷入庫／確認轉移／手動核對錄入**、**新書勾選寫入**、**待購轉已購**、**誤刷退回待購**、**單筆／批次待購互轉**、**單筆刪除（附本地還原點＋雲端回滾快照）**、**批次更新標籤**、**擴充套件訂單匯入（即時本機雙版本升級 `實體+電子`）**與 **Beta 拍照確認**，全部改為毫秒寫入本機 SQLite 主庫並排入 `Outbox` 佇列！
+  - 批次推送防抖由 6 秒縮短為 **3 秒**（連刷多本自動合併成單次 `applySyncBatch_` 批次寫入，停手 3 秒即安全上雲；點頂部黃色膠囊亦可 1 鍵立即推送），同步升級 GAS `applySyncBatch_` 支援批次 `upsert`（陣列）、`batch_patch` 與批次 `move`。
+- **🛡️ 三道跨端防呆鎖（電腦未寫完就切手機同步也不覆蓋、不丟書）**：
+  1. **後端「先推再拉（Push-Before-Pull）」硬鎖 ＋ 推送中防蓋保護**：`refresh_sheet_state_safe`、`/api/sheet/state`、`/api/sheet/sync_if_changed` 在拉取雲端前必先強制推送清空 `Outbox`（離線推送失敗時直接保留本機最新書單絕不洗白）；若批次推送途中剛好連刷第 2 本，回讀雲端時亦絕不覆蓋本機新進紀錄！
+  2. **關頁與系統匣退出防忘記推送**：本機尚有待上傳或正在推送時，關閉瀏覽器分頁前自動跳出 `beforeunload` 提醒；從 Windows 系統匣點「結束程式」時自動等待並沖刷完所有待上傳變更才優雅關閉。
+  3. **重量級全表操作自動前置沖刷**：執行一致化整理精靈、一鍵重設實體書、刷新修正表單、操作還原中心、補齊中心與切換保護鎖前，後端自動先將 `Outbox` 沖刷上雲（離線或版本不符時立即安全中止，保護本機未傳變更）。
 
 ### 🔹 v4.3.2（2026-12-25）— 方案 A 嚴格 GAS 版號一致安全閘門（不符即鎖定所有寫入・一鍵複製與重驗解鎖）
 - **⛔ 嚴格 Google Apps Script 版本一致保護（方案 A）**：電腦主程式連線與每次試算表寫入前，嚴格比對雲端 `GAS_VERSION == APP_VERSION`；若偵測版本不符，**全面攔截所有會更動試算表的寫入動作（回傳 409、唯讀檢視與查書照常放行）**，徹底杜絕新舊欄位或雙版本邏輯不一致的風險！

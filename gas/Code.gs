@@ -1,17 +1,17 @@
 /**
- * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v4.3.2）
+ * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v4.3.3）
  * ============================================================
- * v4.3.2 升級重點（方案 A 嚴格版本一致保護・實體+電子雙版本自動標示・一鍵重設歷史已購為實體書）：
- * 1. 搭配電腦端 v4.3.2 啟用「嚴格 GAS 版號一致安全閘門」：`GAS_VERSION` 須與主程式完全一致方放行寫入改動，確保欄位與同步邏輯 100% 吻合。
- * 2. `N 載體類型` 支援 `實體書`／`電子書`／`實體+電子`（雙版本自動升級）與 `reset_purchased_media` 一鍵重設歷史已購為實體書。
- * 3. 行動書架全面同步電腦端 4 大分類頁籤、商業社／社團快搜分離、🙈 安全模糊防社死與高對比實體／電子／雙版本徽章。
+ * v4.3.3 升級重點（電腦端全面 Local-First 毫秒入庫・三道跨端防呆鎖・嚴格版本一致保護）：
+ * 1. `applySyncBatch_` 全面升級支援批次 `upsert/add`（多本陣列）、`batch_patch`、`move`（多本陣列）、`transfer`、`revert`、`delete`，電腦端條碼槍連刷、新書寫入、待購互轉、刪除與擴充套件匯入全部毫秒本機寫入並於 3 秒自動打包回寫雲端。
+ * 2. 搭配電腦端後端「先推再拉（Push-Before-Pull）」硬鎖、關頁／系統匣退出自動沖刷保護、與重量級全表操作自動前置沖刷，確保跨裝置輪流操作零衝突、不覆蓋。
+ * 3. 維持「方案 A 嚴格 GAS 版號一致安全閘門」：`GAS_VERSION` 須與主程式完全一致方放行寫入改動。
  *
  * 更新部署方式：
  * 1. 全選貼上覆蓋 Code.gs 並按 Ctrl+S 儲存。
  * 2. 右上角「部署」->「管理部署作業」-> 鉛筆編輯 -> 版本選「新版本」->「部署」（原 /exec 網址不變！）。
  */
 
-const GAS_VERSION = "4.3.2";
+const GAS_VERSION = "4.3.3";
 const API_TOKEN = "";
 // （選填）若需啟用 Google Custom Search API 作為最後一層搜尋備援，請填入 API Key 與搜尋引擎 ID（留空即不啟用）
 const GOOGLE_CSE_API_KEY = "";
@@ -3146,12 +3146,31 @@ function applySyncBatch_(ops, clientSource) {
         r = updateBookRow_(sheetType, op.book_key || "", op.orig_title || "", op.orig_isbn || "", op.updates || {}, logRecId);
         if (r && r.record_id) logRecId = r.record_id;
         if (r && r.title) logTitle = r.title;
+      } else if (kind === "batch_patch" || kind === "batch_update") {
+        const patchItems = Array.isArray(op.items) ? op.items : [];
+        let updCnt = 0;
+        for (let pi = 0; pi < patchItems.length; pi++) {
+          const pit = patchItems[pi] || {};
+          const ur = updateBookRow_(
+            String(pit.sheet_type || sheetType || "purchased").toLowerCase(),
+            pit.book_key || "",
+            pit.orig_title || "",
+            pit.orig_isbn || "",
+            pit.updates || {},
+            pit.record_id || ""
+          );
+          if (ur && ur.updated) updCnt++;
+        }
+        r = { updated: updCnt };
       } else if (kind === "upsert" || kind === "add") {
-        const b = op.book || op.updates || {};
+        const booksArr = Array.isArray(op.books) ? op.books : [op.book || op.updates || {}];
+        const validBooks = booksArr.filter(function (x) { return x && typeof x === "object" && String(x.title || "").trim(); });
         if (sheetType === "purchased") {
-          r = mergePurchasedBooks_([b]);
+          r = mergePurchasedBooks_(validBooks);
+          logSheet = SHEET_PURCHASED;
         } else {
-          r = addBooksSplit_([b], sheetType === "ebook" ? "ebook" : "physical", !!op.force_allow_duplicates);
+          const tgt = String(op.target_sheet || sheetType || "auto").toLowerCase();
+          r = addBooksSplit_(validBooks, (tgt === "physical" || tgt === "ebook") ? tgt : "auto", !!op.force_allow_duplicates);
         }
       } else if (kind === "delete") {
         // 刪除前寫入雲端回滾快照
@@ -3167,8 +3186,20 @@ function applySyncBatch_(ops, clientSource) {
           single_only: true
         });
       } else if (kind === "move") {
-        r = moveWishlistTarget_(op.from_sheet || sheetType, op.to_sheet || (sheetType === "physical" ? "ebook" : "physical"), op.book_key || "", logTitle, op.orig_isbn || "", logRecId);
-        if (r && r.record_id) logRecId = r.record_id;
+        const fromSh = String(op.from_sheet || sheetType || "physical").toLowerCase();
+        const toSh = String(op.to_sheet || (fromSh === "physical" ? "ebook" : "physical")).toLowerCase();
+        if (Array.isArray(op.items) && op.items.length > 0) {
+          let mvCnt = 0;
+          for (let mi = 0; mi < op.items.length; mi++) {
+            const mit = op.items[mi] || {};
+            const mr = moveWishlistTarget_(fromSh, toSh, mit.book_key || "", mit.title || "", mit.isbn || "", mit.record_id || "");
+            if (mr && mr.moved) mvCnt += mr.moved;
+          }
+          r = { moved: mvCnt, destination: (toSh === "ebook") ? SHEET_EBOOK_WISHLIST : SHEET_WISHLIST };
+        } else {
+          r = moveWishlistTarget_(fromSh, toSh, op.book_key || "", logTitle, op.orig_isbn || "", logRecId);
+          if (r && r.record_id) logRecId = r.record_id;
+        }
       } else if (kind === "transfer") {
         const cnt = transferCheckedPurchased_(op.book_keys || (op.book_key ? [op.book_key] : null), op.source_sheet || sheetType || "both");
         r = { transferred: cnt };

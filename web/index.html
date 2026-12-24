@@ -2011,7 +2011,7 @@
       <div class="header-top-row">
         <div class="brand" style="margin-bottom:0;">
           📚 BookTracker 追書小幫手
-          <span id="header-version-badge" class="badge badge-blue" style="font-size:0.74rem;vertical-align:middle;">v4.3.2</span>
+          <span id="header-version-badge" class="badge badge-blue" style="font-size:0.74rem;vertical-align:middle;">v4.3.3</span>
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <button type="button" id="btn-sync-pill" class="sync-pill" onclick="handleSyncPillClick()" title="Local-First 雲端同步狀態（有待上傳變更時點擊立即推送）">🟢 已同步雲端</button>
@@ -4124,11 +4124,14 @@
       const data = await resp.json();
       if (!resp.ok || data.ok === false) {
         if (data && data.gas_version_mismatch) {
-          showGasVersionMismatchBanner(data.cloud_gas_version || "舊版", data.expected_gas_version || state.appVersion || "4.3.2");
+          showGasVersionMismatchBanner(data.cloud_gas_version || "舊版", data.expected_gas_version || state.appVersion || "4.3.3");
         }
         const err = new Error(data.error || `HTTP ${resp.status}`);
         err.payload = data;
         throw err;
+      }
+      if (data && data.sync_status && typeof updateSyncStatusUI === "function") {
+        updateSyncStatusUI(data.sync_status);
       }
       return data;
     }
@@ -5004,9 +5007,10 @@
           }),
         });
         state.selectedKeys.clear();
+        if (res.local_first) await loadCachedSheetState();
         await loadCachedBooks();
         const r = res.result || {};
-        showToast(`寫入完成！實體待購 +${r.physical_added || 0} 本、電子書待購 +${r.ebook_added || 0} 本（略過重複 ${r.skipped || 0} 本）！`);
+        showToast(`${res.local_first ? "⚡ 秒存完成（3 秒後自動同步雲端）！" : "寫入完成！"}實體待購 +${r.physical_added || 0} 本、電子書待購 +${r.ebook_added || 0} 本（略過重複 ${r.skipped || 0} 本）！`);
       } catch (e) {
         showToast("寫入失敗：" + e.message, true);
       } finally {
@@ -5909,6 +5913,9 @@
       try {
         const res = await api("/api/sheet/state");
         applySheetStatePayload(res);
+        if (res.flush_warning) {
+          showToast("🛡️ " + res.flush_warning, true);
+        }
         await loadCachedBooks(false);
       } catch (e) {
         showToast("讀取試算表失敗：" + e.message, true);
@@ -6032,8 +6039,13 @@
           headers: {"Content-Type": "application/json"},
           body: JSON.stringify({ book_keys: keys, source_sheet: state.activeWishlistTab }),
         });
-        showToast(`已將 ${res.result.transferred} 本書轉移至「已購買清單(新)」並補上購買日期！`);
-        await refreshSheetState();
+        showToast(`${res.local_first ? "⚡ 已秒速轉移" : "已將"} ${res.result.transferred} 本書至「已購買清單(新)」${res.local_first ? "並排隊同步雲端！" : "並補上購買日期！"}`);
+        if (res.local_first) {
+          await loadCachedSheetState();
+          await loadCachedBooks(false);
+        } else {
+          await refreshSheetState();
+        }
       } catch (e) { showToast(e.message, true); }
     });
 
@@ -8133,7 +8145,7 @@
         await loadCachedSheetState();
         await loadCachedBooks(false);
         if (document.getElementById("tab-stats").classList.contains("active")) loadAnalyticsOverview();
-        refreshSheetState();
+        if (!res.local_first) refreshSheetState();
       } catch (e) {
         showToast(e.message, true);
       } finally {
@@ -10550,7 +10562,7 @@
       upgBanner.style.display = "flex";
       const tEl = document.getElementById("gas-upgrade-banner-title");
       if (tEl) {
-        tEl.textContent = `⛔ Google Apps Script 版本不符（雲端 v${cloudVer || "未知"} ≠ 主程式 v${expectedVer || state.appVersion || "4.3.2"}）— 已全面鎖定試算表改動！`;
+        tEl.textContent = `⛔ Google Apps Script 版本不符（雲端 v${cloudVer || "未知"} ≠ 主程式 v${expectedVer || state.appVersion || "4.3.3"}）— 已全面鎖定試算表改動！`;
       }
       const pill = document.getElementById("btn-sync-pill");
       if (pill) {
@@ -10569,7 +10581,7 @@
         }
         if (!code) return showToast("找不到 Code.gs 原始碼", true);
         await navigator.clipboard.writeText(code);
-        showToast(`📋 已複製最新版 Code.gs（v${state.appVersion || "4.3.2"}）！請貼入 Apps Script 並以「新版本」部署。`);
+        showToast(`📋 已複製最新版 Code.gs（v${state.appVersion || "4.3.3"}）！請貼入 Apps Script 並以「新版本」部署。`);
       } catch (e) {
         showToast("複製失敗：" + e.message, true);
       }
@@ -10667,6 +10679,18 @@
         pollSyncStatus();
       }
     };
+
+    // v4.3.3 防呆補強 ②：本機尚有待上傳變更或正在推送時，關閉瀏覽器分頁前跳出提醒避免未同步就切手機
+    window.addEventListener("beforeunload", (e) => {
+      const st = state._syncStatus || {};
+      const pend = Number(st.pending_count || 0);
+      if (pend > 0 || st.state === "syncing") {
+        const msg = `本機尚有 ${pend} 筆書籍異動正在等待同步至 Google 試算表，建議稍候 3 秒或點頂部黃色膠囊立即推送後再關閉！`;
+        e.preventDefault();
+        e.returnValue = msg;
+        return msg;
+      }
+    });
 
     window.openMissingRowsModal = () => {
       const rows = (state._syncStatus && state._syncStatus.missing_rows) || [];

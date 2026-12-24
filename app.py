@@ -113,7 +113,7 @@ from core.storage import LocalStorage
 from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible, is_gas_version_exact_match
 from core.tray import start_system_tray
 
-APP_VERSION = "4.3.2"
+APP_VERSION = "4.3.3"
 
 # 背景長任務狀態（例如批量補齊舊書資訊）
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -737,12 +737,203 @@ def create_app() -> Flask:
                 "message": f"⚠️ 目前仍無法連線雲端對帳（{rec_exc}）；待網路恢復後請先按「🔄 重新同步試算表」確認狀態，再決定是否重試。",
             }
 
+    def _can_use_local_first(state_obj: Dict[str, Any] | None = None, explicit: bool = False) -> bool:
+        """v4.3.3：判斷是否啟用電腦端 Local-First 毫秒本機寫入（相容 GAS v4+；舊版或 mock 測試自動退回直寫）。"""
+        if explicit:
+            return True
+        if not sync_engine.is_enabled():
+            return False
+        st = state_obj if isinstance(state_obj, dict) else (storage.get_kv("sheet_state") or {})
+        ver = str(st.get("version") or sync_engine._cloud_gas_version or "").strip()
+        return is_gas_v4_compatible(ver)
+
+    def _ensure_outbox_flushed_for_heavy_op(op_label: str) -> tuple[bool, str]:
+        """v4.3.3 防呆補強 ③：執行全表重寫型操作前，先強制將本機 Outbox 待傳變更沖刷上雲端。"""
+        if not (sync_engine.has_pending() or sync_engine.is_flushing()):
+            return True, ""
+        fl = sync_engine.flush_before_pull_or_heavy_op(wait_timeout=10.0)
+        if not fl.get("ok"):
+            err_msg = (
+                f"🛡️ 執行「{op_label}」前需先將本機尚待上傳的 {fl.get('pending_count', 0)} 筆變更同步上雲端，"
+                f"但目前推送失敗（{fl.get('error', '無法連線')}）。已中止操作以保護您的本機新紀錄，請待連線恢復後重試！"
+            )
+            logger.warn("同步", "sync.heavy_op.flush_blocked", err_msg)
+            return False, err_msg
+        return True, ""
+
+    def _local_merge_purchased_rows(
+        state_obj: Dict[str, Any],
+        books_dicts: List[Dict[str, Any]],
+        today_str: str,
+    ) -> Dict[str, int]:
+        """v4.3.3：本機端鏡像 GAS `mergePurchasedBooks_`（含同書去重與實體+電子雙版本自動升級）。"""
+        pur_rows = state_obj.setdefault("purchased", [])
+        by_key: Dict[str, Dict[str, Any]] = {}
+        by_title_norm: Dict[str, Dict[str, Any]] = {}
+
+        def _tnorm(s: str) -> str:
+            return re.sub(r"[\s　\-－_~～!！?？:：()（）\[\]【】「」『』/／・.。、,，]+", "", unicodedata.normalize("NFKC", str(s or "")).lower())
+
+        for r in pur_rows:
+            rk = str(r.get("辨識鍵") or "").strip()
+            rt = _tnorm(str(r.get("書名") or ""))
+            if rk and rk not in by_key:
+                by_key[rk] = r
+            if rt and rt not in by_title_norm:
+                by_title_norm[rt] = r
+
+        added = 0
+        upgraded_dual = 0
+        skipped = 0
+        for b in books_dicts:
+            title = str(b.get("title") or "").strip()
+            if not title:
+                continue
+            bk = str(b.get("book_key") or title).strip()
+            inc_mt = str(b.get("media_type") or "").strip()
+            if not inc_mt:
+                inc_mt = "電子書" if (b.get("is_ebook") or "[電子書]" in str(b.get("note") or "") or "bookwalker" in str(b.get("store") or "").lower()) else "實體書"
+            hit = by_key.get(bk) or by_title_norm.get(_tnorm(title))
+            if hit is not None:
+                cur_mt = str(hit.get("載體類型") or "").strip()
+                if not cur_mt:
+                    cur_mt = "電子書" if ("[電子書]" in str(hit.get("備註") or "") or "bookwalker" in str(hit.get("書店來源") or "").lower()) else "實體書"
+                if (cur_mt == "實體書" and inc_mt == "電子書") or (cur_mt == "電子書" and inc_mt == "實體書"):
+                    hit["載體類型"] = "實體+電子"
+                    upgraded_dual += 1
+                else:
+                    skipped += 1
+                # 互補空白欄位（例如 BOOK☆WALKER 書櫃＋訂單互補）
+                for src_k, dst_k in (("author", "作者"), ("publisher", "出版社"), ("publish_date", "出版日"), ("isbn", "ISBN"), ("url", "連結"), ("circle", "社團")):
+                    if not str(hit.get(dst_k) or "").strip() and str(b.get(src_k) or "").strip():
+                        hit[dst_k] = b[src_k]
+                for src_k, dst_k in (("list_price", "定價"), ("sale_price", "優惠價")):
+                    if hit.get(dst_k) in ("", None, 0) and b.get(src_k) not in ("", None, 0):
+                        hit[dst_k] = b[src_k]
+                continue
+            rec_id = str(b.get("record_id") or "").strip() or generate_record_id()
+            b["record_id"] = rec_id
+            b["media_type"] = inc_mt
+            new_row = {
+                "購買日期": str(b.get("purchased_date") or today_str),
+                "書名": title,
+                "集數": str(b.get("volume_label") or ""),
+                "版本": str(b.get("edition") or "普通版"),
+                "作者": str(b.get("author") or ""),
+                "出版社": str(b.get("publisher") or ""),
+                "出版日": str(b.get("publish_date") or ""),
+                "定價": b.get("list_price") if b.get("list_price") not in (None, "") else "",
+                "優惠價": b.get("sale_price") if b.get("sale_price") not in (None, "") else "",
+                "書店來源": str(b.get("store") or ""),
+                "連結": str(b.get("url") or ""),
+                "加入日期": str(b.get("added_date") or today_str),
+                "備註": str(b.get("note") or ""),
+                "載體類型": inc_mt,
+                "閱讀進度": str(b.get("read_status") or ""),
+                "個人評分": b.get("rating", ""),
+                "書櫃位置": str(b.get("location") or ""),
+                "書況": str(b.get("condition") or ""),
+                "借閱狀態": str(b.get("loan_status") or ""),
+                "社團": str(b.get("circle") or ""),
+                "ISBN": normalize_isbn(str(b.get("isbn") or "")),
+                "辨識鍵": bk,
+                "系統ID": rec_id,
+            }
+            pur_rows.append(new_row)
+            by_key[bk] = new_row
+            by_title_norm[_tnorm(title)] = new_row
+            added += 1
+        return {"added": added, "upgraded_dual": upgraded_dual, "skipped": skipped}
+
+    def _local_add_wishlist_rows(
+        state_obj: Dict[str, Any],
+        books_dicts: List[Dict[str, Any]],
+        target_sheet: str,
+        today_str: str,
+        force_allow_duplicates: bool = False,
+    ) -> Dict[str, int]:
+        """v4.3.3：本機端鏡像 GAS `addBooksSplit_`（依實體／電子待購分流寫入並去重）。"""
+        existing_keys = set()
+        if not force_allow_duplicates:
+            for lf in ("wishlist", "ebook_wishlist", "purchased"):
+                for r in (state_obj.get(lf) or []):
+                    rk = str(r.get("辨識鍵") or "").strip()
+                    if rk:
+                        existing_keys.add(rk)
+        added = 0
+        phys_added = 0
+        eb_added = 0
+        skipped = 0
+        for b in books_dicts:
+            title = str(b.get("title") or "").strip()
+            if not title:
+                continue
+            bk = str(b.get("book_key") or title).strip()
+            if not force_allow_duplicates and bk in existing_keys:
+                skipped += 1
+                continue
+            tgt = target_sheet if target_sheet in ("physical", "ebook") else str(b.get("target_sheet") or "ebook")
+            if tgt not in ("physical", "ebook"):
+                tgt = "ebook"
+            rec_id = str(b.get("record_id") or "").strip() or generate_record_id()
+            b["record_id"] = rec_id
+            b["target_sheet"] = tgt
+            mt = "電子書" if tgt == "ebook" else "實體書"
+            b["media_type"] = mt
+            row = {
+                "已購買": False,
+                "書名": title,
+                "集數": str(b.get("volume_label") or ""),
+                "版本": str(b.get("edition") or "普通版"),
+                "作者": str(b.get("author") or ""),
+                "出版社": str(b.get("publisher") or ""),
+                "出版日": str(b.get("publish_date") or ""),
+                "定價": b.get("list_price") if b.get("list_price") not in (None, "") else "",
+                "優惠價": b.get("sale_price") if b.get("sale_price") not in (None, "") else "",
+                "書店來源": str(b.get("store") or ""),
+                "連結": str(b.get("url") or ""),
+                "加入日期": str(b.get("added_date") or today_str),
+                "備註": str(b.get("note") or ""),
+                "載體類型": mt,
+                "閱讀進度": "",
+                "個人評分": "",
+                "書櫃位置": "",
+                "書況": "",
+                "借閱狀態": "",
+                "社團": str(b.get("circle") or ""),
+                "ISBN": normalize_isbn(str(b.get("isbn") or "")),
+                "辨識鍵": bk,
+                "系統ID": rec_id,
+            }
+            cache_k = "ebook_wishlist" if tgt == "ebook" else "wishlist"
+            state_obj.setdefault(cache_k, []).append(row)
+            existing_keys.add(bk)
+            added += 1
+            if tgt == "ebook":
+                eb_added += 1
+            else:
+                phys_added += 1
+        return {"added": added, "physical_added": phys_added, "ebook_added": eb_added, "skipped": skipped}
+
     def refresh_sheet_state_safe() -> Dict[str, Any]:
         gas = get_gas()
         if not gas.is_configured():
             return storage.get_kv("sheet_state", {}) or {}
+        # v4.3.3 防呆補強 ①（先推再拉）：若本機 Outbox 有未送出資料，先推上雲端再拉，絕不以雲端舊狀態洗掉本機新紀錄！
+        if sync_engine.has_pending() or sync_engine.is_flushing():
+            fl = sync_engine.flush_before_pull_or_heavy_op(wait_timeout=8.0)
+            if not fl.get("ok") or sync_engine.has_pending():
+                logger.warn(
+                    "同步",
+                    "sheet.state.push_before_pull_guard",
+                    f"🛡️ 先推再拉保護：本機尚有 {len(sync_engine.get_outbox())} 筆待上傳變更，暫保留本機快取不覆蓋",
+                )
+                return storage.get_kv("sheet_state", {}) or {}
         try:
             state = gas.get_state()
+            # 二次確認：若拉取期間使用者剛好又刷入新書，絕不覆蓋本機快取！
+            if sync_engine.has_pending():
+                return storage.get_kv("sheet_state", {}) or {}
             return _save_sheet_state_with_meta(state)
         except Exception as exc:
             logger.warn("試算表", "sheet.state.fallback", f"即時讀取 Google 試算表失敗，暫改用本機快取：{exc}")
@@ -750,7 +941,8 @@ def create_app() -> Flask:
 
     def ensure_sheet_state_fresh(max_check_age_sec: float = 30.0, force_check: bool = False) -> tuple:
         """
-        v3.0.2：零背景輪詢、按需檢查雲端版本戳（sheet_revision）。
+        v3.0.2 / v4.3.3：零背景輪詢、按需檢查雲端版本戳（sheet_revision）＋ 先推再拉防呆保護。
+        - 若本機 Outbox 有待上傳資料，先推送完成再決定是否拉取；離線推送失敗時保留本機狀態不覆蓋！
         - 距上次檢查未超過 max_check_age_sec（預設 30 秒，連刷多本書零延遲）直接沿用本機快取。
         - 否則呼叫極輕量 check_revision（不讀試算表、回應 <80 bytes）：
           * 版本相同 → 0 全表下載，直接回傳本機快取。
@@ -761,6 +953,11 @@ def create_app() -> Flask:
         gas = get_gas()
         if not gas.is_configured():
             return cached, False, int(cached.get("revision") or 0)
+        if sync_engine.has_pending() or sync_engine.is_flushing():
+            fl = sync_engine.flush_before_pull_or_heavy_op(wait_timeout=8.0)
+            cached = storage.get_kv("sheet_state", {}) or {}
+            if not fl.get("ok") or sync_engine.has_pending():
+                return cached, False, int(cached.get("revision") or 0)
         with rev_check_lock:
             now_m = time.monotonic()
             local_rev = int(cached.get("revision") or 0)
@@ -2247,6 +2444,71 @@ def create_app() -> Flask:
                     "message": f"🧪 [測試純查詢] 命中「{wl_label}」（100% 唯讀，絕不寫入試算表）",
                 }
             if auto_transfer and gas.is_configured():
+                if _can_use_local_first(state):
+                    list_field = "wishlist" if wl_src == "physical" else "ebook_wishlist"
+                    state[list_field] = [x for x in (state.get(list_field) or []) if str(x.get("辨識鍵") or x.get("書名") or "").strip() != bk]
+                    moved = dict(wl_row)
+                    moved["購買日期"] = datetime.now().strftime("%Y-%m-%d")
+                    if not moved.get("ISBN"):
+                        moved["ISBN"] = isbn
+                    if not moved.get("載體類型"):
+                        moved["載體類型"] = "電子書" if wl_src == "ebook" else "實體書"
+                    _local_merge_purchased_rows(state, [{
+                        "title": moved.get("書名", title),
+                        "volume_label": moved.get("集數", ""),
+                        "edition": moved.get("版本", "普通版"),
+                        "author": moved.get("作者", ""),
+                        "publisher": moved.get("出版社", ""),
+                        "publish_date": moved.get("出版日", ""),
+                        "list_price": moved.get("定價", ""),
+                        "sale_price": moved.get("優惠價", ""),
+                        "store": moved.get("書店來源", ""),
+                        "url": moved.get("連結", ""),
+                        "added_date": moved.get("加入日期", ""),
+                        "note": moved.get("備註", ""),
+                        "media_type": moved.get("載體類型", ""),
+                        "circle": moved.get("社團", ""),
+                        "isbn": moved.get("ISBN", isbn),
+                        "book_key": bk,
+                        "record_id": str(moved.get("系統ID") or ""),
+                        "purchased_date": moved["購買日期"],
+                    }], moved["購買日期"])
+                    _save_sheet_state_with_meta(state)
+                    op = sync_engine.enqueue({
+                        "op": "transfer",
+                        "sheet_type": wl_src,
+                        "source_sheet": wl_src,
+                        "book_key": bk,
+                        "book_keys": [bk],
+                        "orig_title": title,
+                        "record_id": str(wl_row.get("系統ID") or ""),
+                    })
+                    if play_snd:
+                        play_scan_sound("success")
+                    logger.success("條碼槍", "barcode.transferred.local", f"⚡ 刷碼本機秒轉已購：《{title}》（ISBN {isbn}｜原分頁：{wl_label}｜排隊批次同步）")
+                    if source != "manual_ui":
+                        dispatch_notification(cfg, "✅ 刷碼已自動轉入已購買！", f"《{title}》\nISBN：{isbn}", color=0x10B981)
+                    return {
+                        "ok": True,
+                        "local_first": True,
+                        "op_id": op["op_id"],
+                        "sync_status": sync_engine.get_status(),
+                        "scan_id": scan_id,
+                        "ts": ts,
+                        "barcode": isbn,
+                        "source": source,
+                        "scan_mode": "auto",
+                        "test_mode": False,
+                        "status": "transferred",
+                        "title": title,
+                        "publisher": str(wl_row.get("出版社") or ""),
+                        "from_sheet": wl_label,
+                        "source_sheet": wl_src,
+                        "book_key": bk,
+                        "transferred": 1,
+                        "reverted": False,
+                        "message": f"⚡ 已秒速從「{wl_label}」轉移至「已購買清單(新)」並排隊同步雲端（若為誤刷可按右側「↩️ 誤刷復原」一鍵退回）",
+                    }
                 barcode_scanner.record_scan_result({
                     "ok": True,
                     "scan_id": scan_id,
@@ -2677,7 +2939,8 @@ def create_app() -> Flask:
             cfg = load_config()
             phys_pubs, ebook_pubs, def_target = _routing_cfg(cfg)
             # 寫入前統一出版社名稱、清理 ISBN 並確認分流目標（優先序：單筆切換 > 系列釘選 > 舊書習慣 > 出版社規則）
-            series_history_targets = build_series_history_targets(storage.get_kv("sheet_state") or {})
+            state = storage.get_kv("sheet_state") or {}
+            series_history_targets = build_series_history_targets(state)
             for b in selected:
                 b["publisher"] = normalize_publisher(b.get("publisher", ""))
                 b["isbn"] = normalize_isbn(str(b.get("isbn") or ""))
@@ -2691,6 +2954,38 @@ def create_app() -> Flask:
                         history_targets=series_history_targets,
                     )
                     b["target_sheet"] = tgt
+
+            if _can_use_local_first(state, explicit=bool(data.get("local_first"))):
+                today_s = datetime.now().strftime("%Y-%m-%d")
+                res = _local_add_wishlist_rows(
+                    state,
+                    selected,
+                    target_sheet=target_sheet,
+                    today_str=today_s,
+                    force_allow_duplicates=force_allow_duplicates,
+                )
+                _save_sheet_state_with_meta(state)
+                op = sync_engine.enqueue({
+                    "op": "upsert",
+                    "sheet_type": target_sheet if target_sheet in ("physical", "ebook") else "auto",
+                    "target_sheet": target_sheet,
+                    "books": selected,
+                    "force_allow_duplicates": force_allow_duplicates,
+                    "orig_title": str(selected[0].get("title") or "") if selected else "",
+                })
+                latest = storage.get_kv("latest_fetch")
+                if latest and latest.get("books"):
+                    items = [BookItem.from_raw(b, physical_publishers=phys_pubs) for b in latest["books"]]
+                    index = _build_index_for_cfg(cfg, state, storage.get_kv("legacy_data"))
+                    latest["books"] = [b.to_dict() for b in annotate_new_books(items, index)]
+                    storage.set_kv("latest_fetch", latest)
+                logger.success(
+                    "試算表",
+                    "books.submit.local",
+                    f"⚡ 本機秒寫入待購書單：新增 {res['added']} 本（實體 {res['physical_added']}／電子書 {res['ebook_added']}），略過重複 {res['skipped']} 本（排隊同步雲端）",
+                )
+                return jsonify({"ok": True, "local_first": True, "op_id": op["op_id"], "result": res, "sync_status": sync_engine.get_status()})
+
             gas = get_gas()
             res = gas.add_books(
                 selected,
@@ -2793,7 +3088,31 @@ def create_app() -> Flask:
                 "series_history_targets": build_series_history_targets(cached),
             })
         try:
-            state = _enrich_state_rows_with_covers(_save_sheet_state_with_meta(gas.get_state()))
+            # v4.3.3 防呆補強 ①（先推再拉）：拉取雲端前必先沖刷 Outbox，若離線推不出去絕不覆蓋本機未送出資料！
+            if sync_engine.has_pending() or sync_engine.is_flushing():
+                fl = sync_engine.flush_before_pull_or_heavy_op(wait_timeout=10.0)
+                if not fl.get("ok") or sync_engine.has_pending():
+                    cached = _enrich_state_rows_with_covers(storage.get_kv("sheet_state") or {})
+                    cfg_cur = load_config()
+                    index = _build_index_for_cfg(cfg_cur, cached, storage.get_kv("legacy_data") or {})
+                    return jsonify({
+                        "ok": True,
+                        "configured": True,
+                        "protected_local_pending": True,
+                        "flush_warning": fl.get("error") or "本機尚有待上傳變更未能連線推送，已保留本機最新書單不覆蓋！",
+                        "state": cached,
+                        "sheet_synced_at": storage.get_kv("sheet_state_synced_at") or "",
+                        "sheet_revision": int(cached.get("revision") or 0),
+                        "protection_enabled": bool(cached.get("protection_enabled", False)),
+                        "sync_status": sync_engine.get_status(),
+                        "tracked_summary": index["tracked_list"],
+                        "series_history_targets": build_series_history_targets(cached),
+                    })
+            fresh_cloud = gas.get_state()
+            if sync_engine.has_pending():
+                state = _enrich_state_rows_with_covers(storage.get_kv("sheet_state") or {})
+            else:
+                state = _enrich_state_rows_with_covers(_save_sheet_state_with_meta(fresh_cloud))
             cfg_cur = load_config()
             # 若設定了額外分頁歸類，同步背景抓取動態額外分頁內容
             extra_roles = cfg_cur.get("extra_sheet_roles") or {}
@@ -2836,6 +3155,85 @@ def create_app() -> Flask:
         try:
             cfg = load_config()
             phys_pubs, ebook_pubs, def_target = _routing_cfg(cfg)
+            state = storage.get_kv("sheet_state") or {}
+            if _can_use_local_first(state, explicit=bool(data.get("local_first"))):
+                pur_rows = state.get("purchased") or []
+                kept_pur = []
+                reverted_row = None
+                for r in pur_rows:
+                    rk = str(r.get("辨識鍵") or r.get("書名") or "").strip()
+                    ri = normalize_isbn(str(r.get("ISBN") or ""))
+                    rt = str(r.get("書名") or "").strip()
+                    is_match = (
+                        (book_key and rk == book_key)
+                        or (not reverted_row and isbn and ri == isbn)
+                        or (not reverted_row and title and rt == title)
+                    )
+                    if is_match and reverted_row is None:
+                        reverted_row = dict(r)
+                    else:
+                        kept_pur.append(r)
+                if reverted_row is None:
+                    return jsonify({"ok": False, "error": "在本機「已購買清單(新)」中找不到這本書（可能已退回或刪除，請重新同步試算表）"}), 404
+                state["purchased"] = kept_pur
+                wl_row = dict(reverted_row)
+                wl_row.pop("購買日期", None)
+                wl_row["已購買"] = False
+                if target_sheet in ("physical", "ebook"):
+                    is_phys = (target_sheet == "physical")
+                else:
+                    mt_r = str(reverted_row.get("載體類型") or "").strip()
+                    if mt_r == "實體書":
+                        is_phys = True
+                    elif mt_r == "電子書":
+                        is_phys = False
+                    else:
+                        pub_r = normalize_publisher(str(reverted_row.get("出版社") or ""))
+                        is_phys = classify_purchase_target(pub_r, phys_pubs, ebook_pubs, def_target) == "physical"
+                dest_name = "待購買清單" if is_phys else "電子書待購買清單"
+                if is_phys:
+                    wl_row["載體類型"] = "實體書"
+                    wl_row["備註"] = re.sub(r"^\[電子書\]\s*", "", str(wl_row.get("備註") or "")).strip()
+                    state.setdefault("wishlist", []).append(wl_row)
+                else:
+                    wl_row["載體類型"] = "電子書"
+                    state.setdefault("ebook_wishlist", []).append(wl_row)
+                _save_sheet_state_with_meta(state)
+                op = sync_engine.enqueue({
+                    "op": "revert",
+                    "sheet_type": "purchased",
+                    "book_key": book_key or str(reverted_row.get("辨識鍵") or ""),
+                    "orig_title": title or str(reverted_row.get("書名") or ""),
+                    "orig_isbn": isbn or normalize_isbn(str(reverted_row.get("ISBN") or "")),
+                    "record_id": str(reverted_row.get("系統ID") or ""),
+                    "target_sheet": target_sheet if target_sheet in ("physical", "ebook", "auto") else "auto",
+                    "physical_publishers": phys_pubs,
+                    "ebook_publishers": ebook_pubs,
+                    "default_target_sheet": def_target,
+                })
+                if scan_id:
+                    barcode_scanner.patch_scan_result(
+                        scan_id,
+                        {
+                            "status": "reverted",
+                            "reverted": True,
+                            "message": f"↩️ 已誤刷復原！退回「{dest_name}」（排隊同步雲端）",
+                        },
+                    )
+                logger.success(
+                    "條碼槍",
+                    "sheet.revert_purchased.local",
+                    f"⚡ 本機秒退回待購：《{title or book_key}》→「{dest_name}」（排隊同步雲端）",
+                )
+                return jsonify({
+                    "ok": True,
+                    "local_first": True,
+                    "op_id": op["op_id"],
+                    "result": {"reverted": 1, "destination": dest_name},
+                    "destination": dest_name,
+                    "sync_status": sync_engine.get_status(),
+                })
+
             gas = get_gas()
             res = gas.revert_purchased(
                 book_keys=[book_key] if book_key else [],
@@ -2952,6 +3350,44 @@ def create_app() -> Flask:
                     del_idx = i_r
                     break
         deleted_row_snap = dict(cur_rows[del_idx]) if del_idx >= 0 else None
+
+        if _can_use_local_first(state, explicit=bool(data.get("local_first"))) and del_idx >= 0:
+            cur_rows.pop(del_idx)
+            state[list_field] = cur_rows
+            _save_sheet_state_with_meta(state)
+            sheet_label = {"physical": "待購買清單", "ebook": "電子書待購買清單", "purchased": "已購買清單(新)"}[sheet_type]
+            undo_id = ""
+            if deleted_row_snap:
+                u_rec = _push_undo_snapshot(
+                    op_type="delete",
+                    label=f"🗑️ 刪除單筆書籍（{sheet_label}）",
+                    summary=f"《{title or book_key}》",
+                    restore_rows=[{"sheet_type": sheet_type, "row": deleted_row_snap}],
+                )
+                undo_id = u_rec["id"]
+            op = sync_engine.enqueue({
+                "op": "delete",
+                "sheet_type": sheet_type,
+                "record_id": str((deleted_row_snap or {}).get("系統ID") or data.get("record_id") or ""),
+                "book_key": book_key or str((deleted_row_snap or {}).get("辨識鍵") or ""),
+                "orig_title": title or str((deleted_row_snap or {}).get("書名") or ""),
+                "orig_isbn": isbn or normalize_isbn(str((deleted_row_snap or {}).get("ISBN") or "")),
+                "row_num": row_num,
+                "orig_date": orig_date,
+                "orig_price": orig_price if orig_price not in (None, "") else "",
+                "orig_note": orig_note,
+                "rollback_row": deleted_row_snap,
+            })
+            logger.warn("試算表", "sheet.delete_book.local", f"⚡ 本機秒移除單筆（{sheet_label}）：《{title or book_key}》（排隊同步雲端，可透過還原中心救回）")
+            return jsonify({
+                "ok": True,
+                "local_first": True,
+                "op_id": op["op_id"],
+                "result": {"deleted": 1, "sheet": sheet_label},
+                "sheet": sheet_label,
+                "undo_id": undo_id,
+                "sync_status": sync_engine.get_status(),
+            })
 
         try:
             gas = get_gas()
@@ -3470,6 +3906,76 @@ def create_app() -> Flask:
         isbn = normalize_isbn(str(data.get("isbn") or ""))
         state = storage.get_kv("sheet_state") or {}
         pre_rev = int(state.get("revision") or 0)
+        if _can_use_local_first(state, explicit=bool(data.get("local_first"))):
+            src_field = "wishlist" if from_sheet == "physical" else "ebook_wishlist"
+            dst_field = "wishlist" if to_sheet == "physical" else "ebook_wishlist"
+            moved_row = None
+            kept = []
+            for r in (state.get(src_field) or []):
+                rk = str(r.get("辨識鍵") or r.get("書名") or "").strip()
+                ri = normalize_isbn(str(r.get("ISBN") or ""))
+                rt = str(r.get("書名") or "").strip()
+                if moved_row is None and ((book_key and rk == book_key) or (isbn and ri == isbn) or (title and rt == title)):
+                    moved_row = dict(r)
+                else:
+                    kept.append(r)
+            if moved_row is None:
+                return jsonify({"ok": False, "error": "在本機待購書單找不到該筆書籍（請先重新同步試算表）"}), 404
+            moved_row["載體類型"] = "電子書" if to_sheet == "ebook" else "實體書"
+            state[src_field] = kept
+            state.setdefault(dst_field, []).append(moved_row)
+            _save_sheet_state_with_meta(state)
+            _push_undo_snapshot(
+                op_type="move",
+                label="⇄ 單筆待購互轉分頁",
+                summary=f"《{title or book_key}》→ {'電子書待購' if to_sheet == 'ebook' else '實體待購'}",
+                revert_moves=[{
+                    "from_sheet": to_sheet,
+                    "to_sheet": from_sheet,
+                    "items": [{"book_key": book_key, "title": title, "isbn": isbn}],
+                }],
+            )
+            op = sync_engine.enqueue({
+                "op": "move",
+                "sheet_type": from_sheet,
+                "from_sheet": from_sheet,
+                "to_sheet": to_sheet,
+                "record_id": str(moved_row.get("系統ID") or data.get("record_id") or ""),
+                "book_key": book_key or str(moved_row.get("辨識鍵") or ""),
+                "orig_title": title or str(moved_row.get("書名") or ""),
+                "orig_isbn": isbn or normalize_isbn(str(moved_row.get("ISBN") or "")),
+            })
+            remember_series = bool(data.get("remember_series", False))
+            saved_overrides = None
+            if remember_series:
+                series_val = str(data.get("series") or "").strip()
+                if not series_val and title:
+                    series_val = parse_book_title(title).series_name or title
+                if series_val:
+                    cfg_now = load_config()
+                    ov_map = dict(cfg_now.get("series_target_overrides") or {})
+                    ov_map[series_val] = to_sheet
+                    saved_cfg = save_config({"series_target_overrides": ov_map})
+                    saved_overrides = saved_cfg.get("series_target_overrides") or {}
+                    logger.info(
+                        "分流規則",
+                        "rules.series_target.set",
+                        f"已同步釘選系列《{series_val}》後續一律改走「{'實體待購' if to_sheet == 'physical' else '電子書待購'}」",
+                    )
+            dest_label = "電子書待購買清單" if to_sheet == "ebook" else "待購買清單"
+            logger.success("試算表", "sheet.move_wishlist.local", f"⚡ 本機秒搬移《{title or book_key}》至「{dest_label}」（排隊同步雲端）")
+            resp_payload = {
+                "ok": True,
+                "local_first": True,
+                "op_id": op["op_id"],
+                "result": {"moved": 1, "destination": dest_label},
+                "destination": dest_label,
+                "sync_status": sync_engine.get_status(),
+            }
+            if saved_overrides is not None:
+                resp_payload["series_target_overrides"] = saved_overrides
+            return jsonify(resp_payload)
+
         try:
             gas = get_gas()
             res = gas.move_wishlist_target(
@@ -3628,6 +4134,32 @@ def create_app() -> Flask:
 
         if not gas_items:
             return jsonify({"ok": False, "error": "沒有可更新的欄位"}), 400
+        if _can_use_local_first(state, explicit=bool(data.get("local_first"))):
+            _save_sheet_state_with_meta(state)
+            if revert_updates:
+                sample_names = "、".join(x["orig_title"] for x in revert_updates[:3] if x.get("orig_title"))
+                _push_undo_snapshot(
+                    op_type="batch_update",
+                    label=f"☑️ 批次更新 {len(revert_updates)} 本書籍標籤",
+                    summary=sample_names + ("…" if len(revert_updates) > 3 else ""),
+                    revert_updates=revert_updates,
+                )
+            op = sync_engine.enqueue({
+                "op": "batch_patch",
+                "sheet_type": sheet_type,
+                "items": gas_items,
+                "orig_title": f"批次更新 {len(gas_items)} 本",
+            })
+            logger.success("試算表", "sheet.batch_update.local", f"⚡ 本機秒批次更新 {len(gas_items)} 本書籍（排隊同步雲端）")
+            return jsonify({
+                "ok": True,
+                "local_first": True,
+                "op_id": op["op_id"],
+                "result": {"updated": len(gas_items)},
+                "updated": len(gas_items),
+                "sync_status": sync_engine.get_status(),
+            })
+
         try:
             res = get_gas().batch_update_books(gas_items)
             if isinstance(res, dict) and res.get("revision"):
@@ -3663,6 +4195,64 @@ def create_app() -> Flask:
             return jsonify({"ok": False, "error": "請先勾選至少一本待購書籍"}), 400
         state = storage.get_kv("sheet_state") or {}
         pre_rev = int(state.get("revision") or 0)
+        if _can_use_local_first(state, explicit=bool(data.get("local_first"))):
+            src_field = "wishlist" if from_sheet == "physical" else "ebook_wishlist"
+            dst_field = "wishlist" if to_sheet == "physical" else "ebook_wishlist"
+            target_keys = {str(x.get("book_key") or "").strip() for x in items if x.get("book_key")}
+            target_titles = {str(x.get("title") or "").strip() for x in items if x.get("title")}
+            kept = []
+            moved_cnt = 0
+            for r in (state.get(src_field) or []):
+                rk = str(r.get("辨識鍵") or r.get("書名") or "").strip()
+                rt = str(r.get("書名") or "").strip()
+                if (rk and rk in target_keys) or (rt and rt in target_titles):
+                    mv = dict(r)
+                    mv["載體類型"] = "電子書" if to_sheet == "ebook" else "實體書"
+                    state.setdefault(dst_field, []).append(mv)
+                    moved_cnt += 1
+                else:
+                    kept.append(r)
+            state[src_field] = kept
+            _save_sheet_state_with_meta(state)
+            sample_t = "、".join(str(x.get("title") or "") for x in items[:3] if x.get("title"))
+            _push_undo_snapshot(
+                op_type="move",
+                label=f"⇄ 批次互轉 {len(items)} 本待購書籍",
+                summary=sample_t + ("…" if len(items) > 3 else ""),
+                revert_moves=[{"from_sheet": to_sheet, "to_sheet": from_sheet, "items": list(items)}],
+            )
+            op = sync_engine.enqueue({
+                "op": "move",
+                "sheet_type": from_sheet,
+                "from_sheet": from_sheet,
+                "to_sheet": to_sheet,
+                "items": list(items),
+                "orig_title": sample_t,
+            })
+            saved_overrides = None
+            if remember_series:
+                cfg_now = load_config()
+                ov_map = dict(cfg_now.get("series_target_overrides") or {})
+                for x in items:
+                    sn = parse_book_title(str(x.get("title") or "")).series_name
+                    if sn:
+                        ov_map[sn] = to_sheet
+                saved_overrides = save_config({"series_target_overrides": ov_map}).get("series_target_overrides")
+            dest_label = "電子書待購買清單" if to_sheet == "ebook" else "待購買清單"
+            logger.success("試算表", "sheet.batch_move_wishlist.local", f"⚡ 本機秒批次搬移 {moved_cnt or len(items)} 本至「{dest_label}」（排隊同步雲端）")
+            out_p = {
+                "ok": True,
+                "local_first": True,
+                "op_id": op["op_id"],
+                "result": {"moved": moved_cnt or len(items), "destination": dest_label},
+                "moved": moved_cnt or len(items),
+                "destination": dest_label,
+                "sync_status": sync_engine.get_status(),
+            }
+            if saved_overrides is not None:
+                out_p["series_target_overrides"] = saved_overrides
+            return jsonify(out_p)
+
         try:
             res = get_gas().batch_move_wishlist(from_sheet, to_sheet, items)
             src_field = "wishlist" if from_sheet == "physical" else "ebook_wishlist"
@@ -3711,6 +4301,9 @@ def create_app() -> Flask:
 
     @app.route("/api/sheet/init", methods=["POST"])
     def api_sheet_init():
+        ok_f, err_f = _ensure_outbox_flushed_for_heavy_op("初始化標準分頁")
+        if not ok_f:
+            return jsonify({"ok": False, "pending_flush_failed": True, "error": err_f}), 409
         try:
             res = get_gas().init_sheets()
             logger.success("試算表", "sheet.init.done", "初始化標準 23 欄分頁完成", json.dumps(res, ensure_ascii=False))
@@ -3721,6 +4314,9 @@ def create_app() -> Flask:
 
     @app.route("/api/sheet/sort", methods=["POST"])
     def api_sheet_sort():
+        ok_f, err_f = _ensure_outbox_flushed_for_heavy_op("重排書單分頁")
+        if not ok_f:
+            return jsonify({"ok": False, "pending_flush_failed": True, "error": err_f}), 409
         try:
             res = get_gas().sort_sheets()
             logger.success("試算表", "sheet.sort.done", "已完成所有書單分頁依集數由小至大排序")
@@ -3739,6 +4335,9 @@ def create_app() -> Flask:
         4. 一併將舊「已購買」歷史書單去重整理後合併寫入「已購買清單(新)」（舊分頁保留備份）
         """
         logger.info("試算表", "sheet.refresh_fix.start", "開始一鍵刷新並修正試算表（23 欄獨立對齊・統一出版社・依規則分流・合併舊已購）")
+        ok_f, err_f = _ensure_outbox_flushed_for_heavy_op("一鍵刷新修正表單")
+        if not ok_f:
+            return jsonify({"ok": False, "pending_flush_failed": True, "error": err_f}), 409
         _backup_sheet_state_json("refresh_fix")
         try:
             cfg = load_config()
@@ -3774,6 +4373,9 @@ def create_app() -> Flask:
     @app.route("/api/sheet/migrate/purchased", methods=["POST"])
     def api_migrate_purchased_only():
         """單獨一鍵將舊「已購買」歷史書單整理、去重、統一出版社並依集數排序合併至「已購買清單(新)」。"""
+        ok_f, err_f = _ensure_outbox_flushed_for_heavy_op("合併舊已購買書單")
+        if not ok_f:
+            return jsonify({"ok": False, "pending_flush_failed": True, "error": err_f}), 409
         try:
             gas = get_gas()
             gas.init_sheets()
@@ -3810,6 +4412,9 @@ def create_app() -> Flask:
         gas = get_gas()
         if not gas.is_configured():
             return jsonify({"ok": False, "error": "尚未設定 Google Apps Script 網址"}), 400
+        ok_f, err_f = _ensure_outbox_flushed_for_heavy_op("全表單統一補齊")
+        if not ok_f:
+            return jsonify({"ok": False, "pending_flush_failed": True, "error": err_f}), 409
 
         job_id = "all-" + str(uuid.uuid4())[:6]
         with JOBS_LOCK:
@@ -4080,6 +4685,9 @@ def create_app() -> Flask:
         gas = get_gas()
         if not gas.is_configured():
             return jsonify({"ok": False, "error": "尚未設定 Google Apps Script 網址"}), 400
+        ok_f, err_f = _ensure_outbox_flushed_for_heavy_op("已購買清單補齊")
+        if not ok_f:
+            return jsonify({"ok": False, "pending_flush_failed": True, "error": err_f}), 409
 
         job_id = "pur-" + str(uuid.uuid4())[:6]
         with JOBS_LOCK:
@@ -4217,10 +4825,63 @@ def create_app() -> Flask:
 
     @app.route("/api/sheet/transfer", methods=["POST"])
     def api_sheet_transfer():
-        """將勾選已購買的書籍轉移至「已購買清單(新)」（支援實體／電子書單獨或同時轉移）。"""
+        """將勾選已購買的書籍轉移至「已購買清單(新)」（支援實體／電子書單獨或同時轉移；v4.3.3 電腦端本地優先）。"""
         data = request.get_json(silent=True) or {}
         book_keys = data.get("book_keys") or []
         source_sheet = str(data.get("source_sheet") or "both")
+        state = storage.get_kv("sheet_state") or {}
+        if book_keys and _can_use_local_first(state, explicit=bool(data.get("local_first"))):
+            key_set = {str(k).strip() for k in book_keys if str(k).strip()}
+            today_s = datetime.now().strftime("%Y-%m-%d")
+            moved_books: List[Dict[str, Any]] = []
+            for lf, src_tag in (("wishlist", "physical"), ("ebook_wishlist", "ebook")):
+                if source_sheet not in ("both", src_tag):
+                    continue
+                kept = []
+                for x in (state.get(lf) or []):
+                    xk = str(x.get("辨識鍵") or x.get("書名") or "").strip()
+                    if xk in key_set:
+                        moved_books.append({
+                            "title": x.get("書名", ""),
+                            "volume_label": x.get("集數", ""),
+                            "edition": x.get("版本", "普通版"),
+                            "author": x.get("作者", ""),
+                            "publisher": x.get("出版社", ""),
+                            "publish_date": x.get("出版日", ""),
+                            "list_price": x.get("定價", ""),
+                            "sale_price": x.get("優惠價", ""),
+                            "store": x.get("書店來源", ""),
+                            "url": x.get("連結", ""),
+                            "added_date": x.get("加入日期", today_s),
+                            "note": x.get("備註", ""),
+                            "media_type": x.get("載體類型") or ("電子書" if src_tag == "ebook" else "實體書"),
+                            "circle": x.get("社團", ""),
+                            "isbn": x.get("ISBN", ""),
+                            "book_key": xk,
+                            "record_id": str(x.get("系統ID") or ""),
+                            "purchased_date": today_s,
+                        })
+                    else:
+                        kept.append(x)
+                state[lf] = kept
+            if moved_books:
+                _local_merge_purchased_rows(state, moved_books, today_s)
+                _save_sheet_state_with_meta(state)
+                op = sync_engine.enqueue({
+                    "op": "transfer",
+                    "sheet_type": source_sheet,
+                    "source_sheet": source_sheet,
+                    "book_keys": list(key_set),
+                    "orig_title": moved_books[0].get("title", ""),
+                })
+                logger.success("試算表", "sheet.transfer.local", f"⚡ 本機秒轉移 {len(moved_books)} 本已購書籍至「已購買清單(新)」（排隊同步雲端）")
+                return jsonify({
+                    "ok": True,
+                    "local_first": True,
+                    "op_id": op["op_id"],
+                    "result": {"transferred": len(moved_books)},
+                    "sync_status": sync_engine.get_status(),
+                })
         try:
             gas = get_gas()
             res = gas.transfer_purchased(book_keys, source_sheet=source_sheet)
@@ -4425,6 +5086,9 @@ def create_app() -> Flask:
         plan = storage.get_kv("migration_plan")
         if not plan or not plan.get("books"):
             return jsonify({"ok": False, "error": "沒有可寫入的整理書單，請先執行預覽分析"}), 400
+        ok_f, err_f = _ensure_outbox_flushed_for_heavy_op("寫入舊表匯入整理書單")
+        if not ok_f:
+            return jsonify({"ok": False, "pending_flush_failed": True, "error": err_f}), 409
         try:
             cfg = load_config()
             phys_pubs = cfg.get("physical_publishers") or ["東立"]
@@ -4837,16 +5501,87 @@ def create_app() -> Flask:
 
     @app.route("/api/barcode/commit_new", methods=["POST"])
     def api_barcode_commit_new():
-        """將核對完成的清單外新書錄入「已購買清單(新)（實體／電子書）」或「待購買清單／電子書待購」，或確認轉移待購命中書。"""
+        """將核對完成的清單外新書錄入「已購買清單(新)（實體／電子書）」或「待購買清單／電子書待購」，或確認轉移待購命中書（v4.3.3 全面本地優先毫秒入庫）。"""
         data = request.get_json(force=True) or {}
         mode = str(data.get("mode") or "new_purchased")
         try:
             gas = get_gas()
             state = storage.get_kv("sheet_state") or {}
+            use_lf = _can_use_local_first(state, explicit=bool(data.get("local_first")))
+            today_str = datetime.now().strftime("%Y-%m-%d")
+
             if mode == "transfer_wishlist":
                 bk = str(data.get("book_key") or "").strip()
                 src = str(data.get("source_sheet") or "both")
                 scan_id = str(data.get("scan_id") or "").strip()
+                if use_lf:
+                    found_rows: List[Dict[str, Any]] = []
+                    for lf, src_tag in (("wishlist", "physical"), ("ebook_wishlist", "ebook")):
+                        if src not in ("both", src_tag):
+                            continue
+                        kept = []
+                        for x in (state.get(lf) or []):
+                            if str(x.get("辨識鍵") or x.get("書名") or "").strip() == bk and not found_rows:
+                                found_rows.append((src_tag, dict(x)))
+                            else:
+                                kept.append(x)
+                        state[lf] = kept
+                    if not found_rows:
+                        return jsonify({
+                            "ok": False,
+                            "already_moved": True,
+                            "error": "這本書在本機待購買清單已不存在（可能已經轉入已購買），請按「🔄 同步試算表」確認！",
+                        }), 409
+                    src_tag, mv = found_rows[0]
+                    _local_merge_purchased_rows(state, [{
+                        "title": mv.get("書名", data.get("title", "")),
+                        "volume_label": mv.get("集數", ""),
+                        "edition": mv.get("版本", "普通版"),
+                        "author": mv.get("作者", ""),
+                        "publisher": mv.get("出版社", ""),
+                        "publish_date": mv.get("出版日", ""),
+                        "list_price": mv.get("定價", ""),
+                        "sale_price": mv.get("優惠價", ""),
+                        "store": mv.get("書店來源", ""),
+                        "url": mv.get("連結", ""),
+                        "added_date": mv.get("加入日期", today_str),
+                        "note": mv.get("備註", ""),
+                        "media_type": mv.get("載體類型") or ("電子書" if src_tag == "ebook" else "實體書"),
+                        "circle": mv.get("社團", ""),
+                        "isbn": mv.get("ISBN", ""),
+                        "book_key": bk,
+                        "record_id": str(mv.get("系統ID") or ""),
+                        "purchased_date": today_str,
+                    }], today_str)
+                    _save_sheet_state_with_meta(state)
+                    op = sync_engine.enqueue({
+                        "op": "transfer",
+                        "sheet_type": src,
+                        "source_sheet": src,
+                        "book_key": bk,
+                        "book_keys": [bk],
+                        "orig_title": str(mv.get("書名") or data.get("title") or bk),
+                        "record_id": str(mv.get("系統ID") or ""),
+                    })
+                    if scan_id:
+                        barcode_scanner.patch_scan_result(
+                            scan_id,
+                            {
+                                "status": "transferred",
+                                "reverted": False,
+                                "message": "⚡ 已秒速轉移至「已購買清單(新)」並排隊同步雲端（若為誤刷可按右側「↩️ 誤刷復原」一鍵退回）",
+                            },
+                        )
+                    logger.success("條碼槍", "barcode.confirm_transfer.local", f"⚡ 手動確認秒轉移至已購買：{data.get('title', bk)}（排隊同步雲端）")
+                    return jsonify({
+                        "ok": True,
+                        "local_first": True,
+                        "op_id": op["op_id"],
+                        "result": {"transferred": 1},
+                        "destination": "已購買清單(新)",
+                        "sync_status": sync_engine.get_status(),
+                    })
+
                 res = gas.transfer_purchased([bk], source_sheet=src)
                 if int(res.get("transferred") or 0) == 0:
                     refresh_sheet_state_safe()
@@ -4870,7 +5605,7 @@ def create_app() -> Flask:
                         for x in (state.get(lf) or []):
                             if str(x.get("辨識鍵") or x.get("書名") or "").strip() == bk:
                                 mv = dict(x)
-                                mv["購買日期"] = datetime.now().strftime("%Y-%m-%d")
+                                mv["購買日期"] = today_str
                                 state.setdefault("purchased", []).append(mv)
                             else:
                                 kept.append(x)
@@ -4939,17 +5674,40 @@ def create_app() -> Flask:
                 item.book_key = f"{item.series_key}::{vol_tag}::{ed_tag}"
 
             payload = item.to_dict()
-            today_str = datetime.now().strftime("%Y-%m-%d")
+            rec_id = generate_record_id()
+            payload["record_id"] = rec_id
 
             if mode == "new_wishlist":
                 target_sheet = str(data.get("target_sheet") or "auto").strip()
-                res = gas.add_books(
-                    [payload],
-                    target_sheet=target_sheet,
-                    force_allow_duplicates=bool(data.get("force_allow_duplicates", False)),
-                )
                 actual_target = target_sheet if target_sheet in ("physical", "ebook") else item.target_sheet
                 dest_label = "待購買清單" if actual_target == "physical" else "電子書待購買清單"
+                payload["target_sheet"] = actual_target
+                payload["media_type"] = "電子書" if actual_target == "ebook" else "實體書"
+                force_dup = bool(data.get("force_allow_duplicates", False))
+                if use_lf:
+                    res = _local_add_wishlist_rows(state, [payload], target_sheet=actual_target, today_str=today_str, force_allow_duplicates=force_dup)
+                    _save_sheet_state_with_meta(state)
+                    op = sync_engine.enqueue({
+                        "op": "upsert",
+                        "sheet_type": actual_target,
+                        "target_sheet": actual_target,
+                        "book": payload,
+                        "books": [payload],
+                        "force_allow_duplicates": force_dup,
+                        "record_id": rec_id,
+                        "orig_title": item.title,
+                    })
+                    logger.success("條碼槍", "barcode.commit_wishlist.local", f"⚡ 核對後秒加入「{dest_label}」：《{item.title}》（ISBN {item.isbn}｜排隊同步雲端）")
+                    return jsonify({
+                        "ok": True,
+                        "local_first": True,
+                        "op_id": op["op_id"],
+                        "result": res,
+                        "book": payload,
+                        "destination": dest_label,
+                        "sync_status": sync_engine.get_status(),
+                    })
+                res = gas.add_books([payload], target_sheet=target_sheet, force_allow_duplicates=force_dup)
                 cache_key = "wishlist" if actual_target == "physical" else "ebook_wishlist"
                 state.setdefault(cache_key, []).append({
                     "書名": item.title,
@@ -4964,8 +5722,10 @@ def create_app() -> Flask:
                     "連結": item.url,
                     "加入日期": today_str,
                     "備註": item.note,
+                    "載體類型": payload["media_type"],
                     "ISBN": item.isbn,
                     "辨識鍵": item.book_key,
+                    "系統ID": rec_id,
                 })
                 storage.set_kv("sheet_state", state)
                 threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
@@ -4974,27 +5734,41 @@ def create_app() -> Flask:
 
             # new_purchased 或 new_purchased_ebook -> 寫入「已購買清單(新)」
             payload["purchased_date"] = today_str
+            payload["media_type"] = "電子書" if mode == "new_purchased_ebook" else "實體書"
+            kind_label = "已購買清單(新)（電子書）" if mode == "new_purchased_ebook" else "已購買清單(新)（實體書）"
+            if use_lf:
+                res = _local_merge_purchased_rows(state, [payload], today_str)
+                _save_sheet_state_with_meta(state)
+                op = sync_engine.enqueue({
+                    "op": "upsert",
+                    "sheet_type": "purchased",
+                    "book": payload,
+                    "books": [payload],
+                    "record_id": rec_id,
+                    "orig_title": item.title,
+                })
+                if item.image_url:
+                    ckey = cover_key_for_book(isbn=item.isbn, book_key=item.book_key, title=item.title, record_id=rec_id)
+                    if ckey:
+                        threading.Thread(
+                            target=lambda u=item.image_url, k=ckey: save_cover_from_url_or_page(u, k, overwrite=False),
+                            daemon=True,
+                        ).start()
+                logger.success("條碼槍", "barcode.commit_new.local", f"⚡ 核對後秒錄入「{kind_label}」：《{item.title}》（ISBN {item.isbn}｜排隊同步雲端）")
+                return jsonify({
+                    "ok": True,
+                    "local_first": True,
+                    "op_id": op["op_id"],
+                    "result": res,
+                    "book": payload,
+                    "destination": kind_label,
+                    "sync_status": sync_engine.get_status(),
+                })
+
             res = gas.merge_purchased([payload])
-            state.setdefault("purchased", []).append({
-                "購買日期": today_str,
-                "書名": item.title,
-                "集數": item.volume_label,
-                "版本": item.edition,
-                "作者": item.author,
-                "出版社": item.publisher,
-                "出版日": item.publish_date,
-                "定價": item.list_price or "",
-                "優惠價": item.sale_price or "",
-                "書店來源": item.store,
-                "連結": item.url,
-                "加入日期": today_str,
-                "備註": item.note,
-                "ISBN": item.isbn,
-                "辨識鍵": item.book_key,
-            })
+            _local_merge_purchased_rows(state, [payload], today_str)
             storage.set_kv("sheet_state", state)
             threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
-            kind_label = "已購買清單(新)（電子書）" if mode == "new_purchased_ebook" else "已購買清單(新)（實體書）"
             logger.success("條碼槍", "barcode.commit_new", f"核對後錄入「{kind_label}」：《{item.title}》（ISBN {item.isbn}）")
             return jsonify({"ok": True, "result": res, "book": payload, "destination": kind_label})
         except GasClientError as exc:
@@ -5307,6 +6081,9 @@ def create_app() -> Flask:
             delete_items = []
         if not items and not delete_items:
             return jsonify({"ok": False, "error": "沒有任何待更新或待刪除的書籍項目"}), 400
+        ok_f, err_f = _ensure_outbox_flushed_for_heavy_op("書名／集數一致化整理精靈")
+        if not ok_f:
+            return jsonify({"ok": False, "pending_flush_failed": True, "error": err_f}), 409
 
         cfg = load_config()
         phys_pubs, ebook_pubs, def_target = _routing_cfg(cfg)
@@ -5683,6 +6460,9 @@ def create_app() -> Flask:
         revert_moves = list(target.get("revert_moves") or [])
         if not (restore_rows or revert_updates or revert_moves):
             return jsonify({"ok": False, "error": "此紀錄沒有可還原的項目"}), 400
+        ok_f, err_f = _ensure_outbox_flushed_for_heavy_op("操作還原中心一鍵還原")
+        if not ok_f:
+            return jsonify({"ok": False, "pending_flush_failed": True, "error": err_f}), 409
 
         state = storage.get_kv("sheet_state") or {}
         pre_rev = int(state.get("revision") or 0)
@@ -6089,6 +6869,9 @@ def create_app() -> Flask:
         """v4.0.0：一鍵啟用／暫時解除試算表分頁保護鎖（待購分頁放行 A 欄勾選）。"""
         data = request.get_json(force=True) or {}
         enabled = bool(data.get("enabled", True))
+        ok_f, err_f = _ensure_outbox_flushed_for_heavy_op("切換試算表保護鎖")
+        if not ok_f:
+            return jsonify({"ok": False, "pending_flush_failed": True, "error": err_f}), 409
         try:
             res = get_gas().set_sheet_protection(enabled)
             state = storage.get_kv("sheet_state") or {}
@@ -6762,6 +7545,40 @@ def create_app() -> Flask:
         gas = get_gas()
         if not gas.is_configured():
             return jsonify({"ok": False, "error": "尚未設定 Google Apps Script 網址，無法寫入試算表"}), 400
+        state_cur = storage.get_kv("sheet_state") or {}
+        if _can_use_local_first(state_cur, explicit=bool(data.get("local_first"))):
+            if dest == "purchased":
+                lres = _local_merge_purchased_rows(state_cur, payload_books, today)
+                added_cnt = lres["added"]
+                upgraded_cnt = lres["upgraded_dual"]
+                skipped_cnt = lres["skipped"]
+            else:
+                tgt_d = "ebook" if dest == "ebook" else "physical"
+                lres = _local_add_wishlist_rows(state_cur, payload_books, target_sheet=tgt_d, today_str=today)
+                added_cnt = lres["added"]
+                upgraded_cnt = 0
+                skipped_cnt = lres["skipped"]
+            _save_sheet_state_with_meta(state_cur)
+            op = sync_engine.enqueue({
+                "op": "upsert",
+                "sheet_type": "purchased" if dest == "purchased" else ("ebook" if dest == "ebook" else "physical"),
+                "target_sheet": "purchased" if dest == "purchased" else ("ebook" if dest == "ebook" else "physical"),
+                "books": payload_books,
+                "orig_title": str(payload_books[0].get("title") or "") if payload_books else "",
+            })
+            label_src = "BOOK☆WALKER 電子書" if is_bw_import else "同人書"
+            up_note = f"、升級 {upgraded_cnt} 本為「📦+📱 實體+電子」雙版本" if upgraded_cnt > 0 else ""
+            logger.success("同人" if not is_bw_import else "匯入", "doujin.import_orders.local", f"⚡ 擴充套件本機秒匯入{label_src}至「{dest}」：新增 {added_cnt} 本{up_note}（略過重複 {skipped_cnt} 本｜排隊同步雲端）")
+            return jsonify({
+                "ok": True,
+                "local_first": True,
+                "op_id": op["op_id"],
+                "added": added_cnt,
+                "upgraded_dual": upgraded_cnt,
+                "skipped": skipped_cnt,
+                "result": lres,
+                "sync_status": sync_engine.get_status(),
+            })
         try:
             if dest == "purchased":
                 res = gas.merge_purchased(payload_books)
@@ -6881,6 +7698,9 @@ def create_app() -> Flask:
                 "matched": public_matched,
                 "deleted": 0,
             })
+        ok_f, err_f = _ensure_outbox_flushed_for_heavy_op("剔除同人取消訂單書籍")
+        if not ok_f:
+            return jsonify({"ok": False, "pending_flush_failed": True, "error": err_f}), 409
 
         del_payload = [
             {
@@ -7162,6 +7982,11 @@ def create_app() -> Flask:
                 "already_physical": already_phys_cnt,
                 "will_preserve_bw": preserved_cnt,
             })
+        ok_f, err_f = _ensure_outbox_flushed_for_heavy_op("一鍵重設已購書為實體書")
+        if not ok_f:
+            return jsonify({"ok": False, "pending_flush_failed": True, "error": err_f}), 409
+        state = storage.get_kv("sheet_state") or {}
+        pur_rows = list(state.get("purchased") or [])
 
         # 執行前自動留存「♻️ 操作還原中心」快照（紀錄本次所有被改動列的原始載體類型，可 1 鍵還原）
         undo_id = ""
@@ -7530,16 +8355,37 @@ loadQ();
         b_obj["purchased_date"] = datetime.now().strftime("%Y-%m-%d")
 
         gas = get_gas()
+        state_cur = storage.get_kv("sheet_state") or {}
         if gas.is_configured():
-            try:
+            if _can_use_local_first(state_cur):
+                today_s = datetime.now().strftime("%Y-%m-%d")
                 if is_pur_dest:
-                    gas.merge_purchased([b_obj])
+                    _local_merge_purchased_rows(state_cur, [b_obj], today_s)
+                    op_st = "purchased"
                 else:
                     tgt = "ebook" if is_eb_dest else ("physical" if dest == "physical" else "auto")
-                    gas.add_books([b_obj], target_sheet=tgt)
-                threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
-            except GasClientError as exc:
-                return jsonify({"ok": False, "error": str(exc)}), 400
+                    _local_add_wishlist_rows(state_cur, [b_obj], target_sheet=tgt, today_str=today_s)
+                    op_st = tgt
+                _save_sheet_state_with_meta(state_cur)
+                sync_engine.enqueue({
+                    "op": "upsert",
+                    "sheet_type": op_st,
+                    "target_sheet": op_st,
+                    "book": b_obj,
+                    "books": [b_obj],
+                    "record_id": rec_id,
+                    "orig_title": title,
+                })
+            else:
+                try:
+                    if is_pur_dest:
+                        gas.merge_purchased([b_obj])
+                    else:
+                        tgt = "ebook" if is_eb_dest else ("physical" if dest == "physical" else "auto")
+                        gas.add_books([b_obj], target_sheet=tgt)
+                    threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
+                except GasClientError as exc:
+                    return jsonify({"ok": False, "error": str(exc)}), 400
 
         # 若勾選「用這張實拍圖存成永久封面」
         local_cov = ""
@@ -7697,7 +8543,7 @@ def main() -> None:
 
     def _graceful_quit() -> None:
         try:
-            app.sync_engine.flush_now()  # type: ignore[attr-defined]
+            app.sync_engine.flush_now(wait_if_busy=True, wait_timeout=10.0)  # type: ignore[attr-defined]
         except Exception:
             pass
         os._exit(0)

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "BookTracker 追書伴侶（Melonbooks・Toranoana・BOOK☆WALKER）",
-  "version": "4.3.2",
-  "description": "搭配本機 BookTracker v4.3.0：支援哈密瓜、虎之穴（含 R18）與 BOOK☆WALKER 台灣／日版，提供已購／待購／簽名本提示、電子書櫃與訂單一鍵匯入（自動排除取消／租書／試閱）及 BW 電子新書同步！",
+  "version": "4.3.3",
+  "description": "搭配本機 BookTracker v4.3.3：支援哈密瓜、虎之穴（含 R18）與 BOOK☆WALKER 台灣／日版，提供已購／待購／簽名本提示、電子書櫃與訂單一鍵匯入（自動排除取消／租書／試閱）及 BW 電子新書同步！",
   "permissions": [
     "storage",
     "alarms",

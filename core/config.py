@@ -159,7 +159,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     },
     "local_first": {
         "enabled": True,
-        "debounce_sec": 6,
+        "debounce_sec": 3,
     },
 }
 
