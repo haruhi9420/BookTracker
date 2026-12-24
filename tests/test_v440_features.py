@@ -31,17 +31,17 @@ from core.sync_engine import LocalFirstSyncEngine
 
 
 def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
-    assert app_mod.APP_VERSION == "4.4.0"
+    assert app_mod.APP_VERSION == "4.4.1"
     gas_text = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "4.4.0";' in gas_text
+    assert 'const GAS_VERSION = "4.4.1";' in gas_text
     assert "const COL_SERIES = 23;" in gas_text
     assert "function extractSeriesNameGas_" in gas_text
 
     manifest = json.loads((ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "4.4.0"
+    assert manifest["version"] == "4.4.1"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert "v4.4.0" in html
+    assert "v4.4.1" in html
     assert "bt_gas_version_unlocked" in html
 
     # 測試 set_cloud_gas_version 單一真相源可立刻清除舊版鎖定狀態
@@ -50,18 +50,18 @@ def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
         storage,
         gas_factory=lambda: None,
         cfg_loader=lambda: {},
-        expected_gas_version="4.4.0",
+        expected_gas_version="4.4.1",
     )
     engine.set_cloud_gas_version("4.3.2")
     st_old = engine.get_status()
     assert st_old["gas_version_locked"] is True
     assert st_old["sheet_version"] == "4.3.2"
 
-    engine.set_cloud_gas_version("4.4.0")
+    engine.set_cloud_gas_version("4.4.1")
     st_new = engine.get_status()
     assert st_new["gas_version_locked"] is False
     assert st_new["state"] != "upgrade_required"
-    assert st_new["sheet_version"] == "4.4.0"
+    assert st_new["sheet_version"] == "4.4.1"
 
 
 def test_v440_independent_series_column_24cols(tmp_path):
@@ -378,6 +378,7 @@ def test_v440_commercial_vs_doujin_import_and_store_audit(tmp_path, monkeypatch)
     assert fixed_row["社團"] == ""
     assert fixed_row["作者"] == "補齊作者Z"
     assert fixed_row["出版社"] == "ワニマガジン社"
+    assert fixed_row["版本"] == "普通版"
 
     cfg_after_fix = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
     assert all(c["circle_name"] != "ワニマガジン社" for c in cfg_after_fix.get("doujin_circles", []))
@@ -397,6 +398,66 @@ def test_v440_frontend_and_extension_integrity():
     assert "サークル名" in melon_js and "出版社" in melon_js
 
     bg_js = (ROOT / "browser_extension" / "background.js").read_text(encoding="utf-8")
-    assert "auditExistingStoreBooks" in bg_js
+    assert "startAuditStoreBooksBg" in bg_js
+    assert "bt_audit_keepalive" in bg_js
     assert "/api/doujin/store_audit_targets" in bg_js
     assert "/api/doujin/apply_store_audit" in bg_js
+    assert "btn-dj-local-audit" in html
+    assert "startLocalDoujinAudit" in html
+    assert "local_data_seq" in html
+
+
+def test_v441_author_role_filter_and_commercial_wishlist_isolation():
+    """v4.4.1：過濾原作／作画／イラスト等職稱偽作者，且商業書待購清單絕不膨脹同人待購數量。"""
+    from core.doujin import is_row_doujin_book, split_author_names
+
+    cleaned = split_author_names("原作：測試原案 / 作画：測試畫師A、キャラクター原案：測試繪師B / イラスト / ネーム構成 / 他")
+    assert cleaned == ["測試原案", "測試畫師A", "測試繪師B"]
+
+    commercial_tw_wl = {
+        "書名": "台灣商業漫畫 (01)",
+        "作者": "原作：某作家 / 作画：測試畫師A",
+        "出版社": "東立",
+        "社團": "",
+        "版本": "普通版",
+        "書店來源": "博客來",
+    }
+    commercial_melon = {
+        "書名": "商業成人單行本",
+        "作者": "測試畫師A",
+        "出版社": "ワニマガジン社",
+        "社團": "",
+        "版本": "普通版",
+        "書店來源": "Melonbooks",
+        "連結": "https://www.melonbooks.co.jp/detail/detail.php?product_id=1234",
+    }
+    real_doujin_wl = {
+        "書名": "測試同人新刊",
+        "作者": "測試畫師A",
+        "出版社": "星塵社",
+        "社團": "星塵社",
+        "版本": "同人誌",
+        "書店來源": "Melonbooks",
+    }
+    assert is_row_doujin_book(commercial_tw_wl) is False
+    assert is_row_doujin_book(commercial_melon) is False
+    assert is_row_doujin_book(real_doujin_wl) is True
+
+    cat = build_doujin_catalog(
+        sheet_state={
+            "purchased": [commercial_melon],
+            "wishlist": [commercial_tw_wl, real_doujin_wl],
+            "ebook_wishlist": [],
+        },
+        circles_cfg=[
+            {"circle_name": "星塵社", "authors": ["原作", "作画", "イラスト", "測試畫師A"]},
+        ],
+    )
+    assert len(cat["circles"]) == 1
+    c0 = cat["circles"][0]
+    assert c0["authors"] == ["測試畫師A"]
+    # 僅計入真正的同人待購（1 本），絕不混算商業台灣待購與商業哈密瓜單行本！
+    assert c0["wishlist_count"] == 1
+    assert c0["owned_count"] == 0
+    assert cat["summary"]["total_wishlist_doujin"] == 1
+

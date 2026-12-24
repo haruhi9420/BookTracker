@@ -1,17 +1,16 @@
 /**
- * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v4.4.0）
+ * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v4.4.1）
  * ============================================================
- * v4.4.0 升級重點（24 欄獨立 X 系列名架構・書架與追蹤 100% 同步・日幣正確顯示・全站版本一鍵解鎖）：
- * 1. 標準書單無損自動升級至 24 欄（A–X）：新增獨立 `X 系列名` 欄，徹底將「書名」與「追蹤／書架系列」分離！舊 23 欄首次同步自動補填所有既藏書系列名，絕不更動原書名與其餘欄位。
- * 2. 行動 5 分頁書架與斷集偵測全面優先採用 `X 系列名`，並對哈密瓜／虎之穴／日文書源自動顯示 `¥` 日幣金額。
- * 3. 搭配電腦端 v4.4.0 修正跨分頁版本解鎖、特裝按鈕、哈密瓜 R18 無遮罩封面、社團繪師補齊、商業成人漫畫出版社歸位、台銀即時日圓匯率與全背景 LOG。
+ * v4.4.1 升級重點（商業成人漫畫歸位實體書架・背景分段校正・職稱偽作者過濾・24 欄獨立 X 系列名）：
+ * 1. 手機端書架分類與電腦端同步：商業單行本（無社團且非同人誌版，即使購自哈密瓜／虎之穴）自動歸位一般「💬 漫畫／📖 輕小說」書架，同時安全模糊模式仍照常保護 R18 封面。
+ * 2. 完整保留 v4.4.0 的 24 欄（A–X 獨立 `X 系列名`）、日幣 `¥` 顯示、5 道 Local-First 同步防線與 5 分頁行動 App。
  *
  * 更新部署方式：
  * 1. 全選貼上覆蓋 Code.gs 並按 Ctrl+S 儲存。
  * 2. 右上角「部署」->「管理部署作業」-> 鉛筆編輯 -> 版本選「新版本」->「部署」（原 /exec 網址不變！）。
  */
 
-const GAS_VERSION = "4.4.0";
+const GAS_VERSION = "4.4.1";
 const API_TOKEN = "";
 // （選填）若需啟用 Google Custom Search API 作為最後一層搜尋備援，請填入 API Key 與搜尋引擎 ID（留空即不啟用）
 const GOOGLE_CSE_API_KEY = "";
@@ -4972,8 +4971,8 @@ function buildMobileScannerHtml_() {
     "function setMobilePurKind(k){_purKind=k; _purLimit=90; renderMobilePurchased();}",
     "function setMobileShelfCat(c){_mShelfCat=c; _purLimit=90; renderMobilePurchased();}",
     "function toggleMobileSafeMode(){_mSafeMode=!_mSafeMode; try{localStorage.setItem('bt_mobile_safe_blur_v1',_mSafeMode?'1':'0');}catch(_){} renderMobilePurchased();}",
-    "function classifyMobileCat(x,t){const cir=(t&&t.circle)||String(x.circle||'').trim(); const hay=[x.title,x.edition,x.store,x.url,x.note].join(' '); if(cir||/同人|melonbooks|toranoana|哈密瓜|虎之穴|會場|comiket|\\b(?:ff|cwt)\\d*/i.test(hay))return 'doujin'; if(/輕小說|小說|文庫|novel/i.test(hay)||/^(?:三日月|平心|深空|威向|四季|魔豆)$/.test(String(x.publisher||'').trim()))return 'novel'; return 'manga';}",
-    "function isMobileSensitive(x,cat){if(cat==='doujin')return true; return /(?:\\(限\\)|（限）|限制級|R18|R-18|18禁|成人)/i.test([x.title,x.edition,x.note].join(' '));}",
+    "function classifyMobileCat(x,t){const cir=(t&&t.circle)||String(x.circle||'').trim(); const ed=String(x.edition||''); const st=String(x.store||''); const nt=String(x.note||''); if(cir||/同人/i.test(ed)||/會場|comiket|\\b(?:ff|cwt)\\d*/i.test(st))return 'doujin'; const hay=[x.title,ed,nt].join(' '); if(/輕小說|小說|文庫|novel/i.test(hay)||/^(?:三日月|平心|深空|威向|四季|魔豆)$/.test(String(x.publisher||'').trim()))return 'novel'; return 'manga';}",
+    "function isMobileSensitive(x,cat){if(cat==='doujin')return true; return /(?:\\(限\\)|（限）|限制級|R18|R-18|18禁|成人|melonbooks|toranoana|哈密瓜|虎之穴)/i.test([x.title,x.edition,x.note,x.store,x.url].join(' '));}",
     "function refreshMobileCircleSelect(){const sel=document.getElementById('mpur-cir'); if(!sel)return; const cur=sel.value; const q=(document.getElementById('mpur-cir-q')&&document.getElementById('mpur-cir-q').value||'').trim().toLowerCase(); const names=Object.keys(_mCircleCounts).filter(function(n){return !q||n.toLowerCase().indexOf(q)>=0;}).sort(function(a,b){return (_mCircleCounts[b]-_mCircleCounts[a])||a.localeCompare(b,'zh-Hant');}); sel.innerHTML=\"<option value=''>🎨 全部社團 (\"+names.length+\")</option>\"+names.slice(0,150).map(function(n){return \"<option value='\"+esc(n)+\"'>\"+esc(n)+' ('+_mCircleCounts[n]+\")</option>\";}).join(''); if(cur&&names.indexOf(cur)>=0)sel.value=cur;}",
     "function setMobileShelfMode(m){_shelfMode=m; try{localStorage.setItem(SHELF_MODE_KEY,m);}catch(_){} renderMobilePurchased();}",
     "function resetPurLimitAndRender(){_purLimit=90; renderMobilePurchased();}",

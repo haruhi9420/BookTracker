@@ -1,7 +1,7 @@
 # 📚 BookTracker 追書小幫手
 
-![Version](https://img.shields.io/badge/version-v4.4.0-blue?style=flat-square)
-![GAS](https://img.shields.io/badge/Google%20Apps%20Script-v4.4.0-16a34a?style=flat-square)
+![Version](https://img.shields.io/badge/version-v4.4.1-blue?style=flat-square)
+![GAS](https://img.shields.io/badge/Google%20Apps%20Script-v4.4.1-16a34a?style=flat-square)
 ![CI](https://github.com/haruhi9420/BookTracker/actions/workflows/ci.yml/badge.svg)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square)
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0ea5e9?style=flat-square)
@@ -37,6 +37,13 @@
 ---
 
 ## 📜 版本更新紀錄（Changelog）
+
+### 🔹 v4.4.1（2026-12-25）— 商業單行本徹底歸位實體書架・真正背景分段校正（免開小視窗＋網頁進度條）・過濾職稱偽作者與同人待購修正
+- **📦 商業單行本徹底歸位一般實體書架（不再混進同人）**：商店頁寫明 `出版社／レーベル` 且無 `サークル名` 者，校正與匯入時同步清空 `T 社團`、寫入正確 `F 出版社`、將誤標 `D 版本 = 同人誌` 改回 `普通版` 並移出 `doujin_circles`；電腦與手機書架僅依 `T 社團` 或「同人」版本歸入「🎨 同人本」，哈密瓜／虎之穴商業單行本自動回到「💬 漫畫／📖 輕小說」書架（安全模糊模式仍持續保護 R18 封面）。
+- **🧹 真正背景分段校正（每 10 本即時存檔＋自動刷新畫面）**：
+  - 擴充套件校正改為 **MV3 背景每 10 本分段存檔** ＋ `chrome.storage.local` 斷點續跑 ＋ `chrome.alarms` 防休眠，點下去即可關閉小視窗，圖示徽章即時顯示進度並支援「⏹️ 暫停校正」；嚴格鎖定哈密瓜 `.item-img` 商品主圖並解除後端 250 本上限。
+  - BookTracker 網頁「🎨 同人社團／作者」分頁內建 **`🧹 背景校正哈密瓜／虎之穴書單`** 與即時進度條，不依賴擴充套件小視窗即可由本機背景穩穩跑完；每完成 10 本網頁自動感應刷新書架封面與作者，免手動按 F5 或重整表單。
+- **✍️ 過濾職稱偽作者 ＋ 修正同人待購誤算**：`split_author_names()` 自動剝除並過濾 `原作 / 作画 / 漫画 / イラスト / キャラクター原案 / ネーム構成 / 監修 / 編劇 / 插畫 / 譯者 / 他` 等中日文職稱詞，且同人已購／待購統計嚴格排除一般台灣商業書。
 
 ### 🔹 v4.4.0（2026-12-25）— 24 欄獨立系列分離・書架與追蹤 100% 動態連動・R18 無遮罩封面・商業社／同人社團一鍵校正・台幣／日圓雙幣＋台銀匯率・跨分頁永久解鎖
 - **📚 24 欄獨立 `X 系列名` 欄位（方案 A）＋ 書架與追蹤 100% 同源不分裂**：

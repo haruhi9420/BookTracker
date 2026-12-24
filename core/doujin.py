@@ -25,21 +25,74 @@ def normalize_doujin_key(text: Any) -> str:
     return s
 
 
+_AUTHOR_ROLE_LABELS = {
+    "原作", "作画", "作畫", "漫画", "漫畫", "イラスト", "イラストレーター",
+    "キャラクター原案", "キャラ原案", "キャラクターデザイン", "キャラデザイン",
+    "ネーム構成", "ネーム", "構成", "監修", "原案", "著", "絵", "繪", "文",
+    "插畫", "插画", "繪者", "绘者", "譯者", "译者", "翻譯", "翻译",
+    "編劇", "编剧", "腳本", "脚本", "劇本", "剧本", "責任編集", "編集", "編集部",
+    "アンソロジー", "他", "ほか", "など", "その他", "author", "illustrator", "manga", "story", "art",
+}
+
+_AUTHOR_ROLE_PREFIX_RE = re.compile(
+    r"^(?:キャラクター原案|キャラ原案|キャラクターデザイン|キャラデザイン|ネーム構成|責任編集|イラストレーター|"
+    r"原作|作画|作畫|漫画|漫畫|イラスト|ネーム|構成|監修|原案|插畫|插画|繪者|绘者|譯者|译者|翻譯|翻译|"
+    r"編劇|编剧|腳本|脚本|劇本|剧本|編集|著|絵|繪|文)\s*[:：／/・\s]+\s*",
+    re.IGNORECASE,
+)
+
+
+def is_author_role_noise(name: str) -> bool:
+    s = unicodedata.normalize("NFKC", str(name or "")).strip().lower()
+    if not s:
+        return True
+    s_clean = re.sub(r"[\s\u3000:：()（）\[\]【】]+", "", s)
+    return s_clean in _AUTHOR_ROLE_LABELS or s in _AUTHOR_ROLE_LABELS
+
+
 def split_author_names(raw: Any) -> List[str]:
-    """將作者／筆名欄位拆分為乾淨名單（支援逗號、頓號、斜線與換行）。"""
+    """將作者／筆名欄位拆分為乾淨名單（支援逗號、頓號、斜線與換行，自動剝除與過濾原作／作画／イラスト等職稱詞）。"""
     if isinstance(raw, list):
-        pieces = [str(x or "").strip() for x in raw]
+        raw_pieces = [str(x or "").strip() for x in raw]
     else:
-        pieces = re.split(r"[,，、/\n;；|｜]+", str(raw or ""))
+        raw_pieces = [str(raw or "")]
+    pieces: List[str] = []
+    for rp in raw_pieces:
+        for seg in re.split(r"[,，、/\n;；|｜]+", rp):
+            pieces.append(seg)
     out: List[str] = []
     seen: Set[str] = set()
     for p in pieces:
         cleaned = re.sub(r"\s+", " ", p).strip()
+        # 反覆剝除前綴職稱（例：「原作：XXX」「作画：YYY」）
+        for _ in range(3):
+            nxt = _AUTHOR_ROLE_PREFIX_RE.sub("", cleaned).strip()
+            if nxt == cleaned:
+                break
+            cleaned = nxt
+        cleaned = cleaned.strip(" ：:()（）[]【】")
+        if not cleaned or is_author_role_noise(cleaned):
+            continue
         k = normalize_doujin_key(cleaned)
-        if cleaned and k and k not in seen:
+        if k and k not in seen:
             seen.add(k)
             out.append(cleaned)
     return out
+
+
+def is_row_doujin_book(row: Dict[str, Any]) -> bool:
+    """判斷單筆書單列是否屬於同人／社團書籍（商業出版社單行本無社團且非同人誌版時回傳 False，徹底不混入同人統計）。"""
+    if not isinstance(row, dict):
+        return False
+    if str(row.get("社團") or "").strip():
+        return True
+    ed = str(row.get("版本") or "").strip()
+    if "同人" in ed:
+        return True
+    store = str(row.get("書店來源") or "").strip()
+    if re.search(r"(?:會場|comiket|\b(?:ff|cwt)\d*)", store, re.IGNORECASE):
+        return True
+    return False
 
 
 def extract_product_id_from_url(url: str) -> Tuple[str, str]:
@@ -222,6 +275,8 @@ def _collect_sheet_doujin_index(sheet_state: Optional[Dict[str, Any]]) -> Dict[s
     wl_by_circle: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     owned_by_author: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     wl_by_author: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    doujin_owned_by_author: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    doujin_wl_by_author: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     discovered_circles: Dict[str, Dict[str, Any]] = {}
 
     def _add(rows: List[Dict[str, Any]], is_pur: bool) -> None:
@@ -234,6 +289,7 @@ def _collect_sheet_doujin_index(sheet_state: Optional[Dict[str, Any]]) -> Dict[s
             authors = split_author_names(author_raw)
             url = str(r.get("連結") or "").strip()
             store = str(r.get("書店來源") or "").strip()
+            is_dj = is_row_doujin_book(r)
             entry = {
                 "title": title,
                 "circle": circle,
@@ -244,6 +300,7 @@ def _collect_sheet_doujin_index(sheet_state: Optional[Dict[str, Any]]) -> Dict[s
                 "date": str(r.get("購買日期") or r.get("出版日") or "").strip(),
                 "price": r.get("優惠價") or r.get("定價") or "",
                 "status": "purchased" if is_pur else "wishlist",
+                "is_doujin": is_dj,
             }
             tk = normalize_doujin_key(title)
             if tk:
@@ -261,6 +318,8 @@ def _collect_sheet_doujin_index(sheet_state: Optional[Dict[str, Any]]) -> Dict[s
                 ak = normalize_doujin_key(a)
                 if ak:
                     (owned_by_author if is_pur else wl_by_author)[ak].append(entry)
+                    if is_dj:
+                        (doujin_owned_by_author if is_pur else doujin_wl_by_author)[ak].append(entry)
 
     _add(pur_rows, True)
     _add(wl_rows, False)
@@ -273,6 +332,8 @@ def _collect_sheet_doujin_index(sheet_state: Optional[Dict[str, Any]]) -> Dict[s
         "wl_by_circle": wl_by_circle,
         "owned_by_author": owned_by_author,
         "wl_by_author": wl_by_author,
+        "doujin_owned_by_author": doujin_owned_by_author,
+        "doujin_wl_by_author": doujin_wl_by_author,
         "discovered_circles": discovered_circles,
     }
 
@@ -353,7 +414,7 @@ def build_doujin_catalog(
         if merged_authors:
             c = {**c, "authors": merged_authors}
 
-        # 若社團名沒寫在試算表 T 欄，但試算表 E 欄作者命中此社團筆名，也一併統計（去重）
+        # v4.4.1：僅連帶統計「同人／社團書籍」之同繪師作品，嚴格排除一般台灣商業輕小說／漫畫（不膨脹同人已購與同人待購數）
         seen_owned_t = {normalize_doujin_key(x["title"]) for x in owned_items}
         seen_wl_t = {normalize_doujin_key(x["title"]) for x in wl_items}
         author_linked_owned = 0
@@ -361,13 +422,13 @@ def build_doujin_catalog(
             ak = normalize_doujin_key(a)
             if not ak:
                 continue
-            for item in (idx["owned_by_author"].get(ak) or []):
+            for item in (idx["doujin_owned_by_author"].get(ak) or []):
                 tk = normalize_doujin_key(item["title"])
                 if tk not in seen_owned_t:
                     seen_owned_t.add(tk)
                     owned_items.append(item)
                     author_linked_owned += 1
-            for item in (idx["wl_by_author"].get(ak) or []):
+            for item in (idx["doujin_wl_by_author"].get(ak) or []):
                 tk = normalize_doujin_key(item["title"])
                 if tk not in seen_wl_t:
                     seen_wl_t.add(tk)

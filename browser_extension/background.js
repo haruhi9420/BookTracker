@@ -358,6 +358,11 @@ function cleanMelonCoverUrlBg(rawUrl) {
 
 function parseMelonDetailHtmlBg(html) {
   const clean = (s) => String(s || "").replace(/<[^>]+>/g, " ").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
+  const roleNoise = new Set(["原作", "作画", "作畫", "漫画", "漫畫", "イラスト", "キャラクター原案", "キャラ原案", "ネーム構成", "ネーム", "構成", "監修", "原案", "著", "絵", "繪", "文", "插畫", "繪者", "譯者", "編劇", "腳本", "劇本", "責任編集", "編集", "アンソロジー", "他", "ほか", "など"]);
+  const cleanAuthor = (s) => {
+    let t = clean(s).replace(/^(?:キャラクター原案|キャラ原案|ネーム構成|原作|作画|作畫|漫画|漫畫|イラスト|構成|監修|原案|著|絵|文)\s*[:：／/\s]+/i, "").trim();
+    return (!t || roleNoise.has(t)) ? "" : t;
+  };
   let circleName = "";
   let melonCircleId = "";
   let publisher = "";
@@ -386,11 +391,11 @@ function parseMelonDetailHtmlBg(html) {
       const reA = /<a[^>]*text_type=author[^>]*>([\s\S]*?)<\/a>/gi;
       let ma;
       while ((ma = reA.exec(tdHtml)) !== null) {
-        const nm = clean(ma[1]);
+        const nm = cleanAuthor(ma[1]);
         if (nm && !authors.includes(nm)) authors.push(nm);
       }
       if (!authors.length) {
-        td.split(/[,、/\n]+/).forEach((x) => { const s = x.trim(); if (s && !authors.includes(s)) authors.push(s); });
+        td.split(/[,、/\n]+/).forEach((x) => { const s = cleanAuthor(x); if (s && !authors.includes(s)) authors.push(s); });
       }
     } else if (th.includes("発行日") && !releaseDate) {
       const md = td.match(/(20\d{2}|19\d{2})[\/\-年](\d{1,2})[\/\-月](\d{1,2})/);
@@ -399,9 +404,18 @@ function parseMelonDetailHtmlBg(html) {
   }
   const isCommercial = !circleName && Boolean(publisher || labelName);
   const finalPub = publisher || (isCommercial ? labelName : "");
-  const mSlider = html.match(/src=["']([^"']*melonbooks\.akamaized\.net\/user_data\/packages\/resize_image\.php\?[^"']+)["']/i)
-    || html.match(/property=["']og:image["'][^>]*content=["']([^"']+)["']/i);
-  const coverUrl = mSlider ? cleanMelonCoverUrlBg(mSlider[1].replace(/&amp;/g, "&")) : "";
+  // v4.4.1：嚴格優先從 .item-img 商品主圖區塊擷取封面，避免誤抓頁首或側欄推薦書縮圖
+  let coverUrl = "";
+  const itemImgBlock = html.match(/<div[^>]*class=["'][^"']*item-img[^"']*["'][^>]*>[\s\S]{0,6000}?<\/div>/i);
+  if (itemImgBlock) {
+    const mMain = itemImgBlock[0].match(/(?:src|data-src)=["']([^"']*melonbooks\.akamaized\.net\/user_data\/packages\/resize_image\.php\?[^"']+)["']/i);
+    if (mMain) coverUrl = cleanMelonCoverUrlBg(mMain[1].replace(/&amp;/g, "&"));
+  }
+  if (!coverUrl) {
+    const mOg = html.match(/property=["']og:image["'][^>]*content=["']([^"']+)["']/i)
+      || html.match(/src=["']([^"']*melonbooks\.akamaized\.net\/user_data\/packages\/resize_image\.php\?[^"']+)["']/i);
+    if (mOg) coverUrl = cleanMelonCoverUrlBg(mOg[1].replace(/&amp;/g, "&"));
+  }
   return {
     is_commercial: isCommercial,
     circle_name: isCommercial ? "" : circleName,
@@ -461,37 +475,151 @@ function parseToraDetailHtmlBg(html) {
   };
 }
 
-async function auditExistingStoreBooks() {
+// v4.4.1：真正背景分段校正（每 10 本即時存檔至 BookTracker ＋ chrome.storage.local 斷點續跑 ＋ alarms 防休眠，關掉 Popup 照樣穩定跑完）
+let auditWorkerActive = false;
+let auditStopFlag = false;
+
+async function getAuditStateBg() {
+  try {
+    const r = await chrome.storage.local.get(["bt_audit_state"]);
+    return r.bt_audit_state || { running: false, done: 0, total: 0, updated: 0, fixed_commercial: 0, removed_circles: 0, fixed_authors: 0, fixed_covers: 0, failed: 0, last_message: "" };
+  } catch (_) {
+    return { running: false, done: 0, total: 0 };
+  }
+}
+
+async function saveAuditStateBg(st) {
+  try { await chrome.storage.local.set({ bt_audit_state: st }); } catch (_) {}
+  try {
+    if (st.running && st.total > 0) {
+      chrome.action.setBadgeText({ text: String(st.done) });
+      chrome.action.setBadgeBackgroundColor({ color: "#f59e0b" });
+    } else {
+      updateExtBadge();
+    }
+  } catch (_) {}
+}
+
+async function runAuditBackgroundLoop() {
+  if (auditWorkerActive) return;
+  const stor = await chrome.storage.local.get(["bt_audit_state", "bt_audit_queue"]);
+  const st = stor.bt_audit_state;
+  const queue = Array.isArray(stor.bt_audit_queue) ? stor.bt_audit_queue : [];
+  if (!st || !st.running || !queue.length) {
+    if (st && st.running) {
+      st.running = false;
+      st.finished_at = new Date().toLocaleTimeString();
+      await saveAuditStateBg(st);
+    }
+    try { chrome.alarms.clear("bt_audit_keepalive"); } catch (_) {}
+    return;
+  }
+
+  auditWorkerActive = true;
+  auditStopFlag = false;
+  const CHUNK_SIZE = 10;
+  let chunk = [];
+
+  const flushChunk = async () => {
+    if (!chunk.length) return;
+    const batch = chunk.slice();
+    chunk = [];
+    try {
+      const applied = await callLocalApi("/api/doujin/apply_store_audit", "POST", { items: batch });
+      if (applied && applied.ok) {
+        st.updated = (st.updated || 0) + Number(applied.updated || 0);
+        st.fixed_commercial = (st.fixed_commercial || 0) + Number(applied.fixed_commercial || 0);
+        st.removed_circles = (st.removed_circles || 0) + Number(applied.removed_circles || 0);
+        st.fixed_authors = (st.fixed_authors || 0) + Number(applied.fixed_authors || 0);
+        st.fixed_covers = (st.fixed_covers || 0) + Number(applied.fixed_covers || 0);
+      }
+    } catch (err) {
+      st.last_error = String(err && err.message || err).slice(0, 80);
+    }
+  };
+
+  try {
+    while (st.done < queue.length && !auditStopFlag) {
+      const t = queue[st.done];
+      st.current_title = t.orig_title || "";
+      try {
+        const resp = await fetch(t.url, { credentials: "include", redirect: "follow" });
+        if (resp.ok) {
+          const html = await resp.text();
+          const parsed = t.store === "melonbooks" ? parseMelonDetailHtmlBg(html) : parseToraDetailHtmlBg(html);
+          chunk.push({
+            sheet_type: t.sheet_type,
+            record_id: t.record_id,
+            book_key: t.book_key,
+            orig_title: t.orig_title,
+            orig_isbn: t.orig_isbn,
+            ...parsed,
+          });
+        } else {
+          st.failed = (st.failed || 0) + 1;
+        }
+      } catch (_) {
+        st.failed = (st.failed || 0) + 1;
+      }
+      st.done += 1;
+
+      if (chunk.length >= CHUNK_SIZE || st.done >= queue.length) {
+        await flushChunk();
+        st.last_message = `進度 ${st.done}/${st.total}｜商業歸位 ${st.fixed_commercial}・補繪師 ${st.fixed_authors}・重抓封面 ${st.fixed_covers}`;
+        await saveAuditStateBg(st);
+      }
+      await new Promise((r) => setTimeout(r, 150));
+    }
+
+    await flushChunk();
+    st.running = false;
+    st.current_title = "";
+    st.finished_at = new Date().toLocaleTimeString();
+    st.last_message = auditStopFlag
+      ? `⏹️ 已手動暫停（已存 ${st.done}/${st.total} 本：商業歸位 ${st.fixed_commercial}・補繪師 ${st.fixed_authors}・封面 ${st.fixed_covers}）`
+      : `✅ 背景校正完成（共 ${st.done}/${st.total} 本）：商業社歸位 ${st.fixed_commercial} 本、移出誤登社團 ${st.removed_circles} 個、補齊繪師 ${st.fixed_authors} 本、重抓無遮罩封面 ${st.fixed_covers} 張！`;
+    await saveAuditStateBg(st);
+    await chrome.storage.local.remove(["bt_audit_queue"]);
+    try { chrome.alarms.clear("bt_audit_keepalive"); } catch (_) {}
+  } finally {
+    auditWorkerActive = false;
+  }
+}
+
+async function startAuditStoreBooksBg() {
+  const cur = await getAuditStateBg();
+  if (cur.running && auditWorkerActive) {
+    return { ok: true, started: true, already_running: true, state: cur };
+  }
   const res = await callLocalApi("/api/doujin/store_audit_targets", "GET");
   if (!res || !res.ok) return res || { ok: false, error: "無法取得待校正清單" };
   const targets = Array.isArray(res.targets) ? res.targets : [];
   if (!targets.length) {
-    return { ok: true, scanned: 0, updated: 0, fixed_commercial: 0, removed_circles: 0, fixed_authors: 0, fixed_covers: 0 };
+    const emptySt = { running: false, done: 0, total: 0, updated: 0, fixed_commercial: 0, removed_circles: 0, fixed_authors: 0, fixed_covers: 0, failed: 0, last_message: "目前書單內沒有哈密瓜／虎之穴商品連結" };
+    await saveAuditStateBg(emptySt);
+    return { ok: true, started: false, state: emptySt };
   }
-  const audited = [];
-  for (let i = 0; i < targets.length; i++) {
-    const t = targets[i];
-    try {
-      const resp = await fetch(t.url, { credentials: "include", redirect: "follow" });
-      if (!resp.ok) continue;
-      const html = await resp.text();
-      const parsed = t.store === "melonbooks" ? parseMelonDetailHtmlBg(html) : parseToraDetailHtmlBg(html);
-      audited.push({
-        sheet_type: t.sheet_type,
-        record_id: t.record_id,
-        book_key: t.book_key,
-        orig_title: t.orig_title,
-        orig_isbn: t.orig_isbn,
-        ...parsed,
-      });
-    } catch (_) {}
-    await new Promise((r) => setTimeout(r, 180));
-  }
-  if (!audited.length) {
-    return { ok: false, error: "無法讀取商品頁（請確認哈密瓜／虎之穴已登入並開啟 R18）" };
-  }
-  const applied = await callLocalApi("/api/doujin/apply_store_audit", "POST", { items: audited });
-  return { ...applied, scanned: audited.length };
+  const initSt = {
+    running: true,
+    done: 0,
+    total: targets.length,
+    updated: 0,
+    fixed_commercial: 0,
+    removed_circles: 0,
+    fixed_authors: 0,
+    fixed_covers: 0,
+    failed: 0,
+    current_title: "啟動背景校正中...",
+    started_at: new Date().toLocaleTimeString(),
+    finished_at: "",
+    last_message: `已啟動背景分段校正（共 ${targets.length} 本，每 10 本即時存檔，可放心關閉此視窗）`,
+  };
+  await chrome.storage.local.set({ bt_audit_queue: targets, bt_audit_state: initSt });
+  await saveAuditStateBg(initSt);
+  try { chrome.alarms.create("bt_audit_keepalive", { periodInMinutes: 1 }); } catch (_) {}
+  // 非同步背景啟動，不阻塞 Popup sendResponse
+  runAuditBackgroundLoop();
+  return { ok: true, started: true, state: initSt };
 }
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -501,6 +629,8 @@ chrome.runtime.onInstalled.addListener(() => {
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === "bt_doujin_idle_crawl") {
     runOneIdleCrawlStep();
+  } else if (alarm.name === "bt_audit_keepalive") {
+    runAuditBackgroundLoop();
   }
 });
 
@@ -528,8 +658,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
   if (msg.type === "audit_store_books") {
-    auditExistingStoreBooks()
+    startAuditStoreBooksBg()
       .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: String(err) }));
+    return true;
+  }
+  if (msg.type === "get_audit_status") {
+    getAuditStateBg()
+      .then((st) => sendResponse({ ok: true, state: st }))
+      .catch((err) => sendResponse({ ok: false, error: String(err) }));
+    return true;
+  }
+  if (msg.type === "stop_audit_store_books") {
+    auditStopFlag = true;
+    getAuditStateBg()
+      .then((st) => sendResponse({ ok: true, state: st }))
       .catch((err) => sendResponse({ ok: false, error: String(err) }));
     return true;
   }

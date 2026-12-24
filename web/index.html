@@ -2037,7 +2037,7 @@
       <div class="header-top-row">
         <div class="brand" style="margin-bottom:0;">
           📚 BookTracker 追書小幫手
-          <span id="header-version-badge" class="badge badge-blue" style="font-size:0.74rem;vertical-align:middle;">v4.4.0</span>
+          <span id="header-version-badge" class="badge badge-blue" style="font-size:0.74rem;vertical-align:middle;">v4.4.1</span>
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <button type="button" id="btn-sync-pill" class="sync-pill" onclick="handleSyncPillClick()" title="Local-First 雲端同步狀態（有待上傳變更時點擊立即推送）">🟢 已同步雲端</button>
@@ -2616,8 +2616,18 @@
             </div>
           </div>
           <div class="toolbar">
+            <button type="button" id="btn-dj-local-audit" class="btn btn-sm btn-warn" onclick="startLocalDoujinAudit()" title="由本機 BookTracker 背景每 10 本分段校正哈密瓜／虎之穴書單：商業成人漫畫歸位實體書架、過濾職稱偽作者、補齊繪師並覆蓋無遮罩 R18 封面（免開擴充視窗）">🧹 背景校正哈密瓜／虎之穴書單</button>
+            <button type="button" id="btn-dj-local-audit-stop" class="btn btn-sm btn-danger" style="display:none;" onclick="stopLocalDoujinAudit()">⏹️ 暫停校正</button>
             <button type="button" class="btn btn-sm btn-primary" onclick="loadDoujinOverview()">🔄 重新整理同人統計</button>
           </div>
+        </div>
+        <div id="dj-local-audit-bar" style="display:none;margin-bottom:12px;padding:10px 12px;border-radius:10px;border:1px solid rgba(245,158,11,0.55);background:rgba(120,53,15,0.22);font-size:0.83rem;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:5px;">
+            <strong id="dj-audit-msg" style="color:#fde68a;">🧹 背景校正進度</strong>
+            <span id="dj-audit-pct" style="color:#cbd5e1;font-size:0.78rem;"></span>
+          </div>
+          <div class="progress-track" style="height:9px;margin:4px 0;"><div id="dj-audit-fill" class="progress-fill" style="width:0%;"></div></div>
+          <div id="dj-audit-cur" style="font-size:0.76rem;color:var(--muted);"></div>
         </div>
         <div id="doujin-kpi-grid" class="kpi-grid" style="margin-bottom:12px;"></div>
 
@@ -4167,7 +4177,7 @@
       const data = await resp.json();
       if (!resp.ok || data.ok === false) {
         if (data && data.gas_version_mismatch) {
-          showGasVersionMismatchBanner(data.cloud_gas_version || "舊版", data.expected_gas_version || state.appVersion || "4.4.0");
+          showGasVersionMismatchBanner(data.cloud_gas_version || "舊版", data.expected_gas_version || state.appVersion || "4.4.1");
         }
         const err = new Error(data.error || `HTTP ${resp.status}`);
         err.payload = data;
@@ -4235,6 +4245,7 @@
         if (tab === "doujin") {
           state.dirtyTabs.doujin = false;
           loadDoujinOverview();
+          pollLocalDoujinAudit(false);
         }
         if (tab === "stats") {
           state.dirtyTabs.stats = false;
@@ -10759,7 +10770,7 @@
       upgBanner.style.display = "flex";
       const tEl = document.getElementById("gas-upgrade-banner-title");
       if (tEl) {
-        tEl.textContent = `⛔ Google Apps Script 版本不符（雲端 v${cloudVer || "未知"} ≠ 主程式 v${expectedVer || state.appVersion || "4.4.0"}）— 已全面鎖定試算表改動！`;
+        tEl.textContent = `⛔ Google Apps Script 版本不符（雲端 v${cloudVer || "未知"} ≠ 主程式 v${expectedVer || state.appVersion || "4.4.1"}）— 已全面鎖定試算表改動！`;
       }
       const pill = document.getElementById("btn-sync-pill");
       if (pill) {
@@ -10778,7 +10789,7 @@
         }
         if (!code) return showToast("找不到 Code.gs 原始碼", true);
         await navigator.clipboard.writeText(code);
-        showToast(`📋 已複製最新版 Code.gs（v${state.appVersion || "4.4.0"}）！請貼入 Apps Script 並以「新版本」部署。`);
+        showToast(`📋 已複製最新版 Code.gs（v${state.appVersion || "4.4.1"}）！請貼入 Apps Script 並以「新版本」部署。`);
       } catch (e) {
         showToast("複製失敗：" + e.message, true);
       }
@@ -10793,7 +10804,7 @@
         if (res.matched) {
           try {
             localStorage.setItem("bt_gas_version_unlocked", JSON.stringify({
-              version: res.cloud_gas_version || state.appVersion || "4.4.0",
+              version: res.cloud_gas_version || state.appVersion || "4.4.1",
               ts: Date.now(),
             }));
           } catch (_) {}
@@ -10812,6 +10823,20 @@
     function updateSyncStatusUI(syncObj) {
       if (!syncObj) return;
       state._syncStatus = syncObj;
+      // v4.4.1：若背景校正或擴充套件剛分段更新本機書單／無遮罩封面，自動靜默刷新目前畫面（免按 F5、保留書架捲軸）
+      if (typeof syncObj.local_data_seq === "number") {
+        if (state._lastLocalDataSeq !== undefined && syncObj.local_data_seq > state._lastLocalDataSeq) {
+          state._lastLocalDataSeq = syncObj.local_data_seq;
+          const sy = window.scrollY;
+          loadCachedSheetState().then(() => {
+            if (getActiveTabName() === "bookshelf") {
+              requestAnimationFrame(() => window.scrollTo({ top: sy, behavior: "instant" }));
+            }
+          });
+        } else {
+          state._lastLocalDataSeq = syncObj.local_data_seq;
+        }
+      }
       const cloudVer = String(syncObj.sheet_version || syncObj.cloud_gas_version || "").trim();
       const expVer = String(syncObj.expected_gas_version || state.appVersion || "").trim();
       const isLocked = Boolean(syncObj.gas_version_locked) || (Boolean(cloudVer) && Boolean(expVer) && cloudVer !== expVer);
@@ -11287,7 +11312,9 @@
       const title = String(r["書名"] || "");
       const pub = String(r["出版社"] || "");
       const note = String(r["備註"] || "");
-      if (circle || /同人/i.test(ed) || /melonbooks|toranoana|哈密瓜|虎之穴|會場|comiket|\b(?:ff|cwt)\d*/i.test(store + " " + url)) {
+      // v4.4.1：嚴格僅當 T 社團有值、版本含「同人」或來源為會場／Comiket 才歸類「🎨 同人本」；
+      // 商業成人漫畫（無社團、非同人誌版，即使購自哈密瓜／虎之穴）正確歸位至一般「💬 漫畫／📖 輕小說」實體書架！
+      if (circle || /同人/i.test(ed) || /會場|comiket|\b(?:ff|cwt)\d*/i.test(store)) {
         return "doujin";
       }
       // 參考本機新書快取中已知系列分類（輕小說／漫畫）
@@ -11304,8 +11331,8 @@
 
     function isBookSensitive(r, attrs, bookCat) {
       if (bookCat === "doujin") return true;
-      const txt = `${r["書名"] || ""} ${r["版本"] || ""} ${r["備註"] || ""}`;
-      return /(?:\(限\)|（限）|限制級|R18|R-18|18禁|成人向|成人漫畫)/i.test(txt);
+      const txt = `${r["書名"] || ""} ${r["版本"] || ""} ${r["備註"] || ""} ${r["書店來源"] || ""} ${r["連結"] || ""}`;
+      return /(?:\(限\)|（限）|限制級|R18|R-18|18禁|成人向|成人漫畫|melonbooks|toranoana|哈密瓜|虎之穴)/i.test(txt);
     }
 
     function updateShelfCardCoverInPlace(ctx, newCoverUrl) {
@@ -12142,6 +12169,78 @@
     });
 
     bindSmartSearch("doujin-search", renderDoujinTable, 160);
+
+    // ==================== v4.4.1 本機背景分段校正哈密瓜／虎之穴書單（即時進度條） ====================
+    let _localAuditTimer = null;
+    function _renderLocalAuditBar(a) {
+      const bar = document.getElementById("dj-local-audit-bar");
+      const msgEl = document.getElementById("dj-audit-msg");
+      const pctEl = document.getElementById("dj-audit-pct");
+      const fillEl = document.getElementById("dj-audit-fill");
+      const curEl = document.getElementById("dj-audit-cur");
+      const btnStart = document.getElementById("btn-dj-local-audit");
+      const btnStop = document.getElementById("btn-dj-local-audit-stop");
+      if (!bar || !a) return;
+      const tot = Number(a.total || 0);
+      const done = Number(a.done || 0);
+      const pct = tot > 0 ? Math.min(100, Math.round(done * 100 / tot)) : 0;
+      if (a.running) {
+        bar.style.display = "block";
+        if (btnStart) { btnStart.disabled = true; btnStart.textContent = `⏳ 背景校正中 (${done}/${tot})...`; }
+        if (btnStop) btnStop.style.display = "inline-flex";
+        if (msgEl) msgEl.textContent = a.last_message || `正在背景分段校正哈密瓜／虎之穴書單（${done}/${tot}）...`;
+        if (pctEl) pctEl.textContent = `${pct}%（已商業歸位 ${a.fixed_commercial || 0}・補繪師 ${a.fixed_authors || 0}・封面 ${a.fixed_covers || 0}）`;
+        if (fillEl) fillEl.style.width = `${Math.max(2, pct)}%`;
+        if (curEl) curEl.textContent = a.current_title ? `目前核對：《${a.current_title}》（每 10 本即時存檔並自動刷新畫面，可放心切換其他分頁）` : "";
+        if (!_localAuditTimer) _localAuditTimer = setInterval(() => pollLocalDoujinAudit(true), 2200);
+      } else {
+        if (btnStart) { btnStart.disabled = false; btnStart.textContent = "🧹 背景校正哈密瓜／虎之穴書單"; }
+        if (btnStop) btnStop.style.display = "none";
+        if (_localAuditTimer) { clearInterval(_localAuditTimer); _localAuditTimer = null; }
+        if (a.last_message) {
+          bar.style.display = "block";
+          if (msgEl) msgEl.textContent = a.last_message;
+          if (pctEl) pctEl.textContent = tot > 0 ? `${pct}%` : "";
+          if (fillEl) fillEl.style.width = `${pct}%`;
+          if (curEl) curEl.textContent = a.finished_at ? `完成時間：${a.finished_at}` : "";
+        }
+      }
+    }
+
+    window.pollLocalDoujinAudit = async (refreshOnFinish = false) => {
+      try {
+        const res = await api("/api/doujin/local_audit_status");
+        const a = res.audit || {};
+        const wasRunning = Boolean(state._localAuditWasRunning);
+        state._localAuditWasRunning = Boolean(a.running);
+        _renderLocalAuditBar(a);
+        if (refreshOnFinish && wasRunning && !a.running) {
+          showToast(a.last_message || "✅ 背景校正已完成！");
+          await loadCachedSheetState();
+          await loadDoujinOverview();
+        }
+      } catch (_) {}
+    };
+
+    window.startLocalDoujinAudit = async () => {
+      if (!confirm("確定啟動「🧹 本機背景分段校正哈密瓜／虎之穴書單」嗎？\n\n系統將於背景每 10 本即時存檔一次：\n• 商業成人漫畫（頁面上寫 出版社／レーベル）→ 清空社團、歸位一般實體書架、移出同人設定表\n• 同人本（頁面上寫 サークル名）→ 過濾職稱偽作者並補齊真正繪師\n• 全面覆蓋無遮罩 R18 封面並留存「♻️ 操作還原中心」快照\n\n啟動後可自由切換分頁，畫面將自動即時刷新！")) return;
+      try {
+        const res = await api("/api/doujin/start_local_audit", { method: "POST" });
+        if (res.audit) {
+          state._localAuditWasRunning = Boolean(res.audit.running);
+          _renderLocalAuditBar(res.audit);
+        }
+        showToast(res.started ? "🧹 已啟動本機背景分段校正（每 10 本即時存檔並自動刷新）！" : (res.message || "目前無需校正項目"));
+      } catch (e) { showToast("啟動校正失敗：" + e.message, true); }
+    };
+
+    window.stopLocalDoujinAudit = async () => {
+      try {
+        const res = await api("/api/doujin/stop_local_audit", { method: "POST" });
+        if (res.audit) _renderLocalAuditBar(res.audit);
+        showToast("⏹️ 已送出暫停指令（已完成的批次皆已安全存檔）");
+      } catch (e) { showToast("暫停失敗：" + e.message, true); }
+    };
 
     // ==================== 電腦端單本點擊加入行事曆 & 縮小範圍／自訂勾選匯出 .ics ====================
     function _buildGoogleCalTemplateUrl(b) {
