@@ -246,11 +246,11 @@ def test_v400_zero_wipe_newbooks_and_endpoints(monkeypatch, tmp_path):
             return True
 
         def check_revision(self):
-            return {"revision": 20, "version": "4.0.0"}
+            return {"revision": 20, "version": app_mod.APP_VERSION}
 
         def get_state(self):
             return {
-                "version": "4.0.0",
+                "version": app_mod.APP_VERSION,
                 "revision": 20,
                 "protection_enabled": True,
                 "purchased": [{"書名": "測試藏書 (01)", "系統ID": "bt_001", "辨識鍵": "k_001", "載體類型": "實體書", "備註": ""}],
@@ -315,7 +315,7 @@ def test_v400_gas_and_web_static_integrity():
 
     # 1. GAS v4.0.0 關鍵版本與 23 欄／系統分頁／保護鎖／行事曆／行動 5 分頁檢查
     for marker in (
-        'const GAS_VERSION = "4.3.1"',
+        'const GAS_VERSION = "4.3.2"',
         "SHEET_SYNC_LOG",
         "SHEET_CLOUD_ROLLBACK",
         "SHEET_MOBILE_INDEX",

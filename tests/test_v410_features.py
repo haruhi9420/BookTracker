@@ -232,7 +232,7 @@ def test_flask_v410_routes_cover_override_global_search_batch_cn_and_doujin(tmp_
     resp_ping = client.get("/api/doujin/ping", headers={"Origin": "https://www.melonbooks.co.jp"})
     assert resp_ping.status_code == 200
     assert resp_ping.headers.get("Access-Control-Allow-Origin") == "https://www.melonbooks.co.jp"
-    assert resp_ping.get_json()["app_version"] == "4.3.1"
+    assert resp_ping.get_json()["app_version"] == "4.3.2"
 
     r_dc = client.post("/api/doujin/circles", json={"circle_name": "微光社團", "authors": ["測試作者"], "melon_circle_id": "7777"}).get_json()
     assert r_dc["ok"] is True and r_dc["added"] == 1
@@ -245,7 +245,7 @@ def test_browser_extension_and_web_ui_v410_structure():
     ext_dir = ROOT / "browser_extension"
     manifest = json.loads((ext_dir / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["manifest_version"] == 3
-    assert manifest["version"] == "4.3.1"
+    assert manifest["version"] == "4.3.2"
     for fname in ("background.js", "content_melonbooks.js", "content_toranoana.js", "content_bookwalker.js", "content_style.css", "popup.html", "popup.js", "README.md"):
         assert (ext_dir / fname).exists()
 
@@ -279,7 +279,7 @@ def test_browser_extension_and_web_ui_v410_structure():
     assert "media-pill-ebook" in html and "media-pill-physical" in html
 
     gs = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "4.3.1";' in gs
+    assert 'const GAS_VERSION = "4.3.2";' in gs
     assert ".bk-cov.has-cover .bk-cov-fb{display:none}" in gs
     assert "setMobileShelfCat" in gs and "toggleMobileSafeMode" in gs and "bdg-eb" in gs and "bdg-ph" in gs
     assert "function mergeMediaTypeJs_(" in gs and "function resetPurchasedMediaType_(" in gs and "實體+電子" in gs
@@ -805,5 +805,114 @@ def test_v431_dual_media_and_reset_purchased_physical(tmp_path, monkeypatch):
     # 3. 驗證前端與插件具備 1.A / 2.A 與雙版本升級標記
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     assert 'id="subtab-pur-dual"' in html and 'id="btn-reset-pur-physical"' in html and "media-pill-dual" in html
+    assert 'id="btn-banner-copy-gas"' in html and 'id="btn-banner-verify-gas"' in html
     bw_js = (ROOT / "browser_extension" / "content_bookwalker.js").read_text(encoding="utf-8")
     assert "upgraded_dual" in bw_js
+
+
+def test_v432_strict_gas_version_gate_blocks_writes_and_unlocks(tmp_path, monkeypatch):
+    """v4.3.2（方案 A）：雲端 GAS 版本與主程式不符時全面攔截所有表單寫入（回 409），唯讀放行；更新版本並重驗後自動解鎖！"""
+    from core.sync_engine import is_gas_version_exact_match
+
+    assert is_gas_version_exact_match("4.3.2", "4.3.2") is True
+    assert is_gas_version_exact_match("4.3.1", "4.3.2") is False
+    assert is_gas_version_exact_match("4.2.0", "4.3.2") is False
+    assert is_gas_version_exact_match("", "4.3.2") is False
+
+    monkeypatch.setattr("core.paths.get_app_root", lambda: tmp_path)
+    monkeypatch.setattr("core.paths.get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr("core.paths.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("core.config.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("core.cover_vault.get_data_dir", lambda: tmp_path / "data")
+
+    app_module.save_config({"gas_url": "https://example.invalid/exec"})
+    flask_app = app_module.create_app()
+    client = flask_app.test_client()
+    st = app_module.LocalStorage()
+    st.set_kv("sheet_state", {
+        "version": "4.3.0",  # 故意設為舊版，與 4.3.2 不符！
+        "revision": 30,
+        "purchased": [{"_row": 2, "書名": "測試書 (01)", "載體類型": "電子書", "系統ID": "bt_lock1"}],
+        "wishlist": [],
+        "ebook_wishlist": [],
+    })
+
+    # 1. /api/sync/status 回報 gas_version_locked = True
+    r_st = client.get("/api/sync/status").get_json()
+    assert r_st["sync"]["gas_version_locked"] is True
+    assert r_st["sync"]["sheet_version"] == "4.3.0"
+    assert r_st["sync"]["expected_gas_version"] == "4.3.2"
+
+    # 2. 所有寫入端點皆被 409 攔截，且本機快取資料完全沒被改動！
+    for path, payload in (
+        ("/api/sheet/update_book", {"sheet_type": "purchased", "record_id": "bt_lock1", "updates": {"title": "不該被改"}}),
+        ("/api/sheet/delete_book", {"sheet_type": "purchased", "record_id": "bt_lock1", "title": "測試書 (01)"}),
+        ("/api/sheet/reset_purchased_media", {"preview_only": False, "preserve_bookwalker": True}),
+        ("/api/doujin/import_orders", {"source_kind": "bookwalker", "destination": "purchased", "items": [{"title": "新書"}]}),
+        ("/api/books/submit", {"books": [{"title": "新書"}]}),
+    ):
+        resp = client.post(path, json=payload)
+        assert resp.status_code == 409, f"{path} 應回傳 409 但得到 {resp.status_code}"
+        j = resp.get_json()
+        assert j["ok"] is False and j["gas_version_mismatch"] is True
+        assert j["cloud_gas_version"] == "4.3.0" and j["expected_gas_version"] == "4.3.2"
+
+    # 確認測試書未被任何寫入汙染
+    assert (st.get_kv("sheet_state") or {})["purchased"][0]["載體類型"] == "電子書"
+
+    # 3. 唯讀預覽（preview_only=True）與查詢不受鎖定影響
+    r_pre = client.post("/api/sheet/reset_purchased_media", json={"preview_only": True}).get_json()
+    assert r_pre["ok"] is True and r_pre["will_reset"] == 1
+
+    # 4. 使用者在 Apps Script 升級為 4.3.2 後點「重驗版本解鎖」-> 自動解鎖放行！
+    class _FakeGas432:
+        def is_configured(self): return True
+        def check_revision(self): return {"ok": True, "version": "4.3.2", "revision": 31}
+        def reset_purchased_media(self, preserve_bookwalker=True): return {"updated": 1, "preserved": 0, "revision": 32}
+
+    monkeypatch.setattr(app_module, "GasClient", lambda *a, **kw: _FakeGas432())
+    r_ver = client.post("/api/gas/verify_version").get_json()
+    assert r_ver["ok"] is True and r_ver["matched"] is True and r_ver["locked"] is False
+
+    # 解鎖後寫入順利放行！
+    r_ok = client.post("/api/sheet/reset_purchased_media", json={"preview_only": False, "preserve_bookwalker": True})
+    assert r_ok.status_code == 200 and r_ok.get_json()["ok"] is True
+
+
+def test_v432_bookwalker_enrichment_preserves_price_and_fixes_placeholder_pub():
+    """v4.3.2：BOOK☆WALKER 匯入書補齊空白資訊時，假出版社 BOOK☆WALKER 應被替換為真正出版社，且絕不覆蓋 BW 價錢與連結。"""
+    from core.models import BookItem
+    from core.organizer import _apply_enrichment
+
+    bw_book = BookItem.from_raw(
+        {
+            "title": "測試電子輕小說 (03)",
+            "publisher": "BOOK☆WALKER",
+            "list_price": 175,
+            "sale_price": 175,
+            "store": "BOOK☆WALKER",
+            "url": "https://www.bookwalker.com.tw/product/555666",
+            "target_sheet": "ebook",
+        },
+        default_store="BOOK☆WALKER",
+    )
+    _apply_enrichment(
+        bw_book,
+        {
+            "author": "測試作者",
+            "publisher": "台灣角川",
+            "publish_date": "2026-12-20",
+            "list_price": 260,  # 實體定價較高，絕不覆蓋 BW 電子書價格
+            "sale_price": 221,
+            "store": "誠品線上",
+            "url": "https://www.eslite.com/product/999",
+            "isbn": "9786264009999",
+        },
+    )
+    assert bw_book.publisher == "台灣角川"
+    assert bw_book.author == "測試作者"
+    assert bw_book.publish_date == "2026-12-20"
+    assert bw_book.isbn == "9786264009999"
+    assert bw_book.list_price == 175 and bw_book.sale_price == 175
+    assert bw_book.store == "BOOK☆WALKER"
+    assert bw_book.url == "https://www.bookwalker.com.tw/product/555666"

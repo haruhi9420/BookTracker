@@ -33,6 +33,15 @@ def is_gas_v4_compatible(ver_str: str) -> bool:
     return parse_version_tuple(ver_str) >= MIN_SYNC_GAS_VERSION
 
 
+def is_gas_version_exact_match(cloud_ver: str, expected_ver: str) -> bool:
+    """v4.3.2（方案 A 嚴格一致）：雲端 GAS 版號必須與主程式版本完全一致，否則全面鎖定試算表改動。"""
+    c = str(cloud_ver or "").strip()
+    e = str(expected_ver or "").strip()
+    if not c or not e:
+        return False
+    return parse_version_tuple(c) == parse_version_tuple(e)
+
+
 def detect_unexpected_missing_rows(
     prev_state: Dict[str, Any],
     cloud_state: Dict[str, Any],
@@ -119,11 +128,13 @@ class LocalFirstSyncEngine:
         gas_factory: Callable[[], GasClient],
         cfg_loader: Callable[[], Dict[str, Any]],
         logger: Any = None,
+        expected_gas_version: str = "",
     ):
         self.storage = storage
         self.gas_factory = gas_factory
         self.cfg_loader = cfg_loader
         self.logger = logger
+        self.expected_gas_version = str(expected_gas_version or "").strip()
         self._lock = threading.Lock()
         self._timer: Optional[threading.Timer] = None
         self._flushing = False
@@ -157,13 +168,24 @@ class LocalFirstSyncEngine:
             state = "syncing"
         elif outbox and state == "synced":
             state = "pending"
+        st_kv = self.storage.get_kv("sheet_state") or {}
+        cloud_ver = str(self._cloud_gas_version or st_kv.get("version") or "").strip()
+        exp_ver = self.expected_gas_version
+        matched = True
+        if cloud_ver:
+            matched = is_gas_version_exact_match(cloud_ver, exp_ver) if exp_ver else is_gas_v4_compatible(cloud_ver)
         return {
             "enabled": self.is_enabled(),
-            "state": state,
+            "state": "upgrade_required" if (cloud_ver and not matched) else state,
             "pending_count": len(outbox),
             "missing_count": len(missing),
             "missing_rows": missing[:30],
-            "cloud_gas_version": self._cloud_gas_version,
+            "cloud_gas_version": cloud_ver,
+            "sheet_version": cloud_ver,
+            "expected_gas_version": exp_ver,
+            "gas_version_matched": matched,
+            "gas_version_locked": bool(cloud_ver) and (not matched),
+            "v4_compatible": is_gas_v4_compatible(cloud_ver) if cloud_ver else True,
             "last_sync_at": self._last_sync_at or str(self.storage.get_kv("sheet_state_synced_at") or ""),
             "last_error": self._last_error,
         }
@@ -223,18 +245,31 @@ class LocalFirstSyncEngine:
                     self._last_error = "尚未設定 Google Apps Script 網址"
                 return {"ok": False, "error": self._last_error, "status": self.get_status()}
 
-            # 防線 #5：GAS 版本閘門檢查（必須 >= 4.0.0）
+            # 防線 #5：GAS 版本閘門檢查（方案 A：若指定 expected_gas_version 則嚴格比對完全一致，否則要求 >= 4.0.0）
             rev_info = gas.check_revision() or {}
             ver = str(rev_info.get("version") or "").strip()
             self._cloud_gas_version = ver
-            if ver and not is_gas_v4_compatible(ver):
-                msg = f"雲端 GAS 目前為 v{ver}，請至 Google Apps Script 升級部署 v4.0.0 後再同步（本機 {len(ops)} 筆修改已安全暫存）"
+            ver_mismatch = (
+                (bool(self.expected_gas_version) and bool(ver) and not is_gas_version_exact_match(ver, self.expected_gas_version))
+                or (not self.expected_gas_version and bool(ver) and not is_gas_v4_compatible(ver))
+            )
+            if ver_mismatch:
+                req_ver = self.expected_gas_version or "4.0.0"
+                msg = f"⛔ 雲端 Apps Script 版本（v{ver}）與主程式（v{req_ver}）不符，已鎖定雲端寫入改動（本機 {len(ops)} 筆修改已安全暫存，請先更新部署新版 Code.gs）"
                 with self._lock:
                     self._state = "upgrade_required"
                     self._last_error = msg
                 if self.logger:
                     self.logger.warn("同步", "sync.upgrade_required", msg)
-                return {"ok": False, "upgrade_required": True, "error": msg, "status": self.get_status()}
+                return {
+                    "ok": False,
+                    "upgrade_required": True,
+                    "gas_version_mismatch": True,
+                    "cloud_gas_version": ver,
+                    "expected_gas_version": req_ver,
+                    "error": msg,
+                    "status": self.get_status(),
+                }
 
             # 先檢查雲端是否已有更新（增量變更日誌）
             cur_state = self.storage.get_kv("sheet_state") or {}

@@ -1,9 +1,9 @@
 /**
- * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v4.3.1）
+ * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v4.3.2）
  * ============================================================
- * v4.3.1 升級重點（實體+電子雙版本自動標示・一鍵重設歷史已購為實體書・行動端 4 大書架分類與安全模糊）：
- * 1. `N 載體類型` 正式支援三種狀態：`實體書`、`電子書`、`實體+電子`（雙版本）；匯入 BOOK☆WALKER 或從待購轉已購時，若該書已存在另一載體即自動升級標記為 `實體+電子`（絕不重複建列，100% 保留原實體購買日／書櫃／備註）。
- * 2. 新增 `reset_purchased_media` 批次重設端點：一鍵將既有非 BOOK☆WALKER 歷史已購書重設為 `實體書`，不再以待購出版社規則猜測歷史已購為電子書。
+ * v4.3.2 升級重點（方案 A 嚴格版本一致保護・實體+電子雙版本自動標示・一鍵重設歷史已購為實體書）：
+ * 1. 搭配電腦端 v4.3.2 啟用「嚴格 GAS 版號一致安全閘門」：`GAS_VERSION` 須與主程式完全一致方放行寫入改動，確保欄位與同步邏輯 100% 吻合。
+ * 2. `N 載體類型` 支援 `實體書`／`電子書`／`實體+電子`（雙版本自動升級）與 `reset_purchased_media` 一鍵重設歷史已購為實體書。
  * 3. 行動書架全面同步電腦端 4 大分類頁籤、商業社／社團快搜分離、🙈 安全模糊防社死與高對比實體／電子／雙版本徽章。
  *
  * 更新部署方式：
@@ -11,7 +11,7 @@
  * 2. 右上角「部署」->「管理部署作業」-> 鉛筆編輯 -> 版本選「新版本」->「部署」（原 /exec 網址不變！）。
  */
 
-const GAS_VERSION = "4.3.1";
+const GAS_VERSION = "4.3.2";
 const API_TOKEN = "";
 // （選填）若需啟用 Google Custom Search API 作為最後一層搜尋備援，請填入 API Key 與搜尋引擎 ID（留空即不啟用）
 const GOOGLE_CSE_API_KEY = "";
@@ -3283,8 +3283,12 @@ function mergePurchasedBooks_(books) {
         if (newRow[0] && newRow[0] !== "舊表匯入") cur[0] = newRow[0];
       }
       for (let colIdx = 4; colIdx <= 10; colIdx++) {
-        if ((!cur[colIdx] || cur[colIdx] === "舊表匯入") && newRow[colIdx]) {
-          cur[colIdx] = newRow[colIdx];
+        const curV = cur[colIdx];
+        const isBlankCur = (!curV || curV === 0 || curV === "0" || curV === "舊表匯入" || (colIdx === 5 && String(curV).toLowerCase().replace(/☆/g, "").indexOf("bookwalker") >= 0));
+        const incV = newRow[colIdx];
+        const isValidInc = !!(incV && incV !== 0 && incV !== "0" && incV !== "舊表匯入" && !(colIdx === 5 && String(incV).toLowerCase().replace(/☆/g, "").indexOf("bookwalker") >= 0));
+        if (isBlankCur && isValidInc) {
+          cur[colIdx] = incV;
         }
       }
       const prevM = normalizeMediaTypeJs_(cur[COL_MEDIA], "實體書");

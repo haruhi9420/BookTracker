@@ -921,6 +921,8 @@ def enrich_single_book(
         誠品與金石堂各自命中的最佳候選會合併互補欄位，不再互相覆蓋丟失 ISBN 或出版日。
     """
     cfg = config or {}
+    if book.publisher and "bookwalker" in book.publisher.lower().replace("☆", ""):
+        book.publisher = ""
     if book.publisher:
         book.publisher = normalize_publisher(book.publisher)
         book.target_sheet = classify_purchase_target(book.publisher, physical_publishers)
@@ -1152,22 +1154,36 @@ def _apply_enrichment(
     physical_publishers: Optional[List[str]] = None,
     preserve_primary_store: bool = False,
 ) -> None:
+    is_bw_source = (
+        "bookwalker" in str(book.store or "").lower().replace("☆", "")
+        or "bookwalker" in str(book.url or "").lower()
+    )
     if not book.author and meta.get("author"):
         book.author = meta["author"]
+    if book.publisher and "bookwalker" in book.publisher.lower().replace("☆", ""):
+        book.publisher = ""
     if not book.publisher and meta.get("publisher"):
-        book.publisher = normalize_publisher(meta["publisher"])
+        cand_pub = normalize_publisher(meta["publisher"])
+        if "bookwalker" not in cand_pub.lower().replace("☆", ""):
+            book.publisher = cand_pub
     elif book.publisher:
         book.publisher = normalize_publisher(book.publisher)
-    book.target_sheet = classify_purchase_target(book.publisher, physical_publishers)
+    if not is_bw_source:
+        book.target_sheet = classify_purchase_target(book.publisher, physical_publishers)
     if not book.publish_date and meta.get("publish_date"):
         book.publish_date = meta["publish_date"]
     if not book.list_price and meta.get("list_price"):
         book.list_price = meta["list_price"]
-    elif meta.get("list_price") and book.list_price == book.sale_price and int(meta["list_price"]) > int(book.list_price):
+    elif (
+        not is_bw_source
+        and meta.get("list_price")
+        and book.list_price == book.sale_price
+        and int(meta["list_price"]) > int(book.list_price)
+    ):
         book.list_price = int(meta["list_price"])
     if not book.sale_price and meta.get("sale_price"):
         book.sale_price = meta["sale_price"]
-    if not preserve_primary_store:
+    if not preserve_primary_store and not is_bw_source:
         if (not book.store or book.store == "舊表匯入") and meta.get("store"):
             book.store = meta["store"]
         if not book.url and meta.get("url"):

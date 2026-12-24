@@ -110,10 +110,10 @@ from core.scheduler import (
 )
 from core.scraper_loader import load_external_scrapers
 from core.storage import LocalStorage
-from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible
+from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible, is_gas_version_exact_match
 from core.tray import start_system_tray
 
-APP_VERSION = "4.3.1"
+APP_VERSION = "4.3.2"
 
 # 背景長任務狀態（例如批量補齊舊書資訊）
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -142,7 +142,104 @@ def create_app() -> Flask:
         gas_factory=get_gas,
         cfg_loader=load_config,
         logger=logger,
+        expected_gas_version=APP_VERSION,
     )
+
+    # ==================== v4.3.2 方案 A：嚴格 GAS 版本一致安全閘門（不符即鎖定所有表單改動） ====================
+    _SHEET_MUTATING_PATHS = {
+        "/api/books/submit",
+        "/api/sheet/init",
+        "/api/sheet/sort",
+        "/api/sheet/refresh_fix",
+        "/api/sheet/migrate/commit",
+        "/api/sheet/migrate/purchased",
+        "/api/sheet/enrich_all",
+        "/api/sheet/transfer",
+        "/api/sheet/update_book",
+        "/api/sheet/batch_update_books",
+        "/api/sheet/move_wishlist",
+        "/api/sheet/batch_move_wishlist",
+        "/api/sheet/revert_purchased",
+        "/api/sheet/delete_book",
+        "/api/sheet/normalize_books",
+        "/api/sheet/undo_restore",
+        "/api/sheet/cloud_rollback/restore",
+        "/api/sheet/protection",
+        "/api/sheet/lend_book",
+        "/api/sheet/sync_tracked",
+        "/api/sheet/tracked/update",
+        "/api/sheet/manual_add",
+        "/api/sheet/reset_purchased_media",
+        "/api/sync/flush",
+        "/api/sync/missing_resolve",
+        "/api/barcode/commit_new",
+        "/api/barcode/scan",
+        "/api/doujin/import_orders",
+        "/api/doujin/purge_cancelled",
+        "/api/beta/photo/confirm",
+        "/api/config/cloud_backup",
+    }
+
+    def _get_known_cloud_gas_version(live_probe: bool = False) -> str:
+        state_obj = storage.get_kv("sheet_state") or {}
+        ver = str(state_obj.get("version") or sync_engine._cloud_gas_version or "").strip()
+        if ver or not live_probe:
+            return ver
+        gas = get_gas()
+        if gas.is_configured() and hasattr(gas, "check_revision"):
+            try:
+                rev_info = gas.check_revision() or {}
+                ver = str(rev_info.get("version") or "").strip()
+                if ver:
+                    sync_engine._cloud_gas_version = ver
+                    state_obj["version"] = ver
+                    storage.set_kv("sheet_state", state_obj)
+            except Exception:
+                pass
+        return ver
+
+    @app.before_request
+    def _enforce_strict_gas_version_gate():
+        if request.method != "POST" or request.path not in _SHEET_MUTATING_PATHS:
+            return None
+        # 唯讀預覽／測試模式不攔截
+        body_peek = request.get_json(silent=True) or {}
+        if request.path == "/api/sheet/reset_purchased_media" and body_peek.get("preview_only"):
+            return None
+        if request.path == "/api/doujin/purge_cancelled" and body_peek.get("check_only", True):
+            return None
+        if request.path == "/api/sync/missing_resolve" and str(body_peek.get("action") or "").lower() != "restore":
+            return None
+        if request.path == "/api/barcode/scan":
+            cfg_b = load_config()
+            sm = str(body_peek.get("scan_mode") or (cfg_b.get("barcode_scanner") or {}).get("scan_mode") or "confirm").lower()
+            if sm in ("test", "confirm"):
+                return None
+
+        gas = get_gas()
+        if not gas.is_configured():
+            return None
+        cloud_ver = _get_known_cloud_gas_version(live_probe=True)
+        if not cloud_ver:
+            return None
+        if not is_gas_version_exact_match(cloud_ver, APP_VERSION):
+            msg = (
+                f"⛔ 偵測到 Google Apps Script 版本為 v{cloud_ver}，與主程式 v{APP_VERSION} 不符！"
+                f"為防止資料結構不一致，目前已全面鎖定試算表寫入改動，請先更新部署新版 Code.gs 並點「🔄 重新驗證版本解鎖」。"
+            )
+            sync_engine._cloud_gas_version = cloud_ver
+            sync_engine._state = "upgrade_required"
+            sync_engine._last_error = msg
+            logger.warn("安全閘門", "gas.version_mismatch_blocked", f"已攔截寫入請求 {request.path}：{msg}")
+            return jsonify({
+                "ok": False,
+                "gas_version_mismatch": True,
+                "upgrade_required": True,
+                "cloud_gas_version": cloud_ver,
+                "expected_gas_version": APP_VERSION,
+                "error": msg,
+            }), 409
+        return None
     drip_lock = threading.Lock()
     drip_status: Dict[str, Any] = {
         "running": False,
@@ -239,7 +336,7 @@ def create_app() -> Flask:
                 gas = get_gas()
                 if not gas.is_configured():
                     return
-                if state_obj.get("version") and not is_gas_v4_compatible(str(state_obj.get("version"))):
+                if state_obj.get("version") and not is_gas_version_exact_match(str(state_obj.get("version")), APP_VERSION):
                     return
                 # 優先排序：特別關注 > 追蹤續集 > 近期出版
                 ranked = sorted(
@@ -3805,6 +3902,11 @@ def create_app() -> Flask:
                     pur_items.append(it)
                     pur_dates.append(str(r.get("購買日期") or "").strip() or "舊表匯入")
 
+                for _item_list in (phys_items, ebook_items, pur_items):
+                    for _b in _item_list:
+                        if _b.publisher and "bookwalker" in _b.publisher.lower().replace("☆", ""):
+                            _b.publisher = ""
+
                 # 階段 A：免上網 1 秒同系列出版社／作者推斷
                 series_pub_map = build_series_publisher_map(
                     state, legacy, extra_books=phys_items + ebook_items + pur_items
@@ -5901,13 +6003,58 @@ def create_app() -> Flask:
             return jsonify({"ok": False, "current_version": APP_VERSION, "error": f"無法連線 GitHub 檢查版本：{exc}"}), 400
 
     # ==================== v4.0.0 Local-First 同步・保護鎖・封面圖庫・行事曆 .ics・每日滴灌 ====================
+    @app.route("/api/gas/verify_version", methods=["POST"])
+    def api_gas_verify_version():
+        """v4.3.2（方案 A）：即時連線檢查雲端 GAS 版本是否與主程式嚴格一致，相符即自動解鎖寫入。"""
+        gas = get_gas()
+        if not gas.is_configured():
+            return jsonify({"ok": False, "error": "尚未設定 Google Apps Script 網址"}), 400
+        try:
+            rev_info = gas.check_revision() or {}
+        except GasClientError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        cloud_ver = str(rev_info.get("version") or "").strip()
+        state = storage.get_kv("sheet_state") or {}
+        if cloud_ver:
+            state["version"] = cloud_ver
+            storage.set_kv("sheet_state", state)
+            sync_engine._cloud_gas_version = cloud_ver
+        matched = bool(cloud_ver) and is_gas_version_exact_match(cloud_ver, APP_VERSION)
+        if matched:
+            sync_engine._state = "pending" if sync_engine.get_outbox() else "synced"
+            sync_engine._last_error = ""
+            logger.success("安全閘門", "gas.version_verified", f"✅ 雲端 GAS v{cloud_ver} 與主程式 v{APP_VERSION} 完全一致，已解鎖試算表寫入！")
+        else:
+            sync_engine._state = "upgrade_required"
+            sync_engine._last_error = f"雲端 GAS 為 v{cloud_ver or '未知'}，與主程式 v{APP_VERSION} 不符"
+            logger.warn("安全閘門", "gas.version_mismatch", sync_engine._last_error)
+        st = sync_engine.get_status()
+        st["sheet_version"] = cloud_ver
+        st["expected_gas_version"] = APP_VERSION
+        st["gas_version_matched"] = matched
+        st["gas_version_locked"] = not matched
+        st["v4_compatible"] = is_gas_v4_compatible(cloud_ver) if cloud_ver else True
+        return jsonify({
+            "ok": True,
+            "matched": matched,
+            "locked": not matched,
+            "cloud_gas_version": cloud_ver,
+            "expected_gas_version": APP_VERSION,
+            "revision": rev_info.get("revision"),
+            "sync": st,
+        })
+
     @app.route("/api/sync/status", methods=["GET"])
     def api_sync_status():
         state = storage.get_kv("sheet_state") or {}
         st = sync_engine.get_status()
-        st["sheet_version"] = str(state.get("version") or st.get("cloud_gas_version") or "")
+        cloud_ver = str(state.get("version") or st.get("cloud_gas_version") or "").strip()
+        st["sheet_version"] = cloud_ver
+        st["expected_gas_version"] = APP_VERSION
         st["protection_enabled"] = bool(state.get("protection_enabled", False))
-        st["v4_compatible"] = is_gas_v4_compatible(st["sheet_version"]) if st["sheet_version"] else True
+        st["v4_compatible"] = is_gas_v4_compatible(cloud_ver) if cloud_ver else True
+        st["gas_version_matched"] = is_gas_version_exact_match(cloud_ver, APP_VERSION) if cloud_ver else True
+        st["gas_version_locked"] = bool(cloud_ver) and (not st["gas_version_matched"])
         return jsonify({"ok": True, "sync": st})
 
     @app.route("/api/sync/flush", methods=["POST"])
@@ -6552,7 +6699,7 @@ def create_app() -> Flask:
                 {
                     "title": title,
                     "author": author_str,
-                    "publisher": pub_raw or circle_name or store,
+                    "publisher": pub_raw if is_bw_import else (pub_raw or circle_name or store),
                     "publish_date": rel_date,
                     "list_price": price_val,
                     "sale_price": price_val,

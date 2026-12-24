@@ -2011,7 +2011,7 @@
       <div class="header-top-row">
         <div class="brand" style="margin-bottom:0;">
           📚 BookTracker 追書小幫手
-          <span id="header-version-badge" class="badge badge-blue" style="font-size:0.74rem;vertical-align:middle;">v4.3.1</span>
+          <span id="header-version-badge" class="badge badge-blue" style="font-size:0.74rem;vertical-align:middle;">v4.3.2</span>
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <button type="button" id="btn-sync-pill" class="sync-pill" onclick="handleSyncPillClick()" title="Local-First 雲端同步狀態（有待上傳變更時點擊立即推送）">🟢 已同步雲端</button>
@@ -2038,10 +2038,18 @@
   <div id="toast"></div>
 
   <main>
-    <!-- v4.0.0 GAS 升級提示橫幅 & 雲端異常消失列警報 -->
-    <div id="gas-upgrade-banner" style="display:none;padding:11px 15px;border-radius:12px;border:1.5px solid #c084fc;background:rgba(88,28,135,0.34);margin-bottom:12px;font-size:0.85rem;color:#f3e8ff;">
-      <strong>⚠️ 偵測到您的 Google Apps Script 尚未升級至 v4.0.0：</strong>
-      為了啟用 23 欄獨立屬性、Local-First 毫秒同步與 5 分頁行動 App，請至「⚙️ 外附模組與系統設定」複製新版 <code>Code.gs</code> 並於 GAS 部署新版本！
+    <!-- v4.3.2 方案 A：嚴格 GAS 版本一致安全閘門橫幅 & 雲端異常消失列警報 -->
+    <div id="gas-upgrade-banner" style="display:none;padding:12px 16px;border-radius:12px;border:2px solid #ef4444;background:rgba(127,29,29,0.42);margin-bottom:12px;font-size:0.86rem;color:#fecaca;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+      <div style="flex:1;min-width:260px;">
+        <strong id="gas-upgrade-banner-title" style="color:#fef2f2;font-size:0.92rem;">⛔ 偵測到 Google Apps Script 版本與主程式不符 — 已鎖定所有試算表改動！</strong>
+        <div id="gas-upgrade-banner-desc" style="margin-top:4px;color:#fecaca;line-height:1.45;">
+          為避免新舊欄位或同步邏輯不一致，目前已禁止任何表單寫入（唯讀檢視與查書不受影響）。請複製新版 <code>Code.gs</code> 至 Apps Script 以「管理部署作業 → 編輯 → 新版本」部署（原 <code>/exec</code> 網址不變），完成後點右側按鈕立即驗證解鎖。
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button type="button" id="btn-banner-copy-gas" class="btn btn-sm btn-warn" onclick="copyGasCodeDirectFromBanner()">📋 一鍵複製新版 Code.gs</button>
+        <button type="button" id="btn-banner-verify-gas" class="btn btn-sm btn-success" onclick="reverifyGasVersionNow()">🔄 已部署，重驗版本解鎖</button>
+      </div>
     </div>
     <div id="missing-rows-banner" style="display:none;padding:11px 15px;border-radius:12px;border:2px solid #ef4444;background:rgba(127,29,29,0.38);margin-bottom:12px;font-size:0.85rem;color:#fecaca;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
       <span id="missing-rows-text">⚠️ 偵測到雲端試算表有書籍列未經變更紀錄異常消失！</span>
@@ -4115,6 +4123,9 @@
       const resp = await fetch(url, opts);
       const data = await resp.json();
       if (!resp.ok || data.ok === false) {
+        if (data && data.gas_version_mismatch) {
+          showGasVersionMismatchBanner(data.cloud_gas_version || "舊版", data.expected_gas_version || state.appVersion || "4.3.2");
+        }
         const err = new Error(data.error || `HTTP ${resp.status}`);
         err.payload = data;
         throw err;
@@ -10533,17 +10544,71 @@
       return (p[0] || 0) >= 4;
     }
 
+    function showGasVersionMismatchBanner(cloudVer, expectedVer) {
+      const upgBanner = document.getElementById("gas-upgrade-banner");
+      if (!upgBanner) return;
+      upgBanner.style.display = "flex";
+      const tEl = document.getElementById("gas-upgrade-banner-title");
+      if (tEl) {
+        tEl.textContent = `⛔ Google Apps Script 版本不符（雲端 v${cloudVer || "未知"} ≠ 主程式 v${expectedVer || state.appVersion || "4.3.2"}）— 已全面鎖定試算表改動！`;
+      }
+      const pill = document.getElementById("btn-sync-pill");
+      if (pill) {
+        pill.className = "sync-pill st-upgrade";
+        pill.textContent = `⛔ GAS v${cloudVer || "?"} ≠ v${expectedVer || state.appVersion}（已鎖定寫入）`;
+      }
+    }
+
+    window.copyGasCodeDirectFromBanner = async () => {
+      try {
+        let code = state.gasCode;
+        if (!code) {
+          const res = await api("/api/gas_code");
+          code = res.code || "";
+          state.gasCode = code;
+        }
+        if (!code) return showToast("找不到 Code.gs 原始碼", true);
+        await navigator.clipboard.writeText(code);
+        showToast(`📋 已複製最新版 Code.gs（v${state.appVersion || "4.3.2"}）！請貼入 Apps Script 並以「新版本」部署。`);
+      } catch (e) {
+        showToast("複製失敗：" + e.message, true);
+      }
+    };
+
+    window.reverifyGasVersionNow = async () => {
+      const btn = document.getElementById("btn-banner-verify-gas");
+      if (btn) { btn.disabled = true; btn.textContent = "⏳ 驗證中..."; }
+      try {
+        const res = await api("/api/gas/verify_version", { method: "POST" });
+        if (res.sync) updateSyncStatusUI(res.sync);
+        if (res.matched) {
+          showToast(`✅ 驗證通過！雲端 GAS v${res.cloud_gas_version} 與主程式完全一致，已解鎖試算表寫入！`);
+          await refreshSheetState();
+        } else {
+          showToast(`⛔ 雲端目前仍為 v${res.cloud_gas_version || "未知"}（主程式需要 v${res.expected_gas_version}），請確認 GAS 部署時版本有選「新版本」！`, true);
+        }
+      } catch (e) {
+        showToast("驗證失敗：" + e.message, true);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "🔄 已部署，重驗版本解鎖"; }
+      }
+    };
+
     function updateSyncStatusUI(syncObj) {
       if (!syncObj) return;
       state._syncStatus = syncObj;
+      const cloudVer = String(syncObj.sheet_version || syncObj.cloud_gas_version || "").trim();
+      const expVer = String(syncObj.expected_gas_version || state.appVersion || "").trim();
+      const isLocked = Boolean(syncObj.gas_version_locked) || (Boolean(cloudVer) && Boolean(expVer) && cloudVer !== expVer);
+
       const pill = document.getElementById("btn-sync-pill");
       if (pill) {
         pill.className = "sync-pill";
         const st = syncObj.state || "synced";
         const pend = Number(syncObj.pending_count || 0);
-        if (st === "upgrade_required" || (syncObj.sheet_version && syncObj.v4_compatible === false)) {
+        if (isLocked || st === "upgrade_required" || (cloudVer && syncObj.v4_compatible === false)) {
           pill.classList.add("st-upgrade");
-          pill.textContent = "⚠️ 請升級 GAS v4.0.0";
+          pill.textContent = `⛔ GAS v${cloudVer || "?"} ≠ v${expVer || "?"}（已鎖定寫入）`;
         } else if (st === "offline") {
           pill.classList.add("st-offline");
           pill.textContent = pend > 0 ? `🔴 離線暫存（待上傳 ${pend} 筆・點我重試）` : "🔴 離線模式";
@@ -10559,8 +10624,11 @@
       }
       const upgBanner = document.getElementById("gas-upgrade-banner");
       if (upgBanner) {
-        const needUpg = Boolean(syncObj.sheet_version && syncObj.v4_compatible === false);
-        upgBanner.style.display = needUpg ? "block" : "none";
+        if (isLocked) {
+          showGasVersionMismatchBanner(cloudVer, expVer);
+        } else {
+          upgBanner.style.display = "none";
+        }
       }
       const missBanner = document.getElementById("missing-rows-banner");
       if (missBanner) {
