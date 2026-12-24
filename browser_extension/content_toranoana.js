@@ -33,6 +33,9 @@
     if (!m) return "";
     return `${m[1]}-${String(m[2]).padStart(2, "0")}-${String(m[3]).padStart(2, "0")}`;
   }
+  function isCancelledStatus(raw) {
+    return /(?:キャンセル|注文取消|取消済|取消し|取り消し|返品|無効)/i.test(String(raw || ""));
+  }
   function pickRealToraImg(container) {
     const imgs = container ? [...container.querySelectorAll("img")] : [];
     for (const img of imgs) {
@@ -265,6 +268,7 @@
     const links = [...document.querySelectorAll('a[href*="/item/"]')];
     const seen = new Set();
     const orders = [];
+    let skippedCancelled = 0;
     links.forEach((a) => {
       const pm = String(a.getAttribute("href") || "").match(/\/item\/(\d+)/);
       const pid = pm ? pm[1] : "";
@@ -273,6 +277,24 @@
       seen.add(pid);
       const row = a.closest("tr, li, .order-item, .mypage-item, div");
       const rowTxt = textOf(row);
+      const rowWithoutTitle = rowTxt.replace(t, "");
+      const orderBox = a.closest(".order-box, .order-detail, .history-box, section, table");
+      const statusEl = (row && row.querySelector(".status, .order-status, .cancel, [class*='status'], [class*='cancel']"))
+        || (orderBox && orderBox.querySelector(".order-status, .status-label, [class*='order-status']"));
+      let cancelled = Boolean(statusEl && isCancelledStatus(textOf(statusEl))) || isCancelledStatus(rowWithoutTitle);
+      if (!cancelled && orderBox) {
+        orderBox.querySelectorAll("tr").forEach((tr) => {
+          const th = textOf(tr.querySelector("th"));
+          const td = textOf(tr.querySelector("td"));
+          if ((th.includes("状況") || th.includes("ステータス") || th.includes("状態")) && isCancelledStatus(td)) {
+            cancelled = true;
+          }
+        });
+      }
+      if (cancelled) {
+        skippedCancelled += 1;
+        return;
+      }
       const circleEl = row ? row.querySelector('a[href*="/cot/circle/"]') : null;
       orders.push({
         store: "虎之穴",
@@ -285,17 +307,33 @@
         cover_url: pickRealToraImg(row),
       });
     });
-    if (!orders.length) return;
+    if (!orders.length && !skippedCancelled) return;
     const banner = document.createElement("div");
     banner.className = "bt-ext-banner st-wl";
+    const skipBadge = skippedCancelled > 0
+      ? `<span class="bt-ext-pill" style="background:rgba(239,68,68,0.22);color:#fca5a5;border:1px solid rgba(239,68,68,0.45);">🚫 已自動排除 ${skippedCancelled} 本取消／キャンセル</span>`
+      : "";
+    const main = document.querySelector("main, #contents, .mypage-main") || document.body;
+    if (!orders.length) {
+      banner.innerHTML = `
+        <div class="bt-ext-row">
+          <span class="bt-ext-title">📚 BookTracker 虎之穴購買紀錄偵測</span>
+          ${skipBadge}
+          <span style="font-size:12px;color:#cbd5e1;">本頁無有效未取消書籍需匯入</span>
+        </div>
+      `;
+      main.insertAdjacentElement("afterbegin", banner);
+      return;
+    }
     banner.innerHTML = `
       <div class="bt-ext-row">
         <span class="bt-ext-title">📚 BookTracker 虎之穴購買紀錄偵測</span>
-        <span class="bt-ext-pill wl">本頁共解析到 ${orders.length} 本已購書籍</span>
+        <span class="bt-ext-pill wl">本頁共解析到 ${orders.length} 本有效已購書籍</span>
+        ${skipBadge}
       </div>
       <div class="bt-ext-actions">
         <button type="button" class="bt-ext-btn green" id="bt-tora-import-hist">📥 一鍵匯入本頁 ${orders.length} 本至「已購買清單(新)」</button>
-        <span class="bt-ext-msg" style="font-size:12px;color:#fde68a;align-self:center;"></span>
+        <span class="bt-ext-msg" style="font-size:12px;color:#fde68a;align-self:center;">（自動排除取消單、去重並同步社團與封面）</span>
       </div>
     `;
     banner.querySelector("#bt-tora-import-hist").addEventListener("click", async (e) => {
@@ -309,7 +347,6 @@
         : `❌ ${(res && res.error) || "失敗"}`;
       btn.disabled = false;
     });
-    const main = document.querySelector("main, #contents, .mypage-main") || document.body;
     main.insertAdjacentElement("afterbegin", banner);
   }
 

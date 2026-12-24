@@ -33,6 +33,9 @@
     if (!m) return "";
     return `${m[1]}-${String(m[2]).padStart(2, "0")}-${String(m[3]).padStart(2, "0")}`;
   }
+  function isCancelledStatus(raw) {
+    return /(?:キャンセル|注文取消|取消済|取消し|取り消し|返品|無効)/i.test(String(raw || ""));
+  }
 
   // ==================== 1. 商品詳情頁 (/detail/detail.php) ====================
   async function handleDetailPage() {
@@ -267,9 +270,24 @@
     if (!blocks.length) return;
 
     const orders = [];
+    let skippedCancelled = 0;
     blocks.forEach((blk) => {
-      const hdrTxt = textOf(blk.querySelector(".history-detail__table, .history-header, thead, tr"));
+      const hdrEl = blk.querySelector(".history-detail__table, .history-header, thead");
+      const hdrTxt = textOf(hdrEl || blk.querySelector("tr"));
       const orderDate = parseDateJp(hdrTxt);
+      let orderCancelled = false;
+      if (hdrEl) {
+        hdrEl.querySelectorAll("tr").forEach((tr) => {
+          const th = textOf(tr.querySelector("th"));
+          const td = textOf(tr.querySelector("td"));
+          if ((th.includes("状況") || th.includes("ステータス") || th.includes("状態")) && isCancelledStatus(td)) {
+            orderCancelled = true;
+          }
+        });
+        if (!orderCancelled && isCancelledStatus(hdrTxt)) {
+          orderCancelled = true;
+        }
+      }
       blk.querySelectorAll(".history-detail__product").forEach((prod) => {
         const infoRows = [...prod.querySelectorAll(".history-detail__product-info table tr, tr")];
         let pid = "";
@@ -277,6 +295,7 @@
         let circle = "";
         let price = "";
         let url = "";
+        let itemCancelled = orderCancelled;
         const linkEl = prod.querySelector('a[href*="product_id="]');
         if (linkEl) {
           url = linkEl.href;
@@ -291,7 +310,18 @@
           else if (th.includes("商品名") && td) title = td;
           else if ((th.includes("レーベル") || th.includes("サークル")) && td) circle = td;
           else if (th.includes("価格") && td) price = parseYen(td);
+          else if ((th.includes("入荷状況") || th.includes("発送状況") || th.includes("注文状況") || th.includes("ステータス") || th.includes("状態")) && isCancelledStatus(td)) {
+            itemCancelled = true;
+          }
         });
+        if (!itemCancelled) {
+          const stBadge = prod.querySelector(".status, .cancel, .is-cancel, [class*='status'], [class*='cancel']");
+          if (stBadge && isCancelledStatus(textOf(stBadge))) itemCancelled = true;
+        }
+        if (itemCancelled) {
+          if (title || pid) skippedCancelled += 1;
+          return;
+        }
         const img = prod.querySelector("img.lazyload_product, img");
         const cover = img ? (img.getAttribute("data-src") || img.getAttribute("src") || "") : "";
         if (title) {
@@ -310,17 +340,32 @@
       });
     });
 
-    if (!orders.length) return;
+    if (!orders.length && !skippedCancelled) return;
     const banner = document.createElement("div");
     banner.className = "bt-ext-banner st-wl";
+    const skipBadge = skippedCancelled > 0
+      ? `<span class="bt-ext-pill" style="background:rgba(239,68,68,0.22);color:#fca5a5;border:1px solid rgba(239,68,68,0.45);">🚫 已自動排除 ${skippedCancelled} 本取消／キャンセル</span>`
+      : "";
+    if (!orders.length) {
+      banner.innerHTML = `
+        <div class="bt-ext-row">
+          <span class="bt-ext-title">📚 BookTracker 購買履歴偵測</span>
+          ${skipBadge}
+          <span style="font-size:12px;color:#cbd5e1;">本頁無有效未取消書籍需匯入</span>
+        </div>
+      `;
+      blocks[0].insertAdjacentElement("beforebegin", banner);
+      return;
+    }
     banner.innerHTML = `
       <div class="bt-ext-row">
         <span class="bt-ext-title">📚 BookTracker 購買履歴偵測</span>
-        <span class="bt-ext-pill wl">本頁共解析到 ${orders.length} 本已購書籍</span>
+        <span class="bt-ext-pill wl">本頁共解析到 ${orders.length} 本有效已購書籍</span>
+        ${skipBadge}
       </div>
       <div class="bt-ext-actions">
         <button type="button" class="bt-ext-btn green" id="bt-melon-import-hist">📥 一鍵匯入本頁 ${orders.length} 本至「已購買清單(新)」</button>
-        <span class="bt-ext-msg" style="font-size:12px;color:#fde68a;align-self:center;">（自動去重、寫入 T 社團欄並保存永久封面）</span>
+        <span class="bt-ext-msg" style="font-size:12px;color:#fde68a;align-self:center;">（自動排除取消單、去重、寫入 T 社團欄並保存永久封面）</span>
       </div>
     `;
     banner.querySelector("#bt-melon-import-hist").addEventListener("click", async (e) => {

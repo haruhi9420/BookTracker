@@ -247,6 +247,11 @@ def test_browser_extension_and_web_ui_v410_structure():
     for fname in ("background.js", "content_melonbooks.js", "content_toranoana.js", "content_style.css", "popup.html", "popup.js", "README.md"):
         assert (ext_dir / fname).exists()
 
+    melon_js = (ext_dir / "content_melonbooks.js").read_text(encoding="utf-8")
+    tora_js = (ext_dir / "content_toranoana.js").read_text(encoding="utf-8")
+    assert "isCancelledStatus" in melon_js and "入荷状況" in melon_js and "キャンセル" in melon_js and "skippedCancelled" in melon_js
+    assert "isCancelledStatus" in tora_js and "キャンセル" in tora_js and "skippedCancelled" in tora_js
+
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     assert "9 大書源｜Local-First 23 欄藏書書架管家" not in html
     assert 'id="btn-sync-sheet-top"' in html
