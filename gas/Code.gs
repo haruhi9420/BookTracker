@@ -1,17 +1,17 @@
 /**
- * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v4.3.0）
+ * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v4.3.1）
  * ============================================================
- * v4.3.0 升級重點（行動端 4 大書架分類・社團快搜・安全模糊防社死・實體/電子高對比視覺徽章）：
- * 1. 行動書架全面同步電腦端：頂部 4 大分類頁籤（📚 全部／📖 輕小說／💬 漫畫／🎨 同人本）、商業出版社與社團快搜分離、🙈 安全模式（模糊限制級／同人本防社死）。
- * 2. 全站高對比載體識別：翠綠實心「📱 電子書」與亮藍實心「📦 實體書」徽章，避免實體與電子發售不同步誤買。
- * 3. 完整 23 欄獨立架構（A–W）、5 道雙向同步防線、3 張隱藏保護系統頁、雙邊分頁保護鎖與原生 `.ics` 行事曆匯出。
+ * v4.3.1 升級重點（實體+電子雙版本自動標示・一鍵重設歷史已購為實體書・行動端 4 大書架分類與安全模糊）：
+ * 1. `N 載體類型` 正式支援三種狀態：`實體書`、`電子書`、`實體+電子`（雙版本）；匯入 BOOK☆WALKER 或從待購轉已購時，若該書已存在另一載體即自動升級標記為 `實體+電子`（絕不重複建列，100% 保留原實體購買日／書櫃／備註）。
+ * 2. 新增 `reset_purchased_media` 批次重設端點：一鍵將既有非 BOOK☆WALKER 歷史已購書重設為 `實體書`，不再以待購出版社規則猜測歷史已購為電子書。
+ * 3. 行動書架全面同步電腦端 4 大分類頁籤、商業社／社團快搜分離、🙈 安全模糊防社死與高對比實體／電子／雙版本徽章。
  *
  * 更新部署方式：
  * 1. 全選貼上覆蓋 Code.gs 並按 Ctrl+S 儲存。
  * 2. 右上角「部署」->「管理部署作業」-> 鉛筆編輯 -> 版本選「新版本」->「部署」（原 /exec 網址不變！）。
  */
 
-const GAS_VERSION = "4.3.0";
+const GAS_VERSION = "4.3.1";
 const API_TOKEN = "";
 // （選填）若需啟用 Google Custom Search API 作為最後一層搜尋備援，請填入 API Key 與搜尋引擎 ID（留空即不啟用）
 const GOOGLE_CSE_API_KEY = "";
@@ -127,9 +127,37 @@ function generateRecordIdJs_() {
 
 function normalizeMediaTypeJs_(raw, fallback) {
   const s = String(raw || "").trim();
-  if (s === "電子書" || s.toLowerCase() === "ebook") return "電子書";
-  if (s === "實體書" || s.toLowerCase() === "physical") return "實體書";
+  const low = s.toLowerCase();
+  if (s === "實體+電子" || s === "雙版本" || s === "雙版" || low === "dual" || low === "both" || low === "physical+ebook") return "實體+電子";
+  if (s === "電子書" || s === "電子" || low === "ebook") return "電子書";
+  if (s === "實體書" || s === "實體" || low === "physical") return "實體書";
   return fallback || "";
+}
+
+function mergeMediaTypeJs_(existingMedia, incomingMedia) {
+  const a = normalizeMediaTypeJs_(existingMedia, "");
+  const b = normalizeMediaTypeJs_(incomingMedia, "");
+  if (a === "實體+電子" || b === "實體+電子") return "實體+電子";
+  if ((a === "實體書" && b === "電子書") || (a === "電子書" && b === "實體書")) return "實體+電子";
+  return a || b || "實體書";
+}
+
+function baseVolKeyFromKeyJs_(key) {
+  const s = String(key || "").trim();
+  if (!s) return "";
+  const idx = s.lastIndexOf("::");
+  if (idx > 0) {
+    const tail = s.slice(idx + 2).toLowerCase();
+    if (tail === "normal" || tail === "special") return s.slice(0, idx);
+  }
+  return s;
+}
+
+function normTitleDenseGas_(title) {
+  return String(title || "")
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[\s\u3000\-－_~～!！?？:：()（）\[\]【】「」『』\/／・.。、,，]+/g, "");
 }
 
 function normalizeRatingJs_(raw) {
@@ -496,8 +524,40 @@ function onEdit(e) {
     appendCloudRollback_("sheet_onEdit", "transfer", sheetName, rowValues[COL_REC_ID], title, origObj);
 
     const today = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd");
-    const purchasedRow = [today].concat(rowValues.slice(1));
-    purchasedSheet.appendRow(purchasedRow);
+    const incMedia = rowValues[COL_MEDIA];
+    const incKey = String(rowValues[COL_KEY] || title).trim();
+    const incBase = baseVolKeyFromKeyJs_(incKey);
+    const incNormT = normTitleDenseGas_(title);
+    let upgradedDual = false;
+    if (purchasedSheet.getLastRow() > 1) {
+      const pCount = purchasedSheet.getLastRow() - 1;
+      const pRows = purchasedSheet.getRange(2, 1, pCount, PURCHASED_HEADERS.length).getValues();
+      for (let pi = 0; pi < pRows.length; pi++) {
+        const pk = String(pRows[pi][COL_KEY] || pRows[pi][1] || "").trim();
+        const hit = (pk && pk === incKey) || (incBase && baseVolKeyFromKeyJs_(pk) === incBase) || (incNormT && normTitleDenseGas_(pRows[pi][1]) === incNormT);
+        if (hit) {
+          const curM = normalizeMediaTypeJs_(pRows[pi][COL_MEDIA], "實體書");
+          const mergedM = mergeMediaTypeJs_(curM, incMedia);
+          purchasedSheet.getRange(pi + 2, COL_MEDIA + 1).setValue(mergedM);
+          rowValues[COL_MEDIA] = mergedM;
+          upgradedDual = (mergedM === "實體+電子" && curM !== "實體+電子");
+          break;
+        }
+      }
+    }
+    if (!upgradedDual && !purchasedSheet.getLastRow()) {
+      purchasedSheet.appendRow([today].concat(rowValues.slice(1)));
+    } else if (!upgradedDual) {
+      // 若原已購表無此書則新增一列；若已存在同載體則僅移除待購避免重複
+      const pRows2 = (purchasedSheet.getLastRow() > 1) ? purchasedSheet.getRange(2, 1, purchasedSheet.getLastRow() - 1, PURCHASED_HEADERS.length).getValues() : [];
+      const alreadyEx = pRows2.some(function (pr) {
+        const pk = String(pr[COL_KEY] || pr[1] || "").trim();
+        return (pk && pk === incKey) || (incBase && baseVolKeyFromKeyJs_(pk) === incBase) || (incNormT && normTitleDenseGas_(pr[1]) === incNormT);
+      });
+      if (!alreadyEx) {
+        purchasedSheet.appendRow([today].concat(rowValues.slice(1)));
+      }
+    }
     sheet.deleteRow(row);
     sortPurchasedSheet_();
 
@@ -660,7 +720,8 @@ const WRITE_ACTIONS_MAP_ = {
   restore_cloud_rollback: true,
   set_sheet_protection: true,
   update_cover_urls: true,
-  sync_mobile_newbooks: true
+  sync_mobile_newbooks: true,
+  reset_purchased_media: true
 };
 
 
@@ -777,7 +838,15 @@ function doPost(e) {
     }
     if (action === "merge_purchased") {
       const res = mergePurchasedBooks_(body.books || []);
-      res.revision = (res.added > 0) ? bumpSheetRevision_() : getSheetRevision_();
+      res.revision = (res.added > 0 || res.upgraded_dual > 0) ? bumpSheetRevision_() : getSheetRevision_();
+      return jsonResponse_({ ok: true, result: res });
+    }
+    if (action === "reset_purchased_media") {
+      const res = resetPurchasedMediaType_(body.preserve_bookwalker !== false);
+      res.revision = (res.updated > 0) ? bumpSheetRevision_() : getSheetRevision_();
+      if (res.updated > 0) {
+        appendSyncLog_("desktop", "", "reset_media", SHEET_PURCHASED, "", "批次重設既有已購為實體書 " + res.updated + " 本", { updated: res.updated, preserved: res.preserved }, res.revision);
+      }
       return jsonResponse_({ ok: true, result: res });
     }
     if (action === "revert_purchased") {
@@ -1030,7 +1099,11 @@ function migrateSheetSchemaIfNeeded_(sheet, targetHeaders, hasCheckboxCol1, optP
         if (!mt) {
           if (sheetName === SHEET_WISHLIST) mt = "實體書";
           else if (sheetName === SHEET_EBOOK_WISHLIST) mt = "電子書";
-          else mt = isPhysicalPublisherJs_(rawPub, physPubs, ebPubs, defTarget) ? "實體書" : "電子書";
+          else {
+            const rawSt = (colIndexMap["書店來源"] !== undefined) ? String(oldVals[r][colIndexMap["書店來源"]] || "").toLowerCase() : "";
+            const rawUrl = (colIndexMap["連結"] !== undefined) ? String(oldVals[r][colIndexMap["連結"]] || "").toLowerCase() : "";
+            mt = (rawSt.indexOf("bookwalker") >= 0 || rawUrl.indexOf("bookwalker") >= 0) ? "電子書" : "實體書";
+          }
         }
         val = mt;
       } else if (hName === "閱讀進度") {
@@ -1684,7 +1757,9 @@ function refreshAndFixSheets_(physicalPublishers, ebookPublishers, defaultTarget
     purRows[i][8] = normalizePriceJs_(purRows[i][8]);
     purRows[i][11] = normalizeDateJs_(purRows[i][11]);
     if (!normalizeMediaTypeJs_(purRows[i][COL_MEDIA], "")) {
-      purRows[i][COL_MEDIA] = isPhysicalPublisherJs_(pub, physicalPublishers, ebookPublishers, defaultTarget) ? "實體書" : "電子書";
+      const stLow = String(purRows[i][9] || "").toLowerCase();
+      const urlLow = String(purRows[i][10] || "").toLowerCase();
+      purRows[i][COL_MEDIA] = (stLow.indexOf("bookwalker") >= 0 || urlLow.indexOf("bookwalker") >= 0) ? "電子書" : "實體書";
     }
     purRows[i][COL_ISBN] = normalizeIsbnJs_(purRows[i][COL_ISBN]);
     if (!String(purRows[i][COL_REC_ID] || "").trim()) purRows[i][COL_REC_ID] = generateRecordIdJs_();
@@ -1745,8 +1820,48 @@ function transferFromSingleSheet_(ss, sheetName, purchasedSheet, bookKeys) {
   }
 
   if (moved.length > 0) {
-    const pStart = purchasedSheet.getLastRow() + 1;
-    purchasedSheet.getRange(pStart, 1, moved.length, PURCHASED_HEADERS.length).setValues(moved);
+    const existingPur = (purchasedSheet.getLastRow() > 1)
+      ? purchasedSheet.getRange(2, 1, purchasedSheet.getLastRow() - 1, PURCHASED_HEADERS.length).getValues()
+      : [];
+    const byKeyIdx = {};
+    const byBaseIdx = {};
+    const byTitleIdx = {};
+    for (let pi = 0; pi < existingPur.length; pi++) {
+      const pk = String(existingPur[pi][COL_KEY] || existingPur[pi][1] || "").trim();
+      const pb = baseVolKeyFromKeyJs_(pk);
+      const pt = normTitleDenseGas_(existingPur[pi][1]);
+      if (pk && byKeyIdx[pk] === undefined) byKeyIdx[pk] = pi;
+      if (pb && byBaseIdx[pb] === undefined) byBaseIdx[pb] = pi;
+      if (pt && byTitleIdx[pt] === undefined) byTitleIdx[pt] = pi;
+    }
+    const toAppend = [];
+    let modifiedExisting = false;
+    for (let mi = 0; mi < moved.length; mi++) {
+      const mr = moved[mi];
+      const mk = String(mr[COL_KEY] || mr[1] || "").trim();
+      const mb = baseVolKeyFromKeyJs_(mk);
+      const mt = normTitleDenseGas_(mr[1]);
+      const hitIdx = (byKeyIdx[mk] !== undefined) ? byKeyIdx[mk]
+        : ((mb && byBaseIdx[mb] !== undefined) ? byBaseIdx[mb]
+          : ((mt && byTitleIdx[mt] !== undefined) ? byTitleIdx[mt] : -1));
+      if (hitIdx >= 0) {
+        const cur = existingPur[hitIdx];
+        const nextM = mergeMediaTypeJs_(cur[COL_MEDIA] || "實體書", mr[COL_MEDIA]);
+        if (cur[COL_MEDIA] !== nextM) {
+          cur[COL_MEDIA] = nextM;
+          modifiedExisting = true;
+        }
+      } else {
+        toAppend.push(mr);
+      }
+    }
+    if (modifiedExisting && existingPur.length > 0) {
+      purchasedSheet.getRange(2, 1, existingPur.length, PURCHASED_HEADERS.length).setValues(existingPur);
+    }
+    if (toAppend.length > 0) {
+      const pStart = purchasedSheet.getLastRow() + 1;
+      purchasedSheet.getRange(pStart, 1, toAppend.length, PURCHASED_HEADERS.length).setValues(toAppend);
+    }
     safeRewriteSheetRows_(sheet, WISHLIST_HEADERS.length, remain, true, true);
   }
   return moved.length;
@@ -3089,7 +3204,19 @@ function mergePurchasedBooks_(books) {
   const sheet = ensureSheet_(ss, SHEET_PURCHASED, PURCHASED_HEADERS, "#14532d");
   migrateSheetSchemaIfNeeded_(sheet, PURCHASED_HEADERS, false);
 
-  const byKey = {};
+  const allRows = [];
+  const byKeyIdx = {};
+  const byBaseIdx = {};
+  const byTitleIdx = {};
+  function indexRow_(row, idx) {
+    const k = String(row[COL_KEY] || row[1] || "").trim();
+    const b = baseVolKeyFromKeyJs_(k);
+    const t = normTitleDenseGas_(row[1]);
+    if (k && byKeyIdx[k] === undefined) byKeyIdx[k] = idx;
+    if (b && byBaseIdx[b] === undefined) byBaseIdx[b] = idx;
+    if (t && byTitleIdx[t] === undefined) byTitleIdx[t] = idx;
+  }
+
   if (sheet.getLastRow() > 1) {
     const existing = sheet.getRange(2, 1, sheet.getLastRow() - 1, PURCHASED_HEADERS.length).getValues();
     for (let i = 0; i < existing.length; i++) {
@@ -3098,22 +3225,30 @@ function mergePurchasedBooks_(books) {
       if (!title) continue;
       row[5] = normalizePublisherJs_(row[5]);
       row[COL_ISBN] = normalizeIsbnJs_(row[COL_ISBN]);
-      const key = String(row[COL_KEY] || title).trim();
-      byKey[key] = row;
+      if (!normalizeMediaTypeJs_(row[COL_MEDIA], "")) {
+        const stL = String(row[9] || "").toLowerCase();
+        const urlL = String(row[10] || "").toLowerCase();
+        row[COL_MEDIA] = (stL.indexOf("bookwalker") >= 0 || urlL.indexOf("bookwalker") >= 0) ? "電子書" : "實體書";
+      }
+      indexRow_(row, allRows.length);
+      allRows.push(row);
     }
   }
 
   let added = 0;
+  let upgradedDual = 0;
   let skipped = 0;
   for (let i = 0; i < books.length; i++) {
     const b = books[i];
     const title = String(b.title || "").trim();
     if (!title) continue;
     const key = String(b.book_key || title).trim();
-    const mediaVal = normalizeMediaTypeJs_(
-      b.media_type || b["載體類型"] || "",
-      isPhysicalPublisherJs_(b.publisher || "", DEFAULT_PHYSICAL_PUBLISHERS) ? "實體書" : "電子書"
-    );
+    const baseK = baseVolKeyFromKeyJs_(key);
+    const normT = normTitleDenseGas_(title);
+    const storeLow = String(b.store || "").toLowerCase();
+    const urlLow = String(b.url || "").toLowerCase();
+    const fallbackMedia = (storeLow.indexOf("bookwalker") >= 0 || urlLow.indexOf("bookwalker") >= 0) ? "電子書" : "實體書";
+    const mediaVal = normalizeMediaTypeJs_(b.media_type || b["載體類型"] || "", fallbackMedia);
     const newRow = [
       normalizeDateJs_(b.purchased_date || "") || "舊表匯入",
       title,
@@ -3139,8 +3274,11 @@ function mergePurchasedBooks_(books) {
       key,
       String(b.record_id || b["系統ID"] || "").trim() || generateRecordIdJs_()
     ];
-    if (byKey[key]) {
-      const cur = byKey[key];
+    const hitIdx = (byKeyIdx[key] !== undefined) ? byKeyIdx[key]
+      : ((baseK && byBaseIdx[baseK] !== undefined) ? byBaseIdx[baseK]
+        : ((normT && byTitleIdx[normT] !== undefined) ? byTitleIdx[normT] : -1));
+    if (hitIdx >= 0) {
+      const cur = allRows[hitIdx];
       if (!cur[0] || cur[0] === "舊表匯入") {
         if (newRow[0] && newRow[0] !== "舊表匯入") cur[0] = newRow[0];
       }
@@ -3149,25 +3287,64 @@ function mergePurchasedBooks_(books) {
           cur[colIdx] = newRow[colIdx];
         }
       }
-      if (!cur[COL_MEDIA] && newRow[COL_MEDIA]) cur[COL_MEDIA] = newRow[COL_MEDIA];
+      const prevM = normalizeMediaTypeJs_(cur[COL_MEDIA], "實體書");
+      const mergedM = mergeMediaTypeJs_(prevM, newRow[COL_MEDIA]);
+      cur[COL_MEDIA] = mergedM;
       if (!cur[COL_CIRCLE] && newRow[COL_CIRCLE]) cur[COL_CIRCLE] = newRow[COL_CIRCLE];
       if (!cur[COL_ISBN] && newRow[COL_ISBN]) cur[COL_ISBN] = newRow[COL_ISBN];
       if (!cur[COL_REC_ID]) cur[COL_REC_ID] = newRow[COL_REC_ID];
       cur[5] = normalizePublisherJs_(cur[5]);
-      skipped++;
+      if (mergedM === "實體+電子" && prevM !== "實體+電子") {
+        upgradedDual++;
+      } else {
+        skipped++;
+      }
     } else {
-      byKey[key] = newRow;
+      indexRow_(newRow, allRows.length);
+      allRows.push(newRow);
       added++;
     }
   }
 
-  const allRows = [];
-  for (const k in byKey) {
-    allRows.push(byKey[k]);
-  }
   sort15ColRows_(allRows);
   safeRewriteSheetRows_(sheet, PURCHASED_HEADERS.length, allRows, false, true);
-  return { added: added, skipped: skipped, total_purchased: allRows.length };
+  return { added: added, upgraded_dual: upgradedDual, skipped: skipped, total_purchased: allRows.length };
+}
+
+
+/**
+ * v4.3.1（方案 2.A）：一鍵將「已購買清單(新)」中既有非 BOOK☆WALKER（且非手動 [電子書]）藏書重設為「實體書」
+ */
+function resetPurchasedMediaType_(preserveBookwalker) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName(SHEET_PURCHASED);
+  if (!sheet || sheet.getLastRow() <= 1) {
+    return { updated: 0, preserved: 0, total: 0 };
+  }
+  migrateSheetSchemaIfNeeded_(sheet, PURCHASED_HEADERS, false);
+  const numRows = sheet.getLastRow() - 1;
+  const rows = sheet.getRange(2, 1, numRows, PURCHASED_HEADERS.length).getValues();
+  let updated = 0;
+  let preserved = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    const stLow = String(r[9] || "").toLowerCase();
+    const urlLow = String(r[10] || "").toLowerCase();
+    const noteStr = String(r[COL_NOTE] || "");
+    const isBwOrManualEbook = (preserveBookwalker !== false) && (stLow.indexOf("bookwalker") >= 0 || urlLow.indexOf("bookwalker") >= 0 || noteStr.indexOf("[電子書]") >= 0);
+    if (isBwOrManualEbook) {
+      preserved++;
+      continue;
+    }
+    if (String(r[COL_MEDIA] || "").trim() !== "實體書") {
+      r[COL_MEDIA] = "實體書";
+      updated++;
+    }
+  }
+  if (updated > 0) {
+    sheet.getRange(2, 1, numRows, PURCHASED_HEADERS.length).setValues(rows);
+  }
+  return { updated: updated, preserved: preserved, total: rows.length };
 }
 
 
@@ -4443,9 +4620,9 @@ function buildMobileScannerHtml_() {
     ".cmp-card{background:#0b1220;border:1px solid #334155;border-radius:9px;padding:8px;font-size:.76rem}.cmp-card.on{border-color:#22c55e}",
     ".bdg{display:inline-block;padding:1px 6px;border-radius:999px;font-size:.67rem;font-weight:700;margin-right:3px;margin-top:2px}",
     ".bdg-b{background:#1d4ed8;color:#fff}.bdg-g{background:#15803d;color:#fff}.bdg-a{background:#b45309;color:#fff}.bdg-p{background:#6d28d9;color:#fff}.bdg-t{background:#0f766e;color:#fff}.bdg-r{background:#b91c1c;color:#fff}.bdg-s{background:#334155;color:#cbd5e1}",
-    ".bdg-eb{background:#059669;color:#ecfdf5;border:1px solid #34d399;font-weight:900}.bdg-ph{background:#2563eb;color:#eff6ff;border:1px solid #60a5fa;font-weight:900}",
+    ".bdg-eb{background:#059669;color:#ecfdf5;border:1px solid #34d399;font-weight:900}.bdg-ph{background:#2563eb;color:#eff6ff;border:1px solid #60a5fa;font-weight:900}.bdg-dual{background:linear-gradient(135deg,#2563eb,#7c3aed);color:#fff;border:1px solid #c4b5fd;font-weight:900}",
     ".bk-media-pill{position:absolute;top:4px;left:4px;background:rgba(15,23,42,.88);color:#fff;font-size:.62rem;font-weight:900;padding:1px 5px;border-radius:6px;z-index:2}",
-    ".bk-media-pill.is-eb{background:#059669;border:1px solid #34d399;color:#ecfdf5}.bk-media-pill.is-ph{background:#2563eb;border:1px solid #60a5fa;color:#eff6ff}",
+    ".bk-media-pill.is-eb{background:#059669;border:1px solid #34d399;color:#ecfdf5}.bk-media-pill.is-ph{background:#2563eb;border:1px solid #60a5fa;color:#eff6ff}.bk-media-pill.is-dual{background:linear-gradient(135deg,#2563eb,#7c3aed);border:1px solid #c4b5fd;color:#fff}",
     ".shelf-grid.safe-blur .bk-tile.is-sens .bk-cov img{filter:blur(16px) brightness(.72);transform:scale(1.12)}",
     ".bk-safe-tag{display:none;position:absolute;inset:0;z-index:3;align-items:center;justify-content:center;font-size:.68rem;font-weight:800;color:#fce7f3;background:rgba(15,23,42,.42);pointer-events:none}",
     ".shelf-grid.safe-blur .bk-tile.is-sens .bk-safe-tag{display:flex}",
@@ -4518,6 +4695,7 @@ function buildMobileScannerHtml_() {
     "<button type='button' id='mpur-all' class='mrel-btn on-all' onclick=\"setMobilePurKind('all')\">全部載體</button>",
     "<button type='button' id='mpur-phys' class='mrel-btn' onclick=\"setMobilePurKind('physical')\">📦 實體</button>",
     "<button type='button' id='mpur-ebook' class='mrel-btn' onclick=\"setMobilePurKind('ebook')\">📱 電子</button>",
+    "<button type='button' id='mpur-dual' class='mrel-btn' onclick=\"setMobilePurKind('dual')\">📦+📱 雙版</button>",
     "<button type='button' id='mpur-lent' class='mrel-btn' onclick=\"setMobilePurKind('lent')\">🤝 借出</button>",
     "</div>",
     "<div class='row' style='margin-bottom:6px;'>",
@@ -4659,7 +4837,7 @@ function buildMobileScannerHtml_() {
     "  const mStar=s.match(/\\[★([1-5])\\]/);",
     "  const mLoc=s.match(/\\[櫃:([^\\]]+)\\]/);",
     "  const mCond=s.match(/\\[書況:([^\\]]+)\\]/);",
-    "  const media=(x.media_type==='電子書'||x.media_type==='實體書')?x.media_type:(s.indexOf('[電子書]')>=0?'電子書':'實體書');",
+    "  const media=(x.media_type==='實體+電子'||x.media_type==='雙版本')?'實體+電子':((x.media_type==='電子書'||x.media_type==='實體書')?x.media_type:(s.indexOf('[電子書]')>=0?'電子書':'實體書'));",
     "  const read=x.read_status||(mRead?mRead[1]:'');",
     "  const star=Number(x.rating||0)||(mStar?Number(mStar[1]):0);",
     "  const loc=x.location||(mLoc?mLoc[1]:'');",
@@ -4669,7 +4847,7 @@ function buildMobileScannerHtml_() {
     "  if(loanCol){const ps=loanCol.split('|'); loan={who:ps[0].trim(),date:(ps[1]||'').trim(),days:0};}",
     "  else if(mLoan){loan={who:mLoan[1].trim(),date:(mLoan[2]||'').trim(),days:0};}",
     "  if(loan&&/^\\d{4}-\\d{2}-\\d{2}/.test(loan.date)){const d1=new Date(loan.date.slice(0,10)+'T00:00:00'),d2=new Date(_mTodayStr()+'T00:00:00'); if(!isNaN(d1.getTime()))loan.days=Math.floor((d2-d1)/86400000);}",
-    "  return {isEbook:media==='電子書',media:media,read:read,star:star,loc:loc,cond:cond,loan:loan,circle:String(x.circle||'').trim()};",
+    "  return {isDual:media==='實體+電子',isPhys:(media==='實體書'||media==='實體+電子'),isEbook:(media==='電子書'||media==='實體+電子'),media:media,read:read,star:star,loc:loc,cond:cond,loan:loan,circle:String(x.circle||'').trim()};",
     "}",
     "function seriesNameOf(title){return String(title||'').replace(/[（(\\[【]\\s*(?:0*\\d+(?:\\.\\d+)?|全|上|中|下|完).*$/,'').replace(/\\s+0*\\d+(?:\\.\\d+)?\\s*$/,'').trim()||String(title||'');}",
     "const IDB_NAME='bt_mobile_covers_v1', IDB_STORE='covers'; let _idb=null; const _memCovUrl={};",
@@ -4764,8 +4942,9 @@ function buildMobileScannerHtml_() {
     "  const pubSel=document.getElementById('mpur-pub'); if(pubSel){const pubs=Object.keys(pubSet).sort(function(a,b){return a.localeCompare(b,'zh-Hant');}); const sig=pubs.join('|'); if(pubSel.getAttribute('data-sig')!==sig){const cp=pubSel.value; pubSel.innerHTML=\"<option value=''>🏢 全部出版社(\"+pubs.length+\")</option>\"+pubs.map(function(p){return \"<option value='\"+esc(p)+\"'>\"+esc(p)+'</option>';}).join(''); pubSel.setAttribute('data-sig',sig); if(pubs.indexOf(cp)>=0)pubSel.value=cp;}}",
     "  refreshMobileCircleSelect();",
     "  const safeBtn=document.getElementById('mshelf-safe'); if(safeBtn){safeBtn.textContent=_mSafeMode?'🙈 模糊:開':'🙈 模糊:關'; safeBtn.className='btn btn-sm '+(_mSafeMode?'btn-purple':'btn-gray');}",
-    "  const phys=all.filter(function(o){return !o.t.isEbook;});",
+    "  const phys=all.filter(function(o){return o.t.isPhys;});",
     "  const eb=all.filter(function(o){return o.t.isEbook;});",
+    "  const dual=all.filter(function(o){return o.t.isDual;});",
     "  const lent=all.filter(function(o){return !!o.t.loan;});",
     "  document.getElementById('mpur-all').textContent='全部('+all.length+')';",
     "  document.getElementById('mpur-all').className='mrel-btn'+(_purKind==='all'?' on-all':'');",
@@ -4773,11 +4952,12 @@ function buildMobileScannerHtml_() {
     "  document.getElementById('mpur-phys').className='mrel-btn'+(_purKind==='physical'?' on-rel':'');",
     "  document.getElementById('mpur-ebook').textContent='📱 電子('+eb.length+')';",
     "  document.getElementById('mpur-ebook').className='mrel-btn'+(_purKind==='ebook'?' on-unrel':'');",
+    "  const dualBtn=document.getElementById('mpur-dual'); if(dualBtn){dualBtn.textContent='雙版('+dual.length+')'; dualBtn.className='mrel-btn'+(_purKind==='dual'?' on-lent':'');}",
     "  document.getElementById('mpur-lent').textContent='🤝 借出('+lent.length+')';",
     "  document.getElementById('mpur-lent').className='mrel-btn'+(_purKind==='lent'?' on-lent':'');",
     "  document.getElementById('mshelf-series').className='btn btn-sm '+(_shelfMode==='series'?'btn-blue':'btn-gray');",
     "  document.getElementById('mshelf-single').className='btn btn-sm '+(_shelfMode==='single'?'btn-blue':'btn-gray');",
-    "  let src=all; if(_purKind==='physical')src=phys; else if(_purKind==='ebook')src=eb; else if(_purKind==='lent')src=lent;",
+    "  let src=all; if(_purKind==='physical')src=phys; else if(_purKind==='ebook')src=eb; else if(_purKind==='dual')src=dual; else if(_purKind==='lent')src=lent;",
     "  const fPub=(document.getElementById('mpur-pub')&&document.getElementById('mpur-pub').value)||'';",
     "  const fCir=(document.getElementById('mpur-cir')&&document.getElementById('mpur-cir').value)||'';",
     "  const matchedObjs=src.filter(function(o){if(_mShelfCat!=='all'&&o.cat!==_mShelfCat)return false; if(fPub&&String(o.x.publisher||'').trim()!==fPub)return false; if(fCir&&o.cir!==fCir)return false; const x=o.x; return localFuzzyHit(kw,[x.title,x.author,x.publisher,x.circle,x.location,x.isbn,x.note,x.date].join(' '),x.isbn);});",
@@ -4793,8 +4973,9 @@ function buildMobileScannerHtml_() {
     "    slice.forEach(function(gk){",
     "      const g=groups[gk]; const first=g.items[0]; const covKey=first.record_id||first.isbn||first.book_key||first.title;",
     "      const imgTag=g.cover?(\"<img data-cov-k='\"+esc(covKey)+\"' data-cov-u='\"+esc(g.cover)+\"' src='\"+esc(g.cover)+\"' loading='lazy' onload=\\\"this.parentElement.classList.add('has-cover')\\\" onerror=\\\"this.style.display='none';this.parentElement.classList.remove('has-cover')\\\"/>\"):'';",
-    "      const mCls=(g.media==='電子書'?'is-eb':'is-ph');",
-    "      html+=\"<div class='bk-tile series-tile \"+(g.sens?'is-sens':'')+\"' onclick=\\\"openSeriesDrawer('\"+encodeURIComponent(g.name)+\"')\\\"><div class='bk-cov'>\"+imgTag+\"<div class='bk-safe-tag'>🙈 模糊保護</div><span class='bk-media-pill \"+mCls+\"'>\"+(g.media==='電子書'?'📱 電子':'📦 實體')+\"</span><span class='bk-cnt-pill'>共 \"+g.items.length+\" 冊</span><div class='bk-cov-fb'>\"+esc(g.name.slice(0,22))+\"</div></div><div class='bk-info'><div class='bk-title'>\"+esc(g.name)+\"</div><div class='bk-sub'>\"+esc(g.cat==='doujin'?('🎨 '+(g.cir||g.pub||'社團')):g.pub||'未知社')+\"</div></div></div>\";",
+    "      const mCls=(g.media==='實體+電子'?'is-dual':(g.media==='電子書'?'is-eb':'is-ph'));",
+    "      const mTxt=(g.media==='實體+電子'?'📦+📱 雙版':(g.media==='電子書'?'📱 電子':'📦 實體'));",
+    "      html+=\"<div class='bk-tile series-tile \"+(g.sens?'is-sens':'')+\"' onclick=\\\"openSeriesDrawer('\"+encodeURIComponent(g.name)+\"')\\\"><div class='bk-cov'>\"+imgTag+\"<div class='bk-safe-tag'>🙈 模糊保護</div><span class='bk-media-pill \"+mCls+\"'>\"+mTxt+\"</span><span class='bk-cnt-pill'>共 \"+g.items.length+\" 冊</span><div class='bk-cov-fb'>\"+esc(g.name.slice(0,22))+\"</div></div><div class='bk-info'><div class='bk-title'>\"+esc(g.name)+\"</div><div class='bk-sub'>\"+esc(g.cat==='doujin'?('🎨 '+(g.cir||g.pub||'社團')):g.pub||'未知社')+\"</div></div></div>\";",
     "    });",
     "    html+='</div>';",
     "    if(order.length>_purLimit)html+=\"<button type='button' class='btn btn-gray' style='width:100%;margin-top:8px;' onclick='_purLimit+=90;renderMobilePurchased()'>顯示更多套書（還有 \"+(order.length-_purLimit)+\" 套）</button>\";",
@@ -4809,8 +4990,9 @@ function buildMobileScannerHtml_() {
     "    const imgTag=x.cover_url?(\"<img data-cov-k='\"+esc(covKey)+\"' data-cov-u='\"+esc(x.cover_url)+\"' src='\"+esc(x.cover_url)+\"' loading='lazy' onload=\\\"this.parentElement.classList.add('has-cover')\\\" onerror=\\\"this.style.display='none';this.parentElement.classList.remove('has-cover')\\\"/>\"):'';",
     "    const enc=encodeURIComponent(JSON.stringify(x));",
     "    const pill=t.loan?'🤝':(t.star?('★'+t.star):(t.read==='已讀'?'✅':''));",
-    "    const mCls=(t.isEbook?'is-eb':'is-ph');",
-    "    html+=\"<div class='bk-tile \"+(t.loan?'lent ':'')+(sens?'is-sens':'')+\"' onclick=\\\"openEditBookModal('purchased','\"+enc+\"')\\\"><div class='bk-cov'>\"+imgTag+\"<div class='bk-safe-tag'>🙈 模糊保護</div><span class='bk-media-pill \"+mCls+\"'>\"+(t.isEbook?'📱 電子':'📦 實體')+\"</span>\"+(pill?\"<span class='bk-cnt-pill'>\"+pill+\"</span>\":\"\")+\"<div class='bk-cov-fb'>\"+esc(x.title.slice(0,22))+\"</div></div><div class='bk-info'><div class='bk-title'>\"+esc(x.title)+\"</div><div class='bk-sub'>\"+esc(cat==='doujin'?('🎨 '+(t.circle||x.publisher||'')):(x.publisher||''))+(x.date?('｜'+x.date.slice(0,10)):'')+\"</div></div></div>\";",
+    "    const mCls=(t.isDual?'is-dual':(t.isEbook?'is-eb':'is-ph'));",
+    "    const mTxt=(t.isDual?'📦+📱 雙版':(t.isEbook?'📱 電子':'📦 實體'));",
+    "    html+=\"<div class='bk-tile \"+(t.loan?'lent ':'')+(sens?'is-sens':'')+\"' onclick=\\\"openEditBookModal('purchased','\"+enc+\"')\\\"><div class='bk-cov'>\"+imgTag+\"<div class='bk-safe-tag'>🙈 模糊保護</div><span class='bk-media-pill \"+mCls+\"'>\"+mTxt+\"</span>\"+(pill?\"<span class='bk-cnt-pill'>\"+pill+\"</span>\":\"\")+\"<div class='bk-cov-fb'>\"+esc(x.title.slice(0,22))+\"</div></div><div class='bk-info'><div class='bk-title'>\"+esc(x.title)+\"</div><div class='bk-sub'>\"+esc(cat==='doujin'?('🎨 '+(t.circle||x.publisher||'')):(x.publisher||''))+(x.date?('｜'+x.date.slice(0,10)):'')+\"</div></div></div>\";",
     "  });",
     "  html+='</div>';",
     "  if(sortedBooks.length>_purLimit)html+=\"<button type='button' class='btn btn-gray' style='width:100%;margin-top:8px;' onclick='_purLimit+=90;renderMobilePurchased()'>顯示更多藏書（還有 \"+(sortedBooks.length-_purLimit)+\" 本）</button>\";",
@@ -4823,7 +5005,8 @@ function buildMobileScannerHtml_() {
     "  let h=\"<div style='font-size:.75rem;color:#94a3b8;margin-bottom:7px;'>共收集 \"+list.length+\" 冊（點擊任一本編輯 23 欄／借還／退回）：</div>\";",
     "  list.forEach(function(x){",
     "    const t=getBookAttrs(x); const enc=encodeURIComponent(JSON.stringify(x));",
-    "    h+=\"<div class='item' style='cursor:pointer;' onclick=\\\"openEditBookModal('purchased','\"+enc+\"')\\\"><strong>\"+esc(x.title)+\"</strong><div class='meta'>\"+(t.isEbook?'📱 電子書':'📦 實體書')+(x.edition&&x.edition!=='普通版'?('｜'+esc(x.edition)):'')+(t.read?('｜'+esc(t.read)):'')+(t.star?('｜'+'★'.repeat(t.star)):'')+(t.loc?('｜🗄️'+esc(t.loc)):'')+(t.loan?('｜🤝借給'+esc(t.loan.who)):'')+(x.date?('｜'+esc(x.date)):'')+\"</div></div>\";",
+    "    const mLbl=t.isDual?'📦+📱 實體+電子':(t.isEbook?'📱 電子書':'📦 實體書');",
+    "    h+=\"<div class='item' style='cursor:pointer;' onclick=\\\"openEditBookModal('purchased','\"+enc+\"')\\\"><strong>\"+esc(x.title)+\"</strong><div class='meta'>\"+mLbl+(x.edition&&x.edition!=='普通版'?('｜'+esc(x.edition)):'')+(t.read?('｜'+esc(t.read)):'')+(t.star?('｜'+'★'.repeat(t.star)):'')+(t.loc?('｜🗄️'+esc(t.loc)):'')+(t.loan?('｜🤝借給'+esc(t.loan.who)):'')+(x.date?('｜'+esc(x.date)):'')+\"</div></div>\";",
     "  });",
     "  openMModal('📚 '+sn, h);",
     "}",
@@ -4835,7 +5018,7 @@ function buildMobileScannerHtml_() {
     "  let h='';",
     "  if(b.cover_url)h+=\"<div style='text-align:center;margin-bottom:8px;'><img src='\"+esc(b.cover_url)+\"' style='height:110px;border-radius:8px;border:1px solid #475569;' onerror=\\\"this.style.display='none'\\\"/></div>\";",
     "  h+=\"<label class='flbl'>書名</label><input id='ed-title' value='\"+esc(b.title)+\"'/>\";",
-    "  h+=\"<div class='row'><div class='col'><label class='flbl'>載體類型</label><select id='ed-media'><option value='實體書' \"+(!t.isEbook?'selected':'')+\">📦 實體書</option><option value='電子書' \"+(t.isEbook?'selected':'')+\">📱 電子書</option></select></div>\";",
+    "  h+=\"<div class='row'><div class='col'><label class='flbl'>載體類型</label><select id='ed-media'><option value='實體書' \"+(t.media==='實體書'?'selected':'')+\">📦 實體書</option><option value='電子書' \"+(t.media==='電子書'?'selected':'')+\">📱 電子書</option><option value='實體+電子' \"+(t.media==='實體+電子'?'selected':'')+\">📦+📱 實體+電子（雙版本）</option></select></div>\";",
     "  h+=\"<div class='col'><label class='flbl'>閱讀進度</label><select id='ed-read'><option value=''>未設定</option><option value='未看' \"+(t.read==='未看'?'selected':'')+\">未看</option><option value='閱讀中' \"+(t.read==='閱讀中'?'selected':'')+\">閱讀中</option><option value='已讀' \"+(t.read==='已讀'?'selected':'')+\">已讀</option></select></div></div>\";",
     "  h+=\"<div class='row'><div class='col'><label class='flbl'>個人評分 (1~5)</label><select id='ed-rating'><option value=''>未評分</option><option value='5' \"+(t.star===5?'selected':'')+\">★★★★★ (5)</option><option value='4' \"+(t.star===4?'selected':'')+\">★★★★ (4)</option><option value='3' \"+(t.star===3?'selected':'')+\">★★★ (3)</option><option value='2' \"+(t.star===2?'selected':'')+\">★★ (2)</option><option value='1' \"+(t.star===1?'selected':'')+\">★ (1)</option></select></div>\";",
     "  h+=\"<div class='col'><label class='flbl'>書櫃位置</label><input id='ed-loc' value='\"+esc(t.loc)+\"' placeholder='如 A櫃-2層'/></div></div>\";",

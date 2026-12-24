@@ -315,7 +315,7 @@ def test_v400_gas_and_web_static_integrity():
 
     # 1. GAS v4.0.0 關鍵版本與 23 欄／系統分頁／保護鎖／行事曆／行動 5 分頁檢查
     for marker in (
-        'const GAS_VERSION = "4.3.0"',
+        'const GAS_VERSION = "4.3.1"',
         "SHEET_SYNC_LOG",
         "SHEET_CLOUD_ROLLBACK",
         "SHEET_MOBILE_INDEX",

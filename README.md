@@ -1,7 +1,7 @@
 # 📚 BookTracker 追書小幫手
 
-![Version](https://img.shields.io/badge/version-v4.3.0-blue?style=flat-square)
-![GAS](https://img.shields.io/badge/Google%20Apps%20Script-v4.3.0-16a34a?style=flat-square)
+![Version](https://img.shields.io/badge/version-v4.3.1-blue?style=flat-square)
+![GAS](https://img.shields.io/badge/Google%20Apps%20Script-v4.3.1-16a34a?style=flat-square)
 ![CI](https://github.com/haruhi9420/BookTracker/actions/workflows/ci.yml/badge.svg)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square)
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0ea5e9?style=flat-square)
@@ -37,6 +37,11 @@
 ---
 
 ## 📜 版本更新紀錄（Changelog）
+
+### 🔹 v4.3.1（2026-12-25）— 實體+電子雙版本（📦+📱）自動標示・一鍵重設既有已購書為實體書
+- **📦+📱 雙版本（`實體+電子`）全站支援**：`N 載體類型` 正式支援三種狀態（`實體書`／`電子書`／`實體+電子`）；雙版本於篩選「實體書」與「電子書」時**兩邊皆可見**，另提供專屬 **`📦+📱 雙版本`** 快篩，電腦端與手機端書架同步顯示紫藍漸層雙版本徽章！
+- **🔄 BOOK☆WALKER 匯入 ＆ 待購轉已購自動升級雙版本**：匯入 BOOK☆WALKER 已購書櫃／訂單或從待購買清單轉入已購時，若該書已存在另一載體（如原本已有實體書），系統會**自動將原列升級標記為 `實體+電子`**（絕不重複建列，100% 保留原本實體書的購買日、書櫃、ISBN 與個人備註）。
+- **📦 一鍵將既有已購書重設為「實體書」（附 ♻️ 還原點）**：在 `📚 已購買清單` 與 `📊 表單管理 → 🧰 表單修復工具` 新增一鍵重設按鈕，預覽確認後將所有非 `BOOK☆WALKER` 來源的歷史已購書批次重設為 `實體書`（不再以待購出版社規則硬猜歷史已購為電子書），重設後即可安心匯入 BW 自動標記電子書與雙版本！
 
 ### 🔹 v4.3.0（2026-12-25）— BOOK☆WALKER 插件全支援・高對比電子/實體徽章・實體書櫃地圖・特裝版倒數・手機書架同步・Beta 拍照辨識
 - **📘 瀏覽器擴充套件全面支援 BOOK☆WALKER（台灣／日本）**：
@@ -119,8 +124,8 @@
 ## 🚀 快速開始
 
 ### 方式一：一般使用者（免安裝 Python，下載打包版）
-1. 前往本專案右側 **[Releases](../../releases)** 下載最新版的 `BookTracker_v4.3.0_Windows.zip` 並解壓縮。
-2. 依 [gas/SETUP.md](gas/SETUP.md) 將 `gas/Code.gs`（v4.3.0，若需手機端 4 大分類書架與安全模糊請更新部署；否則已安裝 v4.1.0+ 者免重部署可相容）貼入 Google 試算表「擴充功能 → Apps Script」部署為網頁應用程式，取得 `/exec` 網址。
+1. 前往本專案右側 **[Releases](../../releases)** 下載最新版的 `BookTracker_v4.3.1_Windows.zip` 並解壓縮。
+2. 依 [gas/SETUP.md](gas/SETUP.md) 將 `gas/Code.gs`（v4.3.1）貼入 Google 試算表「擴充功能 → Apps Script」部署為網頁應用程式，取得 `/exec` 網址。
 3. 雙擊 `BookTracker.exe`（自動開啟 `http://127.0.0.1:8765` 並常駐右下角系統匣），於 **⚙️ 外附模組與系統設定** 貼上 `/exec` 網址儲存並測試連線即可開始使用！
 4. （選用伴侶擴充套件）在 Chrome（`chrome://extensions/`）或 Edge（`edge://extensions/`）開啟「開發人員模式」→「載入未封裝項目」，選擇 `browser_extension/` 資料夾即可啟用哈密瓜／虎之穴／BOOK☆WALKER 伴侶擴充套件（舊版請點 ↻ 重新載入）！
 
@@ -134,7 +139,7 @@ pip install -r requirements.txt
 # 2. 啟動本機網頁伺服器
 python app.py
 
-# 3. 執行完整自動化測試（62 項）
+# 3. 執行完整自動化測試（63 項）
 pytest -c pytest.ini tests -q
 
 # 4. 打包獨立 Windows 執行檔（產出至 dist/BookTracker/）

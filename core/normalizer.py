@@ -257,9 +257,12 @@ def extract_row_structured_fields(row: Dict[str, Any]) -> Dict[str, Any]:
     note_raw = str(row.get("備註") or "")
     legacy = parse_book_note_tags(note_raw)
 
-    # 1. 載體類型（實體書 / 電子書）
+    # 1. 載體類型（實體書 / 電子書 / 實體+電子）
     mt_raw = str(row.get("載體類型") or "").strip()
-    if mt_raw in ("實體書", "實體", "physical"):
+    mt_low = mt_raw.lower()
+    if mt_raw in ("實體+電子", "雙版本", "雙版") or mt_low in ("dual", "both", "physical+ebook"):
+        media_type = "實體+電子"
+    elif mt_raw in ("實體書", "實體", "physical"):
         media_type = "實體書"
     elif mt_raw in ("電子書", "電子", "ebook"):
         media_type = "電子書"
@@ -301,7 +304,9 @@ def extract_row_structured_fields(row: Dict[str, Any]) -> Dict[str, Any]:
 
     return {
         "media_type": media_type,
-        "is_ebook": media_type == "電子書",
+        "is_dual": media_type == "實體+電子",
+        "is_physical": media_type in ("實體書", "實體+電子"),
+        "is_ebook": media_type in ("電子書", "實體+電子"),
         "read_status": read_status,
         "read_label": _READ_CODE_TO_CN.get(read_status, ""),
         "rating": rating,

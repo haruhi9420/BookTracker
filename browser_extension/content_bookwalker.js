@@ -142,7 +142,7 @@
         items,
       });
       msg.textContent = (res && res.ok)
-        ? `✅ 匯入完成！新增 ${res.added} 本電子書（略過已存在 ${res.skipped} 本）`
+        ? `✅ 匯入完成！新增 ${res.added} 本電子書${res.upgraded_dual ? `、升級 ${res.upgraded_dual} 本為「📦+📱 實體+電子」雙版本` : ""}（略過已登錄 ${res.skipped} 本）`
         : `❌ 匯入失敗：${(res && res.error) || "請確認本機 BookTracker 已啟動"}`;
       btn.disabled = false;
     });
@@ -245,7 +245,7 @@
         items,
       });
       msg.textContent = (res && res.ok)
-        ? `✅ 匯入完成！新增 ${res.added} 本（略過已存在 ${res.skipped} 本${skippedRent ? `・排除租書 ${skippedRent} 本` : ""}）`
+        ? `✅ 匯入完成！新增 ${res.added} 本電子書${res.upgraded_dual ? `、升級 ${res.upgraded_dual} 本為「📦+📱 實體+電子」雙版本` : ""}（略過已登錄 ${res.skipped} 本${skippedRent ? `・排除租書 ${skippedRent} 本` : ""}）`
         : `❌ 匯入失敗：${(res && res.error) || "請確認本機 BookTracker 已啟動"}`;
       btn.disabled = false;
     });

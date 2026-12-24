@@ -334,3 +334,10 @@ class GasClient:
     def sync_mobile_newbooks(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """v4.0.0：將電腦端已抓到的特別關注／追蹤／當月新書與預算摘要同步至雲端供手機檢視。"""
         return self._post("sync_mobile_newbooks", {"payload": payload or {}}).get("result", {})
+
+    def reset_purchased_media(self, preserve_bookwalker: bool = True) -> Dict[str, Any]:
+        """v4.3.1：將既有「已購買清單(新)」重設為實體書（預設保留 BOOK☆WALKER 來源與明確手動電子書）。"""
+        return self._post(
+            "reset_purchased_media",
+            {"preserve_bookwalker": bool(preserve_bookwalker)},
+        ).get("result", {})

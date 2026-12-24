@@ -232,7 +232,7 @@ def test_flask_v410_routes_cover_override_global_search_batch_cn_and_doujin(tmp_
     resp_ping = client.get("/api/doujin/ping", headers={"Origin": "https://www.melonbooks.co.jp"})
     assert resp_ping.status_code == 200
     assert resp_ping.headers.get("Access-Control-Allow-Origin") == "https://www.melonbooks.co.jp"
-    assert resp_ping.get_json()["app_version"] == "4.3.0"
+    assert resp_ping.get_json()["app_version"] == "4.3.1"
 
     r_dc = client.post("/api/doujin/circles", json={"circle_name": "微光社團", "authors": ["測試作者"], "melon_circle_id": "7777"}).get_json()
     assert r_dc["ok"] is True and r_dc["added"] == 1
@@ -245,7 +245,7 @@ def test_browser_extension_and_web_ui_v410_structure():
     ext_dir = ROOT / "browser_extension"
     manifest = json.loads((ext_dir / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["manifest_version"] == 3
-    assert manifest["version"] == "4.3.0"
+    assert manifest["version"] == "4.3.1"
     for fname in ("background.js", "content_melonbooks.js", "content_toranoana.js", "content_bookwalker.js", "content_style.css", "popup.html", "popup.js", "README.md"):
         assert (ext_dir / fname).exists()
 
@@ -279,9 +279,10 @@ def test_browser_extension_and_web_ui_v410_structure():
     assert "media-pill-ebook" in html and "media-pill-physical" in html
 
     gs = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "4.3.0";' in gs
+    assert 'const GAS_VERSION = "4.3.1";' in gs
     assert ".bk-cov.has-cover .bk-cov-fb{display:none}" in gs
     assert "setMobileShelfCat" in gs and "toggleMobileSafeMode" in gs and "bdg-eb" in gs and "bdg-ph" in gs
+    assert "function mergeMediaTypeJs_(" in gs and "function resetPurchasedMediaType_(" in gs and "實體+電子" in gs
 
 
 def test_v411_cover_search_priority_custom_query_and_edit_auto_refresh(tmp_path, monkeypatch):
@@ -755,3 +756,54 @@ def test_v430_bookwalker_ebook_newbooks_ingest_and_cross_match(tmp_path, monkeyp
     hp = manifest.get("host_permissions") or []
     assert any("www.bookwalker.com.tw" in h for h in hp)
     assert any("member.bookwalker.com.tw" in h for h in hp)
+
+
+def test_v431_dual_media_and_reset_purchased_physical(tmp_path, monkeypatch):
+    """v4.3.1：實體+電子雙版本解析、方案 2.A 一鍵重設歷史已購為實體書（含還原點＋保留 BW）、BW 匯入回傳 upgraded_dual。"""
+    from core.normalizer import extract_row_structured_fields
+
+    # 1. 雙版本結構化欄位解析
+    f_dual = extract_row_structured_fields({"書名": "測試雙版本 (01)", "載體類型": "實體+電子"})
+    assert f_dual["media_type"] == "實體+電子"
+    assert f_dual["is_dual"] is True and f_dual["is_physical"] is True and f_dual["is_ebook"] is True
+
+    # 2. /api/sheet/reset_purchased_media 預覽與執行（方案 2.A）
+    monkeypatch.setattr("core.paths.get_app_root", lambda: tmp_path)
+    monkeypatch.setattr("core.paths.get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr("core.paths.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("core.config.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("core.cover_vault.get_data_dir", lambda: tmp_path / "data")
+
+    flask_app = app_module.create_app()
+    client = flask_app.test_client()
+    st = app_module.LocalStorage()
+    st.set_kv("sheet_state", {
+        "version": "4.3.1",
+        "revision": 20,
+        "purchased": [
+            {"_row": 2, "書名": "角川舊實體書 (01)", "出版社": "台灣角川", "書店來源": "舊表匯入", "載體類型": "電子書", "備註": "書櫃A", "系統ID": "bt_p1"},
+            {"_row": 3, "書名": "東立舊實體書 (01)", "出版社": "東立", "書店來源": "舊表匯入", "載體類型": "實體書", "備註": "", "系統ID": "bt_p2"},
+            {"_row": 4, "書名": "BW已購電子書 (01)", "出版社": "台灣角川", "書店來源": "BOOK☆WALKER", "連結": "https://www.bookwalker.com.tw/product/999", "載體類型": "電子書", "備註": "", "系統ID": "bt_p3"},
+        ],
+        "wishlist": [],
+        "ebook_wishlist": [],
+    })
+
+    r_pre = client.post("/api/sheet/reset_purchased_media", json={"preview_only": True, "preserve_bookwalker": True}).get_json()
+    assert r_pre["ok"] is True
+    assert r_pre["total"] == 3 and r_pre["will_reset"] == 1 and r_pre["already_physical"] == 1 and r_pre["will_preserve_bw"] == 1
+
+    r_exec = client.post("/api/sheet/reset_purchased_media", json={"preview_only": False, "preserve_bookwalker": True}).get_json()
+    assert r_exec["ok"] is True
+    assert r_exec["updated"] == 1 and r_exec["preserved"] == 1 and r_exec["undo_id"]
+
+    after_pur = (st.get_kv("sheet_state") or {}).get("purchased") or []
+    assert after_pur[0]["載體類型"] == "實體書" and after_pur[0]["備註"] == "書櫃A"
+    assert after_pur[1]["載體類型"] == "實體書"
+    assert after_pur[2]["載體類型"] == "電子書"  # BW 來源完整保留
+
+    # 3. 驗證前端與插件具備 1.A / 2.A 與雙版本升級標記
+    html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    assert 'id="subtab-pur-dual"' in html and 'id="btn-reset-pur-physical"' in html and "media-pill-dual" in html
+    bw_js = (ROOT / "browser_extension" / "content_bookwalker.js").read_text(encoding="utf-8")
+    assert "upgraded_dual" in bw_js

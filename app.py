@@ -113,7 +113,7 @@ from core.storage import LocalStorage
 from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible
 from core.tray import start_system_tray
 
-APP_VERSION = "4.3.0"
+APP_VERSION = "4.3.1"
 
 # 背景長任務狀態（例如批量補齊舊書資訊）
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -6619,14 +6619,18 @@ def create_app() -> Flask:
             if dest == "purchased":
                 res = gas.merge_purchased(payload_books)
                 added_cnt = int(res.get("added", 0))
+                upgraded_cnt = int(res.get("upgraded_dual", 0))
                 skipped_cnt = int(res.get("skipped", 0))
             else:
                 res = gas.add_books(payload_books, target_sheet=("ebook" if dest == "ebook" else "physical"))
                 added_cnt = int(res.get("added", 0))
+                upgraded_cnt = 0
                 skipped_cnt = int(res.get("skipped", 0))
             threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
-            logger.success("同人", "doujin.import_orders", f"已從擴充套件匯入同人書至「{dest}」：新增 {added_cnt} 本（略過重複 {skipped_cnt} 本）")
-            return jsonify({"ok": True, "added": added_cnt, "skipped": skipped_cnt, "result": res})
+            label_src = "BOOK☆WALKER 電子書" if is_bw_import else "同人書"
+            up_note = f"、升級 {upgraded_cnt} 本為「📦+📱 實體+電子」雙版本" if upgraded_cnt > 0 else ""
+            logger.success("同人" if not is_bw_import else "匯入", "doujin.import_orders", f"已從擴充套件匯入{label_src}至「{dest}」：新增 {added_cnt} 本{up_note}（略過重複 {skipped_cnt} 本）")
+            return jsonify({"ok": True, "added": added_cnt, "upgraded_dual": upgraded_cnt, "skipped": skipped_cnt, "result": res})
         except GasClientError as exc:
             logger.error("同人", "doujin.import_orders.fail", f"同人匯入寫入試算表失敗：{exc}")
             return jsonify({"ok": False, "error": str(exc)}), 400
@@ -6963,6 +6967,117 @@ def create_app() -> Flask:
             "added": added_new,
             "matched_existing": matched_existing,
             "total_books": len(reannotated),
+        })
+
+    @app.route("/api/sheet/reset_purchased_media", methods=["POST"])
+    def api_reset_purchased_media():
+        """
+        v4.3.1（方案 2.A）：一鍵將「已購買清單(新)」中所有非 BOOK☆WALKER 來源（且不含 [電子書] 備註）
+        的既有藏書重設為「實體書」，待後續匯入 BOOK☆WALKER 時再自動升級標記「實體+電子」雙版本。
+        支援 preview_only=True 預覽影響筆數；正式執行前自動保存「♻️ 操作還原中心」快照。
+        """
+        data = request.get_json(silent=True) or {}
+        preview_only = bool(data.get("preview_only", False))
+        preserve_bw = bool(data.get("preserve_bookwalker", True))
+
+        state = storage.get_kv("sheet_state") or {}
+        pur_rows = list(state.get("purchased") or [])
+
+        def _is_preserved_ebook_row(r: Dict[str, Any]) -> bool:
+            if not preserve_bw:
+                return False
+            st_s = str(r.get("書店來源") or "").lower()
+            url_s = str(r.get("連結") or "").lower()
+            note_s = str(r.get("備註") or "")
+            return ("bookwalker" in st_s) or ("bookwalker" in url_s) or ("[電子書]" in note_s)
+
+        will_reset_rows: List[Dict[str, Any]] = []
+        preserved_cnt = 0
+        already_phys_cnt = 0
+        for r in pur_rows:
+            if not isinstance(r, dict):
+                continue
+            if _is_preserved_ebook_row(r):
+                preserved_cnt += 1
+                continue
+            cur_mt = str(r.get("載體類型") or "").strip()
+            if cur_mt == "實體書":
+                already_phys_cnt += 1
+            else:
+                will_reset_rows.append(r)
+
+        if preview_only:
+            return jsonify({
+                "ok": True,
+                "preview": True,
+                "total": len(pur_rows),
+                "will_reset": len(will_reset_rows),
+                "already_physical": already_phys_cnt,
+                "will_preserve_bw": preserved_cnt,
+            })
+
+        # 執行前自動留存「♻️ 操作還原中心」快照（紀錄本次所有被改動列的原始載體類型，可 1 鍵還原）
+        undo_id = ""
+        if will_reset_rows:
+            try:
+                undo_rec = _push_undo_snapshot(
+                    op_type="edit",
+                    label="📦 一鍵重設既有已購書為實體書",
+                    summary=f"調整 {len(will_reset_rows)} 本為實體書（保留 BW／手動電子 {preserved_cnt} 本）",
+                    revert_updates=[
+                        {
+                            "sheet_type": "purchased",
+                            "row_num": int(r.get("_row") or 0),
+                            "record_id": str(r.get("系統ID") or ""),
+                            "book_key": str(r.get("辨識鍵") or r.get("書名") or ""),
+                            "orig_title": str(r.get("書名") or ""),
+                            "orig_isbn": str(r.get("ISBN") or ""),
+                            "updates": {"media_type": str(r.get("載體類型") or "電子書")},
+                        }
+                        for r in will_reset_rows[:1200]
+                    ],
+                )
+                undo_id = str((undo_rec or {}).get("id") or "")
+            except Exception:
+                undo_id = ""
+
+        gas = get_gas()
+        cloud_res: Dict[str, Any] = {}
+        if gas.is_configured():
+            try:
+                cloud_res = gas.reset_purchased_media(preserve_bookwalker=preserve_bw)
+                if isinstance(cloud_res, dict) and cloud_res.get("revision"):
+                    state["revision"] = cloud_res["revision"]
+            except GasClientError as exc:
+                logger.error("表單", "sheet.reset_purchased_media.fail", f"重設已購載體為實體書失敗：{exc}")
+                return jsonify({"ok": False, "error": str(exc)}), 400
+
+        # 立即更新本機快取
+        local_updated = 0
+        for r in pur_rows:
+            if not isinstance(r, dict):
+                continue
+            if _is_preserved_ebook_row(r):
+                continue
+            if str(r.get("載體類型") or "").strip() != "實體書":
+                r["載體類型"] = "實體書"
+                local_updated += 1
+        state["purchased"] = pur_rows
+        storage.set_kv("sheet_state", state)
+
+        updated_final = int(cloud_res.get("updated", local_updated)) if cloud_res else local_updated
+        logger.success(
+            "表單",
+            "sheet.reset_purchased_media",
+            f"📦 已一鍵將 {updated_final} 本既有已購書重設為「實體書」（保留 BW／手動電子 {preserved_cnt} 本；還原點 {undo_id or '無'}）",
+        )
+        return jsonify({
+            "ok": True,
+            "updated": updated_final,
+            "preserved": preserved_cnt,
+            "total": len(pur_rows),
+            "undo_id": undo_id,
+            "revision": state.get("revision"),
         })
 
     def _get_beta_photo_cfg() -> Dict[str, Any]:
