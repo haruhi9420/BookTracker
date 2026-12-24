@@ -405,3 +405,58 @@ def test_v411_cover_search_priority_custom_query_and_edit_auto_refresh(tmp_path,
     assert r_upd2["cover_refreshed"] is True
     assert r_upd2["cover_source"] == "migrated_custom"
     assert r_upd2["local_cover_url"].startswith("/api/covers/isbn_9789869998887.webp?v=")
+
+
+def test_doujin_purge_cancelled_check_and_delete_protects_reordered(tmp_path, monkeypatch):
+    """驗證 /api/doujin/purge_cancelled：精準偵測先前誤匯之取消書、保護同頁重訂有效商品、並寫入還原點後剔除。"""
+    monkeypatch.setattr("core.paths.get_app_root", lambda: tmp_path)
+    monkeypatch.setattr("core.paths.get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr("core.paths.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("core.config.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("core.cover_vault.get_data_dir", lambda: tmp_path / "data")
+
+    flask_app = app_module.create_app()
+    client = flask_app.test_client()
+    st = app_module.LocalStorage()
+    st.set_kv("sheet_state", {
+        "version": "4.1.1",
+        "revision": 12,
+        "purchased": [
+            {
+                "_row": 2, "購買日期": "2026-12-01", "書名": "誤匯取消同人本A", "社團": "社團甲",
+                "書店來源": "Melonbooks", "連結": "https://www.melonbooks.co.jp/detail/detail.php?product_id=111001",
+                "辨識鍵": "cancel_a", "系統ID": "bt_c1",
+            },
+            {
+                "_row": 3, "購買日期": "2026-12-02", "書名": "重訂成功同人本B", "社團": "社團乙",
+                "書店來源": "Melonbooks", "連結": "https://www.melonbooks.co.jp/detail/detail.php?product_id=111002",
+                "辨識鍵": "reorder_b", "系統ID": "bt_c2",
+            },
+        ],
+        "wishlist": [],
+        "ebook_wishlist": [],
+    })
+
+    payload = {
+        "items": [
+            {"store": "Melonbooks", "product_id": "111001", "title": "誤匯取消同人本A", "url": "https://www.melonbooks.co.jp/detail/detail.php?product_id=111001"},
+            {"store": "Melonbooks", "product_id": "111002", "title": "重訂成功同人本B", "url": "https://www.melonbooks.co.jp/detail/detail.php?product_id=111002"},
+        ],
+        "valid_product_ids": ["111002"],
+        "check_only": True,
+    }
+    r_chk = client.post("/api/doujin/purge_cancelled", json=payload).get_json()
+    assert r_chk["ok"] is True
+    assert r_chk["matched_count"] == 1
+    assert r_chk["matched"][0]["title"] == "誤匯取消同人本A"
+
+    # 正式執行剔除：刪除 111001、保留重訂成功的 111002、且寫入還原中心
+    payload["check_only"] = False
+    r_del = client.post("/api/doujin/purge_cancelled", json=payload).get_json()
+    assert r_del["ok"] is True
+    assert r_del["deleted"] == 1
+    assert r_del["undo_id"]
+    rem = (st.get_kv("sheet_state") or {}).get("purchased") or []
+    assert len(rem) == 1 and rem[0]["書名"] == "重訂成功同人本B"
+    hist = st.get_kv("sheet_undo_history") or []
+    assert len(hist) >= 1 and hist[0]["id"] == r_del["undo_id"]

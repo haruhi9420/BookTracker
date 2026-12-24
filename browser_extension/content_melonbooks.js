@@ -264,12 +264,128 @@
   }
 
   // ==================== 3. 購買紀錄頁 (/mypage/history.php & /mypage/dl_history.php) ====================
+  function _normSimple(s) {
+    return String(s || "").normalize("NFKC").toLowerCase().replace(/[\s　\-－_~～!！?？:：()（）\[\]【】「」『』/／・.。、,，]+/g, "");
+  }
+
+  async function detectAndOfferPurgeCancelled(banner, cancelledItems, validPidSet) {
+    const filteredCancelled = cancelledItems.filter((it) => !(it.product_id && validPidSet.has(it.product_id)));
+    if (!filteredCancelled.length) return;
+    const validPids = [...validPidSet];
+
+    let matched = [];
+    let useLegacyFallback = false;
+    const chk = await api("/api/doujin/purge_cancelled", "POST", {
+      items: filteredCancelled,
+      valid_product_ids: validPids,
+      check_only: true,
+    });
+    if (chk && chk.ok && Array.isArray(chk.matched)) {
+      matched = chk.matched;
+    } else {
+      // 向下相容尚未重啟之本機 BookTracker：自動改查 /api/sheet/cached 並於前端比對
+      useLegacyFallback = true;
+      const cached = await api("/api/sheet/cached", "GET");
+      if (cached && cached.ok && cached.state) {
+        const wantPidSet = new Set(filteredCancelled.map((x) => x.product_id).filter(Boolean));
+        const wantTitles = new Set(filteredCancelled.map((x) => _normSimple(x.title)).filter(Boolean));
+        [["purchased", "purchased"], ["physical", "wishlist"], ["ebook", "ebook_wishlist"]].forEach(([stype, field]) => {
+          (cached.state[field] || []).forEach((r) => {
+            const u = String(r["連結"] || "");
+            const pm = u.match(/product_id=(\d+)/);
+            const rPid = pm ? pm[1] : "";
+            if (rPid && validPidSet.has(rPid)) return;
+            const st = String(r["書店來源"] || "").toLowerCase();
+            const isMelon = u.toLowerCase().includes("melonbooks") || st.includes("melon") || st.includes("哈密瓜");
+            const hit = (rPid && wantPidSet.has(rPid)) || (isMelon && wantTitles.has(_normSimple(r["書名"])));
+            if (hit) {
+              matched.push({
+                sheet_type: stype,
+                row_num: Number(r["_row"] || 0),
+                record_id: String(r["系統ID"] || ""),
+                book_key: String(r["辨識鍵"] || r["書名"] || ""),
+                title: String(r["書名"] || ""),
+                isbn: String(r["ISBN"] || ""),
+                orig_date: String(r[stype === "purchased" ? "購買日期" : "出版日"] || ""),
+                orig_price: r["優惠價"] ?? "",
+                orig_note: String(r["備註"] || ""),
+              });
+            }
+          });
+        });
+      }
+    }
+
+    if (!matched.length) return;
+    const previewTitles = matched.slice(0, 4).map((m) => `《${m.title}》`).join("、") + (matched.length > 4 ? ` 等 ${matched.length} 本` : "");
+    const box = document.createElement("div");
+    box.style.cssText = "margin-top:8px;padding:8px 10px;border-radius:8px;border:1px solid rgba(248,113,113,0.65);background:rgba(127,29,29,0.35);";
+    box.innerHTML = `
+      <div style="font-size:12px;color:#fecaca;font-weight:700;margin-bottom:6px;">
+        ⚠️ 偵測到其中 <strong>${matched.length} 本取消（キャンセル）商品</strong> 先前已存在於你的書單內：${esc(previewTitles)}
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <button type="button" class="bt-ext-btn" style="background:#dc2626;color:#fff;border-color:#f87171;" id="bt-melon-purge-cancelled">
+          🗑️ 一鍵從書單剔除這 ${matched.length} 筆誤匯取消書
+        </button>
+        <span class="bt-purge-msg" style="font-size:12px;color:#fde68a;">（刪除前會自動寫入 BookTracker「♻️ 操作還原中心」可供救回）</span>
+      </div>
+    `;
+    banner.appendChild(box);
+
+    box.querySelector("#bt-melon-purge-cancelled").addEventListener("click", async (e) => {
+      const listTxt = matched.map((m, i) => `${i + 1}. ${m.title}`).join("\n");
+      if (!window.confirm(`確定要從 Google 試算表與本機書單剔除以下 ${matched.length} 筆取消（キャンセル）書籍嗎？\n\n${listTxt}\n\n（系統會自動於 BookTracker 還原中心保留 23 欄還原點）`)) {
+        return;
+      }
+      const btn = e.currentTarget;
+      const msg = box.querySelector(".bt-purge-msg");
+      btn.disabled = true;
+      msg.textContent = "⏳ 正在從試算表與本機書單精準剔除...";
+      let deleted = 0;
+      let errMsg = "";
+      if (!useLegacyFallback) {
+        const res = await api("/api/doujin/purge_cancelled", "POST", {
+          items: filteredCancelled,
+          valid_product_ids: validPids,
+          check_only: false,
+        });
+        if (res && res.ok) deleted = Number(res.deleted || 0);
+        else errMsg = (res && res.error) || "剔除失敗";
+      } else {
+        for (const m of matched) {
+          const r = await api("/api/sheet/delete_book", "POST", {
+            sheet_type: m.sheet_type,
+            book_key: m.book_key,
+            title: m.title,
+            isbn: m.isbn,
+            row_num: m.row_num,
+            orig_date: m.orig_date,
+            orig_price: m.orig_price,
+            orig_note: m.orig_note,
+          });
+          if (r && r.ok) deleted += 1;
+          else if (!errMsg) errMsg = (r && r.error) || "部分刪除失敗";
+        }
+      }
+      if (!errMsg) {
+        box.style.borderColor = "rgba(74,222,128,0.6)";
+        box.style.background = "rgba(20,83,45,0.35)";
+        box.innerHTML = `<div style="font-size:12px;color:#bbf7d0;font-weight:700;">✅ 已從書單精準剔除 ${deleted} 筆取消（キャンセル）書籍！（可隨時至 BookTracker「♻️ 操作還原中心」檢視或救回）</div>`;
+      } else {
+        msg.textContent = `❌ ${errMsg}（已成功剔除 ${deleted} 筆）`;
+        btn.disabled = false;
+      }
+    });
+  }
+
   function handleHistoryPage() {
     const isDl = location.pathname.includes("dl_history");
     const blocks = [...document.querySelectorAll(".history-detail")];
     if (!blocks.length) return;
 
     const orders = [];
+    const cancelledItems = [];
     let skippedCancelled = 0;
     blocks.forEach((blk) => {
       const hdrEl = blk.querySelector(".history-detail__table, .history-header, thead");
@@ -318,8 +434,18 @@
           const stBadge = prod.querySelector(".status, .cancel, .is-cancel, [class*='status'], [class*='cancel']");
           if (stBadge && isCancelledStatus(textOf(stBadge))) itemCancelled = true;
         }
+        const itemUrl = url || (pid ? `https://www.melonbooks.co.jp/detail/detail.php?product_id=${pid}` : "");
         if (itemCancelled) {
-          if (title || pid) skippedCancelled += 1;
+          if (title || pid) {
+            skippedCancelled += 1;
+            cancelledItems.push({
+              store: isDl ? "Melonbooks(電子)" : "Melonbooks",
+              product_id: pid,
+              title,
+              circle_name: circle,
+              url: itemUrl,
+            });
+          }
           return;
         }
         const img = prod.querySelector("img.lazyload_product, img");
@@ -333,7 +459,7 @@
             price,
             order_date: orderDate,
             is_ebook: isDl,
-            url: url || (pid ? `https://www.melonbooks.co.jp/detail/detail.php?product_id=${pid}` : ""),
+            url: itemUrl,
             cover_url: cover,
           });
         }
@@ -341,6 +467,7 @@
     });
 
     if (!orders.length && !skippedCancelled) return;
+    const validPidSet = new Set(orders.map((o) => o.product_id).filter(Boolean));
     const banner = document.createElement("div");
     banner.className = "bt-ext-banner st-wl";
     const skipBadge = skippedCancelled > 0
@@ -355,6 +482,7 @@
         </div>
       `;
       blocks[0].insertAdjacentElement("beforebegin", banner);
+      detectAndOfferPurgeCancelled(banner, cancelledItems, validPidSet);
       return;
     }
     banner.innerHTML = `
@@ -380,6 +508,7 @@
       btn.disabled = false;
     });
     blocks[0].insertAdjacentElement("beforebegin", banner);
+    detectAndOfferPurgeCancelled(banner, cancelledItems, validPidSet);
   }
 
   // ==================== 4. 關注社團／作者頁 (/mypage/favorite_circle.php & favorite_author.php) ====================

@@ -6351,6 +6351,155 @@ def create_app() -> Flask:
             logger.error("同人", "doujin.import_orders.fail", f"同人匯入寫入試算表失敗：{exc}")
             return jsonify({"ok": False, "error": str(exc)}), 400
 
+    @app.route("/api/doujin/purge_cancelled", methods=["POST"])
+    def api_doujin_purge_cancelled():
+        """
+        v4.1.1：比對哈密瓜／虎之穴購買紀錄頁中已取消（キャンセル）的商品是否先前已被誤匯入書單：
+        - check_only=True：僅回報命中的已匯入取消書清單（0 破壞唯讀），並自動跳過同頁仍有有效訂單的 product_id。
+        - check_only=False：先寫入本機「♻️ 操作還原中心」完整 23 欄快照，再透過單次批次指紋刪除從試算表與本機快取精準剔除！
+        """
+        data = request.get_json(force=True) or {}
+        items = data.get("items") or []
+        check_only = bool(data.get("check_only", True))
+        valid_pids = {str(x).strip() for x in (data.get("valid_product_ids") or []) if str(x).strip()}
+        if not isinstance(items, list) or not items:
+            return jsonify({"ok": True, "matched_count": 0, "matched": [], "deleted": 0})
+
+        def _norm_t(s: str) -> str:
+            return re.sub(r"[\s　\-－_~～!！?？:：()（）\[\]【】「」『』/／・.。、,，]+", "", unicodedata.normalize("NFKC", str(s or "")).lower())
+
+        want_pids: set = set()
+        want_title_pairs: List[tuple] = []
+        for raw in items[:150]:
+            if not isinstance(raw, dict):
+                continue
+            url = str(raw.get("url") or "").strip()
+            st_k, url_pid = extract_product_id_from_url(url)
+            pid = str(raw.get("product_id") or url_pid or "").strip()
+            if pid and pid in valid_pids:
+                continue
+            store_raw = str(raw.get("store") or "").lower()
+            if not st_k:
+                if "melon" in store_raw or "哈密瓜" in store_raw:
+                    st_k = "melonbooks"
+                elif "tora" in store_raw or "虎" in store_raw:
+                    st_k = "toranoana"
+            if pid:
+                want_pids.add((st_k, pid))
+            nt = _norm_t(str(raw.get("title") or ""))
+            nc = _norm_t(str(raw.get("circle_name") or raw.get("circle") or ""))
+            if nt:
+                want_title_pairs.append((st_k, nt, nc))
+
+        state = storage.get_kv("sheet_state") or {}
+        matched_entries: List[Dict[str, Any]] = []
+        matched_indices: Dict[str, List[int]] = {"purchased": [], "wishlist": [], "ebook_wishlist": []}
+
+        for sheet_type, list_field in (("purchased", "purchased"), ("physical", "wishlist"), ("ebook", "ebook_wishlist")):
+            rows = state.get(list_field) or []
+            for idx, r in enumerate(rows):
+                r_url = str(r.get("連結") or "").strip()
+                r_st, r_pid = extract_product_id_from_url(r_url)
+                if r_pid and r_pid in valid_pids:
+                    continue
+                is_hit = False
+                if r_pid and ((r_st, r_pid) in want_pids or ("", r_pid) in want_pids):
+                    is_hit = True
+                else:
+                    r_nt = _norm_t(str(r.get("書名") or ""))
+                    r_store = str(r.get("書店來源") or "").lower()
+                    r_nc = _norm_t(str(r.get("社團") or r.get("出版社") or ""))
+                    for st_k, nt, nc in want_title_pairs:
+                        if not r_nt or r_nt != nt:
+                            continue
+                        store_ok = (
+                            (not st_k)
+                            or (st_k == "melonbooks" and ("melon" in r_store or "哈密瓜" in r_store or "melonbooks" in r_url.lower()))
+                            or (st_k == "toranoana" and ("tora" in r_store or "虎" in r_store or "toranoana" in r_url.lower()))
+                        )
+                        if store_ok and (not nc or not r_nc or nc == r_nc):
+                            is_hit = True
+                            break
+                if is_hit:
+                    matched_indices[list_field].append(idx)
+                    matched_entries.append({
+                        "sheet_type": sheet_type,
+                        "list_field": list_field,
+                        "row_index": idx,
+                        "row_num": int(r.get("_row") or 0),
+                        "record_id": str(r.get("系統ID") or "").strip(),
+                        "book_key": str(r.get("辨識鍵") or r.get("書名") or "").strip(),
+                        "title": str(r.get("書名") or "").strip(),
+                        "circle": str(r.get("社團") or r.get("出版社") or "").strip(),
+                        "isbn": normalize_isbn(str(r.get("ISBN") or "")),
+                        "orig_date": str(r.get("購買日期" if sheet_type == "purchased" else "出版日") or "").strip(),
+                        "orig_price": r.get("優惠價", ""),
+                        "orig_note": str(r.get("備註") or "").strip(),
+                        "url": r_url,
+                        "_row_snap": dict(r),
+                    })
+
+        public_matched = [
+            {k: v for k, v in m.items() if k not in ("_row_snap", "list_field", "row_index")}
+            for m in matched_entries
+        ]
+        if check_only or not matched_entries:
+            return jsonify({
+                "ok": True,
+                "matched_count": len(public_matched),
+                "matched": public_matched,
+                "deleted": 0,
+            })
+
+        del_payload = [
+            {
+                "sheet_type": m["sheet_type"],
+                "record_id": m["record_id"],
+                "book_key": m["book_key"],
+                "title": m["title"],
+                "isbn": m["isbn"],
+                "row_num": m["row_num"],
+                "orig_date": m["orig_date"],
+                "orig_price": m["orig_price"],
+                "orig_note": m["orig_note"],
+                "single_only": True,
+            }
+            for m in matched_entries
+        ]
+        gas = get_gas()
+        if gas.is_configured():
+            try:
+                res = gas.batch_delete_books(del_payload)
+                if isinstance(res, dict) and res.get("revision"):
+                    state["revision"] = res["revision"]
+            except GasClientError as exc:
+                logger.error("同人", "doujin.purge_cancelled.fail", f"剔除已匯入取消書失敗：{exc}")
+                return jsonify({"ok": False, "error": str(exc)}), 400
+
+        # 立即更新本機快取並寫入「操作還原中心」完整 23 欄快照（可一鍵救回）
+        for list_field, idxs in matched_indices.items():
+            if not idxs:
+                continue
+            drop_set = set(idxs)
+            state[list_field] = [r for i, r in enumerate(state.get(list_field) or []) if i not in drop_set]
+        _save_sheet_state_with_meta(state)
+        undo_rec = _push_undo_snapshot(
+            op_type="delete",
+            label="🗑️ 剔除同人取消訂單書籍",
+            summary="、".join(f"《{m['title']}》" for m in matched_entries[:5]) + (f" 等 {len(matched_entries)} 本" if len(matched_entries) > 5 else ""),
+            restore_rows=[{"sheet_type": m["sheet_type"], "row": m["_row_snap"]} for m in matched_entries],
+        )
+        if gas.is_configured():
+            threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
+        logger.warn("同人", "doujin.purge_cancelled.done", f"已精準剔除 {len(matched_entries)} 筆誤匯入之同人取消訂單書籍（還原點：{undo_rec['id']}）")
+        return jsonify({
+            "ok": True,
+            "matched_count": len(public_matched),
+            "deleted": len(matched_entries),
+            "undo_id": undo_rec["id"],
+            "matched": public_matched,
+        })
+
     @app.route("/api/doujin/crawl_queue", methods=["GET"])
     def api_doujin_crawl_queue():
         """提供擴充套件低頻背景慢爬佇列（僅於商店分頁閒置時依序更新社團頁與待補詳情商品頁）。"""
