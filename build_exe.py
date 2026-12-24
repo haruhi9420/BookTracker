@@ -121,9 +121,11 @@ def build() -> None:
             shutil.copy2(item, dst)
     shutil.rmtree(stage_dist, ignore_errors=True)
 
-    # 複製外部可編輯的 scrapers/ 與 gas/ 到 BookTracker.exe 同層目錄
-    for folder_name in ("scrapers", "gas"):
+    # 複製外部可編輯的 scrapers/、gas/ 與 browser_extension/ 到 BookTracker.exe 同層目錄
+    for folder_name in ("scrapers", "gas", "browser_extension"):
         src = ROOT / folder_name
+        if not src.exists():
+            continue
         dst = DIST_DIR / folder_name
         if dst.exists():
             shutil.rmtree(dst)

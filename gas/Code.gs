@@ -1,7 +1,7 @@
 /**
- * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v4.0.0）
+ * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v4.1.0）
  * ============================================================
- * v4.0.0 升級重點（23 欄獨立化・Local-First 雙向防線・3 張隱藏系統頁・行動端全功能 App）：
+ * v4.1.0 / v4.0.0 升級重點（23 欄獨立化・Local-First 雙向防線・3 張隱藏系統頁・行動端全功能 App・同人社團擴充支援）：
  * 1. 完整 23 欄獨立架構（A–W）：「備註」100% 歸還純個人文字；載體類型／閱讀進度／個人評分／書櫃位置／書況／借閱狀態／社團／ISBN／辨識鍵／系統ID 全面獨立欄位，舊 15 欄試算表自動無痛遷移。
  * 2. 5 道雙向同步防線：不可變系統ID 主鍵 ＋ `LockService` 全域文件鎖 ＋ `op_id` 冪等防重 ＋ 欄位級 Patch 合併 ＋ 雲端變更日誌與回滾快照。
  * 3. 3 張隱藏保護系統分頁：`_BookTracker同步日誌`、`_BookTracker雲端回滾庫`、`_BookTracker手機精簡索引`（支援封面網址永久保留與版本戳自動重建）。
@@ -13,7 +13,7 @@
  * 2. 右上角「部署」->「管理部署作業」-> 鉛筆編輯 -> 版本選「新版本」->「部署」（原 /exec 網址不變！）。
  */
 
-const GAS_VERSION = "4.0.0";
+const GAS_VERSION = "4.1.0";
 const API_TOKEN = "";
 // （選填）若需啟用 Google Custom Search API 作為最後一層搜尋備援，請填入 API Key 與搜尋引擎 ID（留空即不啟用）
 const GOOGLE_CSE_API_KEY = "";
@@ -4468,8 +4468,9 @@ function buildMobileScannerHtml_() {
     ".bk-tile.lent{border-color:#a855f7}",
     ".bk-tile.series-tile{box-shadow:3px 3px 0 #1e293b, 4px 4px 0 #475569}",
     ".bk-cov{width:100%;aspect-ratio:2/3;background:linear-gradient(145deg,#1e3a8a,#0f172a);position:relative;overflow:hidden;display:flex;align-items:center;justify-content:center;padding:6px;text-align:center}",
-    ".bk-cov img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}",
-    ".bk-cov-fb{font-size:.72rem;font-weight:800;color:#dbeafe;line-height:1.3;word-break:break-word;z-index:1}",
+    ".bk-cov img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:1}",
+    ".bk-cov-fb{font-size:.72rem;font-weight:800;color:#dbeafe;line-height:1.3;word-break:break-word;z-index:0}",
+    ".bk-cov.has-cover .bk-cov-fb{display:none}",
     ".bk-cnt-pill{position:absolute;top:4px;right:4px;background:rgba(15,23,42,.88);border:1px solid #60a5fa;color:#93c5fd;font-size:.66rem;font-weight:800;padding:1px 6px;border-radius:999px;z-index:2}",
     ".bk-media-pill{position:absolute;top:4px;left:4px;background:rgba(15,23,42,.84);color:#fff;font-size:.62rem;font-weight:800;padding:1px 5px;border-radius:6px;z-index:2}",
     ".bk-info{padding:6px 6px 7px;flex:1;display:flex;flex-direction:column;justify-content:space-between}",
@@ -4755,7 +4756,7 @@ function buildMobileScannerHtml_() {
     "    let html=\"<div class='shelf-grid'>\";",
     "    slice.forEach(function(sn){",
     "      const g=groups[sn]; const first=g.items[0]; const covKey=first.record_id||first.isbn||first.book_key||first.title;",
-    "      const imgTag=g.cover?(\"<img data-cov-k='\"+esc(covKey)+\"' data-cov-u='\"+esc(g.cover)+\"' src='\"+esc(g.cover)+\"' loading='lazy' onerror=\\\"this.style.display='none'\\\"/>\"):'';",
+    "      const imgTag=g.cover?(\"<img data-cov-k='\"+esc(covKey)+\"' data-cov-u='\"+esc(g.cover)+\"' src='\"+esc(g.cover)+\"' loading='lazy' onload=\\\"this.parentElement.classList.add('has-cover')\\\" onerror=\\\"this.style.display='none';this.parentElement.classList.remove('has-cover')\\\"/>\"):'';",
     "      html+=\"<div class='bk-tile series-tile' onclick=\\\"openSeriesDrawer('\"+encodeURIComponent(sn)+\"')\\\"><div class='bk-cov'>\"+imgTag+\"<span class='bk-media-pill'>\"+(g.media==='電子書'?'📱':'📦')+\"</span><span class='bk-cnt-pill'>共 \"+g.items.length+\" 冊</span><div class='bk-cov-fb'>\"+esc(sn.slice(0,22))+\"</div></div><div class='bk-info'><div class='bk-title'>\"+esc(sn)+\"</div><div class='bk-sub'>\"+esc(g.pub||'未知社')+\"</div></div></div>\";",
     "    });",
     "    html+='</div>';",
@@ -4768,7 +4769,7 @@ function buildMobileScannerHtml_() {
     "  let html=\"<div class='shelf-grid'>\";",
     "  slice.forEach(function(x){",
     "    const t=getBookAttrs(x); const covKey=x.record_id||x.isbn||x.book_key||x.title;",
-    "    const imgTag=x.cover_url?(\"<img data-cov-k='\"+esc(covKey)+\"' data-cov-u='\"+esc(x.cover_url)+\"' src='\"+esc(x.cover_url)+\"' loading='lazy' onerror=\\\"this.style.display='none'\\\"/>\"):'';",
+    "    const imgTag=x.cover_url?(\"<img data-cov-k='\"+esc(covKey)+\"' data-cov-u='\"+esc(x.cover_url)+\"' src='\"+esc(x.cover_url)+\"' loading='lazy' onload=\\\"this.parentElement.classList.add('has-cover')\\\" onerror=\\\"this.style.display='none';this.parentElement.classList.remove('has-cover')\\\"/>\"):'';",
     "    const enc=encodeURIComponent(JSON.stringify(x));",
     "    const pill=t.loan?'🤝':(t.star?('★'+t.star):(t.read==='已讀'?'✅':''));",
     "    html+=\"<div class='bk-tile \"+(t.loan?'lent':'')+\"' onclick=\\\"openEditBookModal('purchased','\"+enc+\"')\\\"><div class='bk-cov'>\"+imgTag+\"<span class='bk-media-pill'>\"+(t.isEbook?'📱':'📦')+\"</span>\"+(pill?\"<span class='bk-cnt-pill'>\"+pill+\"</span>\":\"\")+\"<div class='bk-cov-fb'>\"+esc(x.title.slice(0,22))+\"</div></div><div class='bk-info'><div class='bk-title'>\"+esc(x.title)+\"</div><div class='bk-sub'>\"+esc(x.publisher||'')+(x.date?('｜'+x.date.slice(0,10)):'')+\"</div></div></div>\";",

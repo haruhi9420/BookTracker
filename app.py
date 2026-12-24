@@ -53,7 +53,17 @@ from core.cover_vault import (
     get_local_cover_url,
     get_vault_stats,
     resolve_local_cover_path,
+    save_cover_bytes,
     save_cover_from_url,
+    save_cover_from_url_or_page,
+)
+from core.doujin import (
+    build_doujin_catalog,
+    extract_product_id_from_url,
+    match_doujin_item,
+    merge_doujin_circle_records,
+    merge_doujin_works_cache,
+    sanitize_circle_entry,
 )
 from core.gas_client import GasClient, GasClientError
 from core.logger import get_action_logger
@@ -96,7 +106,7 @@ from core.storage import LocalStorage
 from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible
 from core.tray import start_system_tray
 
-APP_VERSION = "4.0.0"
+APP_VERSION = "4.1.0"
 
 # 背景長任務狀態（例如批量補齊舊書資訊）
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -129,9 +139,36 @@ def create_app() -> Flask:
     drip_lock = threading.Lock()
     drip_status: Dict[str, Any] = {
         "running": False,
+        "processed": 0,
+        "total": 0,
+        "covers_saved": 0,
+        "meta_updated": 0,
+        "current_title": "",
         "last_run_date": str(storage.get_kv("drip_last_run_date") or ""),
         "last_result": storage.get_kv("drip_last_result") or {},
     }
+
+    _EXT_ALLOWED_ORIGINS = (
+        "chrome-extension://",
+        "moz-extension://",
+        "https://www.melonbooks.co.jp",
+        "https://ec.toranoana.jp",
+        "https://ecs.toranoana.jp",
+    )
+
+    @app.after_request
+    def _add_extension_cors(resp: Response) -> Response:
+        origin = str(request.headers.get("Origin") or "").strip()
+        if origin and any(origin.startswith(pfx) for pfx in _EXT_ALLOWED_ORIGINS):
+            if request.path.startswith("/api/doujin/") or request.path.startswith("/api/covers/") or request.path == "/api/config":
+                resp.headers["Access-Control-Allow-Origin"] = origin
+                resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+                resp.headers["Access-Control-Allow-Headers"] = "Content-Type"
+        return resp
+
+    @app.route("/api/doujin/<path:_sub>", methods=["OPTIONS"])
+    def _doujin_cors_preflight(_sub: str):
+        return Response(status=204)
 
     def _enrich_state_rows_with_covers(state_obj: Dict[str, Any]) -> Dict[str, Any]:
         """為試算表快取列附加永久本機封面網址（/api/covers/<key>.webp）或雲端備援網址供書架牆瞬間載入。"""
@@ -156,6 +193,7 @@ def create_app() -> Flask:
         """背景將新書封面壓縮保存至 data/covers/ 永久 WebP 圖庫（限量每次最多 60 張以免拖慢網路）。"""
         def _worker():
             saved_cnt = 0
+            custom_keys = set(storage.get_kv("custom_cover_keys") or [])
             for b in books_list[:60]:
                 img = str(b.get("image_url") or "").strip()
                 if not img:
@@ -165,7 +203,7 @@ def create_app() -> Flask:
                     book_key=str(b.get("book_key") or ""),
                     title=str(b.get("title") or ""),
                 )
-                if resolve_local_cover_path(key):
+                if key in custom_keys or resolve_local_cover_path(key):
                     continue
                 if save_cover_from_url(img, key):
                     saved_cnt += 1
@@ -243,6 +281,7 @@ def create_app() -> Flask:
             daily_limit = max(1, min(int(max_override or dcfg.get("daily_limit") or 20), 100))
             cooldown_days = max(1, int(dcfg.get("cooldown_days") or 30))
             cooldown_map: Dict[str, str] = dict(storage.get_kv("drip_cooldown") or {})
+            custom_cover_keys = set(storage.get_kv("custom_cover_keys") or [])
             today_ord = datetime.now().toordinal()
 
             def _in_cooldown(key: str) -> bool:
@@ -267,13 +306,18 @@ def create_app() -> Flask:
                     bk = str(r.get("辨識鍵") or title).strip()
                     isbn = normalize_isbn(str(r.get("ISBN") or ""))
                     ckey = cover_key_for_book(isbn=isbn, book_key=bk, record_id=rec_id, title=title)
-                    has_local_cov = bool(resolve_local_cover_path(ckey))
+                    has_local_cov = bool(resolve_local_cover_path(ckey)) or (ckey in custom_cover_keys)
                     missing_meta = not (r.get("ISBN") and r.get("作者") and r.get("出版社") and r.get("出版日"))
                     if not has_local_cov or missing_meta:
                         if not _in_cooldown(ckey):
                             candidates.append((stype, r, ckey, has_local_cov, missing_meta))
 
             batch = candidates[:daily_limit]
+            drip_status["total"] = len(batch)
+            drip_status["processed"] = 0
+            drip_status["covers_saved"] = 0
+            drip_status["meta_updated"] = 0
+            drip_status["current_title"] = ""
             if not batch:
                 storage.set_kv("drip_last_run_date", today_str)
                 res_empty = {"ok": True, "processed": 0, "covers_saved": 0, "meta_updated": 0, "remaining": 0, "ran_at": datetime.now().strftime("%Y-%m-%d %H:%M")}
@@ -287,8 +331,10 @@ def create_app() -> Flask:
             cover_url_updates: List[Dict[str, Any]] = []
             sheet_meta_updates: List[Dict[str, Any]] = []
 
-            for stype, r, ckey, has_local_cov, missing_meta in batch:
+            for b_idx, (stype, r, ckey, has_local_cov, missing_meta) in enumerate(batch, start=1):
                 title = str(r.get("書名") or "").strip()
+                drip_status["processed"] = b_idx
+                drip_status["current_title"] = title
                 rec_id = str(r.get("系統ID") or "").strip()
                 bk = str(r.get("辨識鍵") or title).strip()
                 isbn = normalize_isbn(str(r.get("ISBN") or ""))
@@ -325,9 +371,10 @@ def create_app() -> Flask:
                             resolve_missing_covers([item], scrapers, config=cfg)
                         except Exception:
                             pass
-                    if item.image_url and not has_local_cov:
+                    if item.image_url and not has_local_cov and ckey not in custom_cover_keys:
                         if save_cover_from_url(item.image_url, ckey):
                             covers_saved += 1
+                            drip_status["covers_saved"] = covers_saved
                             hit_any = True
                             cover_url_updates.append({
                                 "record_id": rec_id,
@@ -358,6 +405,7 @@ def create_app() -> Flask:
                             r["優惠價"] = item.sale_price
                         if upd_fields:
                             meta_updated += 1
+                            drip_status["meta_updated"] = meta_updated
                             hit_any = True
                             sheet_meta_updates.append({
                                 "sheet_type": stype,
@@ -3139,7 +3187,9 @@ def create_app() -> Flask:
             if any(x is not None for x in (read_status, rating, location, condition)):
                 if is_v4_cloud:
                     if read_status is not None:
-                        updates["read_status"] = str(read_status).strip()
+                        _cn_read_map = {"unread": "未看", "reading": "閱讀中", "read": "已讀"}
+                        rs_raw = str(read_status).strip()
+                        updates["read_status"] = _cn_read_map.get(rs_raw.lower(), rs_raw)
                     if rating is not None:
                         updates["rating"] = rating
                     if location is not None:
@@ -3268,7 +3318,7 @@ def create_app() -> Flask:
     def api_sheet_init():
         try:
             res = get_gas().init_sheets()
-            logger.success("試算表", "sheet.init.done", "初始化標準 15 欄分頁完成", json.dumps(res, ensure_ascii=False))
+            logger.success("試算表", "sheet.init.done", "初始化標準 23 欄分頁完成", json.dumps(res, ensure_ascii=False))
             return jsonify({"ok": True, "result": res})
         except GasClientError as exc:
             logger.error("試算表", "sheet.init.error", f"初始化標準分頁失敗：{exc}")
@@ -3293,7 +3343,7 @@ def create_app() -> Flask:
         3. 依東立／其他自動分流至實體與電子書分頁並排序
         4. 一併將舊「已購買」歷史書單去重整理後合併寫入「已購買清單(新)」（舊分頁保留備份）
         """
-        logger.info("試算表", "sheet.refresh_fix.start", "開始一鍵刷新並修正試算表（15 欄對齊・統一出版社・分流・合併舊已購）")
+        logger.info("試算表", "sheet.refresh_fix.start", "開始一鍵刷新並修正試算表（23 欄獨立對齊・統一出版社・依規則分流・合併舊已購）")
         _backup_sheet_state_json("refresh_fix")
         try:
             cfg = load_config()
@@ -3383,8 +3433,8 @@ def create_app() -> Flask:
                 "commit_result": None,
             }
 
-        def row_to_book(r: Dict[str, Any], phys_pubs: List[str]) -> BookItem:
-            return BookItem.from_raw(
+        def row_to_book(r: Dict[str, Any], phys_pubs: List[str]) -> tuple[BookItem, Dict[str, Any]]:
+            item = BookItem.from_raw(
                 {
                     "title": str(r.get("書名") or "").strip(),
                     "author": r.get("作者", ""),
@@ -3400,6 +3450,17 @@ def create_app() -> Flask:
                 },
                 physical_publishers=phys_pubs,
             )
+            extra_v4 = {
+                "media_type": str(r.get("載體類型") or "").strip(),
+                "read_status": str(r.get("閱讀進度") or "").strip(),
+                "rating": r.get("個人評分", ""),
+                "location": str(r.get("書櫃位置") or "").strip(),
+                "condition": str(r.get("書況") or "").strip(),
+                "loan_status": str(r.get("借閱狀態") or "").strip(),
+                "circle": str(r.get("社團") or "").strip(),
+                "record_id": str(r.get("系統ID") or "").strip(),
+            }
+            return item, extra_v4
 
         def needs_enrich(b: BookItem) -> bool:
             if mode == "isbn":
@@ -3413,7 +3474,7 @@ def create_app() -> Flask:
             logger.info("補齊", "enrich_all.start", f"啟動全表單統一補齊（任務 {job_id}｜分頁：{','.join(valid_sheets)}｜模式：{mode}）")
             try:
                 cfg = load_config()
-                phys_pubs = cfg.get("physical_publishers") or ["東立"]
+                phys_pubs, ebook_pubs, def_target = _routing_cfg(cfg)
                 scrapers = load_external_scrapers(cfg.get("enabled_scrapers"))
                 require_isbn = mode in ("all", "isbn")
 
@@ -3421,14 +3482,29 @@ def create_app() -> Flask:
                 legacy = storage.get_kv("legacy_data") or gas.get_legacy_data()
                 storage.set_kv("legacy_data", legacy)
 
-                phys_items = [row_to_book(r, phys_pubs) for r in (state.get("wishlist") or []) if str(r.get("書名") or "").strip()]
-                ebook_items = [row_to_book(r, phys_pubs) for r in (state.get("ebook_wishlist") or []) if str(r.get("書名") or "").strip()]
+                v4_meta_by_id: Dict[int, Dict[str, Any]] = {}
+                phys_items: List[BookItem] = []
+                for r in (state.get("wishlist") or []):
+                    if not str(r.get("書名") or "").strip():
+                        continue
+                    it, ex = row_to_book(r, phys_pubs)
+                    v4_meta_by_id[id(it)] = ex
+                    phys_items.append(it)
+                ebook_items: List[BookItem] = []
+                for r in (state.get("ebook_wishlist") or []):
+                    if not str(r.get("書名") or "").strip():
+                        continue
+                    it, ex = row_to_book(r, phys_pubs)
+                    v4_meta_by_id[id(it)] = ex
+                    ebook_items.append(it)
                 pur_items: List[BookItem] = []
                 pur_dates: List[str] = []
                 for r in state.get("purchased") or []:
                     if not str(r.get("書名") or "").strip():
                         continue
-                    pur_items.append(row_to_book(r, phys_pubs))
+                    it, ex = row_to_book(r, phys_pubs)
+                    v4_meta_by_id[id(it)] = ex
+                    pur_items.append(it)
                     pur_dates.append(str(r.get("購買日期") or "").strip() or "舊表匯入")
 
                 # 階段 A：免上網 1 秒同系列出版社／作者推斷
@@ -3531,9 +3607,19 @@ def create_app() -> Flask:
                     else:
                         final_ebook.extend(ebook_items)
 
+                    def _to_v4_dict(b_obj: BookItem, default_media: str) -> Dict[str, Any]:
+                        d_out = b_obj.to_dict()
+                        ex_m = v4_meta_by_id.get(id(b_obj)) or {}
+                        for k_ex, v_ex in ex_m.items():
+                            if v_ex not in ("", None):
+                                d_out[k_ex] = v_ex
+                        if not d_out.get("media_type"):
+                            d_out["media_type"] = default_media
+                        return d_out
+
                     wl_res = gas.replace_wishlist(
-                        [b.to_dict() for b in final_phys],
-                        [b.to_dict() for b in final_ebook],
+                        [_to_v4_dict(b, "實體書") for b in final_phys],
+                        [_to_v4_dict(b, "電子書") for b in final_ebook],
                     )
                     commit_result["wishlist"] = wl_res
                     summary_parts.append(f"實體待購 {len(final_phys)} 本、電子書待購 {len(final_ebook)} 本")
@@ -3545,6 +3631,10 @@ def create_app() -> Flask:
                     payload_purchased = []
                     for b, pdate in zip(pur_items, pur_dates):
                         d = b.to_dict()
+                        ex_m = v4_meta_by_id.get(id(b)) or {}
+                        for k_ex, v_ex in ex_m.items():
+                            if v_ex not in ("", None):
+                                d[k_ex] = v_ex
                         d["purchased_date"] = pdate
                         payload_purchased.append(d)
                     pur_res = gas.merge_purchased(payload_purchased)
@@ -3608,7 +3698,7 @@ def create_app() -> Flask:
 
         def worker():
             t_job = time.monotonic()
-            logger.info("補齊", "enrich_all.start", f"啟動全表單統一補齊（任務 {job_id}｜分頁：{','.join(valid_sheets)}｜模式：{mode}）")
+            logger.info("補齊", "purchased_enrich.start", f"啟動已購買清單補齊（任務 {job_id}｜僅缺出版社：{only_missing_pub}｜上限：{max_books or '全部'}）")
             try:
                 cfg = load_config()
                 phys_pubs = cfg.get("physical_publishers") or ["東立"]
@@ -3846,7 +3936,7 @@ def create_app() -> Flask:
 
         def worker():
             t_job = time.monotonic()
-            logger.info("補齊", "enrich_all.start", f"啟動全表單統一補齊（任務 {job_id}｜分頁：{','.join(valid_sheets)}｜模式：{mode}）")
+            logger.info("補齊", "migrate_enrich.start", f"啟動舊表匯入書單補齊（任務 {job_id}｜上限：{max_books or '全部'}）")
             try:
                 cfg = load_config()
                 phys_pubs = cfg.get("physical_publishers") or ["東立"]
@@ -4723,16 +4813,52 @@ def create_app() -> Flask:
 
     @app.route("/api/sheet/normalize_candidates", methods=["GET"])
     def api_sheet_normalize_candidates():
-        """v3.0.3：取得已購買（及可選待購）書名／集數一致化整理的自動相似分群與全書清單。"""
+        """v3.0.3 / v4.1.0：取得已購買（及可選待購）書名／集數一致化整理的自動相似分群與全書清單（自動排除已標記整理完畢的群組）。"""
         include_wl = request.args.get("include_wishlist", "1") != "0"
         cfg = load_config()
         state = storage.get_kv("sheet_state", {}) or {}
-        res = find_similar_book_groups(state, include_wishlist=include_wl)
+        ignored = list(cfg.get("normalized_ignored_groups") or [])
+        res = find_similar_book_groups(state, include_wishlist=include_wl, ignored_groups=ignored)
         return jsonify({
             "ok": True,
             **res,
+            "ignored_groups": ignored,
             "series_aliases": cfg.get("series_aliases") or {},
         })
+
+    @app.route("/api/sheet/normalize_ignore", methods=["POST"])
+    def api_sheet_normalize_ignore():
+        """v4.1.0：將整理精靈的指定群組標記為「✅ 已整理完成／不再顯示」，或從排除清單中一鍵還原。"""
+        data = request.get_json(force=True) or {}
+        action = str(data.get("action") or "add").strip().lower()
+        key = str(data.get("key") or "").strip().lower()
+        label = str(data.get("label") or key).strip()
+        book_count = int(data.get("book_count") or 0)
+        dup_count = int(data.get("dup_count") or 0)
+        cfg = load_config()
+        cur = list(cfg.get("normalized_ignored_groups") or [])
+        if action == "clear":
+            saved = save_config({"normalized_ignored_groups": []})
+            logger.info("試算表", "normalize.ignore.clear", "已清空書名一致化整理精靈的所有已排除群組")
+            return jsonify({"ok": True, "ignored_groups": saved.get("normalized_ignored_groups") or []})
+        if not key:
+            return jsonify({"ok": False, "error": "缺少群組識別鍵 key"}), 400
+        if action == "remove":
+            nxt = [x for x in cur if str(x.get("key") or "").lower() != key]
+            saved = save_config({"normalized_ignored_groups": nxt})
+            logger.info("試算表", "normalize.ignore.remove", f"已將整理群組「{label}」還原回待整理清單")
+            return jsonify({"ok": True, "ignored_groups": saved.get("normalized_ignored_groups") or []})
+        nxt = [x for x in cur if str(x.get("key") or "").lower() != key]
+        nxt.insert(0, {
+            "key": key,
+            "label": label,
+            "book_count": book_count,
+            "dup_count": dup_count,
+            "ignored_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        })
+        saved = save_config({"normalized_ignored_groups": nxt})
+        logger.success("試算表", "normalize.ignore.add", f"已標記群組「{label}」為書名一致化已整理完成（日後不再重複顯示）")
+        return jsonify({"ok": True, "ignored_groups": saved.get("normalized_ignored_groups") or []})
 
     @app.route("/api/sheet/normalize_books", methods=["POST"])
     def api_sheet_normalize_books():
@@ -5207,13 +5333,20 @@ def create_app() -> Flask:
             isbn = normalize_isbn(str(r.get("ISBN") or r.get("isbn") or "")).lower()
             if len(qd) >= 8 and isbn and qd in isbn:
                 return True
-            hay = " ".join(str(r.get(k) or "") for k in ("書名", "title", "作者", "author", "出版社", "publisher", "備註", "note", "ISBN", "isbn")).lower()
+            hay = " ".join(
+                str(r.get(k) or "")
+                for k in (
+                    "書名", "title", "作者", "author", "出版社", "publisher",
+                    "備註", "note", "ISBN", "isbn",
+                    "書櫃位置", "借閱狀態", "社團", "書況", "載體類型", "閱讀進度",
+                )
+            ).lower()
             return ql in hay
 
         pur_hits = []
         for r in (state.get("purchased") or []):
             if _hit_row(r):
-                tags = parse_book_note_tags(str(r.get("備註") or ""))
+                tags = extract_row_structured_fields(r)
                 pur_hits.append({
                     "title": r.get("書名", ""),
                     "publisher": r.get("出版社", ""),
@@ -5226,6 +5359,7 @@ def create_app() -> Flask:
                     "location": tags["location"],
                     "condition": tags["condition"],
                     "loan": tags["loan"],
+                    "circle": tags.get("circle", ""),
                 })
                 if len(pur_hits) >= 20:
                     break
@@ -5528,6 +5662,398 @@ def create_app() -> Flask:
     @app.route("/api/covers/stats", methods=["GET"])
     def api_cover_vault_stats():
         return jsonify({"ok": True, "vault": get_vault_stats()})
+
+    @app.route("/api/covers/override", methods=["POST"])
+    def api_cover_override():
+        """
+        v4.1.0：單本手動修正封面圖（支援：1. 直接圖片網址 / 2. 書店商品頁網址自動擷取主圖 / 3. 本機上傳圖片）。
+        成功後立即覆蓋本機 data/covers/<key>.webp、鎖定免被滴灌覆蓋，並將新封面網址同步至雲端精簡索引！
+        """
+        if request.content_type and "multipart/form-data" in request.content_type.lower():
+            title = str(request.form.get("title") or "").strip()
+            book_key = str(request.form.get("book_key") or "").strip()
+            isbn = normalize_isbn(str(request.form.get("isbn") or ""))
+            record_id = str(request.form.get("record_id") or "").strip()
+            url_or_page = str(request.form.get("url_or_page") or "").strip()
+            uploaded = request.files.get("file")
+            raw_bytes = uploaded.read() if uploaded else b""
+        else:
+            data = request.get_json(silent=True) or {}
+            title = str(data.get("title") or "").strip()
+            book_key = str(data.get("book_key") or "").strip()
+            isbn = normalize_isbn(str(data.get("isbn") or ""))
+            record_id = str(data.get("record_id") or "").strip()
+            url_or_page = str(data.get("url_or_page") or data.get("cover_url") or "").strip()
+            raw_bytes = b""
+            b64_img = str(data.get("image_base64") or "").strip()
+            if b64_img:
+                if "," in b64_img:
+                    b64_img = b64_img.split(",", 1)[1]
+                try:
+                    raw_bytes = base64.b64decode(b64_img)
+                except Exception:
+                    return jsonify({"ok": False, "error": "圖片 Base64 格式無效"}), 400
+
+        ckey = cover_key_for_book(isbn=isbn, book_key=book_key, title=title, record_id=record_id)
+        if not ckey:
+            return jsonify({"ok": False, "error": "缺少書籍識別資訊（書名／辨識鍵／ISBN）"}), 400
+
+        local_url: Optional[str] = None
+        resolved_img_url = ""
+        if raw_bytes:
+            saved_p = save_cover_bytes(raw_bytes, ckey, max_width=360, quality=84, overwrite=True)
+            if not saved_p:
+                return jsonify({"ok": False, "error": "無法解析上傳圖片（請確認為有效 JPG／PNG／WebP 圖檔）"}), 400
+            ver = int(saved_p.stat().st_mtime)
+            local_url = f"/api/covers/{ckey}.webp?v={ver}"
+        elif url_or_page:
+            local_url, resolved_img_url = save_cover_from_url_or_page(
+                url_or_page,
+                ckey,
+                isbn=isbn,
+                book_key=book_key,
+                title=title,
+                record_id=record_id,
+                overwrite=True,
+            )
+            if not local_url:
+                return jsonify({
+                    "ok": False,
+                    "error": "無法從該網址擷取有效封面圖片（若為防爬頁面，請直接貼上圖片網址或改用本機圖片上傳）",
+                    "resolved_image_url": resolved_img_url,
+                }), 400
+        else:
+            return jsonify({"ok": False, "error": "請輸入圖片網址、書店商品頁網址，或上傳圖片檔"}), 400
+
+        custom_keys = list(storage.get_kv("custom_cover_keys") or [])
+        if ckey not in custom_keys:
+            custom_keys.append(ckey)
+            storage.set_kv("custom_cover_keys", custom_keys)
+
+        if resolved_img_url:
+            state = storage.get_kv("sheet_state") or {}
+            cov_map = state.setdefault("cover_urls", {})
+            if record_id:
+                cov_map[record_id] = resolved_img_url
+            if isbn:
+                cov_map[isbn] = resolved_img_url
+            if book_key:
+                cov_map[book_key] = resolved_img_url
+            storage.set_kv("sheet_state", state)
+
+            def _sync_cov():
+                try:
+                    g = get_gas()
+                    if g.is_configured():
+                        g.update_cover_urls([{
+                            "record_id": record_id,
+                            "book_key": book_key,
+                            "isbn": isbn,
+                            "title": title,
+                            "cover_url": resolved_img_url,
+                        }])
+                except Exception:
+                    pass
+
+            threading.Thread(target=_sync_cov, daemon=True).start()
+
+        logger.success("封面", "cover.override.done", f"🖼️ 已手動修正《{title or ckey}》封面圖並永久鎖定（{ckey}.webp）")
+        return jsonify({
+            "ok": True,
+            "cover_key": ckey,
+            "local_cover_url": local_url,
+            "resolved_image_url": resolved_img_url,
+        })
+
+    @app.route("/api/covers/search", methods=["POST"])
+    def api_cover_search():
+        """v4.1.0：依書名／關鍵字／ISBN 跨多書店搜尋候選封面縮圖清單，供使用者點選替換。"""
+        data = request.get_json(silent=True) or {}
+        q = str(data.get("query") or data.get("title") or "").strip()
+        isbn = normalize_isbn(str(data.get("isbn") or ""))
+        if not q and not isbn:
+            return jsonify({"ok": False, "error": "請輸入書名或 ISBN 關鍵字"}), 400
+        cfg = load_config()
+        res = lookup_barcode_online(q or isbn, isbn, cfg, compare_all=True)
+        seen_img = set()
+        out = []
+        for c in (res.get("candidates") or []):
+            im = str(c.get("image_url") or "").strip()
+            if not im or im in seen_img:
+                continue
+            seen_img.add(im)
+            out.append({
+                "title": c.get("title") or "",
+                "publisher": c.get("publisher") or "",
+                "store": c.get("store") or "",
+                "image_url": im,
+                "url": c.get("url") or "",
+                "isbn": c.get("isbn") or "",
+            })
+        return jsonify({"ok": True, "candidates": out[:16]})
+
+    # ==================== v4.1.0 同人社團 ↔ 作者管理・簽名本提醒・Chrome/Edge 擴充套件 API ====================
+    @app.route("/api/doujin/ping", methods=["GET"])
+    def api_doujin_ping():
+        cfg = load_config()
+        return jsonify({
+            "ok": True,
+            "app_version": APP_VERSION,
+            "doujin_settings": cfg.get("doujin_settings") or {},
+            "circles_count": len(cfg.get("doujin_circles") or []),
+        })
+
+    @app.route("/api/doujin/overview", methods=["GET"])
+    def api_doujin_overview():
+        cfg = load_config()
+        state = storage.get_kv("sheet_state") or {}
+        works_cache = storage.get_kv("doujin_works_cache") or {}
+        cat = build_doujin_catalog(
+            state,
+            circles_cfg=cfg.get("doujin_circles") or [],
+            works_cache=works_cache,
+            doujin_settings=cfg.get("doujin_settings") or {},
+        )
+        return jsonify({
+            "ok": True,
+            **cat,
+            "extension_dir": str(get_app_root() / "browser_extension"),
+        })
+
+    @app.route("/api/doujin/circles", methods=["POST"])
+    def api_doujin_circles():
+        data = request.get_json(force=True) or {}
+        action = str(data.get("action") or "upsert").strip().lower()
+        cfg = load_config()
+        cur = list(cfg.get("doujin_circles") or [])
+
+        if action == "delete":
+            cid = str(data.get("id") or "").strip()
+            cname = str(data.get("circle_name") or "").strip()
+            nxt = [x for x in cur if not ((cid and x.get("id") == cid) or (cname and x.get("circle_name") == cname))]
+            saved = save_config({"doujin_circles": nxt})
+            logger.info("同人", "doujin.circle.delete", f"已移除同人社團設定：{cname or cid}")
+            return jsonify({"ok": True, "doujin_circles": saved.get("doujin_circles") or []})
+
+        if action == "toggle_watch":
+            cid = str(data.get("id") or "").strip()
+            enabled = bool(data.get("watch_signature", True))
+            for x in cur:
+                if x.get("id") == cid:
+                    x["watch_signature"] = enabled
+                    break
+            saved = save_config({"doujin_circles": cur})
+            return jsonify({"ok": True, "doujin_circles": saved.get("doujin_circles") or []})
+
+        incoming = data.get("circles") if isinstance(data.get("circles"), list) else [data]
+        merged, added, updated = merge_doujin_circle_records(cur, incoming)
+        saved = save_config({"doujin_circles": merged})
+        logger.success("同人", "doujin.circle.upsert", f"同人社團對應表已更新（新增 {added}・更新 {updated}・共 {len(merged)} 個社團）")
+        return jsonify({"ok": True, "added": added, "updated": updated, "doujin_circles": saved.get("doujin_circles") or []})
+
+    @app.route("/api/doujin/settings", methods=["POST"])
+    def api_doujin_settings():
+        data = request.get_json(force=True) or {}
+        cfg = load_config()
+        cur = dict(cfg.get("doujin_settings") or {})
+        if "notify_any_owned_circle_author" in data:
+            cur["notify_any_owned_circle_author"] = bool(data["notify_any_owned_circle_author"])
+        if "bg_crawl_enabled" in data:
+            cur["bg_crawl_enabled"] = bool(data["bg_crawl_enabled"])
+        if "bg_crawl_interval_sec" in data:
+            cur["bg_crawl_interval_sec"] = max(30, min(600, int(data["bg_crawl_interval_sec"] or 90)))
+        if "bg_crawl_idle_sec" in data:
+            cur["bg_crawl_idle_sec"] = max(60, min(3600, int(data["bg_crawl_idle_sec"] or 300)))
+        saved = save_config({"doujin_settings": cur})
+        logger.success("同人", "doujin.settings.save", f"已更新同人設定（任一本提醒：{cur.get('notify_any_owned_circle_author')}・背景慢爬：{cur.get('bg_crawl_enabled')}）")
+        return jsonify({"ok": True, "doujin_settings": saved.get("doujin_settings") or cur})
+
+    @app.route("/api/doujin/match", methods=["POST"])
+    def api_doujin_match():
+        """供 Chrome/Edge 本機擴充套件在哈密瓜／虎之穴頁面即時查詢是否已購買／待購／曾買過該社團或作者任一本。"""
+        data = request.get_json(force=True) or {}
+        cfg = load_config()
+        state = storage.get_kv("sheet_state") or {}
+        circles = cfg.get("doujin_circles") or []
+        d_settings = cfg.get("doujin_settings") or {}
+        if isinstance(data.get("items"), list):
+            results = [match_doujin_item(it, state, circles, d_settings) for it in data["items"][:80]]
+            return jsonify({"ok": True, "results": results})
+        res = match_doujin_item(data, state, circles, d_settings)
+        return jsonify(res)
+
+    @app.route("/api/doujin/works/ingest", methods=["POST"])
+    def api_doujin_works_ingest():
+        """接收擴充套件在社團頁／商品頁／關注名單／背景慢爬收集到的社團、繪師與作品目錄。"""
+        data = request.get_json(force=True) or {}
+        cfg = load_config()
+        in_circles = data.get("circles") if isinstance(data.get("circles"), list) else []
+        in_works = data.get("works") if isinstance(data.get("works"), list) else []
+        added_c = 0
+        updated_c = 0
+        if in_circles:
+            merged_c, added_c, updated_c = merge_doujin_circle_records(cfg.get("doujin_circles") or [], in_circles)
+            save_config({"doujin_circles": merged_c})
+        added_w = 0
+        if in_works:
+            cur_w = storage.get_kv("doujin_works_cache") or {}
+            next_w, added_w = merge_doujin_works_cache(cur_w, in_works)
+            storage.set_kv("doujin_works_cache", next_w)
+        if added_c or updated_c or added_w:
+            logger.info("同人", "doujin.ingest", f"擴充套件同步同人資料：社團 +{added_c}/更新 {updated_c}、作品目錄 +{added_w}")
+        return jsonify({"ok": True, "circles_added": added_c, "circles_updated": updated_c, "works_added": added_w})
+
+    @app.route("/api/doujin/import_orders", methods=["POST"])
+    def api_doujin_import_orders():
+        """
+        接收擴充套件從「通常注文履歴 / DL購入履歴」或商品頁一鍵送來的同人書籍：
+        自動寫入 Google 試算表「已購買清單(新)」或「待購買清單／電子書待購買清單」（帶入 T 社團與作者），
+        並同時將封面存成永久 WebP 與更新社團↔作者對應表。
+        """
+        data = request.get_json(force=True) or {}
+        items = data.get("items") if isinstance(data.get("items"), list) else []
+        dest = str(data.get("destination") or "purchased").strip().lower()
+        if not items:
+            return jsonify({"ok": False, "error": "沒有可匯入的書籍清單"}), 400
+
+        cfg = load_config()
+        phys_pubs = cfg.get("physical_publishers") or ["東立"]
+        today = datetime.now().strftime("%Y-%m-%d")
+        payload_books: List[Dict[str, Any]] = []
+        circles_to_merge: List[Dict[str, Any]] = []
+        works_to_cache: List[Dict[str, Any]] = []
+
+        for raw in items[:150]:
+            if not isinstance(raw, dict):
+                continue
+            title = str(raw.get("title") or "").strip()
+            if not title:
+                continue
+            circle_name = str(raw.get("circle_name") or raw.get("circle") or "").strip()
+            authors_raw = raw.get("authors") or raw.get("author") or ""
+            author_str = " / ".join(authors_raw) if isinstance(authors_raw, list) else str(authors_raw).strip()
+            store = str(raw.get("store") or "").strip() or "同人書店"
+            url = str(raw.get("url") or "").strip()
+            cover_url = str(raw.get("cover_url") or raw.get("image_url") or "").strip()
+            price_val = raw.get("price") or raw.get("sale_price") or raw.get("list_price") or ""
+            order_date = str(raw.get("order_date") or raw.get("purchased_date") or "").strip()[:10]
+            rel_date = str(raw.get("release_date") or raw.get("publish_date") or "").strip()[:10]
+            is_ebook_item = bool(raw.get("is_ebook", False)) or (dest == "ebook")
+            media_type = "電子書" if is_ebook_item else "實體書"
+            rec_id = generate_record_id()
+
+            b_item = BookItem.from_raw(
+                {
+                    "title": title,
+                    "author": author_str,
+                    "publisher": circle_name or store,
+                    "publish_date": rel_date,
+                    "list_price": price_val,
+                    "sale_price": price_val,
+                    "store": store,
+                    "url": url,
+                    "image_url": cover_url,
+                    "note": str(raw.get("note") or "").strip(),
+                },
+                default_store=store,
+                physical_publishers=phys_pubs,
+            )
+            d = b_item.to_dict()
+            d["circle"] = circle_name
+            d["media_type"] = media_type
+            d["record_id"] = rec_id
+            d["purchased_date"] = order_date or today
+            d["target_sheet"] = "ebook" if is_ebook_item else "physical"
+            payload_books.append(d)
+
+            if cover_url:
+                ckey = cover_key_for_book(isbn=d.get("isbn", ""), book_key=d.get("book_key", ""), title=title, record_id=rec_id)
+                if ckey:
+                    threading.Thread(
+                        target=lambda u=cover_url, k=ckey: save_cover_from_url_or_page(u, k, overwrite=False),
+                        daemon=True,
+                    ).start()
+
+            if circle_name:
+                circles_to_merge.append({
+                    "circle_name": circle_name,
+                    "authors": authors_raw,
+                    "melon_circle_id": raw.get("melon_circle_id", ""),
+                    "tora_circle_id": raw.get("tora_circle_id", ""),
+                })
+            works_to_cache.append({
+                "store": "melonbooks" if "melonbooks" in url.lower() or "哈密瓜" in store else ("toranoana" if "toranoana" in url.lower() or "虎之穴" in store else "doujin"),
+                "product_id": raw.get("product_id", ""),
+                "title": title,
+                "circle_name": circle_name,
+                "melon_circle_id": raw.get("melon_circle_id", ""),
+                "tora_circle_id": raw.get("tora_circle_id", ""),
+                "authors": authors_raw,
+                "price": price_val,
+                "release_date": rel_date,
+                "url": url,
+                "cover_url": cover_url,
+            })
+
+        if circles_to_merge:
+            merged_c, _, _ = merge_doujin_circle_records(cfg.get("doujin_circles") or [], circles_to_merge)
+            save_config({"doujin_circles": merged_c})
+        if works_to_cache:
+            next_w, _ = merge_doujin_works_cache(storage.get_kv("doujin_works_cache") or {}, works_to_cache)
+            storage.set_kv("doujin_works_cache", next_w)
+
+        if not payload_books:
+            return jsonify({"ok": False, "error": "清單中無有效書名"}), 400
+
+        gas = get_gas()
+        if not gas.is_configured():
+            return jsonify({"ok": False, "error": "尚未設定 Google Apps Script 網址，無法寫入試算表"}), 400
+        try:
+            if dest == "purchased":
+                res = gas.merge_purchased(payload_books)
+                added_cnt = int(res.get("added", 0))
+                skipped_cnt = int(res.get("skipped", 0))
+            else:
+                res = gas.add_books(payload_books, target_sheet=("ebook" if dest == "ebook" else "physical"))
+                added_cnt = int(res.get("added", 0))
+                skipped_cnt = int(res.get("skipped", 0))
+            threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
+            logger.success("同人", "doujin.import_orders", f"已從擴充套件匯入同人書至「{dest}」：新增 {added_cnt} 本（略過重複 {skipped_cnt} 本）")
+            return jsonify({"ok": True, "added": added_cnt, "skipped": skipped_cnt, "result": res})
+        except GasClientError as exc:
+            logger.error("同人", "doujin.import_orders.fail", f"同人匯入寫入試算表失敗：{exc}")
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    @app.route("/api/doujin/crawl_queue", methods=["GET"])
+    def api_doujin_crawl_queue():
+        """提供擴充套件低頻背景慢爬佇列（僅於商店分頁閒置時依序更新社團頁與待補詳情商品頁）。"""
+        cfg = load_config()
+        d_settings = cfg.get("doujin_settings") or {}
+        circles = list(cfg.get("doujin_circles") or [])
+        tasks: List[Dict[str, Any]] = []
+        sorted_c = sorted(circles, key=lambda x: str(x.get("last_crawled_at") or ""))
+        for c in sorted_c[:20]:
+            if c.get("melon_circle_id"):
+                tasks.append({
+                    "kind": "melon_circle",
+                    "circle_name": c.get("circle_name", ""),
+                    "circle_id": c["melon_circle_id"],
+                    "url": f"https://www.melonbooks.co.jp/circle/index.php?circle_id={c['melon_circle_id']}",
+                })
+            if c.get("tora_circle_id"):
+                tasks.append({
+                    "kind": "tora_circle",
+                    "circle_name": c.get("circle_name", ""),
+                    "circle_id": c["tora_circle_id"],
+                    "url": f"https://ec.toranoana.jp/tora_r/ec/cot/circle/{c['tora_circle_id']}/all/",
+                })
+        return jsonify({
+            "ok": True,
+            "enabled": bool(d_settings.get("bg_crawl_enabled", False)),
+            "interval_sec": int(d_settings.get("bg_crawl_interval_sec") or 90),
+            "idle_sec": int(d_settings.get("bg_crawl_idle_sec") or 300),
+            "tasks": tasks[:25],
+        })
 
     @app.route("/api/calendar/ics", methods=["GET", "POST"])
     def api_calendar_ics():

@@ -1,7 +1,7 @@
 # 📚 BookTracker 追書小幫手
 
-![Version](https://img.shields.io/badge/version-v4.0.0-blue?style=flat-square)
-![GAS](https://img.shields.io/badge/Google%20Apps%20Script-v4.0.0-16a34a?style=flat-square)
+![Version](https://img.shields.io/badge/version-v4.1.0-blue?style=flat-square)
+![GAS](https://img.shields.io/badge/Google%20Apps%20Script-v4.1.0-16a34a?style=flat-square)
 ![CI](https://github.com/haruhi9420/BookTracker/actions/workflows/ci.yml/badge.svg)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square)
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0ea5e9?style=flat-square)
@@ -20,15 +20,15 @@
 
 ---
 
-## ✨ 核心功能亮點（v4.0.0・23 欄獨立化・Local-First 雙向防線・藏書書架牆・永久 WebP 封面・行動 5 分頁 App）
+## ✨ 核心功能亮點（v4.1.0・同人社團＆哈密瓜/虎之穴擴充套件・封面自訂修正・全站中文 IME 極速優化）
 
 | 模組 | 特色說明 |
 | :--- | :--- |
-| **📐 完整 23 欄獨立化（A–W・自動無痛遷移）（v4.0.0）** | `備註` 欄（M 欄）100% 歸還純個人筆記！`載體類型（實體書／電子書）`、`閱讀進度`、`個人評分`、`書櫃位置`、`書況`、`借閱狀態`、`社團`、`ISBN`、`辨識鍵`、`系統ID` 全面獨立欄位；舊版 15 欄試算表升級 GAS v4.0.0 後自動拆出所有舊 `[...]` 標籤並依出版社規則補齊舊書載體與不可變 `系統ID`！ |
-| **⚡ Local-First 本地優先主庫 ＋ 5 道雙向同步防線 ＋ 🔒 雙邊分頁保護鎖（v4.0.0）** | 電腦端編輯／借還直接秒寫本機 SQLite（`<50ms`），防抖批次推送雲端並於頂部顯示即時同步膠囊（`🟢 已同步雲端`／`🟡 待上傳 X 筆`／`🔴 離線暫存`）；內建 **不可變系統ID・主表唯一真理・欄位級 Patch 合併・`op_id` 冪等＋`LockService`・GAS v4.0.0 版本閘門** 5 道防線，搭配 3 張隱藏系統分頁（`_BookTracker同步日誌`／`_BookTracker雲端回滾庫`／`_BookTracker手機精簡索引`）、雙邊 **🔒 分頁保護鎖（待購放行 A 欄勾選）** 與 **異常消失列偵測一鍵補回**！ |
-| **🖼️ 電腦端獨立「藏書書架牆」＋ 💾 永久本機 WebP 封面 ＋ 🐢 每日滴灌補舊書（v4.0.0）** | 全新獨立 `🖼️ 藏書書架牆` 分頁，預設採 **套書卡片堆疊**（可於設定改為單冊，1 鍵切換），支援 8 種欄位升降冪排序、多維篩選與點卡編輯 23 欄；封面自動壓縮保存於本機 `data/covers/*.webp`（永久免疫書店刪圖／403）；每日自動刷新後背景溫和滴灌補齊舊書缺漏封面與資料（預設每日 20 本可調、查無冷卻 30 天）；新書頁同步加入 **全站 0 筆防洗白＋單店保留舊快取＋瀏覽器 `localStorage` 兜底**，徹底告別久開變空白！ |
-| **📱 全功能 5 分頁行動 App ＋ 📆 單本／縮小範圍 iOS & Android 行事曆（v4.0.0）** | 手機頁（`?page=mobile`）全面進化為底部 5 分頁 App：**① `🖼️ 書架`**（套書／單冊、完整排序篩選、可選開關 `IndexedDB` 封面快取＋上限 20/50/100MB、點擊編輯 23 欄與借還退回）、**② `🔍 查書`**（0 消耗掃碼／模糊查詢＋7 大書庫＋23 欄手動錄入）、**③ `🛒 待購`**（購物籃＋實體⇄電子互轉＋**`🆕 同步新書`**）、**④ `📅 月曆`**（單本點擊自動偵測 **iPhone Apple 行事曆 `.ics`／Android Google 行事曆**、縮小範圍／自訂勾選匯出 `.ics`＋**`🔍 藏書斷集偵測`**）、**⑤ `⚙️ 統計`**（預算／積書率／逾期借閱／封面快取與版本同步）！ |
-| **🛡️ 全表單零遺失與一鍵補救（v3.0.5）＋ 🧹 書名整理與三道防呆刪除（v3.0.4）** | 完整保留 **♻️ 本機操作還原中心（最近 15 筆 Undo 回收筒）**、整理精靈疑似重複偵測與單列指紋刪除、逾時雲端版本戳自動對帳、追蹤系列 `🧩 已合併／✅ 已巡視` 標記、💜 追蹤續集淡紫高亮、🔕 LOG 錯誤確認關紅點、9 大並發書源、條碼槍三模式與 `Ctrl+K` 全域速查！ |
+| **🎨 同人社團 ↔ 作者管理 ＋ 🧩 Chrome / Edge 伴侶擴充套件（v4.1.0）** | 新增獨立 `🎨 同人社團／作者` 分頁管理社團與筆名對應、統計已購／待購／商店已知作品與入手率；隨附 `browser_extension/` Manifest V3 本機擴充套件，支援 **Melonbooks（哈密瓜）** 與 **Toranoana（虎之穴，含 R18 站點）** 商品頁／社團頁即時提示「✅ 已購／🛒 待購／✍️ 簽名本模式（該社團或作者買過任一本即高亮提示）」、**通常注文履歴一鍵匯入已購**與可選 **低頻閒置背景慢爬**！ |
+| **🖼️ 藏書書架牆純淨封面 ＋ 單本三合一封面修正 ＋ 滴灌即時進度（v4.1.0）** | 書架牆（電腦端＋手機端）在封面圖片載入後**自動隱藏中央備用書名**，畫面乾淨俐落；單本「✏️ 編輯」視窗內建 **三合一封面修正器**（直接貼圖片網址或**書店商品頁網址自動抓主圖**／線上跨店搜圖點選／本機上傳 JPG・PNG・WebP），覆蓋為永久本機 WebP 並鎖定免被滴灌覆蓋，同步回填手機端索引！ |
+| **⚡ 全站中文 IME 組字保護 ＋ 惰性分頁渲染 ＋ 0ms Ctrl+K ＋ 整理精靈排除（v4.1.0）** | 全站所有搜尋框導入 `compositionstart/compositionend` 中文輸入法組字保護與 180ms 防抖（打注音選字完才搜、不再跳空卡頓），搭配分頁惰性渲染、預建搜尋索引、分批「載入更多」與 **0ms 前端本地直搜 `Ctrl+K`**；頂部導覽列統一收斂 `🔄 同步試算表` 鈕並精簡標題列；**書名一致化整理精靈**新增每組「✅ 標記已整理（不再顯示）」與回溯還原；還原中心同步整合「☁️ 試算表雲端回滾庫」頁籤與完整 23 欄 Excel 匯出！ |
+| **📐 完整 23 欄獨立化（A–W）＋ ⚡ Local-First 5 道同步防線 ＋ 🔒 保護鎖（v4.0.0）** | `備註` 欄（M 欄）100% 歸還純個人筆記！`載體類型`、`閱讀進度`、`個人評分`、`書櫃位置`、`書況`、`借閱狀態`、`社團`、`ISBN`、`辨識鍵`、`系統ID` 全面獨立欄位；電腦端編輯／借還 `<50ms` 秒寫本機並防抖批次推雲端，搭配 3 張隱藏保護系統分頁、雙邊 **🔒 分頁保護鎖**、異常消失列補回與全站 0 筆防洗白！ |
+| **📱 全功能 5 分頁行動 App ＋ 📆 單本／縮小範圍 iOS & Android 行事曆（v4.0.0）** | 手機頁（`?page=mobile`）底部 5 分頁：**`🖼️ 書架`**（套書／單冊、`IndexedDB` 可選封面快取、點擊編輯 23 欄與借還退回）、**`🔍 查書`**（0 消耗掃碼／模糊查詢＋7 大書庫）、**`🛒 待購`**（購物籃＋**`🆕 同步新書`**）、**`📅 月曆`**（自動偵測 iOS Apple `.ics`／Android Google 行事曆＋**`🔍 斷集偵測`**）、**`⚙️ 統計`**！ |
 
 ---
 
@@ -63,9 +63,10 @@
 ## 🚀 快速開始
 
 ### 方式一：一般使用者（免安裝 Python，下載打包版）
-1. 前往本專案右側 **[Releases](../../releases)** 下載最新版的 `BookTracker_v4.0.0_Windows.zip` 並解壓縮。
-2. 依 [gas/SETUP.md](gas/SETUP.md) 將 `gas/Code.gs`（v4.0.0）貼入 Google 試算表「擴充功能 → Apps Script」部署為網頁應用程式，取得 `/exec` 網址。
+1. 前往本專案右側 **[Releases](../../releases)** 下載最新版的 `BookTracker_v4.1.0_Windows.zip` 並解壓縮。
+2. 依 [gas/SETUP.md](gas/SETUP.md) 將 `gas/Code.gs`（v4.1.0）貼入 Google 試算表「擴充功能 → Apps Script」部署為網頁應用程式，取得 `/exec` 網址。
 3. 雙擊 `BookTracker.exe`（自動開啟 `http://127.0.0.1:8765` 並常駐右下角系統匣），於 **⚙️ 外附模組與系統設定** 貼上 `/exec` 網址儲存並測試連線即可開始使用！
+4. （選用同人功能）在 Chrome（`chrome://extensions/`）或 Edge（`edge://extensions/`）開啟「開發人員模式」→「載入未封裝項目」，選擇 `browser_extension/` 資料夾即可啟用哈密瓜／虎之穴伴侶擴充套件！
 
 ### 方式二：開發者（從原始碼執行與打包）
 ```bash
@@ -77,7 +78,7 @@ pip install -r requirements.txt
 # 2. 啟動本機網頁伺服器
 python app.py
 
-# 3. 執行完整自動化測試（49 項）
+# 3. 執行完整自動化測試（55 項）
 pytest -c pytest.ini tests -q
 
 # 4. 打包獨立 Windows 執行檔（產出至 dist/BookTracker/）
@@ -90,18 +91,19 @@ python build_exe.py
 
 ```text
 BookTracker/
-├── app.py                   # Flask / Waitress 本機伺服器（APP_VERSION v4.0.0、Local-First、零筆防洗白、每日滴灌補舊書、封面與 .ics API）
-├── build_exe.py             # PyInstaller 打包腳本（--onedir --noconsole）
-├── core/                    # 核心引擎（sync_engine 本地優先雙向同步、cover_vault 永久 WebP 封面、calendar_ics 行事曆、23 欄解析、去重、統計、排程）
+├── app.py                   # Flask / Waitress 本機伺服器（APP_VERSION v4.1.0、Local-First、封面修正、同人 API、每日滴灌與 .ics）
+├── build_exe.py             # PyInstaller 打包腳本（--onedir --noconsole，一併打包 scrapers/、gas/、browser_extension/）
+├── core/                    # 核心引擎（doujin 同人社團引擎、sync_engine 本地優先、cover_vault 永久 WebP 與商品頁抓圖、calendar_ics、23 欄解析、去重、統計、排程）
+├── browser_extension/       # ★ Chrome / Edge Manifest V3 同人追書伴侶（Melonbooks 哈密瓜 & Toranoana 虎之穴，含 R18／簽名本提醒／注文履歴匯入／閒置慢爬）
 ├── scrapers/                # ★ 9 大外部可熱修爬蟲模組（誠品、金石堂、博客來、東立、角川、青文、尖端、長鴻、台灣東販官網）
-├── web/                     # 單頁式前端網頁介面（index.html・藏書書架牆、Sync Pill、23 欄編輯、單本/自訂 .ics 行事曆）
+├── web/                     # 單頁式前端網頁介面（index.html・IME 極速優化、藏書書架牆、同人社團分頁、單本封面修正、雲端回滾庫）
 ├── gas/
-│   ├── Code.gs              # Google Apps Script v4.0.0（23 欄自動遷移＋3 張隱藏保護系統分頁＋分頁保護鎖＋op_id 冪等批次同步＋.ics 端點＋5 分頁行動 App）
-│   └── SETUP.md             # Apps Script v4.0.0 部署、升級與行動 5 分頁 App 教學
+│   ├── Code.gs              # Google Apps Script v4.1.0（23 欄自動遷移＋3 張隱藏保護系統分頁＋分頁保護鎖＋op_id 冪等批次同步＋.ics 端點＋5 分頁行動 App）
+│   └── SETUP.md             # Apps Script v4.1.0 部署、升級與行動 5 分頁 App 教學
 ├── docs/
-│   ├── 使用說明書.md          # 完整圖文操作指南（v4.0.0）
+│   ├── 使用說明書.md          # 完整圖文操作指南（v4.1.0）
 │   └── images/              # 100% 去識別化功能截圖
-├── tests/                   # 自動化單元與整合測試套件（49 項）
+├── tests/                   # 自動化單元與整合測試套件（55 項）
 ├── requirements.txt         # Python 相依套件清單
 └── LICENSE                  # MIT License
 ```

@@ -42,6 +42,14 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "series_aliases": {},
     "ignored_similar_pairs": [],
     "reviewed_series": [],
+    "normalized_ignored_groups": [],
+    "doujin_settings": {
+        "notify_any_owned_circle_author": True,
+        "bg_crawl_enabled": False,
+        "bg_crawl_interval_sec": 90,
+        "bg_crawl_idle_sec": 300,
+    },
+    "doujin_circles": [],
     "monthly_budget_limit": 0,
     "favorite_publishers": ["東立", "台灣角川", "青文", "台灣東販"],
     "enabled_scrapers": {
@@ -157,6 +165,7 @@ _NESTED_DICT_KEYS = (
     "drip_backfill",
     "shelf_prefs",
     "local_first",
+    "doujin_settings",
 )
 
 
@@ -301,6 +310,32 @@ def save_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
                 seen_rev.add(ss_clean.lower())
                 clean_rev.append(ss_clean)
     merged["reviewed_series"] = clean_rev
+    raw_nig = merged.get("normalized_ignored_groups")
+    clean_nig = []
+    seen_nig = set()
+    if isinstance(raw_nig, list):
+        for item in raw_nig:
+            if isinstance(item, dict):
+                gk = str(item.get("key") or "").strip().lower()
+                lbl = str(item.get("label") or gk).strip()
+                if gk and gk not in seen_nig:
+                    seen_nig.add(gk)
+                    clean_nig.append({
+                        "key": gk,
+                        "label": lbl,
+                        "book_count": int(item.get("book_count") or 0),
+                        "dup_count": int(item.get("dup_count") or 0),
+                        "ignored_at": str(item.get("ignored_at") or "").strip(),
+                    })
+            elif isinstance(item, str) and item.strip():
+                gk = item.strip().lower()
+                if gk not in seen_nig:
+                    seen_nig.add(gk)
+                    clean_nig.append({"key": gk, "label": item.strip(), "book_count": 0, "dup_count": 0, "ignored_at": ""})
+    merged["normalized_ignored_groups"] = clean_nig
+    raw_dc = merged.get("doujin_circles")
+    if not isinstance(raw_dc, list):
+        merged["doujin_circles"] = []
     try:
         mbl = int(merged.get("monthly_budget_limit") or 0)
         merged["monthly_budget_limit"] = max(0, min(mbl, 10000000))
@@ -366,6 +401,9 @@ PORTABLE_RULE_KEYS = (
     "series_aliases",
     "ignored_similar_pairs",
     "reviewed_series",
+    "normalized_ignored_groups",
+    "doujin_settings",
+    "doujin_circles",
     "monthly_budget_limit",
     "favorite_publishers",
     "enabled_scrapers",
@@ -376,6 +414,7 @@ PORTABLE_RULE_KEYS = (
     "drip_backfill",
     "shelf_prefs",
     "local_first",
+    "doujin_settings",
 )
 
 

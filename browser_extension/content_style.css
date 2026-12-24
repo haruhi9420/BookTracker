@@ -1,0 +1,77 @@
+/* BookTracker 同人追書伴侶 — 商店頁內嵌提示與操作列 */
+.bt-ext-banner {
+  position: relative;
+  margin: 10px 0 14px;
+  padding: 12px 15px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #0f172a, #1e293b);
+  border: 1.5px solid #3b82f6;
+  color: #f8fafc !important;
+  font-family: "Segoe UI", "Microsoft JhengHei", sans-serif;
+  font-size: 13px;
+  line-height: 1.5;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  z-index: 9999;
+}
+.bt-ext-banner.st-owned { border-color: #22c55e; background: linear-gradient(135deg, #052e16, #0f172a); }
+.bt-ext-banner.st-wl { border-color: #38bdf8; background: linear-gradient(135deg, #082f49, #0f172a); }
+.bt-ext-banner.st-sig { border-color: #f59e0b; background: linear-gradient(135deg, #451a03, #0f172a); }
+
+.bt-ext-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.bt-ext-title {
+  font-weight: 800;
+  font-size: 14px;
+  color: #f8fafc;
+}
+.bt-ext-pill {
+  display: inline-block;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 800;
+}
+.bt-ext-pill.owned { background: #16a34a; color: #fff; }
+.bt-ext-pill.wl { background: #0284c7; color: #fff; }
+.bt-ext-pill.sig { background: #d97706; color: #fff; }
+.bt-ext-pill.new { background: #334155; color: #cbd5e1; }
+
+.bt-ext-actions {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.bt-ext-btn {
+  padding: 5px 11px;
+  border-radius: 8px;
+  border: 1px solid #475569;
+  background: #1e293b;
+  color: #f8fafc !important;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.bt-ext-btn:hover { filter: brightness(1.15); }
+.bt-ext-btn.green { background: #15803d; border-color: #22c55e; }
+.bt-ext-btn.blue { background: #1d4ed8; border-color: #60a5fa; }
+.bt-ext-btn.teal { background: #0f766e; border-color: #2dd4bf; }
+.bt-ext-btn.amber { background: #b45309; border-color: #fbbf24; }
+.bt-ext-btn:disabled { opacity: 0.55; cursor: wait; }
+
+.bt-ext-mini-tag {
+  display: inline-block;
+  margin: 3px 3px 0 0;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 800;
+  font-family: "Segoe UI", "Microsoft JhengHei", sans-serif;
+}
+.bt-ext-mini-tag.owned { background: #16a34a; color: #fff; }
+.bt-ext-mini-tag.wl { background: #0284c7; color: #fff; }
+.bt-ext-mini-tag.sig { background: #d97706; color: #fff; }

@@ -1,0 +1,52 @@
+{
+  "manifest_version": 3,
+  "name": "BookTracker 同人追書伴侶（Melonbooks & Toranoana）",
+  "version": "4.1.0",
+  "description": "搭配本機 BookTracker v4.1.0，於哈密瓜書店（Melonbooks）與虎之穴（Toranoana，含 R18）即時提示已購／待購／社團作者簽名本提醒，並一鍵匯入購買紀錄與社團繪師對應表。",
+  "permissions": [
+    "storage",
+    "alarms",
+    "tabs"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "https://www.melonbooks.co.jp/*",
+    "https://ec.toranoana.jp/*",
+    "https://ecs.toranoana.jp/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "BookTracker 同人追書伴侶",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.melonbooks.co.jp/*"
+      ],
+      "js": [
+        "content_melonbooks.js"
+      ],
+      "css": [
+        "content_style.css"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://ec.toranoana.jp/*",
+        "https://ecs.toranoana.jp/*"
+      ],
+      "js": [
+        "content_toranoana.js"
+      ],
+      "css": [
+        "content_style.css"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

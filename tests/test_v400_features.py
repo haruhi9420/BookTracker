@@ -105,7 +105,8 @@ def test_v400_permanent_webp_cover_vault(monkeypatch, tmp_path):
         assert out_img.size[0] <= 320
 
     assert resolve_local_cover_path(key) == saved
-    assert get_local_cover_url(isbn="9786264001111") == f"/api/covers/{key}.webp"
+    assert get_local_cover_url(isbn="9786264001111", with_version=False) == f"/api/covers/{key}.webp"
+    assert get_local_cover_url(isbn="9786264001111").startswith(f"/api/covers/{key}.webp?v=")
     vstats = get_vault_stats()
     assert vstats["count"] == 1
     assert vstats["total_bytes"] > 0
@@ -314,7 +315,7 @@ def test_v400_gas_and_web_static_integrity():
 
     # 1. GAS v4.0.0 關鍵版本與 23 欄／系統分頁／保護鎖／行事曆／行動 5 分頁檢查
     for marker in (
-        'const GAS_VERSION = "4.0.0"',
+        'const GAS_VERSION = "4.1.0"',
         "SHEET_SYNC_LOG",
         "SHEET_CLOUD_ROLLBACK",
         "SHEET_MOBILE_INDEX",

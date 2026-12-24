@@ -1,0 +1,520 @@
+"""
+同人社團 ↔ 作者／繪師對應管理與比對引擎（core/doujin.py，v4.1.0）
+===================================================================
+提供：
+  1. 社團 ↔ 作者（筆名）雙向對應表維護與合併（支援 Melonbooks 哈密瓜 & Toranoana 虎之穴 ID、Pixiv／X 連結）
+  2. 同人藏書統計（各社團已購冊數、待購冊數、已知作品數與入手率）
+  3. 簽名本收集提醒：「只要曾買過該社團或該作者的任一本作品」即於商店頁面提示已入手紀錄
+  4. 購買紀錄（通常注文履歴）匯入去重與背景慢爬佇列管理
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import datetime
+import re
+import unicodedata
+import uuid
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+
+def normalize_doujin_key(text: Any) -> str:
+    """正規化同人社團名、作者筆名或作品標題，供跨商店精準比對。"""
+    s = unicodedata.normalize("NFKC", str(text or "")).strip().lower()
+    s = re.sub(r"[\s\u3000・·\-－_＿:：~～!！?？,，.。()（）\[\]【】「」『』/／\\]+", "", s)
+    return s
+
+
+def split_author_names(raw: Any) -> List[str]:
+    """將作者／筆名欄位拆分為乾淨名單（支援逗號、頓號、斜線與換行）。"""
+    if isinstance(raw, list):
+        pieces = [str(x or "").strip() for x in raw]
+    else:
+        pieces = re.split(r"[,，、/\n;；|｜]+", str(raw or ""))
+    out: List[str] = []
+    seen: Set[str] = set()
+    for p in pieces:
+        cleaned = re.sub(r"\s+", " ", p).strip()
+        k = normalize_doujin_key(cleaned)
+        if cleaned and k and k not in seen:
+            seen.add(k)
+            out.append(cleaned)
+    return out
+
+
+def extract_product_id_from_url(url: str) -> Tuple[str, str]:
+    """從哈密瓜或虎之穴商品網址抽出 (store_id, product_id)。"""
+    u = str(url or "").strip()
+    if not u:
+        return "", ""
+    m_melon = re.search(r"melonbooks\.co\.jp/detail/detail\.php\?[^#]*product_id=(\d+)", u, re.IGNORECASE)
+    if m_melon:
+        return "melonbooks", m_melon.group(1)
+    m_tora = re.search(r"toranoana\.jp/[^?#]*/item/(\d+)", u, re.IGNORECASE)
+    if m_tora:
+        return "toranoana", m_tora.group(1)
+    return "", ""
+
+
+def sanitize_circle_entry(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """清理並正規化單筆同人社團設定物件。"""
+    if not isinstance(raw, dict):
+        return None
+    cname = re.sub(r"\s+", " ", str(raw.get("circle_name") or raw.get("name") or "")).strip()
+    if not cname:
+        return None
+    authors = split_author_names(raw.get("authors") or raw.get("author") or [])
+    cid = str(raw.get("id") or "").strip() or f"dc_{uuid.uuid4().hex[:8]}"
+    return {
+        "id": cid,
+        "circle_name": cname,
+        "authors": authors,
+        "melon_circle_id": re.sub(r"[^\d]", "", str(raw.get("melon_circle_id") or "")),
+        "tora_circle_id": re.sub(r"[^\d]", "", str(raw.get("tora_circle_id") or "")),
+        "pixiv_url": str(raw.get("pixiv_url") or "").strip(),
+        "twitter_url": str(raw.get("twitter_url") or "").strip(),
+        "site_url": str(raw.get("site_url") or "").strip(),
+        "watch_signature": bool(raw.get("watch_signature", True)),
+        "note": str(raw.get("note") or "").strip(),
+        "last_crawled_at": str(raw.get("last_crawled_at") or "").strip(),
+    }
+
+
+def merge_doujin_circle_records(
+    existing: Optional[List[Dict[str, Any]]],
+    incoming: Optional[List[Dict[str, Any]]],
+) -> Tuple[List[Dict[str, Any]], int, int]:
+    """
+    合併既有社團清單與新匯入（手動／擴充套件）社團資料：
+    依 melon_circle_id、tora_circle_id 或正規化社團名稱自動去重並補齊作者名單與外部連結。
+    回傳 (merged_list, added_count, updated_count)。
+    """
+    merged: List[Dict[str, Any]] = []
+    by_key: Dict[str, Dict[str, Any]] = {}
+    by_melon: Dict[str, Dict[str, Any]] = {}
+    by_tora: Dict[str, Dict[str, Any]] = {}
+
+    def _index(entry: Dict[str, Any]) -> None:
+        k = normalize_doujin_key(entry["circle_name"])
+        if k:
+            by_key[k] = entry
+        if entry.get("melon_circle_id"):
+            by_melon[entry["melon_circle_id"]] = entry
+        if entry.get("tora_circle_id"):
+            by_tora[entry["tora_circle_id"]] = entry
+
+    for raw in (existing or []):
+        c = sanitize_circle_entry(raw)
+        if not c:
+            continue
+        k = normalize_doujin_key(c["circle_name"])
+        if k in by_key:
+            continue
+        merged.append(c)
+        _index(c)
+
+    added = 0
+    updated = 0
+    for raw in (incoming or []):
+        c = sanitize_circle_entry(raw)
+        if not c:
+            continue
+        k = normalize_doujin_key(c["circle_name"])
+        hit = (
+            (c["melon_circle_id"] and by_melon.get(c["melon_circle_id"]))
+            or (c["tora_circle_id"] and by_tora.get(c["tora_circle_id"]))
+            or by_key.get(k)
+        )
+        if hit:
+            changed = False
+            merged_authors = split_author_names(list(hit.get("authors") or []) + list(c.get("authors") or []))
+            if merged_authors != list(hit.get("authors") or []):
+                hit["authors"] = merged_authors
+                changed = True
+            for f in ("melon_circle_id", "tora_circle_id", "pixiv_url", "twitter_url", "site_url", "last_crawled_at"):
+                if c.get(f) and not hit.get(f):
+                    hit[f] = c[f]
+                    changed = True
+                elif f == "last_crawled_at" and c.get(f):
+                    hit[f] = c[f]
+                    changed = True
+            if c.get("note") and not hit.get("note"):
+                hit["note"] = c["note"]
+                changed = True
+            if changed:
+                updated += 1
+            _index(hit)
+        else:
+            merged.append(c)
+            _index(c)
+            added += 1
+
+    merged.sort(key=lambda x: (x["circle_name"].lower(), x["id"]))
+    return merged, added, updated
+
+
+def merge_doujin_works_cache(
+    existing_cache: Optional[Dict[str, Dict[str, Any]]],
+    incoming_works: Optional[List[Dict[str, Any]]],
+    max_entries: int = 5000,
+) -> Tuple[Dict[str, Dict[str, Any]], int]:
+    """將擴充套件在哈密瓜／虎之穴頁面收集到的同人作品快取至本機（去重並保留最新欄位）。"""
+    cache: Dict[str, Dict[str, Any]] = dict(existing_cache or {})
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+    added = 0
+    for w in (incoming_works or []):
+        if not isinstance(w, dict):
+            continue
+        title = str(w.get("title") or "").strip()
+        if not title:
+            continue
+        store = str(w.get("store") or "").strip().lower()
+        pid = str(w.get("product_id") or "").strip()
+        url = str(w.get("url") or "").strip()
+        if not pid and url:
+            st_u, pid_u = extract_product_id_from_url(url)
+            if not store and st_u:
+                store = st_u
+            if pid_u:
+                pid = pid_u
+        if not store:
+            store = "doujin"
+        wkey = f"{store}::{pid}" if pid else f"{store}::{normalize_doujin_key(title)}"
+        if wkey not in cache:
+            added += 1
+        prev = cache.get(wkey) or {}
+        cache[wkey] = {
+            "key": wkey,
+            "store": store,
+            "product_id": pid or prev.get("product_id", ""),
+            "title": title,
+            "circle_name": str(w.get("circle_name") or prev.get("circle_name") or "").strip(),
+            "melon_circle_id": re.sub(r"[^\d]", "", str(w.get("melon_circle_id") or prev.get("melon_circle_id") or "")),
+            "tora_circle_id": re.sub(r"[^\d]", "", str(w.get("tora_circle_id") or prev.get("tora_circle_id") or "")),
+            "authors": split_author_names(w.get("authors") or w.get("author") or prev.get("authors") or []),
+            "price": w.get("price") if w.get("price") not in (None, "") else prev.get("price", ""),
+            "release_date": str(w.get("release_date") or prev.get("release_date") or "").strip(),
+            "event_name": str(w.get("event_name") or prev.get("event_name") or "").strip(),
+            "genre": str(w.get("genre") or prev.get("genre") or "").strip(),
+            "is_r18": bool(w.get("is_r18", prev.get("is_r18", False))),
+            "url": url or prev.get("url", ""),
+            "cover_url": str(w.get("cover_url") or prev.get("cover_url") or "").strip(),
+            "updated_at": now_str,
+        }
+
+    if len(cache) > max_entries:
+        sorted_keys = sorted(cache.keys(), key=lambda k: str(cache[k].get("updated_at") or ""), reverse=True)[:max_entries]
+        cache = {k: cache[k] for k in sorted_keys}
+    return cache, added
+
+
+def _collect_sheet_doujin_index(sheet_state: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """從試算表快取建立同人比對索引（依商品 ID、書名鍵、社團鍵、作者鍵）。"""
+    st = sheet_state or {}
+    pur_rows = list(st.get("purchased") or [])
+    wl_rows = list(st.get("wishlist") or []) + list(st.get("ebook_wishlist") or [])
+
+    owned_by_pid: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    wl_by_pid: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    owned_by_title: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    wl_by_title: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    owned_by_circle: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    wl_by_circle: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    owned_by_author: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    wl_by_author: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    discovered_circles: Dict[str, Dict[str, Any]] = {}
+
+    def _add(rows: List[Dict[str, Any]], is_pur: bool) -> None:
+        for r in rows:
+            title = str(r.get("書名") or "").strip()
+            if not title:
+                continue
+            circle = str(r.get("社團") or "").strip()
+            author_raw = str(r.get("作者") or "").strip()
+            authors = split_author_names(author_raw)
+            url = str(r.get("連結") or "").strip()
+            store = str(r.get("書店來源") or "").strip()
+            entry = {
+                "title": title,
+                "circle": circle,
+                "author": author_raw,
+                "authors": authors,
+                "url": url,
+                "store": store,
+                "date": str(r.get("購買日期") or r.get("出版日") or "").strip(),
+                "price": r.get("優惠價") or r.get("定價") or "",
+                "status": "purchased" if is_pur else "wishlist",
+            }
+            tk = normalize_doujin_key(title)
+            if tk:
+                (owned_by_title if is_pur else wl_by_title)[tk].append(entry)
+            st_u, pid_u = extract_product_id_from_url(url)
+            if st_u and pid_u:
+                (owned_by_pid if is_pur else wl_by_pid)[f"{st_u}::{pid_u}"].append(entry)
+            ck = normalize_doujin_key(circle)
+            if ck:
+                (owned_by_circle if is_pur else wl_by_circle)[ck].append(entry)
+                dc = discovered_circles.setdefault(ck, {"circle_name": circle, "authors": set()})
+                for a in authors:
+                    dc["authors"].add(a)
+            for a in authors:
+                ak = normalize_doujin_key(a)
+                if ak:
+                    (owned_by_author if is_pur else wl_by_author)[ak].append(entry)
+
+    _add(pur_rows, True)
+    _add(wl_rows, False)
+    return {
+        "owned_by_pid": owned_by_pid,
+        "wl_by_pid": wl_by_pid,
+        "owned_by_title": owned_by_title,
+        "wl_by_title": wl_by_title,
+        "owned_by_circle": owned_by_circle,
+        "wl_by_circle": wl_by_circle,
+        "owned_by_author": owned_by_author,
+        "wl_by_author": wl_by_author,
+        "discovered_circles": discovered_circles,
+    }
+
+
+def build_doujin_catalog(
+    sheet_state: Optional[Dict[str, Any]],
+    circles_cfg: Optional[List[Dict[str, Any]]] = None,
+    works_cache: Optional[Dict[str, Dict[str, Any]]] = None,
+    doujin_settings: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """彙整同人社團 ↔ 作者對應表、各社團已購／待購／已知作品統計與入手率。"""
+    idx = _collect_sheet_doujin_index(sheet_state)
+    settings = doujin_settings or {}
+    works = works_cache or {}
+
+    # 將「使用者設定的社團」與「試算表 T 欄社團」合併呈現
+    base_circles, _, _ = merge_doujin_circle_records(circles_cfg or [], [])
+    known_ckeys = {normalize_doujin_key(c["circle_name"]) for c in base_circles}
+    for ck, info in idx["discovered_circles"].items():
+        if ck not in known_ckeys:
+            base_circles.append({
+                "id": f"sheet_{ck[:10]}",
+                "circle_name": info["circle_name"],
+                "authors": sorted(info["authors"]),
+                "melon_circle_id": "",
+                "tora_circle_id": "",
+                "pixiv_url": "",
+                "twitter_url": "",
+                "site_url": "",
+                "watch_signature": True,
+                "note": "由試算表「社團」欄自動偵測",
+                "last_crawled_at": "",
+                "from_sheet_only": True,
+            })
+
+    # 按社團鍵彙整已知商店作品
+    works_by_ck: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    works_by_melon: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    works_by_tora: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for w in works.values():
+        wck = normalize_doujin_key(w.get("circle_name") or "")
+        if wck:
+            works_by_ck[wck].append(w)
+        if w.get("melon_circle_id"):
+            works_by_melon[w["melon_circle_id"]].append(w)
+        if w.get("tora_circle_id"):
+            works_by_tora[w["tora_circle_id"]].append(w)
+
+    enriched_circles: List[Dict[str, Any]] = []
+    author_map: Dict[str, Dict[str, Any]] = {}
+    total_owned_doujin = 0
+    total_wl_doujin = 0
+
+    for c in base_circles:
+        ck = normalize_doujin_key(c["circle_name"])
+        owned_items: List[Dict[str, Any]] = list(idx["owned_by_circle"].get(ck) or [])
+        wl_items: List[Dict[str, Any]] = list(idx["wl_by_circle"].get(ck) or [])
+
+        # 若社團名沒寫在試算表 T 欄，但試算表 E 欄作者命中此社團筆名，也一併統計（去重）
+        seen_owned_t = {normalize_doujin_key(x["title"]) for x in owned_items}
+        seen_wl_t = {normalize_doujin_key(x["title"]) for x in wl_items}
+        author_linked_owned = 0
+        for a in (c.get("authors") or []):
+            ak = normalize_doujin_key(a)
+            if not ak:
+                continue
+            for item in (idx["owned_by_author"].get(ak) or []):
+                tk = normalize_doujin_key(item["title"])
+                if tk not in seen_owned_t:
+                    seen_owned_t.add(tk)
+                    owned_items.append(item)
+                    author_linked_owned += 1
+            for item in (idx["wl_by_author"].get(ak) or []):
+                tk = normalize_doujin_key(item["title"])
+                if tk not in seen_wl_t:
+                    seen_wl_t.add(tk)
+                    wl_items.append(item)
+
+        # 彙整此社團在哈密瓜／虎之穴已知作品
+        known_works_dict: Dict[str, Dict[str, Any]] = {}
+        for src_list in (
+            works_by_ck.get(ck) or [],
+            works_by_melon.get(c.get("melon_circle_id") or "") or [],
+            works_by_tora.get(c.get("tora_circle_id") or "") or [],
+        ):
+            for w in src_list:
+                known_works_dict[w["key"]] = w
+
+        known_cnt = len(known_works_dict)
+        owned_cnt = len(owned_items)
+        wl_cnt = len(wl_items)
+        total_owned_doujin += owned_cnt
+        total_wl_doujin += wl_cnt
+        denom = max(known_cnt, owned_cnt + wl_cnt)
+        completion_pct = round(owned_cnt * 100.0 / denom, 1) if denom > 0 else 0.0
+
+        rec = {
+            **c,
+            "owned_count": owned_cnt,
+            "wishlist_count": wl_cnt,
+            "known_works_count": known_cnt,
+            "completion_pct": completion_pct,
+            "has_any_owned": owned_cnt > 0,
+            "owned_titles": [x["title"] for x in owned_items[:20]],
+            "wishlist_titles": [x["title"] for x in wl_items[:12]],
+            "author_linked_owned": author_linked_owned,
+        }
+        enriched_circles.append(rec)
+
+        for a in (c.get("authors") or []):
+            ak = normalize_doujin_key(a)
+            if not ak:
+                continue
+            am = author_map.setdefault(ak, {"author": a, "circles": [], "owned_count": 0})
+            if c["circle_name"] not in am["circles"]:
+                am["circles"].append(c["circle_name"])
+            am["owned_count"] = max(am["owned_count"], len(idx["owned_by_author"].get(ak) or []), owned_cnt)
+
+    enriched_circles.sort(key=lambda x: (-x["owned_count"], -x["wishlist_count"], x["circle_name"].lower()))
+    authors_list = sorted(author_map.values(), key=lambda x: (-x["owned_count"], x["author"].lower()))
+
+    return {
+        "circles": enriched_circles,
+        "authors": authors_list,
+        "summary": {
+            "total_circles": len(enriched_circles),
+            "total_authors": len(authors_list),
+            "total_owned_doujin": total_owned_doujin,
+            "total_wishlist_doujin": total_wl_doujin,
+            "total_known_works": len(works),
+            "notify_any_owned_circle_author": bool(settings.get("notify_any_owned_circle_author", True)),
+            "bg_crawl_enabled": bool(settings.get("bg_crawl_enabled", False)),
+            "bg_crawl_interval_sec": int(settings.get("bg_crawl_interval_sec") or 90),
+            "bg_crawl_idle_sec": int(settings.get("bg_crawl_idle_sec") or 300),
+        },
+    }
+
+
+def match_doujin_item(
+    query: Dict[str, Any],
+    sheet_state: Optional[Dict[str, Any]],
+    circles_cfg: Optional[List[Dict[str, Any]]] = None,
+    doujin_settings: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    供 Chrome/Edge 本機擴充套件在 Melonbooks／Toranoana 商品頁或社團頁即時比對本機書庫：
+    1. 本書是否已購買／在待購清單
+    2. 該社團或作者是否已收集過「任一本作品」（簽名本收集提示功能！）
+    """
+    idx = _collect_sheet_doujin_index(sheet_state)
+    settings = doujin_settings or {}
+    notify_any = bool(settings.get("notify_any_owned_circle_author", True))
+
+    title = str(query.get("title") or "").strip()
+    store = str(query.get("store") or "").strip().lower()
+    pid = str(query.get("product_id") or "").strip()
+    url = str(query.get("url") or "").strip()
+    if not pid and url:
+        st_u, pid_u = extract_product_id_from_url(url)
+        if not store and st_u:
+            store = st_u
+        if pid_u:
+            pid = pid_u
+
+    circle_name = str(query.get("circle_name") or "").strip()
+    melon_cid = re.sub(r"[^\d]", "", str(query.get("melon_circle_id") or ""))
+    tora_cid = re.sub(r"[^\d]", "", str(query.get("tora_circle_id") or ""))
+    authors = split_author_names(query.get("authors") or query.get("author") or [])
+
+    # 透過社團↔作者對應表擴展關聯社團名與筆名（例如虎之穴寫筆名、哈密瓜寫社團名也能互認！）
+    linked_circle_keys: Set[str] = set()
+    linked_author_keys: Set[str] = set()
+    ck_in = normalize_doujin_key(circle_name)
+    if ck_in:
+        linked_circle_keys.add(ck_in)
+    for a in authors:
+        ak = normalize_doujin_key(a)
+        if ak:
+            linked_author_keys.add(ak)
+
+    matched_circle_cfg = None
+    for raw_c in (circles_cfg or []):
+        c = sanitize_circle_entry(raw_c)
+        if not c:
+            continue
+        c_ck = normalize_doujin_key(c["circle_name"])
+        c_aks = {normalize_doujin_key(a) for a in c["authors"] if normalize_doujin_key(a)}
+        hit = (
+            (melon_cid and c["melon_circle_id"] == melon_cid)
+            or (tora_cid and c["tora_circle_id"] == tora_cid)
+            or (ck_in and c_ck == ck_in)
+            or bool(linked_author_keys & c_aks)
+        )
+        if hit:
+            matched_circle_cfg = c
+            if c_ck:
+                linked_circle_keys.add(c_ck)
+            linked_author_keys |= c_aks
+
+    # 1. 本書精準比對（先商品 ID，再正規化書名）
+    exact_owned: List[Dict[str, Any]] = []
+    exact_wl: List[Dict[str, Any]] = []
+    if store and pid:
+        pk = f"{store}::{pid}"
+        exact_owned.extend(idx["owned_by_pid"].get(pk) or [])
+        exact_wl.extend(idx["wl_by_pid"].get(pk) or [])
+    tk = normalize_doujin_key(title)
+    if tk and not exact_owned:
+        exact_owned.extend(idx["owned_by_title"].get(tk) or [])
+    if tk and not exact_wl:
+        exact_wl.extend(idx["wl_by_title"].get(tk) or [])
+
+    book_status = "purchased" if exact_owned else ("wishlist" if exact_wl else "none")
+
+    # 2. 該社團／作者是否買過「任一本」作品（簽名本收集提示）
+    owned_by_creator_map: Dict[str, Dict[str, Any]] = {}
+    for ck in linked_circle_keys:
+        for it in (idx["owned_by_circle"].get(ck) or []):
+            owned_by_creator_map[normalize_doujin_key(it["title"])] = it
+    for ak in linked_author_keys:
+        for it in (idx["owned_by_author"].get(ak) or []):
+            owned_by_creator_map[normalize_doujin_key(it["title"])] = it
+
+    creator_owned_list = list(owned_by_creator_map.values())
+    creator_owned_count = len(creator_owned_list)
+    any_owned_alert = bool(notify_any and creator_owned_count > 0)
+    if matched_circle_cfg and not matched_circle_cfg.get("watch_signature", True):
+        any_owned_alert = False
+
+    reason = ""
+    if any_owned_alert:
+        label = circle_name or (authors[0] if authors else (matched_circle_cfg["circle_name"] if matched_circle_cfg else "此社團／作者"))
+        reason = f"✍️ 已收藏「{label}」作品共 {creator_owned_count} 本（例：《{creator_owned_list[0]['title'][:26]}》）"
+
+    return {
+        "ok": True,
+        "status": book_status,
+        "exact_owned": exact_owned[:5],
+        "exact_wishlist": exact_wl[:5],
+        "creator_owned_count": creator_owned_count,
+        "any_owned_alert": any_owned_alert,
+        "any_owned_reason": reason,
+        "sample_owned_titles": [x["title"] for x in creator_owned_list[:8]],
+        "matched_circle": matched_circle_cfg,
+    }

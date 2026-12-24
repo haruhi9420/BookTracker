@@ -1,0 +1,262 @@
+"""BookTracker v4.1.0 全新功能與修復回歸測試（23 欄對齊・封面修正・整理排除・同人社團與擴充套件・IME 效能）。"""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+from pathlib import Path
+from unittest.mock import patch
+
+import openpyxl
+from PIL import Image
+
+import app as app_module
+from core.analytics import export_sheets_to_xlsx, find_similar_book_groups
+from core.cover_vault import cover_key_for_book, extract_cover_url_from_page
+from core.doujin import (
+    build_doujin_catalog,
+    extract_product_id_from_url,
+    match_doujin_item,
+    merge_doujin_circle_records,
+    merge_doujin_works_cache,
+)
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _make_sample_png_bytes(color=(30, 120, 220)) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (120, 180), color=color).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_export_sheets_to_xlsx_has_all_23_columns(tmp_path):
+    state = {
+        "wishlist": [
+            {
+                "已購買": False, "書名": "測試輕小說 (01)", "集數": "1", "版本": "普通版",
+                "作者": "作者甲", "出版社": "東立", "出版日": "2026-10-01",
+                "定價": 240, "優惠價": 204, "書店來源": "博客來", "連結": "https://example.com/1",
+                "加入日期": "2026-10-01", "備註": "純筆記",
+                "載體類型": "實體書", "閱讀進度": "", "個人評分": "", "書櫃位置": "",
+                "書況": "", "借閱狀態": "", "社團": "測試社團A",
+                "ISBN": "9786260000011", "辨識鍵": "test1::v1::normal", "系統ID": "bt_aaa111",
+            }
+        ],
+        "ebook_wishlist": [],
+        "purchased": [
+            {
+                "購買日期": "2026-10-02", "書名": "測試同人誌", "集數": "", "版本": "同人誌",
+                "作者": "繪師乙", "出版社": "測試社團A", "出版日": "2026-08-15",
+                "定價": 500, "優惠價": 500, "書店來源": "Melonbooks", "連結": "https://www.melonbooks.co.jp/detail/detail.php?product_id=123456",
+                "加入日期": "2026-10-02", "備註": "簽名本",
+                "載體類型": "實體書", "閱讀進度": "已讀", "個人評分": 5, "書櫃位置": "A櫃-1層",
+                "書況": "全新", "借閱狀態": "朋友甲 | 2026-10-05", "社團": "測試社團A",
+                "ISBN": "", "辨識鍵": "doujin1::v0::special", "系統ID": "bt_bbb222",
+            }
+        ],
+        "tracked": [],
+    }
+    out_xlsx = tmp_path / "export_v410.xlsx"
+    export_sheets_to_xlsx(state, out_xlsx)
+    wb = openpyxl.load_workbook(out_xlsx)
+    ws_pur = wb["已購買清單(新)"]
+    headers = [ws_pur.cell(1, c).value for c in range(1, ws_pur.max_column + 1)]
+    assert len(headers) == 23
+    for col_name in ("載體類型", "閱讀進度", "個人評分", "書櫃位置", "書況", "借閱狀態", "社團", "ISBN", "辨識鍵", "系統ID"):
+        assert col_name in headers
+    assert ws_pur.cell(2, headers.index("社團") + 1).value == "測試社團A"
+    assert ws_pur.cell(2, headers.index("系統ID") + 1).value == "bt_bbb222"
+
+
+def test_normalize_groups_exclude_and_resurface_on_new_duplicate():
+    state = {
+        "purchased": [
+            {"書名": "測試物語 1", "集數": "1", "版本": "普通版", "ISBN": ""},
+            {"書名": "測試物語(2)", "集數": "2", "版本": "普通版", "ISBN": ""},
+        ],
+        "wishlist": [],
+        "ebook_wishlist": [],
+    }
+    r1 = find_similar_book_groups(state, include_wishlist=False)
+    assert len(r1["groups"]) == 1
+    gkey = r1["groups"][0]["group_key"]
+
+    # 排除後不再顯示
+    r2 = find_similar_book_groups(
+        state,
+        include_wishlist=False,
+        ignored_groups=[{"key": gkey, "label": "測試物語", "book_count": 2, "dup_count": 0}],
+    )
+    assert len(r2["groups"]) == 0
+    assert r2["skipped_ignored_count"] == 1
+
+    # 若之後出現新的重複錄入（第 2 集出現兩筆），自動重新浮出提醒
+    state["purchased"].append({"書名": "測試物語 (02)", "集數": "2", "版本": "普通版", "ISBN": ""})
+    r3 = find_similar_book_groups(
+        state,
+        include_wishlist=False,
+        ignored_groups=[{"key": gkey, "label": "測試物語", "book_count": 2, "dup_count": 0}],
+    )
+    assert len(r3["groups"]) == 1
+    assert r3["groups"][0]["has_duplicates"] is True
+
+
+def test_extract_cover_url_direct_and_og_image():
+    direct = "https://im1.book.com.tw/image/getImage?i=https://www.books.com.tw/img/001/075/09/0010750956.jpg&w=348"
+    assert extract_cover_url_from_page(direct) == direct
+
+    class _FakeResp:
+        status_code = 200
+        url = "https://www.books.com.tw/products/0010750956"
+        headers = {"Content-Type": "text/html; charset=utf-8"}
+        text = '<html><head><meta property="og:image" content="https://im1.book.com.tw/image/getImage?i=https://www.books.com.tw/img/001/075/09/0010750956.jpg"/></head></html>'
+
+    with patch("core.cover_vault.requests.get", return_value=_FakeResp()):
+        got = extract_cover_url_from_page("https://www.books.com.tw/products/0010750956")
+        assert "0010750956.jpg" in got
+
+
+def test_doujin_catalog_and_signature_any_owned_alert():
+    assert extract_product_id_from_url("https://www.melonbooks.co.jp/detail/detail.php?product_id=2500123") == ("melonbooks", "2500123")
+    assert extract_product_id_from_url("https://ec.toranoana.jp/tora_r/ec/item/040031122334/") == ("toranoana", "040031122334")
+
+    circles, added, updated = merge_doujin_circle_records(
+        [],
+        [
+            {"circle_name": "星光畫房", "authors": ["星野繪師"], "melon_circle_id": "10088"},
+            {"circle_name": "星光畫房", "authors": ["星野繪師", "別名A"], "tora_circle_id": "20099"},
+        ],
+    )
+    assert added == 1 and updated == 1
+    assert len(circles) == 1
+    assert set(circles[0]["authors"]) == {"星野繪師", "別名A"}
+
+    sheet_state = {
+        "purchased": [
+            {
+                "書名": "星光畫集 Vol.1", "作者": "星野繪師", "社團": "星光畫房",
+                "連結": "https://www.melonbooks.co.jp/detail/detail.php?product_id=990001",
+                "購買日期": "2026-08-20", "優惠價": 1100,
+            }
+        ],
+        "wishlist": [],
+        "ebook_wishlist": [],
+    }
+    works, w_added = merge_doujin_works_cache(
+        {},
+        [
+            {"store": "melonbooks", "product_id": "990001", "title": "星光畫集 Vol.1", "circle_name": "星光畫房", "melon_circle_id": "10088"},
+            {"store": "melonbooks", "product_id": "990002", "title": "星光畫集 Vol.2", "circle_name": "星光畫房", "melon_circle_id": "10088"},
+        ],
+    )
+    assert w_added == 2
+
+    cat = build_doujin_catalog(sheet_state, circles, works, {"notify_any_owned_circle_author": True})
+    assert cat["summary"]["total_circles"] == 1
+    assert cat["circles"][0]["owned_count"] == 1
+    assert cat["circles"][0]["known_works_count"] == 2
+    assert cat["circles"][0]["completion_pct"] == 50.0
+
+    # 新書沒買過，但同作者／同社團買過任一本 -> 簽名本模式應觸發 any_owned_alert
+    m = match_doujin_item(
+        {"store": "toranoana", "product_id": "040099999999", "title": "星光畫集 Vol.2", "circle_name": "星光畫房", "authors": ["別名A"]},
+        sheet_state,
+        circles,
+        {"notify_any_owned_circle_author": True},
+    )
+    assert m["status"] == "none"
+    assert m["any_owned_alert"] is True
+    assert m["creator_owned_count"] == 1
+
+
+def test_flask_v410_routes_cover_override_global_search_batch_cn_and_doujin(tmp_path, monkeypatch):
+    monkeypatch.setattr("core.paths.get_app_root", lambda: tmp_path)
+    monkeypatch.setattr("core.paths.get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr("core.paths.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("core.config.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("core.cover_vault.get_data_dir", lambda: tmp_path / "data")
+
+    flask_app = app_module.create_app()
+    client = flask_app.test_client()
+
+    # 預先寫入 v4 23 欄試算表快取
+    st = app_module.LocalStorage()
+    st.set_kv("sheet_state", {
+        "version": "4.1.0",
+        "revision": 5,
+        "purchased": [
+            {
+                "購買日期": "2026-12-01", "書名": "測試藏書 (01)", "集數": "1", "版本": "普通版",
+                "作者": "測試作者", "出版社": "東立", "出版日": "2026-11-15",
+                "定價": 200, "優惠價": 180, "備註": "純個人備註",
+                "載體類型": "電子書", "閱讀進度": "已讀", "個人評分": 5,
+                "書櫃位置": "Z櫃-9層", "書況": "全新", "借閱狀態": "阿明 | 2026-12-10",
+                "社團": "微光社團", "ISBN": "9786261111111", "辨識鍵": "testbook::v1::normal", "系統ID": "bt_test1",
+            }
+        ],
+        "wishlist": [],
+        "ebook_wishlist": [],
+    })
+
+    # 1. Ctrl+K 後端 /api/search/global 支援搜尋與回傳 23 欄欄位
+    r_gs = client.get("/api/search/global?q=Z櫃-9層").get_json()
+    assert r_gs["ok"] is True
+    assert len(r_gs["purchased"]) == 1
+    assert r_gs["purchased"][0]["is_ebook"] is True
+    assert r_gs["purchased"][0]["rating"] == 5
+    assert r_gs["purchased"][0]["location"] == "Z櫃-9層"
+    assert r_gs["purchased"][0]["circle"] == "微光社團"
+    assert r_gs["purchased"][0]["loan"]["borrower"] == "阿明"
+
+    # 2. 手動上傳圖片修正封面並鎖定 custom_cover_keys
+    b64_png = base64.b64encode(_make_sample_png_bytes()).decode("ascii")
+    r_cov = client.post(
+        "/api/covers/override",
+        json={"title": "測試藏書 (01)", "isbn": "9786261111111", "book_key": "testbook::v1::normal", "image_base64": b64_png},
+    ).get_json()
+    assert r_cov["ok"] is True
+    assert r_cov["local_cover_url"].startswith("/api/covers/isbn_9786261111111.webp?v=")
+    assert cover_key_for_book(isbn="9786261111111") in (st.get_kv("custom_cover_keys") or [])
+
+    # 3. 整理精靈群組排除與還原 API
+    r_ig1 = client.post("/api/sheet/normalize_ignore", json={"action": "add", "key": "testgrp", "label": "測試群組", "book_count": 3}).get_json()
+    assert r_ig1["ok"] is True and len(r_ig1["ignored_groups"]) == 1
+    r_ig2 = client.post("/api/sheet/normalize_ignore", json={"action": "remove", "key": "testgrp", "label": "測試群組"}).get_json()
+    assert r_ig2["ok"] is True and len(r_ig2["ignored_groups"]) == 0
+
+    # 4. 同人 API（ping / circles / match / CORS header）
+    resp_ping = client.get("/api/doujin/ping", headers={"Origin": "https://www.melonbooks.co.jp"})
+    assert resp_ping.status_code == 200
+    assert resp_ping.headers.get("Access-Control-Allow-Origin") == "https://www.melonbooks.co.jp"
+    assert resp_ping.get_json()["app_version"] == "4.1.0"
+
+    r_dc = client.post("/api/doujin/circles", json={"circle_name": "微光社團", "authors": ["測試作者"], "melon_circle_id": "7777"}).get_json()
+    assert r_dc["ok"] is True and r_dc["added"] == 1
+
+    r_dm = client.post("/api/doujin/match", json={"title": "新刊測試本", "circle_name": "微光社團"}).get_json()
+    assert r_dm["ok"] is True and r_dm["any_owned_alert"] is True
+
+
+def test_browser_extension_and_web_ui_v410_structure():
+    ext_dir = ROOT / "browser_extension"
+    manifest = json.loads((ext_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["manifest_version"] == 3
+    assert manifest["version"] == "4.1.0"
+    for fname in ("background.js", "content_melonbooks.js", "content_toranoana.js", "content_style.css", "popup.html", "popup.js", "README.md"):
+        assert (ext_dir / fname).exists()
+
+    html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    assert "9 大書源｜Local-First 23 欄藏書書架管家" not in html
+    assert 'id="btn-sync-sheet-top"' in html
+    assert 'data-tab="doujin"' in html
+    assert "function bindSmartSearch(" in html
+    assert "compositionstart" in html and "compositionend" in html
+    assert ".shelf-cov.has-cover .shelf-cov-fb" in html
+    assert 'id="undo-tab-cloud"' in html
+    assert 'id="eb-cover-url-input"' in html
+
+    gs = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
+    assert 'const GAS_VERSION = "4.1.0";' in gs
+    assert ".bk-cov.has-cover .bk-cov-fb{display:none}" in gs

@@ -771,7 +771,7 @@ def find_similar_series_pairs(
 
 
 def export_sheets_to_xlsx(sheet_state: Dict[str, Any], output_path: Path) -> Path:
-    """將 Google 試算表四大分頁匯出為排版美觀的本機 Excel (.xlsx) 離線備份檔。"""
+    """將 Google 試算表四大分頁（完整 23 欄獨立架構）匯出為排版美觀的本機 Excel (.xlsx) 離線備份檔。"""
     import openpyxl
     from openpyxl.styles import Font, PatternFill
 
@@ -779,25 +779,23 @@ def export_sheets_to_xlsx(sheet_state: Dict[str, Any], output_path: Path) -> Pat
     # 移除預設 Sheet
     wb.remove(wb.active)
 
+    wl_headers = [
+        "已購買", "書名", "集數", "版本", "作者", "出版社", "出版日", "定價", "優惠價",
+        "書店來源", "連結", "加入日期", "備註",
+        "載體類型", "閱讀進度", "個人評分", "書櫃位置", "書況", "借閱狀態", "社團",
+        "ISBN", "辨識鍵", "系統ID",
+    ]
+    pur_headers = [
+        "購買日期", "書名", "集數", "版本", "作者", "出版社", "出版日", "定價", "優惠價",
+        "書店來源", "連結", "加入日期", "備註",
+        "載體類型", "閱讀進度", "個人評分", "書櫃位置", "書況", "借閱狀態", "社團",
+        "ISBN", "辨識鍵", "系統ID",
+    ]
+
     specs = [
-        (
-            "待購買清單",
-            sheet_state.get("wishlist") or [],
-            ["已購買", "書名", "集數", "版本", "作者", "出版社", "出版日", "定價", "優惠價", "書店來源", "連結", "加入日期", "備註", "ISBN", "辨識鍵"],
-            "1E3A8A",
-        ),
-        (
-            "電子書待購買清單",
-            sheet_state.get("ebook_wishlist") or [],
-            ["已購買", "書名", "集數", "版本", "作者", "出版社", "出版日", "定價", "優惠價", "書店來源", "連結", "加入日期", "備註", "ISBN", "辨識鍵"],
-            "0F766E",
-        ),
-        (
-            "已購買清單(新)",
-            sheet_state.get("purchased") or [],
-            ["購買日期", "書名", "集數", "版本", "作者", "出版社", "出版日", "定價", "優惠價", "書店來源", "連結", "加入日期", "備註", "ISBN", "辨識鍵"],
-            "14532D",
-        ),
+        ("待購買清單", sheet_state.get("wishlist") or [], wl_headers, "1E3A8A"),
+        ("電子書待購買清單", sheet_state.get("ebook_wishlist") or [], wl_headers, "0F766E"),
+        ("已購買清單(新)", sheet_state.get("purchased") or [], pur_headers, "14532D"),
         (
             "追蹤系列",
             sheet_state.get("tracked") or [],
@@ -824,15 +822,22 @@ def export_sheets_to_xlsx(sheet_state: Dict[str, Any], output_path: Path) -> Pat
                 if h in ("定價", "優惠價"):
                     p = _to_price(v)
                     row_vals.append(p if p > 0 else "")
-                elif h == "ISBN":
+                elif h == "個人評分":
+                    try:
+                        rv = int(str(v).strip())
+                        row_vals.append(rv if 1 <= rv <= 5 else "")
+                    except Exception:
+                        row_vals.append("")
+                elif h in ("ISBN", "辨識鍵", "系統ID"):
                     row_vals.append(str(v or ""))
                 else:
                     row_vals.append(v)
             ws.append(row_vals)
-            # 確保 ISBN 欄保持純文字
-            if "ISBN" in headers:
-                isbn_col = headers.index("ISBN") + 1
-                ws.cell(row=ws.max_row, column=isbn_col).number_format = "@"
+            # 確保 ISBN / 辨識鍵 / 系統ID 保持純文字
+            for txt_col in ("ISBN", "辨識鍵", "系統ID"):
+                if txt_col in headers:
+                    ci = headers.index(txt_col) + 1
+                    ws.cell(row=ws.max_row, column=ci).number_format = "@"
 
         ws.auto_filter.ref = ws.dimensions
 
@@ -1019,10 +1024,12 @@ def compute_upcoming_releases(
 def find_similar_book_groups(
     sheet_state: Optional[Dict[str, Any]],
     include_wishlist: bool = True,
+    ignored_groups: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
-    v3.0.3：掃描「已購買清單(新)」（並可選一併納入「實體／電子待購買清單」），
-    將名稱相近或同系列但格式不一致的書籍自動成群排列，供三階段「書名／集數一致化整理精靈」使用。
+    v3.0.3 / v4.1.0：掃描「已購買清單(新)」（並可選一併納入「實體／電子待購買清單」），
+    將名稱相近或同系列但格式不一致的書籍自動成群排列，供三階段「書名／集數一致化整理精靈」使用，
+    並支援自動排除使用者已標記「✅ 已整理完成」的群組（若出現新重複錄入仍會自動重新浮出提醒）。
     """
     st = sheet_state or {}
     buckets: List[Tuple[str, str, List[Dict[str, Any]]]] = [
@@ -1168,8 +1175,18 @@ def find_similar_book_groups(
     for sk in sk_list:
         comp_sks[_find(sk)].append(sk)
 
+    ignored_map: Dict[str, Dict[str, Any]] = {}
+    for ig in (ignored_groups or []):
+        if isinstance(ig, dict):
+            k_ig = str(ig.get("key") or "").strip().lower()
+            if k_ig:
+                ignored_map[k_ig] = ig
+        elif isinstance(ig, str) and ig.strip():
+            ignored_map[ig.strip().lower()] = {"key": ig.strip().lower(), "label": ig.strip(), "dup_count": 0}
+
     std_fmt_re = re.compile(r"^.+ \(\d{2,3}(?:\.\d+)?|全\)(?: .+)?$")
     groups: List[Dict[str, Any]] = []
+    skipped_ignored_count = 0
     for root_sk, members in comp_sks.items():
         books_in_grp: List[Dict[str, Any]] = []
         for msk in members:
@@ -1214,6 +1231,15 @@ def find_similar_book_groups(
         books_in_grp.sort(key=lambda b: (b["volume_num"], b["orig_title"], b.get("row_num", 0)))
         # 推薦主系列名：取最短且乾淨的解析系列名
         suggested_series = min(distinct_series, key=lambda s: (len(s), s))
+        group_key = _norm_match_str(suggested_series) or str(root_sk).lower()
+        ig_rec = ignored_map.get(group_key)
+        if ig_rec is not None:
+            prev_dup = int(ig_rec.get("dup_count") or 0)
+            # 若使用者已標記為「已整理完成」，直接跳過；除非後續出現「新的重複錄入」才重新提醒
+            if not (has_dups and dup_cnt > prev_dup):
+                skipped_ignored_count += 1
+                continue
+
         reasons = []
         if has_dups:
             reasons.append(f"⚠️ 含 {dup_cnt} 筆疑似重複")
@@ -1224,6 +1250,7 @@ def find_similar_book_groups(
         reason = "・".join(reasons)
         groups.append({
             "group_id": f"grp_{len(groups) + 1}",
+            "group_key": group_key,
             "suggested_series": suggested_series,
             "distinct_series": distinct_series,
             "has_split": has_split,
@@ -1245,4 +1272,5 @@ def find_similar_book_groups(
         "split_group_count": sum(1 for g in groups if g["has_split"]),
         "dup_group_count": sum(1 for g in groups if g["has_duplicates"]),
         "dup_book_count": sum(1 for b in all_books if b.get("is_dup")),
+        "skipped_ignored_count": skipped_ignored_count,
     }

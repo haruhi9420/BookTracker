@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import re
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
+from urllib.parse import urljoin, urlparse
 
 import requests
 
@@ -20,6 +22,10 @@ from core.normalizer import normalize_isbn
 from core.paths import get_data_dir
 
 _SAFE_KEY_RE = re.compile(r"^[A-Za-z0-9_\-]{3,80}$")
+_DIRECT_IMG_HINT_RE = re.compile(
+    r"(\.(?:jpg|jpeg|png|webp|gif|avif)(?:\?|$)|/image/getimage\b|ecdnimg\.toranoana\.jp|melonbooks\.akamaized\.net|img\.melonbooks\.co\.jp)",
+    re.IGNORECASE,
+)
 
 
 def get_covers_dir() -> Path:
@@ -51,14 +57,145 @@ def resolve_local_cover_path(key: str) -> Optional[Path]:
     return p if p.exists() and p.is_file() else None
 
 
-def get_local_cover_url(isbn: str = "", book_key: str = "", title: str = "", record_id: str = "") -> str:
-    """若本機已有永久 WebP 封面，回傳 `/api/covers/<key>.webp`，否則回傳空字串。"""
+def get_local_cover_url(isbn: str = "", book_key: str = "", title: str = "", record_id: str = "", with_version: bool = True) -> str:
+    """若本機已有永久 WebP 封面，回傳 `/api/covers/<key>.webp?v=<mtime>`，否則回傳空字串。"""
     k = cover_key_for_book(isbn=isbn, book_key=book_key, title=title, record_id=record_id)
     if not k:
         return ""
-    if resolve_local_cover_path(k) is not None:
+    p = resolve_local_cover_path(k)
+    if p is not None:
+        if with_version:
+            try:
+                ver = int(p.stat().st_mtime)
+                return f"/api/covers/{k}.webp?v={ver}"
+            except OSError:
+                pass
         return f"/api/covers/{k}.webp"
     return ""
+
+
+def extract_cover_url_from_page(page_url: str, timeout: int = 10) -> str:
+    """
+    從直接圖片網址或書店商品頁網址（博客來、誠品、金石堂、哈密瓜、虎之穴、Amazon 等）擷取主封面圖片網址。
+    """
+    u = str(page_url or "").strip()
+    if not u or not (u.startswith("http://") or u.startswith("https://")):
+        return ""
+    if _DIRECT_IMG_HINT_RE.search(u):
+        return u
+    try:
+        from bs4 import BeautifulSoup
+
+        parsed = urlparse(u)
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/*;q=0.8",
+            "Accept-Language": "zh-TW,zh;q=0.9,ja;q=0.8,en;q=0.7",
+            "Referer": f"{parsed.scheme}://{parsed.netloc}/",
+        }
+        resp = requests.get(u, headers=headers, timeout=timeout, allow_redirects=True)
+        ctype = (resp.headers.get("Content-Type") or "").lower()
+        if ctype.startswith("image/"):
+            return resp.url or u
+        if resp.status_code != 200 or not resp.text:
+            return ""
+        soup = BeautifulSoup(resp.text, "html.parser")
+
+        candidates = []
+        # 1. OpenGraph / Twitter meta image
+        for attr_name, attr_val in (("property", "og:image"), ("name", "twitter:image"), ("itemprop", "image")):
+            tag = soup.find("meta", attrs={attr_name: attr_val})
+            if tag and tag.get("content"):
+                candidates.append(str(tag.get("content")).strip())
+        # 2. link rel=image_src
+        link_img = soup.find("link", attrs={"rel": "image_src"})
+        if link_img and link_img.get("href"):
+            candidates.append(str(link_img.get("href")).strip())
+        # 3. JSON-LD image
+        for sc in soup.find_all("script", attrs={"type": "application/ld+json"}):
+            try:
+                raw_ld = json.loads(sc.string or "")
+                arr = raw_ld if isinstance(raw_ld, list) else [raw_ld]
+                for it in arr:
+                    if isinstance(it, dict) and it.get("image"):
+                        im = it["image"]
+                        if isinstance(im, list) and im:
+                            im = im[0]
+                        if isinstance(im, dict):
+                            im = im.get("url") or ""
+                        if isinstance(im, str) and im.strip():
+                            candidates.append(im.strip())
+            except Exception:
+                continue
+        # 4. 博客來主圖 img.cover / im1.book.com.tw
+        for img in soup.find_all("img"):
+            src = str(img.get("data-src") or img.get("data-lazy") or img.get("src") or "").strip()
+            if not src:
+                continue
+            cls_s = " ".join(img.get("class") or []).lower()
+            if "cover" in cls_s or "book.com.tw/image/getimage" in src.lower() or "ecdnimg.toranoana.jp" in src.lower():
+                candidates.append(src)
+
+        for cand in candidates:
+            full = urljoin(resp.url or u, cand)
+            if full and not is_placeholder_cover(full) and (full.startswith("http://") or full.startswith("https://")):
+                return full
+        return ""
+    except Exception:
+        return ""
+
+
+def save_cover_from_url_or_page(
+    url_or_page: str,
+    key: str = "",
+    *,
+    isbn: str = "",
+    book_key: str = "",
+    title: str = "",
+    record_id: str = "",
+    max_width: int = 360,
+    quality: int = 84,
+    timeout: int = 10,
+    overwrite: bool = True,
+) -> Tuple[Optional[str], str]:
+    """
+    支援輸入「直接圖片網址」或「書店商品頁網址」，自動解析主封面圖並下載轉存為永久 WebP。
+    回傳 (local_cover_url_with_ver, resolved_image_url)。
+    """
+    raw = str(url_or_page or "").strip()
+    if not raw:
+        return None, ""
+    img_url = extract_cover_url_from_page(raw, timeout=timeout)
+    if not img_url:
+        return None, ""
+    k = str(key or "").strip() or cover_key_for_book(isbn=isbn, book_key=book_key, title=title, record_id=record_id)
+    if not k:
+        return None, img_url
+    try:
+        parsed = urlparse(img_url)
+        ref_host = urlparse(raw)
+        referer = f"{ref_host.scheme}://{ref_host.netloc}/" if ref_host.netloc else f"{parsed.scheme}://{parsed.netloc}/"
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+            "Referer": referer,
+        }
+        resp = requests.get(img_url, headers=headers, timeout=timeout)
+        if resp.status_code != 200 or not resp.content or len(resp.content) < 400:
+            return None, img_url
+        ctype = (resp.headers.get("Content-Type") or "").lower()
+        if ctype and ("html" in ctype or "text" in ctype or "json" in ctype):
+            return None, img_url
+        saved = save_cover_bytes(resp.content, k, max_width=max_width, quality=quality, overwrite=overwrite)
+        if not saved:
+            return None, img_url
+        try:
+            ver = int(saved.stat().st_mtime)
+            return f"/api/covers/{k}.webp?v={ver}", img_url
+        except OSError:
+            return f"/api/covers/{k}.webp", img_url
+    except Exception:
+        return None, img_url
 
 
 def save_cover_bytes(

@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <title>BookTracker 同人追書伴侶</title>
+  <style>
+    body {
+      width: 310px;
+      margin: 0;
+      padding: 14px;
+      background: #0f172a;
+      color: #f8fafc;
+      font-family: "Segoe UI", "Microsoft JhengHei", sans-serif;
+      font-size: 13px;
+    }
+    h1 { font-size: 15px; margin: 0 0 8px; }
+    .card {
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 10px;
+      padding: 10px;
+      margin-bottom: 10px;
+    }
+    .muted { color: #94a3b8; font-size: 12px; }
+    input {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 6px 8px;
+      border-radius: 7px;
+      border: 1px solid #475569;
+      background: #0b1220;
+      color: #f8fafc;
+      margin-top: 4px;
+    }
+    button {
+      width: 100%;
+      padding: 7px 10px;
+      border-radius: 8px;
+      border: 1px solid #3b82f6;
+      background: #1d4ed8;
+      color: #fff;
+      font-weight: 700;
+      cursor: pointer;
+      margin-top: 6px;
+    }
+    button.sec { background: #334155; border-color: #475569; }
+  </style>
+</head>
+<body>
+  <h1>🎨 BookTracker 同人追書伴侶</h1>
+  <div class="card">
+    <div id="conn-status">⏳ 正在連線本機 BookTracker...</div>
+    <div id="crawl-status" class="muted" style="margin-top:5px;"></div>
+  </div>
+  <div class="card">
+    <label class="muted">本機 BookTracker 網址（預設 http://127.0.0.1:8765）</label>
+    <input type="text" id="inp-base" placeholder="http://127.0.0.1:8765" />
+    <button type="button" id="btn-save">💾 儲存並重新測試連線</button>
+    <button type="button" class="sec" id="btn-open-ui">🌐 開啟 BookTracker 同人社團分頁 ↗</button>
+  </div>
+  <div class="muted">
+    支援站點：Melonbooks（哈密瓜）與 Toranoana（虎之穴，含 R18 站點）。請確認站內 R18 開關已開啟以取得完整書目。
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>
