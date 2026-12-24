@@ -6169,6 +6169,8 @@ def main() -> None:
     app.scheduler.start()  # type: ignore[attr-defined]
     app.barcode_scanner.start()  # type: ignore[attr-defined]
     threading.Timer(6.0, lambda: app.check_release_countdown(False)).start()  # type: ignore[attr-defined]
+    # v4.1.0：開程式 18 秒後自動檢查今日是否尚未跑過每日滴灌，若尚未執行便依設定本數於背景自動補一批（一天最多 1 次）
+    threading.Timer(18.0, lambda: app.run_daily_drip_backfill(False)).start()  # type: ignore[attr-defined]
 
     def _graceful_quit() -> None:
         try:
