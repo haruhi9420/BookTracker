@@ -31,10 +31,10 @@ from core.sync_engine import LocalFirstSyncEngine
 
 
 def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
-    assert app_mod.APP_VERSION == "4.5.1"
-    assert app_mod.REQUIRED_GAS_VERSION == "4.5.0"
+    assert app_mod.APP_VERSION == "4.6.0"
+    assert app_mod.REQUIRED_GAS_VERSION == "4.6.0"
     gas_text = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "4.5.0";' in gas_text
+    assert 'const GAS_VERSION = "4.6.0";' in gas_text
     assert "const COL_SERIES = 23;" in gas_text
     assert "function extractSeriesNameGas_" in gas_text
 
@@ -42,7 +42,7 @@ def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
     assert manifest["version"] == "4.5.0"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert "v4.5.1" in html
+    assert "v4.6.0" in html
     assert "bt_gas_version_unlocked" in html
 
     # 測試 set_cloud_gas_version 單一真相源可立刻清除舊版鎖定狀態
@@ -941,10 +941,10 @@ def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, mo
     import app as app_mod_local
     import time as _time
 
-    assert app_mod_local.APP_VERSION == "4.5.1"
-    assert app_mod_local.REQUIRED_GAS_VERSION == "4.5.0"
+    assert app_mod_local.APP_VERSION == "4.6.0"
+    assert app_mod_local.REQUIRED_GAS_VERSION == "4.6.0"
     gs_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "4.5.0";' in gs_src
+    assert 'const GAS_VERSION = "4.6.0";' in gs_src
 
     monkeypatch.setattr("core.paths.get_app_root", lambda: tmp_path)
     monkeypatch.setattr("core.paths.get_config_path", lambda: tmp_path / "config.json")
@@ -976,7 +976,7 @@ def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, mo
     st = LocalStorage(tmp_path / "data" / "booktracker.db")
     assert st.get_kv("sheet_state") is None or True
     st.set_kv("sheet_state", {
-        "version": "4.5.0",
+        "version": "4.6.0",
         "revision": 3,
         "purchased": [
             {
@@ -1156,7 +1156,7 @@ def test_v450_commercial_theme_calendar_mobile_parity_and_signed_badge():
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for marker in (
-        'const GAS_VERSION = "4.5.0";',
+        'const GAS_VERSION = "4.6.0";',
         "function mobileDeleteBook(",
         "series_statuses: seriesStatuses",
         "toggleMobileTheme",
@@ -1200,7 +1200,7 @@ def test_v451_custom_cover_protection_and_fast_commercial_backfill(tmp_path, mon
     dj_ckey = cover_key_for_book(isbn="", book_key="dj::3", title="測試同人本", record_id="bt_d3")
     st.set_kv("custom_cover_keys", [manual_ckey])
     st.set_kv("sheet_state", {
-        "version": "4.5.0",
+        "version": "4.6.0",
         "revision": 10,
         "purchased": [
             {
@@ -1271,6 +1271,51 @@ def test_v451_custom_cover_protection_and_fast_commercial_backfill(tmp_path, mon
     html_src = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     for m in ("triggerFastCommercialCoversNow", "stopDripBackfillNow", "btn-shelf-drip-stop", "shelf-drip-fill"):
         assert m in html_src
+
+
+def test_v460_four_commercial_themes_and_layout_system():
+    """v4.6.0：驗證電腦端與手機端完整實裝 4 大商業視覺主題（eslite / linear / bookwalker / gallery）× 深淺雙色 × 側欄／網格自由混搭。"""
+    html_src = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    for marker in (
+        'html[data-style="eslite"]',
+        'html[data-style="eslite"][data-theme="light"]',
+        'html[data-style="linear"]',
+        'html[data-style="linear"][data-theme="light"]',
+        'html[data-style="bookwalker"]',
+        'html[data-style="bookwalker"][data-theme="light"]',
+        'html[data-style="gallery"]',
+        'html[data-style="gallery"][data-theme="light"]',
+        'html[data-layout="sidebar"]',
+        'html[data-nb-view="grid"]',
+        'id="sel-theme-style"',
+        'id="btn-layout-toggle"',
+        'id="btn-nb-view-list"',
+        'id="btn-nb-view-grid"',
+        'id="cfg-sec-appearance"',
+        'data-style-card="eslite"',
+        'data-style-card="linear"',
+        'data-style-card="bookwalker"',
+        'data-style-card="gallery"',
+        "BT_STYLE_PRESETS",
+        "window.setThemeStyle",
+        "window.setLayoutMode",
+        "window.setNbViewMode",
+    ):
+        assert marker in html_src, f"web/index.html 缺少 v4.6.0 主題標記：{marker}"
+
+    gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
+    for marker in (
+        'const GAS_VERSION = "4.6.0";',
+        "html[data-style='eslite']",
+        "html[data-style='linear']",
+        "html[data-style='bookwalker']",
+        "html[data-style='gallery']",
+        "id='m-style-sel'",
+        "function setMobileThemeStyle(",
+        "bt_mobile_style",
+        ".bk-cov::after",
+    ):
+        assert marker in gas_src, f"gas/Code.gs 缺少 v4.6.0 手機主題標記：{marker}"
 
 
 

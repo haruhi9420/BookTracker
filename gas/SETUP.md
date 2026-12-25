@@ -1,4 +1,4 @@
-# Google Apps Script（`v4.5.0`）部署與行動 App 啟用指南
+# Google Apps Script（`v4.6.0`）部署與行動 App 啟用指南
 
 只需設定一次，無須付費租用伺服器，就能讓你的個人 Google 試算表化身為 **BookTracker 24 欄藏書雲端資料庫**，並同步啟用免安裝的 **📱 行動 5 分頁全功能 App（`?page=mobile`）**！
 
@@ -8,7 +8,7 @@
 
 1. 在你的 Google 雲端硬碟新建一份 **全新空白 Google 試算表**（不需要手動建立任何分頁或欄位，BookTracker 連線後會自動建立標準 24 欄工作表）。
 2. 點選上方選單：**擴充功能（Extensions）→ Apps Script**。
-3. 刪除編輯器預設程式碼，將本資料夾中的 `Code.gs`（`v4.5.0`）全部複製貼上（亦可直接於 BookTracker 設定頁按「📋 一鍵複製 Code.gs」），按 `Ctrl + S` 儲存。
+3. 刪除編輯器預設程式碼，將本資料夾中的 `Code.gs`（`v4.6.0`）全部複製貼上（亦可直接於 BookTracker 設定頁按「📋 一鍵複製 Code.gs」），按 `Ctrl + S` 儲存。
 4. （選填）若想為連線與手機頁面加設存取密碼，可在程式碼最上方 `const API_TOKEN = "";` 的引號內填入自訂密鑰（例如 `"my-book-2026"`），並於 BookTracker 設定頁填入相同密鑰；`GOOGLE_CSE_API_KEY`／`GOOGLE_CSE_CX` 預設留空即可。
 5. 點選右上角藍色按鈕：**部署（Deploy）→ 新增部署作業（New deployment）**。
 6. 點選左側齒輪圖示，類型選擇 **網頁應用程式（Web app）**：

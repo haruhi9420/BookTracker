@@ -1,7 +1,7 @@
 # 📚 BookTracker 追書小幫手
 
-![Version](https://img.shields.io/badge/version-v4.5.1-blue?style=flat-square)
-![GAS](https://img.shields.io/badge/Google%20Apps%20Script-v4.5.0-16a34a?style=flat-square)
+![Version](https://img.shields.io/badge/version-v4.6.0-blue?style=flat-square)
+![GAS](https://img.shields.io/badge/Google%20Apps%20Script-v4.6.0-16a34a?style=flat-square)
 ![Extension](https://img.shields.io/badge/Browser%20Extension-v4.5.0-f59e0b?style=flat-square)
 ![CI](https://github.com/haruhi9420/BookTracker/actions/workflows/ci.yml/badge.svg)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square)
@@ -9,7 +9,7 @@
 ![License](https://img.shields.io/badge/License-MIT-8b5cf6?style=flat-square)
 
 專為漫畫、輕小說與同人誌收藏者打造的 **全方位追書與個人藏書管家**。  
-所有資料完全儲存在**你自己的 Google 試算表**與**本機 SQLite**（Local-First 本地優先），免月費、免架伺服器、不經第三方雲端，支援 **Windows 桌面版（深色／淺色商業主題）**、**Chrome / Edge 伴侶擴充套件** 與 **免安裝手機 5 分頁行動 App**。
+所有資料完全儲存在**你自己的 Google 試算表**與**本機 SQLite**（Local-First 本地優先），免月費、免架伺服器、不經第三方雲端，支援 **Windows 桌面版（4 大商業級視覺主題 × 深淺雙色 × 側欄／網格自由混搭）**、**Chrome / Edge 伴侶擴充套件** 與 **免安裝手機 5 分頁行動 App**。
 
 > 📖 **完整圖文使用說明書**：[docs/使用說明書.md](docs/使用說明書.md) ｜ **Google Apps Script 部署教學**：[gas/SETUP.md](gas/SETUP.md) ｜ **瀏覽器伴侶擴充套件指南**：[browser_extension/README.md](browser_extension/README.md)
 
@@ -30,11 +30,11 @@
 ## 🚀 5 分鐘快速開始（全新使用者）
 
 ### 步驟 1：下載並解壓縮程式
-前往右側 **[Releases](../../releases)** 下載最新版 `BookTracker_v4.5.1_Windows.zip`，解壓縮至任一資料夾（例如 `D:\BookTracker\`），免安裝 Python。
+前往右側 **[Releases](../../releases)** 下載最新版 `BookTracker_v4.6.0_Windows.zip`，解壓縮至任一資料夾（例如 `D:\BookTracker\`），免安裝 Python。
 
 ### 步驟 2：建立空白 Google 試算表並部署 Apps Script（一次設定）
 1. 在你的 Google 雲端硬碟新建一份 **全新空白 Google 試算表**（免手動建立任何分頁，系統會自動建立標準 24 欄工作表）。
-2. 點選上方選單 **擴充功能（Extensions）→ Apps Script**，將資料夾內 `gas/Code.gs`（`v4.5.0`）全部貼上並按 `Ctrl + S` 儲存。
+2. 點選上方選單 **擴充功能（Extensions）→ Apps Script**，將資料夾內 `gas/Code.gs`（`v4.6.0`）全部貼上並按 `Ctrl + S` 儲存。
 3. 點右上角 **部署（Deploy）→ 新增部署作業（New deployment）** → 類型選 **網頁應用程式（Web app）**：
    - 執行身分（Execute as）：**我（Me）**
    - 誰可以存取（Who has access）：**所有人（Anyone）**
@@ -61,15 +61,15 @@ flowchart LR
         S3["USB-COM / HID 條碼槍<br/>＋ Chrome / Edge 伴侶套件<br/>(哈密瓜・虎之穴・BOOK☆WALKER)"]
     end
 
-    subgraph Core["⚡ BookTracker.exe（Local-First 本機優先・深淺商業雙主題）"]
+    subgraph Core["⚡ BookTracker.exe（Local-First・4 大商業主題自由切換）"]
         C1["SQLite 本機主庫 (<50ms 秒寫)<br/>3 秒自動批次同步＋離線安全護欄"]
         C2["標準 24 欄獨立系列引擎 (A–X)<br/>書架／追蹤／斷集全站即時連動"]
         C3["永久本機 WebP 封面圖庫<br/>雙幣預算＋台銀即時匯率＋行事曆"]
     end
 
-    subgraph Cloud["☁️ 個人 Google 試算表（Apps Script v4.5.0）"]
+    subgraph Cloud["☁️ 個人 Google 試算表（Apps Script v4.6.0）"]
         G1["4 張標準 24 欄工作表 (A–X)<br/>＋ 隱藏系統分頁與雙邊 🔒 保護鎖"]
-        G2["📱 行動 5 分頁全功能 App (?page=mobile)<br/>深淺雙主題・0 消耗查書・書櫃檢視・封面快取"]
+        G2["📱 行動 5 分頁全功能 App (?page=mobile)<br/>4 大商業主題・0 消耗查書・書櫃檢視・封面快取"]
     end
 
     S1 --> C1
@@ -86,7 +86,7 @@ flowchart LR
 
 | 功能模組 | 核心能力 |
 | :--- | :--- |
-| **🎨 商業級深淺雙主題 ＋ 全站流暢介面** | 電腦端與手機端皆提供精緻商業風 **🌙 深色／☀️ 淺色一鍵切換**（自動記憶）；全站支援 **`Ctrl + K` 0ms 全域速查**（內建中文 IME 組字保護）、動態批次操作列與分區快速定位。 |
+| **🎨 4 大商業級視覺主題 ＋ 版面自由混搭** | 電腦端與手機端同步內建 **4 套商業風格**（🏛️ 誠品・Apple Books 精品書店／⬛ Linear 現代 SaaS／🛍️ BOOK☆WALKER 數位書城／🌸 日系和風畫廊）× **🌙 深色／☀️ 淺色**（共 8 種風格組合）；電腦端額外支援 **頂部極簡底線導覽 ⇄ 左側導覽欄（Left Sidebar）** 與 **每日新書 📋 清單 ⇄ 🃏 大封面網格牆** 自由混搭、擬真書脊光澤與 **`Ctrl + K` 0ms 全域速查**。 |
 | **🆕 9 大並發書源 ＋ 大字日曆磚 ＋ 電子新書對照** | 5 執行緒並發抓取誠品、金石堂、東立（含小說官方 `.ics` 行事曆）、台灣角川、青文、尖端、長鴻、台灣東販與博客來（Discord Bot 選配），並整合 **BOOK☆WALKER 電子新書比對**；每張書卡配備 **大字立體日曆磚（年份＋MM/DD＋星期／倒數）**、清晰眉標列、跨店省價差、`🎁 特裝快篩`、完結標示、特別關注鎏金置頂與官方分類黑名單。 |
 | **📐 標準 24 欄獨立架構（A–X）＋ 全面 Local-First** | 原生 24 欄分離 **獨立 `X 系列名`**、`N 載體類型（實體書／電子書／實體+電子）`、閱讀進度、星等評分、書櫃位置、書況、借閱對象、社團、ISBN 與不可變系統 ID；日常寫入 `<50ms` 秒存本機 SQLite 並於 3 秒自動批次推送雲端，內建雙邊 **🔒 分頁保護鎖**、三道跨端防呆與 **♻️ 操作還原中心（本機 15 筆＋雲端回滾庫）**。 |
 | **🖼️ 三視角四大分類藏書書架牆 ＋ 永久 WebP 圖庫** | 支援 **📦 套書卡片（集數範圍、`⚠️ 缺集`、`🏁 完結`）⇄ 📖 單冊書架 ⇄ 🗄️ 實體書櫃地圖** 三視角與 **全部／輕小說／漫畫／同人本** 四大分區；商業社與同人社團分離快搜、`🙈 安全模式` 模糊保護、同人簽名書於封面右下角顯示 **香檳鎏金 `✍️ 簽名` 收藏徽章**、四合一單本封面修正與 48 小時孤兒封面自動清理。 |
@@ -167,6 +167,7 @@ BookTracker/
 <details>
 <summary>📜 展開檢視版本更新紀錄（Changelog）</summary>
 
+- **v4.6.0（2026-12-25）**：全面實裝 **4 大商業級視覺風格自由切換**（🏛️ 誠品・Apple Books 精品書店風／⬛ Linear・Notion 現代 SaaS 風／🛍️ BOOK☆WALKER 數位書城電商風／🌸 日系和風策展畫廊風）× **深淺雙色**（共 8 種組合，電腦端＋手機端同步支援）；新增 **頂部極簡底線導覽 ⇄ 左側導覽欄（Left Sidebar）** 骨架切換與 **每日新書 📋 清單 ⇄ 🃏 大封面書城網格牆** 自由混搭，全站導入克制按鈕層級、擬真書脊光澤與設定頁 4 主題畫廊卡片。
 - **v4.5.1（2026-12-25，免重貼 GAS／免重載擴充套件）**：全面鎖死手動上傳／手動替換封面（`custom_cover_keys`）於背景校正、擴充套件校正與訂單匯入絕不覆蓋；書架升級 **「⚡ 高速補商業書封面」**（4 執行緒並發、無 20/100 本上限、優先直抓既有商品連結、自動排除同人本、每 10 張即時刷新書架並支援隨時暫停），與同人背景補圖互斥防呆不互搶。
 - **v4.5.0（2026-12-25）**：商業級深色／淺色雙主題一鍵切換（電腦＋手機）、每日新書大字立體日曆磚與眉標列排版、全站 10 頁操作流程簡化（動態批次列、追蹤開關自動儲存、分區快跳導覽、書源健康摺疊摘要）、同人書架封面右下角香檳鎏金 `✍️ 簽名` 收藏徽章、手機端新增輕量「🗄️ 書櫃分層檢視」／套書缺集與完結徽章／待購 `🎁 特裝` 快篩與前後綴隱藏／編輯視窗補齊其餘書目欄位與安全刪除、修復手機端入庫補齊第 24 欄 `X 系列名` 與雙幣／雙版本統計，並以全新使用者視角全面重寫 README 與說明書。
 - **v4.4.x（2026-12-25）**：24 欄獨立 `X 系列名` 全站動態連動、台幣／日圓雙幣統計與台灣銀行即時匯率、哈密瓜 R18 無遮罩封面與四階段背景校正（含社團作品清單反查簽名書封面）、同人前後綴非破壞性同步隱藏與自動儲存、單次整表高速批次同步、手機端首次讀取自動快取封面（自訂 `5–1024 MB`）、獨立 GAS 最新版號閘門、瀏覽器套件一鍵覆蓋更新與嚴格雙重版號驗證。

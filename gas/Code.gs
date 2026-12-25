@@ -1,18 +1,17 @@
 /**
- * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v4.5.0）
+ * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v4.6.0）
  * ============================================================
- * v4.5.0 升級重點（行動 24 欄完整對齊・商業深淺雙主題・輕量書櫃檢視・同人封面簽名徽章・雙幣與缺集精準修復）：
- * 1. 修復手機端快速入庫（mobileQuickAddBook）與還原補列自動完整寫入第 24 欄「X 系列名」。
- * 2. 修復手機端統計與待購小計：全面分計台幣 NT$ 與日圓 ¥，並正確區分「實體／電子／雙版本」藏書統計。
- * 3. 手機書架全面升級：支援精緻深色／淺色切換、新增輕量「🗄️ 書櫃」分層檢視、套書顯示集數範圍／⚠️ 缺集／🏁 完結徽章、同人簽名書於封面右下角顯示香檳鎏金「✍️ 簽名」徽章。
- * 4. 手機待購新增「🎁 特裝」快篩並同步套用同人前後綴隱藏；斷集偵測自動排除「已棄坑／暫緩」系列；編輯視窗支援展開更多書目欄位與安全刪除（附雲端回滾備份）。
+ * v4.6.0 升級重點（四大商業級視覺主題自由切換 × 深淺雙色 × 擬真書脊光澤）：
+ * 1. 行動端全面實裝與電腦端一致的 4 套商業視覺風格（🏛️ 誠品・Apple Books 精品書店／⬛ Linear 現代 SaaS／🛍️ BOOK☆WALKER 數位書城／🌸 日系和風畫廊），並支援深色／淺色獨立切換（共 8 種風格組合，自動記憶）。
+ * 2. 行動書架封面升級擬真書脊光澤壓線，底部導覽列、按鈕與卡片色系全面跟隨所選商業主題。
+ * 3. 保留完整 24 欄對齊、輕量書櫃檢視、雙幣統計、同人簽名徽章、離線快取與安全刪除還原機制。
  *
  * 更新部署方式：
  * 1. 全選貼上覆蓋 Code.gs 並按 Ctrl+S 儲存。
  * 2. 右上角「部署」->「管理部署作業」-> 鉛筆編輯 -> 版本選「新版本」->「部署」（原 /exec 網址不變！）。
  */
 
-const GAS_VERSION = "4.5.0";
+const GAS_VERSION = "4.6.0";
 const API_TOKEN = "";
 // （選填）若需啟用 Google Custom Search API 作為最後一層搜尋備援，請填入 API Key 與搜尋引擎 ID（留空即不啟用）
 const GOOGLE_CSE_API_KEY = "";
@@ -4819,10 +4818,18 @@ function buildMobileScannerHtml_() {
   try { webAppUrl = ScriptApp.getService().getUrl() || ""; } catch (_) {}
   return [
     "<!DOCTYPE html><html lang='zh-Hant'><head><meta charset='UTF-8'/><meta name='viewport' content='width=device-width,initial-scale=1,viewport-fit=cover'/>",
-    "<script>(function(){try{if(localStorage.getItem('bt_mobile_theme')==='light')document.documentElement.setAttribute('data-theme','light');}catch(_){}})();</script>",
+    "<script>(function(){try{const s=localStorage.getItem('bt_mobile_style')||'eslite';document.documentElement.setAttribute('data-style',s);if(localStorage.getItem('bt_mobile_theme')==='light')document.documentElement.setAttribute('data-theme','light');}catch(_){}})();</script>",
     "<style>",
-    ":root{--m-bg:#090d16;--m-card:#141c2c;--m-inset:#0c1220;--m-bd:rgba(148,163,184,.22);--m-bd2:rgba(148,163,184,.36);--m-txt:#f8fafc;--m-txt2:#cbd5e1;--m-muted:#94a3b8;--m-link:#93c5fd;--m-bnav:rgba(9,13,22,.96)}",
-    "html[data-theme='light']{--m-bg:#f1f5f9;--m-card:#ffffff;--m-inset:#f8fafc;--m-bd:#e2e8f0;--m-bd2:#cbd5e1;--m-txt:#0f172a;--m-txt2:#334155;--m-muted:#64748b;--m-link:#1d4ed8;--m-bnav:rgba(255,255,255,.96)}",
+    ":root{--m-bg:#090d16;--m-card:#141c2c;--m-inset:#0c1220;--m-bd:rgba(148,163,184,.22);--m-bd2:rgba(148,163,184,.36);--m-txt:#f8fafc;--m-txt2:#cbd5e1;--m-muted:#94a3b8;--m-link:#93c5fd;--m-pri:#2563eb;--m-pfg:#ffffff;--m-psoft:rgba(37,99,235,.18);--m-bnav:rgba(9,13,22,.96)}",
+    "html[data-theme='light']{--m-bg:#f1f5f9;--m-card:#ffffff;--m-inset:#f8fafc;--m-bd:#e2e8f0;--m-bd2:#cbd5e1;--m-txt:#0f172a;--m-txt2:#334155;--m-muted:#64748b;--m-link:#1d4ed8;--m-pri:#2563eb;--m-pfg:#ffffff;--m-psoft:rgba(37,99,235,.12);--m-bnav:rgba(255,255,255,.96)}",
+    "html[data-style='eslite']{--m-bg:#11100f;--m-card:#1a1816;--m-inset:#151311;--m-bd:rgba(217,164,65,.2);--m-bd2:rgba(217,164,65,.36);--m-txt:#f5f2eb;--m-txt2:#d6cfc3;--m-muted:#a39b8f;--m-link:#e8c06a;--m-pri:#d9a441;--m-pfg:#1a1408;--m-psoft:rgba(217,164,65,.18);--m-bnav:rgba(17,16,15,.96)}",
+    "html[data-style='eslite'][data-theme='light']{--m-bg:#f6f3ec;--m-card:#ffffff;--m-inset:#efeae0;--m-bd:#e5ddd0;--m-bd2:#d5c9b6;--m-txt:#1c1917;--m-txt2:#44403c;--m-muted:#6e655a;--m-link:#9a5b13;--m-pri:#a66e22;--m-pfg:#ffffff;--m-psoft:rgba(166,110,34,.13);--m-bnav:rgba(255,255,255,.96)}",
+    "html[data-style='linear']{--m-bg:#09090b;--m-card:#111114;--m-inset:#18181d;--m-bd:rgba(255,255,255,.1);--m-bd2:rgba(255,255,255,.18);--m-txt:#fafafa;--m-txt2:#d4d4d8;--m-muted:#a1a1aa;--m-link:#818cf8;--m-pri:#6366f1;--m-pfg:#ffffff;--m-psoft:rgba(99,102,241,.2);--m-bnav:rgba(9,9,11,.96)}",
+    "html[data-style='linear'][data-theme='light']{--m-bg:#f8f8fa;--m-card:#ffffff;--m-inset:#f2f2f6;--m-bd:#e4e4e7;--m-bd2:#d4d4d8;--m-txt:#09090b;--m-txt2:#3f3f46;--m-muted:#71717a;--m-link:#4f46e5;--m-pri:#4f46e5;--m-pfg:#ffffff;--m-psoft:rgba(79,70,229,.12);--m-bnav:rgba(255,255,255,.96)}",
+    "html[data-style='bookwalker']{--m-bg:#0b1322;--m-card:#131f36;--m-inset:#0e182b;--m-bd:rgba(148,163,184,.2);--m-bd2:rgba(56,189,248,.34);--m-txt:#f8fafc;--m-txt2:#cbd5e1;--m-muted:#94a3b8;--m-link:#38bdf8;--m-pri:#0ea5e9;--m-pfg:#ffffff;--m-psoft:rgba(14,165,233,.2);--m-bnav:rgba(11,19,34,.96)}",
+    "html[data-style='bookwalker'][data-theme='light']{--m-bg:#f2f5fa;--m-card:#ffffff;--m-inset:#eff4fa;--m-bd:#dce4f0;--m-bd2:#c4d2e6;--m-txt:#0f172a;--m-txt2:#334155;--m-muted:#5a6b82;--m-link:#0068d9;--m-pri:#0068d9;--m-pfg:#ffffff;--m-psoft:rgba(0,104,217,.12);--m-bnav:rgba(255,255,255,.96)}",
+    "html[data-style='gallery']{--m-bg:#0e0f19;--m-card:#171828;--m-inset:#121322;--m-bd:rgba(232,121,160,.2);--m-bd2:rgba(232,121,160,.36);--m-txt:#f8f7fc;--m-txt2:#d8d6e8;--m-muted:#9e9cb6;--m-link:#f4a3c1;--m-pri:#e879a0;--m-pfg:#230a15;--m-psoft:rgba(232,121,160,.18);--m-bnav:rgba(14,15,25,.96)}",
+    "html[data-style='gallery'][data-theme='light']{--m-bg:#f9f6fa;--m-card:#ffffff;--m-inset:#f4eff7;--m-bd:#e8dfee;--m-bd2:#d6c7e2;--m-txt:#1f1d2b;--m-txt2:#47435e;--m-muted:#6e6a85;--m-link:#3d4e81;--m-pri:#c0396b;--m-pfg:#ffffff;--m-psoft:rgba(192,57,107,.12);--m-bnav:rgba(255,255,255,.96)}",
     "*{box-sizing:border-box}body{margin:0;padding:10px 10px 128px;background:var(--m-bg);color:var(--m-txt);font-family:'Microsoft JhengHei',system-ui,sans-serif;-webkit-tap-highlight-color:transparent}",
     ".card{background:var(--m-card);border:1px solid var(--m-bd);border-radius:14px;padding:12px;margin-bottom:10px;box-shadow:0 2px 10px rgba(0,0,0,.14)}",
     "html[data-theme='light'] .card{box-shadow:0 2px 8px rgba(15,23,42,.06)}",
@@ -4832,8 +4839,8 @@ function buildMobileScannerHtml_() {
     ".row{display:flex;gap:6px;align-items:center}.col{flex:1;min-width:0}",
     ".btn{flex:1;min-width:0;padding:9px 7px;border:none;border-radius:10px;font-size:.8rem;font-weight:700;cursor:pointer;color:#fff;position:relative;overflow:hidden;text-align:center}",
     ".btn-sm{padding:6px 8px;font-size:.73rem;border-radius:8px;flex:none}",
-    ".btn-blue{background:#2563eb}.btn-green{background:#16a34a}.btn-teal{background:#0f766e}.btn-amber{background:#d97706}.btn-purple{background:#7c3aed}.btn-red{background:#b91c1c}.btn-gray{background:#475569}",
-    "html[data-theme='light'] .btn-gray{background:#e2e8f0;color:#1e293b}",
+    ".btn-blue{background:var(--m-pri);color:var(--m-pfg)}.btn-green{background:#16a34a}.btn-teal{background:#0f766e}.btn-amber{background:#d97706}.btn-purple{background:#7c3aed}.btn-red{background:#b91c1c}.btn-gray{background:var(--m-inset);color:var(--m-txt);border:1px solid var(--m-bd2)}",
+    "html[data-theme='light'] .btn-gray{background:var(--m-inset);color:var(--m-txt);border:1px solid var(--m-bd2)}",
     ".file-overlay{position:absolute;inset:0;width:100%;height:100%;opacity:.001;cursor:pointer;font-size:40px}",
     "#previewImg{max-width:100%;max-height:130px;border-radius:8px;margin-top:7px;display:none;border:1px solid var(--m-bd2)}",
     ".res-box{border-radius:12px;padding:11px;margin-top:9px}.res-red{background:rgba(153,27,27,.42);border:2px solid #ef4444}",
@@ -4862,7 +4869,7 @@ function buildMobileScannerHtml_() {
     ".bk-safe-tag{display:none;position:absolute;inset:0;z-index:3;align-items:center;justify-content:center;font-size:.68rem;font-weight:800;color:#fce7f3;background:rgba(15,23,42,.42);pointer-events:none}",
     ".shelf-grid.safe-blur .bk-tile.is-sens .bk-safe-tag{display:flex}",
     ".mcat-btn{flex:1;min-width:0;padding:6px 2px;border-radius:10px;border:1px solid var(--m-bd2);background:var(--m-inset);color:var(--m-txt2);font-size:.69rem;font-weight:800;cursor:pointer;text-align:center}",
-    ".mcat-btn.on-all{background:#1d4ed8;border-color:#60a5fa;color:#fff}.mcat-btn.on-novel{background:#92400e;border-color:#f59e0b;color:#fef3c7}.mcat-btn.on-manga{background:#0e7490;border-color:#38bdf8;color:#e0f2fe}.mcat-btn.on-doujin{background:#9d174d;border-color:#f472b6;color:#fce7f3}",
+    ".mcat-btn.on-all{background:var(--m-pri);border-color:var(--m-pri);color:var(--m-pfg)}.mcat-btn.on-novel{background:#92400e;border-color:#f59e0b;color:#fef3c7}.mcat-btn.on-manga{background:#0e7490;border-color:#38bdf8;color:#e0f2fe}.mcat-btn.on-doujin{background:#9d174d;border-color:#f472b6;color:#fce7f3}",
     ".ftags{display:flex;flex-wrap:wrap;gap:3px;margin:4px 0 6px;font-size:.68rem}",
     ".fok{padding:1px 4px;border-radius:4px;background:rgba(22,163,74,.25);color:#86efac}.fno{padding:1px 4px;border-radius:4px;background:rgba(71,85,105,.38);color:#94a3b8}",
     ".stack{display:flex;flex-direction:column;gap:6px;margin-top:8px}",
@@ -4897,6 +4904,7 @@ function buildMobileScannerHtml_() {
     ".bk-tile.series-tile{box-shadow:3px 3px 0 #1e293b, 4px 4px 0 #475569}",
     "html[data-theme='light'] .bk-tile.series-tile{box-shadow:3px 3px 0 #e2e8f0, 4px 4px 0 #cbd5e1}",
     ".bk-cov{width:100%;aspect-ratio:2/3;background:linear-gradient(145deg,#1e3a8a,#0f172a);position:relative;overflow:hidden;display:flex;align-items:center;justify-content:center;padding:6px;text-align:center}",
+    ".bk-cov::after{content:'';position:absolute;inset:0 auto 0 0;width:7px;background:linear-gradient(90deg,rgba(0,0,0,.32),rgba(255,255,255,.18) 45%,transparent);z-index:2;pointer-events:none}",
     ".bk-cov img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:1}",
     ".bk-cov-fb{font-size:.71rem;font-weight:800;color:#dbeafe;line-height:1.3;word-break:break-word;z-index:0}",
     ".bk-cov.has-cover .bk-cov-fb{display:none}",
@@ -4915,7 +4923,7 @@ function buildMobileScannerHtml_() {
     ".prog-fill{height:100%;background:linear-gradient(90deg,#22c55e,#3b82f6);transition:width .3s}",
     ".bnav{position:fixed;left:0;right:0;bottom:0;background:var(--m-bnav);border-top:1px solid var(--m-bd);display:flex;padding:5px 4px calc(5px + env(safe-area-inset-bottom));z-index:60;backdrop-filter:blur(10px)}",
     ".bnav-btn{flex:1;min-width:0;border:none;background:transparent;color:var(--m-muted);padding:4px 2px;border-radius:9px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:.66rem;font-weight:800}",
-    ".bnav-btn .ico{font-size:1.12rem;line-height:1}.bnav-btn.on{color:var(--m-link);background:rgba(37,99,235,.16)}",
+    ".bnav-btn .ico{font-size:1.12rem;line-height:1}.bnav-btn.on{color:var(--m-pri);background:var(--m-psoft)}",
     ".basket-bar{position:fixed;left:0;right:0;bottom:58px;background:var(--m-bnav);border-top:2px solid #22c55e;padding:8px 11px;display:none;align-items:center;justify-content:space-between;gap:8px;z-index:55}",
     ".mmodal-bg{position:fixed;inset:0;background:rgba(2,6,23,.78);display:none;align-items:flex-end;justify-content:center;z-index:90;padding:8px}",
     ".mmodal{background:var(--m-card);border:1px solid var(--m-bd2);border-radius:16px 16px 12px 12px;width:100%;max-width:520px;max-height:88vh;overflow-y:auto;padding:13px;color:var(--m-txt)}",
@@ -4927,9 +4935,10 @@ function buildMobileScannerHtml_() {
     "<div class='card' style='padding:10px 11px 9px;'>",
     "<div style='display:flex;align-items:center;justify-content:space-between;gap:6px;'>",
     "<div><h1>📚 BookTracker 行動書庫 v" + GAS_VERSION + "</h1><p class='sub' style='margin:0;'>⚡ 24 欄獨立書架・0 消耗查書・iOS/Android 行事曆・離線快取</p></div>",
-    "<div style='display:flex;gap:5px;align-items:center;'>",
-    "<button type='button' id='m-theme-btn' class='btn btn-sm btn-gray' style='padding:5px 8px;font-size:.7rem;' onclick='toggleMobileTheme()'>☀️</button>",
-    "<button type='button' class='btn btn-sm btn-gray' style='padding:5px 8px;font-size:.7rem;' onclick='syncOfflineCache(true,null,false)'>🔄 同步</button>",
+    "<div style='display:flex;gap:4px;align-items:center;flex-shrink:0;'>",
+    "<select id='m-style-sel' style='width:auto;margin:0;padding:4px 5px;font-size:.69rem;font-weight:700;border-radius:8px;' onchange='setMobileThemeStyle(this.value)' title='切換四大商業風格'><option value='eslite'>🏛️ 書店</option><option value='linear'>⬛ SaaS</option><option value='bookwalker'>🛍️ 書城</option><option value='gallery'>🌸 畫廊</option></select>",
+    "<button type='button' id='m-theme-btn' class='btn btn-sm btn-gray' style='padding:5px 7px;font-size:.7rem;' onclick='toggleMobileTheme()'>☀️</button>",
+    "<button type='button' class='btn btn-sm btn-gray' style='padding:5px 7px;font-size:.7rem;' onclick='syncOfflineCache(true,null,false)'>🔄</button>",
     "</div>",
     "</div>",
     "<div id='offlineBar' style='margin-top:6px;padding:4px 8px;border-radius:7px;background:var(--m-inset);border:1px solid var(--m-bd);font-size:.69rem;color:var(--m-link);'><span id='offlineStatus'>☁️ 正在檢查本機表單快取...</span></div>",
@@ -5054,7 +5063,8 @@ function buildMobileScannerHtml_() {
     "let _mTab='scan'; let _wlData={physical:[],ebook:[]}; let _purData=[]; let _trackedData=[]; let _nbSnap={newbooks:[],budget:{},tracked_summary:[]};",
     "let _wlKind='physical'; let _wlRelMode='released'; let _wlSpecialOnly=false; let _purKind='all'; let _purLimit=90; let _basket={}; let _seriesStatuses={};",
     "let _mShelfCat='all'; let _mSafeMode=(localStorage.getItem('bt_mobile_safe_blur_v1')==='1'); let _mCircleCounts={};",
-    "function syncMobileThemeBtn(){const b=document.getElementById('m-theme-btn'); if(!b)return; const isL=document.documentElement.getAttribute('data-theme')==='light'; b.textContent=isL?'🌙':'☀️';}",
+    "function syncMobileThemeBtn(){const b=document.getElementById('m-theme-btn'); if(b){const isL=document.documentElement.getAttribute('data-theme')==='light'; b.textContent=isL?'🌙':'☀️';} const s=document.getElementById('m-style-sel'); if(s){s.value=document.documentElement.getAttribute('data-style')||'eslite';}}",
+    "function setMobileThemeStyle(st){const v=(st==='linear'||st==='bookwalker'||st==='gallery')?st:'eslite'; document.documentElement.setAttribute('data-style',v); try{localStorage.setItem('bt_mobile_style',v);}catch(_){} syncMobileThemeBtn();}",
     "function toggleMobileTheme(){const isL=document.documentElement.getAttribute('data-theme')==='light'; if(isL){document.documentElement.removeAttribute('data-theme'); try{localStorage.setItem('bt_mobile_theme','dark');}catch(_){}} else{document.documentElement.setAttribute('data-theme','light'); try{localStorage.setItem('bt_mobile_theme','light');}catch(_){}} syncMobileThemeBtn();}",
     "syncMobileThemeBtn();",
     "function isMobileSpecialBook(x){const hay=String((x&&x.edition)||'')+' '+String((x&&x.title)||''); return /(?:特裝|限定|首刷|附錄|豪華|特典|典藏|愛藏)/i.test(hay);}",

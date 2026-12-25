@@ -5,7 +5,18 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>📚 BookTracker 追書小幫手</title>
   <script>
-    (function(){try{const t=localStorage.getItem("bt_theme");if(t==="light")document.documentElement.setAttribute("data-theme","light");}catch(_){}})();
+    (function(){
+      try{
+        const s=localStorage.getItem("bt_style")||"eslite";
+        const t=localStorage.getItem("bt_theme")||"dark";
+        const l=localStorage.getItem("bt_layout")||(s==="linear"?"sidebar":"top");
+        const v=localStorage.getItem("bt_nb_view")||(s==="bookwalker"?"grid":"list");
+        document.documentElement.setAttribute("data-style",s);
+        if(t==="light")document.documentElement.setAttribute("data-theme","light");
+        document.documentElement.setAttribute("data-layout",l);
+        document.documentElement.setAttribute("data-nb-view",v);
+      }catch(_){}
+    })();
   </script>
   <style>
     :root {
@@ -2409,6 +2420,747 @@
     html[data-theme="light"] .conflict-item { background: #f8fafc; border-color: #cbd5e1; }
     html[data-theme="light"] .legend-bar { background: #f8fafc; border-color: #e2e8f0; }
     html[data-theme="light"] .legend-chip { color: #475569; }
+
+    /* ==================== v4.6.0 四大商業級視覺風格系統（4 主題 × 深淺雙色 × 側欄／網格自由混搭） ==================== */
+    :root {
+      --primary-fg: #ffffff;
+      --primary-soft: rgba(59, 130, 246, 0.16);
+      --price-color: #4ade80;
+      --cal-head-bg: #1e3a8a;
+      --cal-head-fg: #dbeafe;
+      --sidebar-w: 236px;
+    }
+
+    /* ── 方向 A｜誠品・Apple Books 精品人文書店風（eslite）── */
+    html[data-style="eslite"] {
+      --bg: #11100F;
+      --bg-glow: radial-gradient(ellipse 80% 42% at 50% -10%, rgba(217, 164, 65, 0.12), transparent 68%);
+      --panel: #1A1816;
+      --panel-solid: #1A1816;
+      --panel-2: #24211E;
+      --surface-inset: #151311;
+      --border: rgba(217, 164, 65, 0.18);
+      --border-strong: rgba(217, 164, 65, 0.34);
+      --text: #F5F2EB;
+      --text-2: #D6CFC3;
+      --muted: #A39B8F;
+      --primary: #D9A441;
+      --primary-hover: #E5B454;
+      --primary-fg: #1A1408;
+      --primary-soft: rgba(217, 164, 65, 0.16);
+      --accent: #E8C06A;
+      --accent-bg: rgba(217, 164, 65, 0.14);
+      --price-color: #E8C06A;
+      --cal-head-bg: #2E2516;
+      --cal-head-fg: #F6D88C;
+      --header-bg: rgba(17, 16, 15, 0.92);
+      --link: #E8C06A;
+      --shadow-card: 0 6px 22px rgba(0, 0, 0, 0.34);
+      --shadow-hover: 0 12px 30px rgba(0, 0, 0, 0.48);
+    }
+    html[data-style="eslite"][data-theme="light"] {
+      --bg: #F6F3EC;
+      --bg-glow: radial-gradient(ellipse 80% 38% at 50% -10%, rgba(166, 110, 34, 0.08), transparent 68%);
+      --panel: #FFFFFF;
+      --panel-solid: #FFFFFF;
+      --panel-2: #F0EBE0;
+      --surface-inset: #EFEAE0;
+      --border: #E5DDD0;
+      --border-strong: #D5C9B6;
+      --text: #1C1917;
+      --text-2: #44403C;
+      --muted: #6E655A;
+      --primary: #A66E22;
+      --primary-hover: #8C5B19;
+      --primary-fg: #FFFFFF;
+      --primary-soft: rgba(166, 110, 34, 0.12);
+      --accent: #9A3412;
+      --accent-bg: rgba(166, 110, 34, 0.1);
+      --price-color: #9A3412;
+      --cal-head-bg: #292524;
+      --cal-head-fg: #FDE68A;
+      --header-bg: rgba(255, 255, 255, 0.94);
+      --link: #9A5B13;
+      --shadow-card: 0 4px 18px rgba(41, 37, 36, 0.06);
+      --shadow-hover: 0 10px 26px rgba(41, 37, 36, 0.12);
+    }
+
+    /* ── 方向 B｜Linear・Notion 現代 SaaS 風（linear）── */
+    html[data-style="linear"] {
+      --bg: #09090B;
+      --bg-glow: radial-gradient(ellipse 75% 40% at 50% -10%, rgba(99, 102, 241, 0.13), transparent 65%);
+      --panel: #111114;
+      --panel-solid: #111114;
+      --panel-2: #18181D;
+      --surface-inset: #0E0E11;
+      --border: rgba(255, 255, 255, 0.09);
+      --border-strong: rgba(255, 255, 255, 0.18);
+      --text: #FAFAFA;
+      --text-2: #D4D4D8;
+      --muted: #A1A1AA;
+      --primary: #6366F1;
+      --primary-hover: #4F46E5;
+      --primary-fg: #FFFFFF;
+      --primary-soft: rgba(99, 102, 241, 0.18);
+      --accent: #818CF8;
+      --accent-bg: rgba(99, 102, 241, 0.16);
+      --price-color: #4ADE80;
+      --cal-head-bg: #1E1B4B;
+      --cal-head-fg: #C7D2FE;
+      --header-bg: rgba(9, 9, 11, 0.92);
+      --link: #818CF8;
+      --shadow-card: 0 6px 22px rgba(0, 0, 0, 0.42);
+      --shadow-hover: 0 12px 28px rgba(0, 0, 0, 0.56);
+    }
+    html[data-style="linear"][data-theme="light"] {
+      --bg: #F8F8FA;
+      --bg-glow: radial-gradient(ellipse 75% 36% at 50% -10%, rgba(79, 70, 229, 0.07), transparent 65%);
+      --panel: #FFFFFF;
+      --panel-solid: #FFFFFF;
+      --panel-2: #F2F2F6;
+      --surface-inset: #F4F4F7;
+      --border: #E4E4E7;
+      --border-strong: #D4D4D8;
+      --text: #09090B;
+      --text-2: #3F3F46;
+      --muted: #71717A;
+      --primary: #4F46E5;
+      --primary-hover: #4338CA;
+      --primary-fg: #FFFFFF;
+      --primary-soft: rgba(79, 70, 229, 0.11);
+      --accent: #4F46E5;
+      --accent-bg: rgba(79, 70, 229, 0.1);
+      --price-color: #15803D;
+      --cal-head-bg: #18181B;
+      --cal-head-fg: #FFFFFF;
+      --header-bg: rgba(255, 255, 255, 0.94);
+      --link: #4F46E5;
+      --shadow-card: 0 2px 12px rgba(9, 9, 11, 0.05);
+      --shadow-hover: 0 10px 24px rgba(9, 9, 11, 0.1);
+    }
+
+    /* ── 方向 C｜BOOK☆WALKER 數位書城電商風（bookwalker）── */
+    html[data-style="bookwalker"] {
+      --bg: #0B1322;
+      --bg-glow: radial-gradient(ellipse 80% 42% at 50% -10%, rgba(14, 165, 233, 0.14), transparent 68%);
+      --panel: #131F36;
+      --panel-solid: #131F36;
+      --panel-2: #1A2A47;
+      --surface-inset: #0E182B;
+      --border: rgba(148, 163, 184, 0.18);
+      --border-strong: rgba(56, 189, 248, 0.32);
+      --text: #F8FAFC;
+      --text-2: #CBD5E1;
+      --muted: #94A3B8;
+      --primary: #0EA5E9;
+      --primary-hover: #0284C7;
+      --primary-fg: #FFFFFF;
+      --primary-soft: rgba(14, 165, 233, 0.18);
+      --accent: #FB7185;
+      --accent-bg: rgba(251, 113, 133, 0.16);
+      --price-color: #FB7185;
+      --cal-head-bg: #0369A1;
+      --cal-head-fg: #E0F2FE;
+      --header-bg: rgba(11, 19, 34, 0.94);
+      --link: #38BDF8;
+      --shadow-card: 0 6px 22px rgba(2, 6, 23, 0.36);
+      --shadow-hover: 0 12px 28px rgba(2, 6, 23, 0.5);
+    }
+    html[data-style="bookwalker"][data-theme="light"] {
+      --bg: #F2F5FA;
+      --bg-glow: radial-gradient(ellipse 80% 38% at 50% -10%, rgba(0, 104, 217, 0.08), transparent 68%);
+      --panel: #FFFFFF;
+      --panel-solid: #FFFFFF;
+      --panel-2: #EBF1F8;
+      --surface-inset: #EFF4FA;
+      --border: #DCE4F0;
+      --border-strong: #C4D2E6;
+      --text: #0F172A;
+      --text-2: #334155;
+      --muted: #5A6B82;
+      --primary: #0068D9;
+      --primary-hover: #0054B2;
+      --primary-fg: #FFFFFF;
+      --primary-soft: rgba(0, 104, 217, 0.11);
+      --accent: #E11D48;
+      --accent-bg: rgba(225, 29, 72, 0.1);
+      --price-color: #E11D48;
+      --cal-head-bg: #0068D9;
+      --cal-head-fg: #FFFFFF;
+      --header-bg: rgba(255, 255, 255, 0.95);
+      --link: #0068D9;
+      --shadow-card: 0 4px 16px rgba(15, 23, 42, 0.06);
+      --shadow-hover: 0 10px 24px rgba(15, 23, 42, 0.11);
+    }
+
+    /* ── 方向 D｜日系和風策展畫廊風（gallery）── */
+    html[data-style="gallery"] {
+      --bg: #0E0F19;
+      --bg-glow: radial-gradient(ellipse 80% 42% at 50% -10%, rgba(232, 121, 160, 0.13), transparent 68%);
+      --panel: #171828;
+      --panel-solid: #171828;
+      --panel-2: #212338;
+      --surface-inset: #121322;
+      --border: rgba(232, 121, 160, 0.18);
+      --border-strong: rgba(232, 121, 160, 0.34);
+      --text: #F8F7FC;
+      --text-2: #D8D6E8;
+      --muted: #9E9CB6;
+      --primary: #E879A0;
+      --primary-hover: #F28FB2;
+      --primary-fg: #230A15;
+      --primary-soft: rgba(232, 121, 160, 0.17);
+      --accent: #C084FC;
+      --accent-bg: rgba(192, 132, 252, 0.16);
+      --price-color: #F9A8D4;
+      --cal-head-bg: #31203B;
+      --cal-head-fg: #FBCFE8;
+      --header-bg: rgba(14, 15, 25, 0.92);
+      --link: #F4A3C1;
+      --shadow-card: 0 8px 26px rgba(8, 8, 18, 0.4);
+      --shadow-hover: 0 14px 32px rgba(8, 8, 18, 0.54);
+    }
+    html[data-style="gallery"][data-theme="light"] {
+      --bg: #F9F6FA;
+      --bg-glow: radial-gradient(ellipse 80% 38% at 50% -10%, rgba(192, 57, 107, 0.08), transparent 68%);
+      --panel: #FFFFFF;
+      --panel-solid: #FFFFFF;
+      --panel-2: #F2ECF6;
+      --surface-inset: #F4EFF7;
+      --border: #E8DFEE;
+      --border-strong: #D6C7E2;
+      --text: #1F1D2B;
+      --text-2: #47435E;
+      --muted: #6E6A85;
+      --primary: #C0396B;
+      --primary-hover: #A32D58;
+      --primary-fg: #FFFFFF;
+      --primary-soft: rgba(192, 57, 107, 0.11);
+      --accent: #3D4E81;
+      --accent-bg: rgba(61, 78, 129, 0.1);
+      --price-color: #BE123C;
+      --cal-head-bg: #3D4E81;
+      --cal-head-fg: #FFFFFF;
+      --header-bg: rgba(255, 255, 255, 0.94);
+      --link: #3D4E81;
+      --shadow-card: 0 4px 18px rgba(31, 29, 43, 0.06);
+      --shadow-hover: 0 10px 26px rgba(31, 29, 43, 0.11);
+    }
+
+    /* ── 商業級導覽列（頂部極簡底線分頁）── */
+    header {
+      padding: 12px clamp(14px, 2vw, 28px) 0;
+      box-shadow: 0 2px 14px rgba(0, 0, 0, 0.08);
+    }
+    .header-inner { gap: 8px; }
+    nav {
+      padding: 0;
+      gap: 4px;
+      background: transparent !important;
+      border: none !important;
+      border-radius: 0;
+    }
+    .tab-btn {
+      padding: 7px 10px 9px;
+      border: none;
+      border-bottom: 2.5px solid transparent;
+      border-radius: 8px 8px 0 0;
+      color: var(--muted);
+      background: transparent;
+      font-size: 0.82rem;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .tab-btn:hover {
+      color: var(--text);
+      background: var(--primary-soft);
+    }
+    .tab-btn.active {
+      color: var(--primary) !important;
+      background: transparent !important;
+      border-bottom-color: var(--primary) !important;
+      box-shadow: none !important;
+      font-weight: 800;
+    }
+    .theme-style-sel {
+      padding: 5px 10px !important;
+      font-size: 0.8rem !important;
+      font-weight: 700;
+      border-radius: 8px !important;
+      background: var(--panel-2) !important;
+      color: var(--text) !important;
+      border: 1px solid var(--border-strong) !important;
+      cursor: pointer;
+    }
+    .theme-style-sel:hover { border-color: var(--primary) !important; }
+
+    /* ── 骨架切換：左側導覽欄模式（Left Sidebar，大螢幕自動展開）── */
+    @media (min-width: 1024px) {
+      html[data-layout="sidebar"] header {
+        position: fixed;
+        top: 0;
+        left: 0;
+        bottom: 0;
+        width: var(--sidebar-w);
+        padding: 16px 12px;
+        border-bottom: none;
+        border-right: 1px solid var(--border);
+        background: var(--panel-solid);
+        box-shadow: 4px 0 22px rgba(0, 0, 0, 0.14);
+        overflow-y: auto;
+        align-items: stretch;
+        z-index: 40;
+      }
+      html[data-layout="sidebar"] .header-inner {
+        height: 100%;
+        max-width: none;
+        gap: 12px;
+      }
+      html[data-layout="sidebar"] .header-top-row {
+        display: contents;
+      }
+      html[data-layout="sidebar"] .brand {
+        order: 1;
+        font-size: 1.04rem;
+        padding: 4px 8px 10px;
+        border-bottom: 1px solid var(--border);
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      html[data-layout="sidebar"] nav {
+        order: 2;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 3px;
+        flex: 1;
+      }
+      html[data-layout="sidebar"] .tab-btn {
+        text-align: left;
+        padding: 8px 11px;
+        border-bottom: none !important;
+        border-radius: 9px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+      html[data-layout="sidebar"] .tab-btn.active {
+        background: var(--primary-soft) !important;
+        color: var(--primary) !important;
+      }
+      html[data-layout="sidebar"] .header-actions {
+        order: 3;
+        margin-top: auto;
+        padding-top: 12px;
+        border-top: 1px solid var(--border);
+        display: grid !important;
+        grid-template-columns: 1fr 1fr;
+        gap: 6px !important;
+      }
+      html[data-layout="sidebar"] .header-actions .theme-style-sel,
+      html[data-layout="sidebar"] .header-actions #btn-sync-pill,
+      html[data-layout="sidebar"] .header-actions #btn-sync-sheet-top,
+      html[data-layout="sidebar"] .header-actions #btn-global-search,
+      html[data-layout="sidebar"] .header-actions #btn-open-sheet-top {
+        grid-column: 1 / -1;
+        width: 100%;
+        justify-content: center;
+      }
+      html[data-layout="sidebar"] main {
+        margin: 18px 0 18px var(--sidebar-w);
+        width: calc(100% - var(--sidebar-w));
+        max-width: none;
+        padding: 0 clamp(18px, 2.4vw, 34px);
+      }
+      html[data-layout="sidebar"] .action-bar {
+        left: var(--sidebar-w);
+      }
+    }
+
+    /* ── 克制的商業級按鈕層級（消除彩虹按鈕海）── */
+    .btn {
+      background: var(--panel-2);
+      color: var(--text);
+      border-color: var(--border-strong);
+      box-shadow: none;
+    }
+    .btn:hover {
+      border-color: var(--primary);
+      background: var(--panel-2);
+      filter: brightness(1.05);
+    }
+    html[data-theme="light"] .btn {
+      background: var(--panel);
+      color: var(--text);
+      border-color: var(--border-strong);
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+    html[data-theme="light"] .btn:hover {
+      background: var(--panel-2);
+      border-color: var(--primary);
+      filter: none;
+    }
+    .btn-primary,
+    html[data-theme="light"] .btn-primary {
+      background: var(--primary) !important;
+      color: var(--primary-fg) !important;
+      border-color: transparent !important;
+      box-shadow: 0 2px 10px var(--primary-soft) !important;
+    }
+    .btn-primary:hover,
+    html[data-theme="light"] .btn-primary:hover {
+      background: var(--primary-hover) !important;
+      filter: none;
+    }
+    .btn-accent,
+    html[data-theme="light"] .btn-accent {
+      background: var(--primary-soft);
+      color: var(--primary);
+      border-color: var(--border-strong);
+    }
+    .btn-accent:hover,
+    html[data-theme="light"] .btn-accent:hover {
+      background: var(--primary);
+      color: var(--primary-fg);
+      border-color: transparent;
+      filter: none;
+    }
+    .btn-discord,
+    html[data-theme="light"] .btn-discord {
+      background: var(--panel-2);
+      color: var(--text);
+      border-color: var(--border-strong);
+    }
+    .btn-discord:hover,
+    html[data-theme="light"] .btn-discord:hover {
+      border-color: #6366f1;
+      color: var(--text);
+      filter: none;
+    }
+    .btn-success {
+      background: rgba(22, 163, 74, 0.16);
+      color: #4ade80;
+      border-color: rgba(34, 197, 94, 0.42);
+    }
+    html[data-theme="light"] .btn-success {
+      background: #15803d;
+      color: #ffffff;
+      border-color: transparent;
+    }
+    .btn-warn {
+      background: rgba(217, 119, 6, 0.16);
+      color: #fbbf24;
+      border-color: rgba(245, 158, 11, 0.42);
+    }
+    html[data-theme="light"] .btn-warn {
+      background: #fffbeb;
+      color: #b45309;
+      border-color: #f59e0b;
+    }
+    .btn-danger,
+    html[data-theme="light"] .btn-danger {
+      background: #dc2626;
+      color: #ffffff;
+      border-color: transparent;
+    }
+
+    /* ── 全站元件跟隨主題語意色（零舊版藍殘留）── */
+    input[type="text"]:focus, input[type="number"]:focus, input[type="password"]:focus, select:focus, textarea:focus {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px var(--primary-soft);
+    }
+    .subtab-btn.active {
+      background: var(--primary);
+      color: var(--primary-fg);
+      border-color: transparent;
+      box-shadow: 0 2px 8px var(--primary-soft);
+    }
+    .quick-jump-pill:hover {
+      border-color: var(--primary);
+      background: var(--primary);
+      color: var(--primary-fg);
+    }
+    .book-row:hover { border-color: var(--primary); }
+    .book-price .price-sale,
+    html[data-theme="light"] .book-price .price-sale { color: var(--price-color); }
+    .date-box,
+    html[data-theme="light"] .date-box {
+      background: var(--surface-inset);
+      border-color: var(--border-strong);
+    }
+    .date-box .yr,
+    html[data-theme="light"] .date-box .yr {
+      background: var(--cal-head-bg);
+      color: var(--cal-head-fg);
+    }
+    .status-pill, .special-toggle-pill, .wl-rel-pill, .pub-preset-chip,
+    .genre-chk-chip, .ms-subtab-btn, .scan-mode-pill, .pub-dropdown-btn {
+      background: var(--surface-inset);
+      color: var(--text-2);
+      border-color: var(--border);
+    }
+    .status-pill:hover, .special-toggle-pill:hover, .wl-rel-pill:hover,
+    .pub-preset-chip:hover, .pub-dropdown-btn:hover {
+      border-color: var(--primary);
+      color: var(--text);
+    }
+    .status-pill.active-all,
+    html[data-theme="light"] .status-pill.active-all,
+    .shelf-cat-tab.active[data-cat="all"] {
+      background: var(--primary) !important;
+      border-color: var(--primary) !important;
+      color: var(--primary-fg) !important;
+    }
+    .ms-subtab-btn.active {
+      background: var(--primary-soft);
+      border-color: var(--primary);
+      color: var(--primary);
+    }
+    .stat-box, .sched-box, .priority-item, .weight-box, .bv-top,
+    .bv-cand-card, .eb-cover-panel, .eb-cover-cand, .progress-track,
+    pre.code-box, .pub-dropdown-panel, .modal-dialog, #toast,
+    .cal-cell, .kpi-card, .shelf-card, .cab-card, .conflict-item,
+    html[data-theme="light"] .stat-box,
+    html[data-theme="light"] .sched-box,
+    html[data-theme="light"] .priority-item,
+    html[data-theme="light"] .weight-box,
+    html[data-theme="light"] .bv-top,
+    html[data-theme="light"] .bv-cand-card,
+    html[data-theme="light"] .eb-cover-panel,
+    html[data-theme="light"] .eb-cover-cand,
+    html[data-theme="light"] .progress-track,
+    html[data-theme="light"] pre.code-box,
+    html[data-theme="light"] .pub-dropdown-panel,
+    html[data-theme="light"] .modal-dialog,
+    html[data-theme="light"] #toast,
+    html[data-theme="light"] .cal-cell,
+    html[data-theme="light"] .kpi-card,
+    html[data-theme="light"] .shelf-card,
+    html[data-theme="light"] .cab-card {
+      background: var(--panel);
+      border-color: var(--border);
+      color: var(--text);
+    }
+    .shelf-cat-bar, html[data-theme="light"] .shelf-cat-bar {
+      background: var(--surface-inset);
+      border-color: var(--border);
+    }
+    .shelf-cat-tab, html[data-theme="light"] .shelf-cat-tab {
+      background: var(--panel);
+      color: var(--text-2);
+      border-color: var(--border);
+    }
+    .shelf-title, html[data-theme="light"] .shelf-title { color: var(--text); }
+    .shelf-sub, html[data-theme="light"] .shelf-sub { color: var(--muted); }
+    .shelf-card:hover { border-color: var(--primary); }
+    .shelf-wall.cat-novel .shelf-card,
+    .shelf-wall.cat-manga .shelf-card,
+    .shelf-wall.cat-doujin .shelf-card {
+      background: var(--panel);
+    }
+    .settings-save-bar,
+    html[data-theme="light"] .settings-save-bar {
+      background: var(--header-bg);
+      border-color: var(--primary);
+    }
+    .action-bar, html[data-theme="light"] .action-bar {
+      background: var(--header-bg);
+      border-top-color: var(--border-strong);
+      color: var(--text);
+    }
+    .log-stream, html[data-theme="light"] .log-stream {
+      background: var(--surface-inset);
+      border-color: var(--border);
+    }
+    .log-row, html[data-theme="light"] .log-row { border-bottom-color: var(--border); }
+    .log-row:hover, html[data-theme="light"] .log-row:hover { background: var(--panel-2); }
+    .log-msg, html[data-theme="light"] .log-msg { color: var(--text); }
+    .log-cat, html[data-theme="light"] .log-cat { background: var(--panel-2); color: var(--text-2); }
+    .log-details, html[data-theme="light"] .log-details { background: var(--panel); border-color: var(--border); color: var(--text-2); }
+    th, html[data-theme="light"] th { background: var(--panel-2); color: var(--text-2); }
+    tr:hover td, html[data-theme="light"] tr:hover td { background: var(--primary-soft); }
+    .sched-box h3, .bv-field label,
+    html[data-theme="light"] .sched-box h3,
+    html[data-theme="light"] .bv-field label { color: var(--primary); }
+    .legend-bar, html[data-theme="light"] .legend-bar { background: var(--surface-inset); border-color: var(--border); }
+    .cab-tier, html[data-theme="light"] .cab-tier { background: var(--surface-inset); border-color: var(--border); }
+    .cab-tier-title, html[data-theme="light"] .cab-tier-title { color: var(--primary); }
+    .sync-pill { background: var(--surface-inset); border-color: var(--border-strong); }
+
+    /* ── 擬真書脊光澤壓線（實體書質感）── */
+    .cover-wrap, .shelf-cov { overflow: hidden; border-radius: 8px; }
+    .shelf-cov { border-radius: 0; }
+    .cover-wrap::after, .shelf-cov::after {
+      content: "";
+      position: absolute;
+      inset: 0 auto 0 0;
+      width: 9px;
+      background: linear-gradient(90deg, rgba(0,0,0,0.34), rgba(255,255,255,0.2) 42%, rgba(0,0,0,0.08) 72%, transparent);
+      z-index: 2;
+      pointer-events: none;
+    }
+
+    /* ── 每日新書「🃏 大封面書城網格牆 ⇄ 📋 清單」一鍵切換 ── */
+    .nb-view-seg {
+      display: inline-flex;
+      border-radius: 9px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-inset);
+      padding: 2px;
+      gap: 2px;
+    }
+    .nb-view-btn {
+      padding: 4px 10px;
+      border: none;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--muted);
+      font-size: 0.78rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.14s;
+    }
+    .nb-view-btn:hover { color: var(--text); }
+    .nb-view-btn.active {
+      background: var(--primary);
+      color: var(--primary-fg);
+    }
+    html[data-nb-view="grid"] #newbooks-list.book-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+      gap: 15px;
+      align-items: stretch;
+    }
+    html[data-nb-view="grid"] #newbooks-list .section-divider,
+    html[data-nb-view="grid"] #newbooks-list > .card {
+      grid-column: 1 / -1;
+    }
+    html[data-nb-view="grid"] #newbooks-list .book-row {
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      padding: 0;
+      gap: 0;
+      border-radius: 14px;
+      border-left-width: 1px;
+      border-top-width: 4px;
+    }
+    html[data-nb-view="grid"] #newbooks-list .book-row.is-phys-row { border-top-color: #3b82f6; }
+    html[data-nb-view="grid"] #newbooks-list .book-row.is-ebook-row { border-top-color: #10b981; }
+    html[data-nb-view="grid"] #newbooks-list .pub-watermark { display: none; }
+    html[data-nb-view="grid"] #newbooks-list .book-chk {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      z-index: 5;
+      width: 20px;
+      height: 20px;
+      margin: 0;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+    }
+    html[data-nb-view="grid"] #newbooks-list .date-box {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      z-index: 5;
+      width: 68px;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
+    }
+    html[data-nb-view="grid"] #newbooks-list .date-box .yr { font-size: 0.62rem; padding: 2px; }
+    html[data-nb-view="grid"] #newbooks-list .date-box .md { font-size: 1.05rem; padding: 3px 2px 1px; }
+    html[data-nb-view="grid"] #newbooks-list .date-box .wk { font-size: 0.6rem; padding-bottom: 3px; }
+    html[data-nb-view="grid"] #newbooks-list .cover-wrap {
+      width: 100%;
+      height: 212px;
+      border-radius: 0;
+      background: var(--surface-inset);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 12px;
+    }
+    html[data-nb-view="grid"] #newbooks-list .cover-wrap::after { display: none; }
+    html[data-nb-view="grid"] #newbooks-list .book-cover,
+    html[data-nb-view="grid"] #newbooks-list .cover-fallback {
+      width: 132px;
+      height: 186px;
+      border-radius: 7px;
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.32);
+    }
+    html[data-nb-view="grid"] #newbooks-list .book-info {
+      padding: 12px 14px 10px;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+    }
+    html[data-nb-view="grid"] #newbooks-list .book-title {
+      font-size: 0.96rem;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    html[data-nb-view="grid"] #newbooks-list .book-meta {
+      font-size: 0.77rem;
+      gap: 4px 8px;
+      margin-top: 6px;
+    }
+    html[data-nb-view="grid"] #newbooks-list .book-price {
+      padding: 9px 14px 12px;
+      border-top: 1px solid var(--border);
+      text-align: left;
+      min-width: 0;
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 4px 8px;
+    }
+    html[data-nb-view="grid"] #newbooks-list .book-price .price-sale { font-size: 1.16rem; }
+
+    /* ── 設定頁：4 大視覺主題畫廊卡片 ── */
+    .theme-gallery-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 12px;
+      margin-top: 10px;
+    }
+    .theme-pick-card {
+      text-align: left;
+      padding: 13px 14px;
+      border-radius: 13px;
+      border: 1.5px solid var(--border);
+      background: var(--surface-inset);
+      color: var(--text);
+      cursor: pointer;
+      transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .theme-pick-card:hover {
+      transform: translateY(-2px);
+      border-color: var(--primary);
+    }
+    .theme-pick-card.active {
+      border-color: var(--primary);
+      background: var(--primary-soft);
+      box-shadow: 0 0 0 2px var(--primary-soft);
+    }
+    .theme-swatch-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .theme-swatches { display: flex; gap: 5px; }
+    .theme-swatch {
+      width: 14px;
+      height: 14px;
+      border-radius: 999px;
+      border: 1px solid rgba(128, 128, 128, 0.4);
+      display: inline-block;
+    }
   </style>
 </head>
 <body>
@@ -2417,14 +3169,21 @@
       <div class="header-top-row">
         <div class="brand" style="margin-bottom:0;">
           📚 BookTracker 追書小幫手
-          <span id="header-version-badge" class="badge badge-blue" style="font-size:0.74rem;vertical-align:middle;">v4.5.1</span>
+          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v4.6.0</span>
         </div>
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <button type="button" id="btn-theme-toggle" class="btn btn-sm" onclick="toggleThemeMode()" title="切換精緻商業風深色／淺色主題（自動記憶）">☀️ 淺色</button>
+        <div class="header-actions" style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+          <select id="sel-theme-style" class="theme-style-sel" onchange="setThemeStyle(this.value, true)" title="自由切換 4 套商業級網站視覺風格（自動記憶）">
+            <option value="eslite">🏛️ 精品書店風</option>
+            <option value="linear">⬛ 現代 SaaS 風</option>
+            <option value="bookwalker">🛍️ 數位書城風</option>
+            <option value="gallery">🌸 日系畫廊風</option>
+          </select>
+          <button type="button" id="btn-theme-toggle" class="btn btn-sm" onclick="toggleThemeMode()" title="切換深色／淺色模式（自動記憶）">☀️ 淺色</button>
+          <button type="button" id="btn-layout-toggle" class="btn btn-sm" onclick="toggleLayoutMode()" title="切換頂部導覽列／左側導覽欄骨架（大螢幕生效）">◧ 側欄</button>
           <button type="button" id="btn-sync-pill" class="sync-pill" onclick="handleSyncPillClick()" title="Local-First 雲端同步狀態（有待上傳變更時點擊立即推送）">🟢 已同步雲端</button>
           <button type="button" id="btn-sync-sheet-top" class="btn btn-sm btn-primary" onclick="syncSheetGlobalTop()" title="推送待上傳變更、從 Google 試算表拉取最新書單並即時刷新目前分頁">🔄 同步試算表</button>
-          <button type="button" id="btn-global-search" class="btn btn-sm" title="快捷鍵 Ctrl+K：瞬間跨已購／待購／新書／追蹤零延遲搜尋">🔍 全域速查 (Ctrl+K)</button>
-          <button type="button" id="btn-open-sheet-top" class="btn btn-sm btn-success" onclick="openGoogleSheetTab()" title="於新分頁直接開啟 Google 試算表（自動跳至目前分頁）">📊 開啟 Google 試算表 ↗</button>
+          <button type="button" id="btn-global-search" class="btn btn-sm" title="快捷鍵 Ctrl+K：瞬間跨已購／待購／新書／追蹤零延遲搜尋">🔍 速查 (Ctrl+K)</button>
+          <button type="button" id="btn-open-sheet-top" class="btn btn-sm" onclick="openGoogleSheetTab()" title="於新分頁直接開啟 Google 試算表（自動跳至目前分頁）">📊 開啟試算表 ↗</button>
         </div>
       </div>
       <nav>
@@ -2494,7 +3253,7 @@
         <div class="toolbar">
           <button id="btn-fetch" class="btn btn-primary">🔄 立即抓取最新新書</button>
           <button id="btn-sync-discord" class="btn btn-discord" title="讀取你設定的 Discord 頻道最新博客來速報並自動補齊 ISBN">💬 同步博客來速報</button>
-          <select id="filter-sort" style="border-color:rgba(96,165,250,0.6);font-weight:700;">
+          <select id="filter-sort" style="border-color:var(--border-strong);font-weight:700;">
             <option value="tracked_date_desc">排序：⭐ 追蹤置頂 ＋ 📅 出版日（新 → 舊）[預設]</option>
             <option value="date_desc">排序：📅 出版日（新 → 舊，全部混排）</option>
             <option value="date_asc">排序：📅 出版日（舊 → 新）</option>
@@ -2502,6 +3261,10 @@
           </select>
           <input type="text" id="filter-keyword" placeholder="🔍 搜尋書名／作者／出版社..." style="min-width:210px;flex:1;max-width:340px;" />
           <div class="spacer"></div>
+          <div class="nb-view-seg" role="group" aria-label="每日新書檢視模式">
+            <button type="button" id="btn-nb-view-list" class="nb-view-btn active" onclick="setNbViewMode('list')" title="精緻清單模式（含大字日曆磚與完整書目資訊）">📋 清單</button>
+            <button type="button" id="btn-nb-view-grid" class="nb-view-btn" onclick="setNbViewMode('grid')" title="數位書城大封面卡片網格牆模式">🃏 網格牆</button>
+          </div>
           <label class="btn btn-sm" title="可匯入瀏覽器另存的博客來新書網頁 (.html) 或外部書單 CSV">
             📥 匯入 HTML / CSV
             <input type="file" id="input-import-html" accept=".html,.htm,.csv" style="display:none;" />
@@ -2596,7 +3359,7 @@
 
     <!-- ==================== TAB 2: 表單管理與舊表匯入 ==================== -->
     <section id="tab-sheet" class="tab-panel">
-      <div id="barcode-panel" class="card" style="border-color:#3b82f6;">
+      <div id="barcode-panel" class="card" style="border-color:var(--primary);">
         <h2>🔫 條碼掃描槍快速入庫（Cino FuzzyScan COM 自動連線 ＋ HID 鍵盤 ＋ 手機現場掃碼）</h2>
         <div class="toolbar" style="margin-bottom:8px;">
           <span id="barcode-hw-badge" class="badge badge-gray" style="font-size:0.84rem;padding:5px 10px;">⏳ 偵測 USB-COM 掃描槍中...</span>
@@ -3285,6 +4048,7 @@
     <section id="tab-settings" class="tab-panel">
       <div class="quick-jump-bar">
         <span style="font-size:0.78rem;color:var(--muted);font-weight:700;">設定分區快跳：</span>
+        <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-sec-appearance')">🎨 視覺風格</button>
         <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-sec-gas')">🔌 試算表連線</button>
         <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-sec-sched')">⏰ 自動排程</button>
         <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-sec-v4')">🚀 書架與同步</button>
@@ -3293,6 +4057,57 @@
         <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-ext-card')">🧩 伴侶套件</button>
         <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-sec-codegs')">📜 Code.gs</button>
         <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-sec-scrapers')">🔧 爬蟲模組</button>
+      </div>
+      <div class="card" id="cfg-sec-appearance">
+        <h2>🎨 網站視覺風格與版面自由混搭（4 大商業主題 × 深淺模式 × 側欄／網格）</h2>
+        <p style="margin:0 0 10px 0;font-size:0.84rem;color:var(--muted);">
+          點擊下方任一商業主題卡片可立即套用整套視覺風格與推薦版型，之後也能透過下方獨立開關自由混搭（例如：「精品書店配色 ＋ 左側導覽欄 ＋ 新書網格牆」），所有偏好自動記憶於本機瀏覽器。
+        </p>
+        <div class="theme-gallery-grid" id="theme-gallery-grid">
+          <button type="button" class="theme-pick-card" data-style-card="eslite" onclick="setThemeStyle('eslite', true)">
+            <div class="theme-swatch-row">
+              <span class="badge badge-amber">方向 A・精品書店</span>
+              <span class="theme-swatches"><span class="theme-swatch" style="background:#11100F;"></span><span class="theme-swatch" style="background:#D9A441;"></span><span class="theme-swatch" style="background:#F6F3EC;"></span><span class="theme-swatch" style="background:#A66E22;"></span></span>
+            </div>
+            <strong style="font-size:0.92rem;">🏛️ 誠品・Apple Books 精品人文書店風</strong>
+            <span style="font-size:0.78rem;color:var(--muted);">曜石炭黑 × 香檳金／象牙紙白 × 赤陶金，極簡底線導覽與擬真書脊質感。</span>
+          </button>
+          <button type="button" class="theme-pick-card" data-style-card="linear" onclick="setThemeStyle('linear', true)">
+            <div class="theme-swatch-row">
+              <span class="badge badge-purple">方向 B・左側導覽</span>
+              <span class="theme-swatches"><span class="theme-swatch" style="background:#09090B;"></span><span class="theme-swatch" style="background:#6366F1;"></span><span class="theme-swatch" style="background:#F8F8FA;"></span><span class="theme-swatch" style="background:#18181B;"></span></span>
+            </div>
+            <strong style="font-size:0.92rem;">⬛ Linear・Notion 現代 SaaS 風</strong>
+            <span style="font-size:0.78rem;color:var(--muted);">純粹黑曜石 × 冷靛紫／極簡霧白，預設啟用左側導覽欄解放垂直空間。</span>
+          </button>
+          <button type="button" class="theme-pick-card" data-style-card="bookwalker" onclick="setThemeStyle('bookwalker', true)">
+            <div class="theme-swatch-row">
+              <span class="badge badge-blue">方向 C・大封面網格</span>
+              <span class="theme-swatches"><span class="theme-swatch" style="background:#FFFFFF;"></span><span class="theme-swatch" style="background:#0068D9;"></span><span class="theme-swatch" style="background:#E11D48;"></span><span class="theme-swatch" style="background:#0B1322;"></span></span>
+            </div>
+            <strong style="font-size:0.92rem;">🛍️ BOOK☆WALKER 數位書城電商風</strong>
+            <span style="font-size:0.78rem;color:var(--muted);">清爽書城白 × 寶藍 × 珊瑚紅／深海夜讀，預設開啟新書大封面網格牆。</span>
+          </button>
+          <button type="button" class="theme-pick-card" data-style-card="gallery" onclick="setThemeStyle('gallery', true)">
+            <div class="theme-swatch-row">
+              <span class="badge badge-red">方向 D・和風畫廊</span>
+              <span class="theme-swatches"><span class="theme-swatch" style="background:#0E0F19;"></span><span class="theme-swatch" style="background:#E879A0;"></span><span class="theme-swatch" style="background:#F9F6FA;"></span><span class="theme-swatch" style="background:#3D4E81;"></span></span>
+            </div>
+            <strong style="font-size:0.92rem;">🌸 日系和風策展畫廊風</strong>
+            <span style="font-size:0.78rem;color:var(--muted);">深宵靛墨 × 玫瑰金／櫻霧和紙 × 鳶尾靛，柔和優雅最搭漫畫與同人藏書。</span>
+          </button>
+        </div>
+        <div class="toolbar-sub" style="margin-top:12px;">
+          <span style="font-size:0.82rem;font-weight:700;color:var(--muted);">自由混搭開關：</span>
+          <button type="button" id="btn-cfg-mode-dark" class="btn btn-sm" onclick="setThemeMode('dark')">🌙 深色模式</button>
+          <button type="button" id="btn-cfg-mode-light" class="btn btn-sm" onclick="setThemeMode('light')">☀️ 淺色模式</button>
+          <span style="color:var(--border-strong);">｜</span>
+          <button type="button" id="btn-cfg-layout-top" class="btn btn-sm" onclick="setLayoutMode('top')">▬ 頂部極簡導覽</button>
+          <button type="button" id="btn-cfg-layout-sidebar" class="btn btn-sm" onclick="setLayoutMode('sidebar')">◧ 左側導覽欄</button>
+          <span style="color:var(--border-strong);">｜</span>
+          <button type="button" id="btn-cfg-nb-list" class="btn btn-sm" onclick="setNbViewMode('list')">📋 新書清單</button>
+          <button type="button" id="btn-cfg-nb-grid" class="btn btn-sm" onclick="setNbViewMode('grid')">🃏 新書網格牆</button>
+        </div>
       </div>
       <div class="card" id="cfg-sec-gas">
         <h2>🔌 Google 試算表（Apps Script 橋接）設定</h2>
@@ -5087,22 +5902,93 @@
       `;
     }
 
+    const BT_STYLE_PRESETS = {
+      eslite:     { name: "誠品・Apple Books 精品人文書店風", defaultLayout: "top",     defaultNbView: "list" },
+      linear:     { name: "Linear・Notion 現代 SaaS 風",      defaultLayout: "sidebar", defaultNbView: "list" },
+      bookwalker: { name: "BOOK☆WALKER 數位書城電商風",       defaultLayout: "top",     defaultNbView: "grid" },
+      gallery:    { name: "日系和風策展畫廊風",                defaultLayout: "top",     defaultNbView: "list" },
+    };
     function syncThemeBtnUI() {
+      const style = document.documentElement.getAttribute("data-style") || "eslite";
+      const isLight = document.documentElement.getAttribute("data-theme") === "light";
+      const layout = document.documentElement.getAttribute("data-layout") || "top";
+      const nbView = document.documentElement.getAttribute("data-nb-view") || "list";
+
+      const sel = document.getElementById("sel-theme-style");
+      if (sel && sel.value !== style) sel.value = style;
+
       const btn = document.getElementById("btn-theme-toggle");
-      if (!btn) return;
-      const isLight = document.documentElement.getAttribute("data-theme") === "light";
-      btn.textContent = isLight ? "🌙 深色" : "☀️ 淺色";
-      btn.title = isLight ? "目前為精緻商業淺色主題（點擊切換至深色）" : "目前為精緻商業深色主題（點擊切換至淺色）";
+      if (btn) {
+        btn.textContent = isLight ? "🌙 深色" : "☀️ 淺色";
+        btn.title = isLight ? "目前為淺色模式（點擊切換至深色）" : "目前為深色模式（點擊切換至淺色）";
+      }
+      const lBtn = document.getElementById("btn-layout-toggle");
+      if (lBtn) {
+        lBtn.textContent = layout === "sidebar" ? "▬ 頂欄" : "◧ 側欄";
+        lBtn.title = layout === "sidebar" ? "目前為左側導覽欄（點擊切回頂部導覽）" : "目前為頂部導覽列（點擊切換至左側導覽欄）";
+      }
+      const vList = document.getElementById("btn-nb-view-list");
+      const vGrid = document.getElementById("btn-nb-view-grid");
+      if (vList) vList.classList.toggle("active", nbView !== "grid");
+      if (vGrid) vGrid.classList.toggle("active", nbView === "grid");
+
+      document.querySelectorAll("[data-style-card]").forEach(el => {
+        el.classList.toggle("active", el.getAttribute("data-style-card") === style);
+      });
+      const mark = (id, on) => { const el = document.getElementById(id); if (el) el.classList.toggle("btn-primary", !!on); };
+      mark("btn-cfg-mode-dark", !isLight);
+      mark("btn-cfg-mode-light", isLight);
+      mark("btn-cfg-layout-top", layout !== "sidebar");
+      mark("btn-cfg-layout-sidebar", layout === "sidebar");
+      mark("btn-cfg-nb-list", nbView !== "grid");
+      mark("btn-cfg-nb-grid", nbView === "grid");
     }
-    window.toggleThemeMode = () => {
-      const isLight = document.documentElement.getAttribute("data-theme") === "light";
-      if (isLight) {
-        document.documentElement.removeAttribute("data-theme");
-        try { localStorage.setItem("bt_theme", "dark"); } catch (_) {}
-      } else {
+    window.setThemeStyle = (styleId, applyPresetLayout = false) => {
+      const s = BT_STYLE_PRESETS[styleId] ? styleId : "eslite";
+      document.documentElement.setAttribute("data-style", s);
+      try { localStorage.setItem("bt_style", s); } catch (_) {}
+      if (applyPresetLayout) {
+        const preset = BT_STYLE_PRESETS[s];
+        document.documentElement.setAttribute("data-layout", preset.defaultLayout);
+        document.documentElement.setAttribute("data-nb-view", preset.defaultNbView);
+        try {
+          localStorage.setItem("bt_layout", preset.defaultLayout);
+          localStorage.setItem("bt_nb_view", preset.defaultNbView);
+        } catch (_) {}
+        if (typeof showToast === "function") {
+          showToast(`🎨 已切換至「${preset.name}」（可隨時自由混搭深淺／側欄／網格）`);
+        }
+      }
+      syncThemeBtnUI();
+    };
+    window.setThemeMode = (mode) => {
+      if (mode === "light") {
         document.documentElement.setAttribute("data-theme", "light");
         try { localStorage.setItem("bt_theme", "light"); } catch (_) {}
+      } else {
+        document.documentElement.removeAttribute("data-theme");
+        try { localStorage.setItem("bt_theme", "dark"); } catch (_) {}
       }
+      syncThemeBtnUI();
+    };
+    window.toggleThemeMode = () => {
+      const isLight = document.documentElement.getAttribute("data-theme") === "light";
+      window.setThemeMode(isLight ? "dark" : "light");
+    };
+    window.setLayoutMode = (layout) => {
+      const l = layout === "sidebar" ? "sidebar" : "top";
+      document.documentElement.setAttribute("data-layout", l);
+      try { localStorage.setItem("bt_layout", l); } catch (_) {}
+      syncThemeBtnUI();
+    };
+    window.toggleLayoutMode = () => {
+      const cur = document.documentElement.getAttribute("data-layout") || "top";
+      window.setLayoutMode(cur === "sidebar" ? "top" : "sidebar");
+    };
+    window.setNbViewMode = (view) => {
+      const v = view === "grid" ? "grid" : "list";
+      document.documentElement.setAttribute("data-nb-view", v);
+      try { localStorage.setItem("bt_nb_view", v); } catch (_) {}
       syncThemeBtnUI();
     };
     window.jumpToSec = (id) => {
@@ -5222,7 +6108,7 @@
           <input type="checkbox" class="book-chk" data-key="${esc(b.book_key)}" ${checked} />
           ${buildDateBoxHtml(b.publish_date, isSpecialEditionBook(b.title, b.edition, b.is_special))}
           ${buildCoverHtml(b, pubStyle)}
-          <div style="min-width:0;">
+          <div class="book-info" style="min-width:0;">
             ${eyebrowHtml ? `<div class="book-eyebrow">${eyebrowHtml}</div>` : ""}
             <div class="book-title">
               ${b.url ? `<a href="${esc(b.url)}" target="_blank">${esc(b.title)}</a>` : esc(b.title)}
