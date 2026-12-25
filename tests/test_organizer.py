@@ -80,7 +80,8 @@ def test_ebook_wishlist_recognized_in_index_and_gas_v2():
     assert '"ISBN"' in code
     assert "force_allow_duplicates" in code
     assert "3.0.3" in code
-    assert '"系列名",' not in code.split("const TRACKED_HEADERS")[0]
+    # v4.4.0+ 採用獨立第 24 欄「系列名」與 v4.9.0 第 25 欄「簽名書」
+    assert '"系列名", "簽名書"' in code.split("const TRACKED_HEADERS")[0]
 
 
 def test_legacy_purchased_migration_preserves_new_and_dedups():

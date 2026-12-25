@@ -69,10 +69,12 @@ from core.doujin import (
     build_doujin_catalog,
     clean_circle_name,
     detect_circle_new_releases,
+    detect_commercial_title_affix_candidates,
     detect_doujin_title_affix_candidates,
     extract_product_id_from_url,
     filter_active_doujin_new_releases,
     is_commercial_imprint_name,
+    is_row_doujin_book,
     match_clean_title_to_circle_works,
     match_doujin_item,
     merge_doujin_circle_records,
@@ -127,10 +129,10 @@ from core.storage import LocalStorage
 from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible, is_gas_version_exact_match
 from core.tray import start_system_tray
 
-APP_VERSION = "4.8.0"
+APP_VERSION = "4.9.0"
 # 嚴格所需最新雲端 GAS 版號（獨立於 APP_VERSION：僅在 gas/Code.gs 實際有改動時才進版；
 # 兩端各自維持最新代號即可安全放行，不強迫未改 Code.gs 時也要同版號重貼！）
-REQUIRED_GAS_VERSION = "4.7.0"
+REQUIRED_GAS_VERSION = "4.9.0"
 
 # 背景長任務狀態（例如批量補齊舊書資訊）
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -196,6 +198,7 @@ def create_app() -> Flask:
         "/api/doujin/apply_store_audit",
         "/api/doujin/start_local_audit",
         "/api/books/ext_quick_add",
+        "/api/books/affix/commit_strip",
         "/api/beta/photo/confirm",
         "/api/config/cloud_backup",
     }
@@ -3857,6 +3860,7 @@ def create_app() -> Flask:
             "isbn": "ISBN",
             "book_key": "辨識鍵",
             "series_name": "系列名",
+            "signed_book": "簽名書",
         }
         orig_row_snap = None
         matched_row = None
@@ -4289,6 +4293,7 @@ def create_app() -> Flask:
         circle = data.get("circle")
         series_name = data.get("series_name")
         edition = data.get("edition")
+        signed_book = data.get("signed_book")
         if not items or not isinstance(items, list):
             return jsonify({"ok": False, "error": "請先勾選至少一本書籍"}), 400
         if book_category is not None:
@@ -4318,6 +4323,7 @@ def create_app() -> Flask:
             ("author", "作者"),
             ("series_name", "系列名"),
             ("edition", "版本"),
+            ("signed_book", "簽名書"),
         )
 
         for it in items:
@@ -4378,6 +4384,9 @@ def create_app() -> Flask:
                 ed_val = str(edition).strip()
                 if ed_val:
                     updates["edition"] = ed_val
+            if signed_book is not None:
+                sb_raw = str(signed_book).strip().lower()
+                updates["signed_book"] = "是" if sb_raw in ("是", "true", "1", "yes", "y", "signed", "簽名", "簽名書") else ""
             if book_category is not None:
                 base_note_for_cat = str(updates.get("note") if "note" in updates else cur_note)
                 updates["note"] = update_book_note_tags(
@@ -10656,6 +10665,7 @@ def create_app() -> Flask:
             "辨識鍵": bi.book_key,
             "系統ID": rec_id,
             "系列名": bi.series_name or "",
+            "簽名書": "",
         }
         gas_payload_book = {
             "title": bi.title,
@@ -10732,6 +10742,290 @@ def create_app() -> Flask:
             })
         except GasClientError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400
+
+    # ==================== v4.9.0 輕小說與漫畫書名前後綴：非破壞性隱藏 ＋ 破壞性批次刪除預覽與寫回 ====================
+    @app.route("/api/books/affix/settings", methods=["GET", "POST"])
+    def api_books_affix_settings():
+        """讀取或儲存輕小說／漫畫（商業書）非破壞性前後綴隱藏規則，並自動回傳書庫偵測候選清單。"""
+        if request.method == "GET":
+            cfg = load_config()
+            state = storage.get_kv("sheet_state") or {}
+            cs = dict(cfg.get("commercial_affix_settings") or {})
+            return jsonify({
+                "ok": True,
+                "commercial_affix_settings": {
+                    "hide_title_affixes_enabled": cs.get("hide_title_affixes_enabled", True) is not False,
+                    "hidden_title_prefixes": list(cs.get("hidden_title_prefixes") or []),
+                    "hidden_title_suffixes": list(cs.get("hidden_title_suffixes") or []),
+                },
+                "candidates": detect_commercial_title_affix_candidates(state),
+            })
+
+        data = request.get_json(force=True) or {}
+        cfg = load_config()
+        cs = dict(cfg.get("commercial_affix_settings") or {})
+        if "hide_title_affixes_enabled" in data:
+            cs["hide_title_affixes_enabled"] = bool(data.get("hide_title_affixes_enabled"))
+        if isinstance(data.get("hidden_title_prefixes"), list):
+            seen_p = set()
+            clean_p = []
+            for x in data["hidden_title_prefixes"]:
+                s = str(x or "").strip()
+                if s and s not in seen_p:
+                    seen_p.add(s)
+                    clean_p.append(s)
+            cs["hidden_title_prefixes"] = clean_p
+        if isinstance(data.get("hidden_title_suffixes"), list):
+            seen_s = set()
+            clean_s = []
+            for x in data["hidden_title_suffixes"]:
+                s = str(x or "").strip()
+                if s and s not in seen_s:
+                    seen_s.add(s)
+                    clean_s.append(s)
+            cs["hidden_title_suffixes"] = clean_s
+        saved = save_config({"commercial_affix_settings": cs})
+        if get_gas().is_configured():
+            def _bg_sync_comm_affix(sc=saved):
+                try:
+                    get_gas().save_settings_backup(export_portable_rules(sc))
+                except Exception:
+                    pass
+            threading.Thread(target=_bg_sync_comm_affix, daemon=True).start()
+        logger.success(
+            "設定",
+            "books.affix.settings",
+            f"✂️ 已儲存輕小說／漫畫前後綴隱藏規則（{len(cs.get('hidden_title_prefixes') or [])} 前綴・{len(cs.get('hidden_title_suffixes') or [])} 後綴）",
+        )
+        return jsonify({
+            "ok": True,
+            "commercial_affix_settings": saved.get("commercial_affix_settings") or cs,
+        })
+
+    @app.route("/api/books/affix/preview_strip", methods=["POST"])
+    def api_books_affix_preview_strip():
+        """v4.9.0：預覽對輕小說／漫畫執行「破壞性批次刪除前後綴」後的原書名 → 新書名對照清單（100% 唯讀預覽）。"""
+        data = request.get_json(force=True) or {}
+        sheet_types = data.get("sheet_types")
+        if not isinstance(sheet_types, list) or not sheet_types:
+            sheet_types = ["purchased", "physical", "ebook"]
+        prefixes = [str(x or "").strip() for x in (data.get("prefixes") or []) if str(x or "").strip()]
+        suffixes = [str(x or "").strip() for x in (data.get("suffixes") or []) if str(x or "").strip()]
+        if not prefixes and not suffixes:
+            return jsonify({"ok": False, "error": "請至少輸入或勾選一個要批次刪除的前綴或後綴規則"}), 400
+        kw = str(data.get("keyword") or "").strip().lower()
+
+        state = storage.get_kv("sheet_state") or {}
+        sec_map = {
+            "purchased": ("purchased", "📚 已購買"),
+            "physical": ("wishlist", "📦 實體待購"),
+            "ebook": ("ebook_wishlist", "📱 電子待購"),
+        }
+        preview_items: List[Dict[str, Any]] = []
+        for st_code in sheet_types:
+            if st_code not in sec_map:
+                continue
+            list_key, sheet_lbl = sec_map[st_code]
+            for r in (state.get(list_key) or []):
+                if not isinstance(r, dict) or is_row_doujin_book(r):
+                    continue
+                orig_title = str(r.get("書名") or "").strip()
+                if not orig_title:
+                    continue
+                if kw and kw not in orig_title.lower() and kw not in str(r.get("出版社") or "").lower():
+                    continue
+                new_title, info = strip_doujin_title_affixes(orig_title, prefixes=prefixes, suffixes=suffixes)
+                new_title = str(new_title or "").strip()
+                if not new_title or new_title == orig_title:
+                    continue
+                old_ser = str(r.get("系列名") or "").strip()
+                old_auto_ser = parse_book_title(orig_title).series_name or orig_title
+                new_auto_ser = parse_book_title(new_title).series_name or new_title
+                clean_old_ser = strip_doujin_title_affixes(old_ser, prefixes=prefixes, suffixes=suffixes)[0].strip() if old_ser else ""
+                if (
+                    not old_ser
+                    or old_ser == old_auto_ser
+                    or parse_book_title(old_ser).series_key == parse_book_title(old_auto_ser).series_key
+                ):
+                    target_ser = new_auto_ser
+                elif clean_old_ser and clean_old_ser != old_ser:
+                    target_ser = clean_old_ser
+                else:
+                    target_ser = old_ser
+                preview_items.append({
+                    "sheet_type": st_code,
+                    "sheet_label": sheet_lbl,
+                    "record_id": str(r.get("系統ID") or "").strip(),
+                    "book_key": str(r.get("辨識鍵") or orig_title).strip(),
+                    "orig_isbn": normalize_isbn(str(r.get("ISBN") or "")),
+                    "orig_title": orig_title,
+                    "new_title": new_title,
+                    "orig_series": old_ser,
+                    "new_series": target_ser,
+                    "publisher": str(r.get("出版社") or "").strip(),
+                    "stripped_prefixes": info.get("stripped_prefixes") or [],
+                    "stripped_suffixes": info.get("stripped_suffixes") or [],
+                })
+        return jsonify({
+            "ok": True,
+            "count": len(preview_items),
+            "items": preview_items[:500],
+            "truncated": len(preview_items) > 500,
+        })
+
+    @app.route("/api/books/affix/commit_strip", methods=["POST"])
+    def api_books_affix_commit_strip():
+        """v4.9.0：正式寫入使用者預覽確認後的「破壞性批次刪除前後綴」改名清單（Local-First 秒寫＋完整留存一鍵還原快照）。"""
+        data = request.get_json(force=True) or {}
+        items = data.get("items") or []
+        if not isinstance(items, list) or not items:
+            return jsonify({"ok": False, "error": "請至少勾選一本要變更書名的書籍"}), 400
+
+        state = storage.get_kv("sheet_state") or {}
+        pre_rev = int(state.get("revision") or 0)
+        sync_series = data.get("sync_series", True) is not False
+        sec_key_map = {"purchased": "purchased", "physical": "wishlist", "ebook": "ebook_wishlist"}
+        gas_items: List[Dict[str, Any]] = []
+        revert_updates: List[Dict[str, Any]] = []
+
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            st_code = str(it.get("sheet_type") or "purchased").strip().lower()
+            if st_code not in sec_key_map:
+                continue
+            new_title = str(it.get("new_title") or "").strip()
+            orig_title = str(it.get("orig_title") or "").strip()
+            if not new_title or new_title == orig_title:
+                continue
+            rid_req = str(it.get("record_id") or "").strip()
+            bk = str(it.get("book_key") or "").strip()
+            oi = normalize_isbn(str(it.get("orig_isbn") or ""))
+            rows = state.get(sec_key_map[st_code]) or []
+            matched_row = None
+            for r in rows:
+                rrid = str(r.get("系統ID") or "").strip()
+                rk = str(r.get("辨識鍵") or r.get("書名") or "").strip()
+                ri = normalize_isbn(str(r.get("ISBN") or ""))
+                rt = str(r.get("書名") or "").strip()
+                if (rid_req and rrid == rid_req) or (bk and rk == bk) or (oi and ri == oi) or (orig_title and rt == orig_title):
+                    matched_row = r
+                    break
+            parsed_new = parse_book_title(new_title)
+            new_bk = parsed_new.book_key or new_title
+            final_rid = rid_req or (str(matched_row.get("系統ID") or "").strip() if matched_row else "")
+            updates: Dict[str, Any] = {"title": new_title, "book_key": new_bk}
+
+            old_ser = str(matched_row.get("系列名") or "").strip() if matched_row is not None else ""
+            next_ser = old_ser
+            if sync_series:
+                old_auto_ser = parse_book_title(orig_title).series_name or orig_title
+                new_auto_ser = parsed_new.series_name or new_title
+                req_ser = str(it.get("new_series") or "").strip()
+                if (
+                    not old_ser
+                    or old_ser == old_auto_ser
+                    or parse_book_title(old_ser).series_key == parse_book_title(old_auto_ser).series_key
+                ):
+                    next_ser = new_auto_ser
+                elif req_ser and req_ser != old_ser:
+                    next_ser = req_ser
+                if next_ser:
+                    updates["series_name"] = next_ser
+
+            gas_items.append({
+                "sheet_type": st_code,
+                "record_id": final_rid,
+                "book_key": bk,
+                "orig_title": orig_title,
+                "orig_isbn": oi,
+                "updates": updates,
+            })
+            if matched_row is not None:
+                old_t = str(matched_row.get("書名") or orig_title)
+                old_bk = str(matched_row.get("辨識鍵") or bk)
+                matched_row["書名"] = new_title
+                matched_row["辨識鍵"] = new_bk
+                rev_u: Dict[str, Any] = {"title": old_t, "book_key": old_bk}
+                if sync_series and next_ser:
+                    matched_row["系列名"] = next_ser
+                    rev_u["series_name"] = old_ser
+                revert_updates.append({
+                    "sheet_type": st_code,
+                    "record_id": final_rid,
+                    "book_key": new_bk,
+                    "orig_title": new_title,
+                    "orig_isbn": oi,
+                    "updates": rev_u,
+                })
+
+        if not gas_items:
+            return jsonify({"ok": False, "error": "沒有可套用的書名變更"}), 400
+
+        def _sync_tracked_after_strip(st_obj: Dict[str, Any]) -> int:
+            cfg_now = load_config()
+            idx_now = _build_index_for_cfg(cfg_now, st_obj, storage.get_kv("legacy_data"))
+            tracked_list = idx_now.get("tracked_list") or []
+            if get_gas().is_configured():
+                def _bg_sync_t(tl=list(tracked_list)):
+                    try:
+                        get_gas().sync_tracked_series(tl)
+                    except Exception:
+                        pass
+                threading.Thread(target=_bg_sync_t, daemon=True).start()
+            return len(tracked_list)
+
+        if _can_use_local_first(state, explicit=bool(data.get("local_first"))):
+            _save_sheet_state_with_meta(state)
+            tracked_cnt = _sync_tracked_after_strip(state)
+            if revert_updates:
+                sample = "、".join(x["updates"]["title"] for x in revert_updates[:3])
+                _push_undo_snapshot(
+                    op_type="batch_update",
+                    label=f"✂️ 批次刪除商業書前後綴（{len(revert_updates)} 本）",
+                    summary=sample + ("…" if len(revert_updates) > 3 else ""),
+                    revert_updates=revert_updates,
+                )
+            op = sync_engine.enqueue({
+                "op": "batch_patch",
+                "sheet_type": "mixed",
+                "items": gas_items,
+                "orig_title": f"批次刪除前後綴 {len(gas_items)} 本",
+            })
+            logger.success(
+                "試算表",
+                "books.affix.commit_strip.local",
+                f"✂️ 本機秒套用商業書前後綴批次刪除：{len(gas_items)} 本（已同步更新系列名並合併追蹤，現有 {tracked_cnt} 個追蹤系列）",
+            )
+            return jsonify({
+                "ok": True,
+                "local_first": True,
+                "op_id": op["op_id"],
+                "updated": len(gas_items),
+                "tracked_count": tracked_cnt,
+                "sync_status": sync_engine.get_status(),
+            })
+
+        try:
+            res = get_gas().batch_update_books(gas_items)
+            if isinstance(res, dict) and res.get("revision"):
+                state["revision"] = res["revision"]
+            _save_sheet_state_with_meta(state)
+            tracked_cnt = _sync_tracked_after_strip(state)
+            if revert_updates:
+                sample = "、".join(x["updates"]["title"] for x in revert_updates[:3])
+                _push_undo_snapshot(
+                    op_type="batch_update",
+                    label=f"✂️ 批次刪除商業書前後綴（{len(revert_updates)} 本）",
+                    summary=sample + ("…" if len(revert_updates) > 3 else ""),
+                    revert_updates=revert_updates,
+                )
+            threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
+            logger.success("試算表", "books.affix.commit_strip", f"✂️ 批次刪除商業書前後綴完成：{res.get('updated', len(gas_items))} 本（追蹤系列現為 {tracked_cnt} 個）")
+            return jsonify({"ok": True, "updated": res.get("updated", len(gas_items)), "tracked_count": tracked_cnt, "result": res})
+        except GasClientError as exc:
+            reconcile = _reconcile_after_write_error(get_gas(), pre_rev, f"批次刪除商業書前後綴 {len(gas_items)} 本")
+            return jsonify({"ok": False, "error": str(exc), "reconcile": reconcile}), 400
 
     @app.route("/api/sheet/reset_purchased_media", methods=["POST"])
     def api_reset_purchased_media():

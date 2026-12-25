@@ -383,6 +383,83 @@ def detect_doujin_title_affix_candidates(sheet_state: Optional[Dict[str, Any]]) 
     }
 
 
+_COMM_PURE_VOL_RE = re.compile(
+    r"^[\(\[（【]\s*(?:第?\s*0*\d{1,3}(?:\.\d+)?\s*(?:集|冊|卷|話|完|全)?|vol\.?\s*\d+|完|全|上|中|下)\s*[\)\]）】]$",
+    re.I,
+)
+_COMM_TRAILING_PLAIN_RE = re.compile(
+    r"(?:首刷附錄版|首刷限定版|首刷特典版|首刷特裝版|首刷版|特裝版|限定版|豪華限定版|豪華版|附書卡|附特典|電子書|小說版|漫畫版|輕小說)\s*$",
+    re.I,
+)
+DEFAULT_COMM_PREFIX_PRESETS = ["【輕小說】", "【漫畫】", "【電子書】", "（電子書）", "【限】"]
+DEFAULT_COMM_SUFFIX_PRESETS = [
+    "（電子書）",
+    "(電子書)",
+    "（限）",
+    "(限)",
+    "首刷限定版",
+    "首刷附錄版",
+    "特裝版",
+    "限定版",
+    "（特裝版）",
+    "（首刷限定版）",
+]
+
+
+def detect_commercial_title_affix_candidates(sheet_state: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """
+    v4.9.0：掃描書庫內輕小說與漫畫（排除同人本），自動偵測高頻出現的書名前綴與後綴標籤（自動排除純集數括號如 (01)），供非破壞性隱藏或批次刪除預覽選用。
+    """
+    st = sheet_state or {}
+    pref_cnt: Counter = Counter()
+    suff_cnt: Counter = Counter()
+
+    for sec in ("purchased", "wishlist", "ebook_wishlist"):
+        for r in (st.get(sec) or []):
+            if not isinstance(r, dict):
+                continue
+            if is_row_doujin_book(r):
+                continue
+            t = str(r.get("書名") or "").strip()
+            if not t:
+                continue
+            # 前綴括號標籤
+            rem = t
+            for _ in range(4):
+                m = _DOUJIN_PREFIX_BRACKET_RE.match(rem)
+                if not m or m.end() >= len(rem):
+                    break
+                tag = m.group(1).strip()
+                if tag and not _COMM_PURE_VOL_RE.match(tag):
+                    pref_cnt[tag] += 1
+                rem = rem[m.end():].strip()
+            # 後綴括號標籤或尾端版本字樣
+            rem2 = t
+            for _ in range(4):
+                m2 = _DOUJIN_SUFFIX_BRACKET_RE.search(rem2)
+                if m2 and m2.start() > 0:
+                    tag2 = m2.group(1).strip()
+                    if tag2 and not _COMM_PURE_VOL_RE.match(tag2):
+                        suff_cnt[tag2] += 1
+                        rem2 = rem2[:m2.start()].strip()
+                        continue
+                m3 = _COMM_TRAILING_PLAIN_RE.search(rem2)
+                if m3 and m3.start() > 0:
+                    tag3 = m3.group(0).strip()
+                    if tag3:
+                        suff_cnt[tag3] += 1
+                    rem2 = rem2[:m3.start()].strip()
+                    continue
+                break
+
+    return {
+        "prefixes": [{"tag": tag, "count": cnt, "is_wildcard": False} for tag, cnt in pref_cnt.most_common(50)],
+        "suffixes": [{"tag": tag, "count": cnt, "is_wildcard": False} for tag, cnt in suff_cnt.most_common(50)],
+        "preset_prefixes": list(DEFAULT_COMM_PREFIX_PRESETS),
+        "preset_suffixes": list(DEFAULT_COMM_SUFFIX_PRESETS),
+    }
+
+
 def parse_melon_circle_works_html(html: str) -> List[Dict[str, Any]]:
     """
     v4.4.4：從哈密瓜社團主頁或搜尋結果頁 HTML 解析全部作品標題、商品網址與無遮罩封面原圖網址。

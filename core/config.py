@@ -64,6 +64,11 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "hidden_title_prefixes": ["【サイン本】", "【当選者用】", "【サイン会応募用商品】", "【直筆サイン入り】"],
         "hidden_title_suffixes": [],
     },
+    "commercial_affix_settings": {
+        "hide_title_affixes_enabled": True,
+        "hidden_title_prefixes": [],
+        "hidden_title_suffixes": [],
+    },
     "doujin_circles": [],
     "commercial_imprint_overrides": [],
     "monthly_budget_limit": 0,
@@ -184,6 +189,7 @@ _NESTED_DICT_KEYS = (
     "shelf_prefs",
     "local_first",
     "doujin_settings",
+    "commercial_affix_settings",
 )
 
 
@@ -439,6 +445,7 @@ PORTABLE_RULE_KEYS = (
     "book_category_overrides",
     "series_category_overrides",
     "doujin_settings",
+    "commercial_affix_settings",
     "doujin_circles",
     "commercial_imprint_overrides",
     "monthly_budget_limit",
@@ -452,6 +459,7 @@ PORTABLE_RULE_KEYS = (
     "shelf_prefs",
     "local_first",
     "doujin_settings",
+    "commercial_affix_settings",
 )
 
 

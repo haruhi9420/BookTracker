@@ -709,7 +709,7 @@ def test_v270_edit_move_lend_release_webhook_and_update_check(monkeypatch, tmp_p
         status_code = 204
         def raise_for_status(self): pass
         def json(self):
-            return {"tag_name": "v4.9.0", "name": "BookTracker v4.9.0", "html_url": "https://github.com/haruhi9420/BookTracker/releases/tag/v4.9.0", "published_at": "2026-12-20T00:00:00Z", "body": "New"}
+            return {"tag_name": "v5.0.0", "name": "BookTracker v5.0.0", "html_url": "https://github.com/haruhi9420/BookTracker/releases/tag/v5.0.0", "published_at": "2026-12-20T00:00:00Z", "body": "New"}
 
     monkeypatch.setattr(notif_mod.requests, "post", lambda url, **kw: (posted_urls.append(url), _OkResp())[1])
     monkeypatch.setattr(notif_mod, "send_windows_toast", lambda *a, **kw: False)
@@ -792,7 +792,7 @@ def test_v270_edit_move_lend_release_webhook_and_update_check(monkeypatch, tmp_p
     # GitHub 版本檢查
     r_chk = client.get("/api/system/check_update")
     j_chk = r_chk.get_json()
-    assert r_chk.status_code == 200 and j_chk["has_update"] is True and j_chk["latest_version"] == "4.9.0"
+    assert r_chk.status_code == 200 and j_chk["has_update"] is True and j_chk["latest_version"] == "5.0.0"
 
 
 def test_v280_universal_routing_genre_blacklist_and_release_split(tmp_path, monkeypatch):
@@ -1376,7 +1376,7 @@ def test_v302_all_features(tmp_path, monkeypatch):
     monkeypatch.setattr(log_mod, "_GLOBAL_LOGGER", log_mod.ActionLogger(logs_dir=tmp_path / "logs"))
 
     # 1. 檢查版本與 GAS Code.gs 包含 v3.0.2+ 全部新功能
-    assert app_mod.APP_VERSION == "4.8.0"
+    assert app_mod.APP_VERSION == "4.9.0"
     gas_text = (Path(__file__).resolve().parents[1] / "gas" / "Code.gs").read_text(encoding="utf-8")
     for token in (
         f'const GAS_VERSION = "{app_mod.REQUIRED_GAS_VERSION}"',
@@ -1802,7 +1802,7 @@ def test_v304_normalize_duplicate_delete_and_single_row_safety(tmp_path, monkeyp
     assert 'id="nb-del-warning-box"' in html_src
     assert 'id="chk-nb-confirm-delete"' in html_src
     assert "toggleNbRowDelete" in html_src
-    assert app_mod.APP_VERSION == "4.8.0"
+    assert app_mod.APP_VERSION == "4.9.0"
 
 
 def test_v305_atomic_undo_reconcile_and_safe_rewrite(tmp_path, monkeypatch):

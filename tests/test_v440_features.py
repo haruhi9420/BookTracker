@@ -31,18 +31,19 @@ from core.sync_engine import LocalFirstSyncEngine
 
 
 def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
-    assert app_mod.APP_VERSION == "4.8.0"
-    assert app_mod.REQUIRED_GAS_VERSION == "4.7.0"
+    assert app_mod.APP_VERSION == "4.9.0"
+    assert app_mod.REQUIRED_GAS_VERSION == "4.9.0"
     gas_text = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "4.7.0";' in gas_text
+    assert 'const GAS_VERSION = "4.9.0";' in gas_text
     assert "const COL_SERIES = 23;" in gas_text
+    assert "const COL_SIGNED = 24;" in gas_text
     assert "function extractSeriesNameGas_" in gas_text
 
     manifest = json.loads((ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["version"] == "4.8.0"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert "v4.8.0" in html
+    assert "v4.9.0" in html
     assert "bt_gas_version_unlocked" in html
 
     # 測試 set_cloud_gas_version 單一真相源可立刻清除舊版鎖定狀態
@@ -128,8 +129,9 @@ def test_v440_independent_series_column_24cols(tmp_path):
     wb = openpyxl.load_workbook(out_xlsx)
     ws_pur = wb["已購買清單(新)"]
     headers = [ws_pur.cell(1, c).value for c in range(1, ws_pur.max_column + 1)]
-    assert len(headers) == 24
+    assert len(headers) == 25
     assert headers[23] == "系列名"
+    assert headers[24] == "簽名書"
     assert ws_pur.cell(2, 24).value == "測試幻想編年史"
 
 
@@ -941,10 +943,10 @@ def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, mo
     import app as app_mod_local
     import time as _time
 
-    assert app_mod_local.APP_VERSION == "4.8.0"
-    assert app_mod_local.REQUIRED_GAS_VERSION == "4.7.0"
+    assert app_mod_local.APP_VERSION == "4.9.0"
+    assert app_mod_local.REQUIRED_GAS_VERSION == "4.9.0"
     gs_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "4.7.0";' in gs_src
+    assert 'const GAS_VERSION = "4.9.0";' in gs_src
 
     monkeypatch.setattr("core.paths.get_app_root", lambda: tmp_path)
     monkeypatch.setattr("core.paths.get_config_path", lambda: tmp_path / "config.json")
@@ -976,7 +978,7 @@ def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, mo
     st = LocalStorage(tmp_path / "data" / "booktracker.db")
     assert st.get_kv("sheet_state") is None or True
     st.set_kv("sheet_state", {
-        "version": "4.7.0",
+        "version": "4.9.0",
         "revision": 3,
         "purchased": [
             {
@@ -1156,7 +1158,7 @@ def test_v450_commercial_theme_calendar_mobile_parity_and_signed_badge():
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for marker in (
-        'const GAS_VERSION = "4.7.0";',
+        'const GAS_VERSION = "4.9.0";',
         "function mobileDeleteBook(",
         "series_statuses: seriesStatuses",
         "toggleMobileTheme",
@@ -1168,11 +1170,11 @@ def test_v450_commercial_theme_calendar_mobile_parity_and_signed_badge():
         "mrel-special",
         "fmtDualCurrencyMob",
         "deleteBookFromModal",
-        "儲存變更至雲端 24 欄",
+        "儲存變更至雲端 25 欄",
     ):
         assert marker in gas_src, f"gas/Code.gs 缺少 v4.5.0 標記：{marker}"
-    # 確認 mobileQuickAddBook 寫入完整 24 欄（含 seriesName）
-    assert "mediaType, \"\", \"\", \"\", \"\", \"\", circle, cleanIsbn, t, recId, seriesName" in gas_src
+    # 確認 mobileQuickAddBook 寫入完整 25 欄（含 seriesName 與 signedBook）
+    assert 'mediaType, "", "", "", "", "", circle, cleanIsbn, t, recId, seriesName, signedBook' in gas_src
 
 
 def test_v451_custom_cover_protection_and_fast_commercial_backfill(tmp_path, monkeypatch):
@@ -1200,7 +1202,7 @@ def test_v451_custom_cover_protection_and_fast_commercial_backfill(tmp_path, mon
     dj_ckey = cover_key_for_book(isbn="", book_key="dj::3", title="測試同人本", record_id="bt_d3")
     st.set_kv("custom_cover_keys", [manual_ckey])
     st.set_kv("sheet_state", {
-        "version": "4.7.0",
+        "version": "4.9.0",
         "revision": 10,
         "purchased": [
             {
@@ -1305,7 +1307,7 @@ def test_v460_four_commercial_themes_and_layout_system():
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for marker in (
-        'const GAS_VERSION = "4.7.0";',
+        'const GAS_VERSION = "4.9.0";',
         "html[data-style='eslite']",
         "html[data-style='linear']",
         "html[data-style='bookwalker']",
@@ -1349,7 +1351,7 @@ def test_v470_unified_category_sync_and_multi_field_batch_edit(tmp_path, monkeyp
 
     st = LocalStorage(tmp_path / "data" / "booktracker.db")
     st.set_kv("sheet_state", {
-        "version": "4.7.0",
+        "version": "4.9.0",
         "revision": 20,
         "purchased": [
             {
@@ -1449,7 +1451,7 @@ def test_v470_unified_category_sync_and_multi_field_batch_edit(tmp_path, monkeyp
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for marker in (
-        'const GAS_VERSION = "4.7.0";',
+        'const GAS_VERSION = "4.9.0";',
         "book_category_overrides: bookCatOverrides",
         "series_category_overrides: seriesCatOverrides",
         "parseMobileNoteCat",
@@ -1480,7 +1482,7 @@ def test_v480_tw_bookstores_extension_and_version_decoupling(tmp_path, monkeypat
 
     st = LocalStorage(tmp_path / "data" / "booktracker.db")
     st.set_kv("sheet_state", {
-        "version": "4.7.0",
+        "version": "4.9.0",
         "revision": 30,
         "purchased": [
             {
@@ -1585,6 +1587,180 @@ def test_v480_tw_bookstores_extension_and_version_decoupling(tmp_path, monkeypat
         assert m in tw_js
     bg_js = (ROOT / "browser_extension" / "background.js").read_text(encoding="utf-8")
     assert "syncBooksComNewbooksFromBrowser" in bg_js and "sync_books_newbooks" in bg_js
+
+
+def test_v490_signed_book_col_and_commercial_affixes(tmp_path, monkeypatch):
+    """v4.9.0（方案 B）：驗證 25 欄獨立 Y 簽名書全入口寫入／批次修改／Excel 匯出，與輕小說／漫畫前後綴非破壞性隱藏＋破壞性批次刪除預覽寫回與還原。"""
+    import app as app_mod_local
+    from core.analytics import export_sheets_to_xlsx
+    from core.doujin import detect_commercial_title_affix_candidates
+    from core.normalizer import extract_row_structured_fields
+
+    (tmp_path / "data").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "logs").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "config.json").write_text("{}", encoding="utf-8")
+
+    monkeypatch.setattr("core.paths.get_app_root", lambda: tmp_path)
+    monkeypatch.setattr("core.paths.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("core.paths.get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr("core.paths.get_logs_dir", lambda: tmp_path / "logs")
+    monkeypatch.setattr("core.config.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("core.cover_vault.get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr(app_mod_local, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(app_mod_local, "get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr(app_mod_local, "get_logs_dir", lambda: tmp_path / "logs")
+
+    # 1. 驗證 core/normalizer.py 抽出第 25 欄簽名書與 Excel 匯出 25 欄
+    f_signed = extract_row_structured_fields({"書名": "銀月紀事 (01)", "簽名書": "是"})
+    assert f_signed["signed_book"] == "是" and f_signed["is_signed"] is True
+    f_plain = extract_row_structured_fields({"書名": "銀月紀事 (02)", "簽名書": ""})
+    assert f_plain["signed_book"] == "" and f_plain["is_signed"] is False
+
+    sheet_seed = {
+        "version": "4.9.0",
+        "revision": 40,
+        "purchased": [
+            {
+                "書名": "【首刷限定】銀月紀事 (01) 首刷附錄版", "系列名": "【首刷限定】銀月紀事", "集數": "1",
+                "版本": "首刷附錄版", "作者": "青木雪", "出版社": "台灣角川", "載體類型": "實體書",
+                "簽名書": "", "ISBN": "9786262222221", "辨識鍵": "silver::1", "系統ID": "bt_sv1",
+            },
+            {
+                "書名": "銀月紀事 (02) 特裝版", "系列名": "銀月紀事", "集數": "2",
+                "版本": "特裝版", "作者": "青木雪", "出版社": "台灣角川", "載體類型": "實體書",
+                "簽名書": "", "ISBN": "9786262222222", "辨識鍵": "silver::2", "系統ID": "bt_sv2",
+            },
+            {
+                "書名": "【サイン本】測試同人本 (01)", "系列名": "測試同人本", "集數": "1",
+                "版本": "同人誌", "社團": "微光社團", "載體類型": "實體書",
+                "簽名書": "是", "ISBN": "", "辨識鍵": "dj::1", "系統ID": "bt_dj1",
+            },
+        ],
+        "wishlist": [
+            {
+                "書名": "【首刷限定】銀月紀事 (03) 首刷附錄版", "系列名": "銀月紀事", "集數": "3",
+                "版本": "首刷附錄版", "作者": "青木雪", "出版社": "台灣角川", "載體類型": "實體書",
+                "簽名書": "", "ISBN": "9786262222223", "辨識鍵": "silver::3", "系統ID": "bt_sv3",
+            },
+        ],
+        "ebook_wishlist": [],
+    }
+    out_xlsx_490 = tmp_path / "export_v490.xlsx"
+    export_sheets_to_xlsx(sheet_seed, out_xlsx_490)
+    assert out_xlsx_490.exists() and out_xlsx_490.stat().st_size > 500
+    wb_490 = openpyxl.load_workbook(out_xlsx_490)
+    ws_pur_490 = wb_490["已購買清單(新)"]
+    hdrs_490 = [ws_pur_490.cell(1, c).value for c in range(1, ws_pur_490.max_column + 1)]
+    assert len(hdrs_490) == 25 and hdrs_490[24] == "簽名書"
+    assert ws_pur_490.cell(4, 25).value == "是"
+
+    # 2. 驗證商業書候選偵測排除同人本與純集數 (01)
+    cands = detect_commercial_title_affix_candidates(sheet_seed)
+    pref_texts = [x["tag"] for x in cands["prefixes"]]
+    suff_texts = [x["tag"] for x in cands["suffixes"]]
+    assert "【首刷限定】" in pref_texts
+    assert "【サイン本】" not in pref_texts
+    assert "首刷附錄版" in suff_texts
+    assert "(01)" not in suff_texts and "(02)" not in suff_texts
+
+    st = LocalStorage(tmp_path / "data" / "booktracker.db")
+    st.set_kv("sheet_state", sheet_seed)
+    flask_app = app_mod_local.create_app()
+    client = flask_app.test_client()
+
+    # 3. 驗證單筆編輯 & 統一批次修改 API 寫入與清除第 25 欄「簽名書」
+    r_upd = client.post("/api/sheet/update_book", json={
+        "sheet_type": "purchased",
+        "record_id": "bt_sv1",
+        "book_key": "silver::1",
+        "orig_title": "【首刷限定】銀月紀事 (01) 首刷附錄版",
+        "updates": {"signed_book": "是"},
+    }).get_json()
+    assert r_upd["ok"] is True
+    assert st.get_kv("sheet_state")["purchased"][0]["簽名書"] == "是"
+
+    r_bat = client.post("/api/sheet/batch_update_books", json={
+        "sheet_type": "purchased",
+        "signed_book": "是",
+        "items": [{"record_id": "bt_sv2", "book_key": "silver::2", "orig_title": "銀月紀事 (02) 特裝版"}],
+    }).get_json()
+    assert r_bat["ok"] is True and r_bat["updated"] == 1
+    assert st.get_kv("sheet_state")["purchased"][1]["簽名書"] == "是"
+
+    # 4. 驗證輕小說／漫畫非破壞性前後綴設定 GET/POST
+    r_cfg_post = client.post("/api/books/affix/settings", json={
+        "hide_title_affixes_enabled": True,
+        "hidden_title_prefixes": ["【首刷限定】"],
+        "hidden_title_suffixes": ["首刷附錄版"],
+    }).get_json()
+    assert r_cfg_post["ok"] is True
+    r_cfg_get = client.get("/api/books/affix/settings").get_json()
+    assert r_cfg_get["commercial_affix_settings"]["hidden_title_prefixes"] == ["【首刷限定】"]
+    assert r_cfg_get["commercial_affix_settings"]["hidden_title_suffixes"] == ["首刷附錄版"]
+
+    # 5. 驗證破壞性批次刪除：先唯讀預覽（不改資料且排除同人本）→ 再正式寫回（更新書名與辨識鍵並留還原點）
+    r_prev = client.post("/api/books/affix/preview_strip", json={
+        "sheet_types": ["purchased", "physical"],
+        "prefixes": ["【首刷限定】"],
+        "suffixes": ["首刷附錄版", "特裝版"],
+    }).get_json()
+    assert r_prev["ok"] is True and r_prev["count"] == 3
+    assert all(it["record_id"] != "bt_dj1" for it in r_prev["items"])
+    m_by_id = {it["record_id"]: it for it in r_prev["items"]}
+    assert m_by_id["bt_sv1"]["new_title"] == "銀月紀事 (01)"
+    assert m_by_id["bt_sv1"]["orig_series"] == "【首刷限定】銀月紀事"
+    assert m_by_id["bt_sv1"]["new_series"] == "銀月紀事"
+    assert m_by_id["bt_sv2"]["new_title"] == "銀月紀事 (02)"
+    # 預覽期間不應改動本機資料
+    assert st.get_kv("sheet_state")["purchased"][0]["書名"] == "【首刷限定】銀月紀事 (01) 首刷附錄版"
+
+    r_com = client.post("/api/books/affix/commit_strip", json={
+        "local_first": True,
+        "sync_series": True,
+        "items": [m_by_id["bt_sv1"], m_by_id["bt_sv2"]],
+    }).get_json()
+    assert r_com["ok"] is True and r_com["updated"] == 2
+    after_state = st.get_kv("sheet_state")
+    after_pur = after_state["purchased"]
+    assert after_pur[0]["書名"] == "銀月紀事 (01)"
+    assert after_pur[0]["系列名"] == "銀月紀事"
+    assert after_pur[1]["書名"] == "銀月紀事 (02)"
+    assert after_pur[1]["系列名"] == "銀月紀事"
+    # 驗證 bt_sv1 與 bt_sv2 在追蹤系列中自動合併成同一個「銀月紀事」系列！
+    idx_after = build_sheet_index({"purchased": [after_pur[0], after_pur[1]], "wishlist": [], "ebook_wishlist": []})
+    assert len(idx_after["tracked_list"]) == 1
+    assert idx_after["tracked_list"][0]["series_name"] == "銀月紀事"
+    assert idx_after["tracked_list"][0]["bought_count"] == 2
+    undo_hist = st.get_kv("sheet_undo_history") or []
+    assert any("批次刪除商業書前後綴" in (u.get("label") or "") for u in undo_hist)
+
+    # 6. 驗證桌面前端與手機端 v4.9.0 關鍵 UI／同步標記
+    html_src = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    for marker in (
+        "v4.9.0",
+        'id="eb-signed-book"',
+        'id="be-signed-book"',
+        'id="btn-shelf-signed-only"',
+        'id="btn-pur-signed-only"',
+        'id="comm-affix-modal"',
+        "openCommAffixModal",
+        "previewCommAffixStrip",
+        "commitCommAffixStrip",
+        "isRowSignedBookJs",
+    ):
+        assert marker in html_src, f"web/index.html 缺少 v4.9.0 標記：{marker}"
+
+    gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
+    for marker in (
+        'const GAS_VERSION = "4.9.0";',
+        "const COL_SIGNED = 24;",
+        "function normalizeSignedJs_(",
+        "commercial_affix_rules",
+        "isMobileSignedBook",
+        "id='ed-signed'",
+    ):
+        assert marker in gas_src, f"gas/Code.gs 缺少 v4.9.0 標記：{marker}"
+
 
 
 

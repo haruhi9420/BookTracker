@@ -368,6 +368,8 @@ def extract_row_structured_fields(row: Dict[str, Any]) -> Dict[str, Any]:
         "circle": circle,
         "record_id": record_id,
         "series_name": str(row.get("系列名") or row.get("series_name") or "").strip(),
+        "signed_book": "是" if str(row.get("簽名書") or row.get("signed_book") or "").strip().lower() in ("是", "true", "1", "yes", "y", "簽名", "簽名書") else "",
+        "is_signed": str(row.get("簽名書") or row.get("signed_book") or "").strip().lower() in ("是", "true", "1", "yes", "y", "簽名", "簽名書"),
         "is_jpy": is_jpy_book(row),
         "cover_url": cover_url,
         "clean_note": legacy["clean_note"],
