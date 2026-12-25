@@ -31,7 +31,7 @@ from core.sync_engine import LocalFirstSyncEngine
 
 
 def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
-    assert app_mod.APP_VERSION == "4.4.4"
+    assert app_mod.APP_VERSION == "4.4.5"
     assert app_mod.REQUIRED_GAS_VERSION == "4.4.4"
     gas_text = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     assert 'const GAS_VERSION = "4.4.4";' in gas_text
@@ -39,10 +39,10 @@ def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
     assert "function extractSeriesNameGas_" in gas_text
 
     manifest = json.loads((ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "4.4.4"
+    assert manifest["version"] == "4.4.5"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert "v4.4.4" in html
+    assert "v4.4.5" in html
     assert "bt_gas_version_unlocked" in html
 
     # 測試 set_cloud_gas_version 單一真相源可立刻清除舊版鎖定狀態
@@ -272,7 +272,7 @@ def test_v440_commercial_vs_doujin_import_and_store_audit(tmp_path, monkeypatch)
             return True
 
         def check_revision(self):
-            return {"ok": True, "version": app_mod.APP_VERSION, "revision": 10}
+            return {"ok": True, "version": app_mod.REQUIRED_GAS_VERSION, "revision": 10}
 
         def apply_sync_batch(self, ops, source="desktop"):
             return {"ok": True, "applied": len(ops), "revision": 11, "results": [{"op_id": o.get("op_id"), "ok": True} for o in ops]}
@@ -288,7 +288,7 @@ def test_v440_commercial_vs_doujin_import_and_store_audit(tmp_path, monkeypatch)
     )
     storage = LocalStorage(tmp_path / "data" / "booktracker.db")
     storage.set_kv("sheet_state", {
-        "version": app_mod.APP_VERSION,
+        "version": app_mod.REQUIRED_GAS_VERSION,
         "revision": 10,
         "purchased": [
             {
@@ -552,7 +552,7 @@ def test_v442_offline_sweep_and_promote_commercial_api(tmp_path, monkeypatch):
     storage.set_kv(
         "sheet_state",
         {
-            "version": app_mod.APP_VERSION,
+            "version": app_mod.REQUIRED_GAS_VERSION,
             "revision": 5,
             "purchased": [
                 {
@@ -934,6 +934,113 @@ def test_v444_mobile_gas_read_through_cache_and_cloud_cover_push_api(tmp_path, m
     gs_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for marker in ("formatMobileDoujinTitle", "_proxyFetchAndCache", "m-cov-maxmb", "doujin_affix_rules", "AUTH_ADULT=1"):
         assert marker in gs_src
+
+
+def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, monkeypatch):
+    """v4.4.5：驗證主程式進版 4.4.5 免動 GAS 4.4.4、covers_only 獨立反查簽名書封面、擴充套件交棒與全站長清單收合＋自動儲存防洗白。"""
+    import app as app_mod_local
+    import time as _time
+
+    assert app_mod_local.APP_VERSION == "4.4.5"
+    assert app_mod_local.REQUIRED_GAS_VERSION == "4.4.4"
+    gs_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
+    assert 'const GAS_VERSION = "4.4.4";' in gs_src
+
+    monkeypatch.setattr("core.paths.get_app_root", lambda: tmp_path)
+    monkeypatch.setattr("core.paths.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("core.paths.get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr("core.paths.get_logs_dir", lambda: tmp_path / "logs")
+    monkeypatch.setattr("core.config.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr(app_mod_local, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(app_mod_local, "get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr(app_mod_local, "get_logs_dir", lambda: tmp_path / "logs")
+
+    (tmp_path / "data").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "config.json").write_text(
+        json.dumps(
+            {
+                "gas_url": "https://script.google.com/macros/s/test/exec",
+                "doujin_settings": {
+                    "hide_title_affixes_enabled": True,
+                    "hidden_title_prefixes": ["【サイン本】"],
+                    "hidden_title_suffixes": ["【C*】"],
+                },
+                "doujin_circles": [
+                    {"circle_name": "星光社團", "authors": ["星光繪師"], "melon_circle_id": "9988"},
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    st = LocalStorage(tmp_path / "data" / "booktracker.db")
+    st.set_kv("sheet_state", {
+        "version": "4.4.4",
+        "revision": 3,
+        "purchased": [
+            {
+                "書名": "【サイン本】星河畫集總集篇【C107】",
+                "社團": "星光社團",
+                "版本": "同人誌",
+                "系統ID": "bt_sign_1",
+                "辨識鍵": "sign::1",
+                "ISBN": "",
+                "連結": "https://www.melonbooks.co.jp/detail/detail.php?product_id=999999",
+            },
+        ],
+        "wishlist": [],
+        "ebook_wishlist": [],
+    })
+    # 預先放進本機 works_cache 讓階段 3 第 1 層即可離線命中一般版封面
+    st.set_kv("doujin_works_cache", {
+        "melonbooks:123456": {
+            "store": "melonbooks",
+            "product_id": "123456",
+            "circle_name": "星光社團",
+            "title": "星河畫集總集篇",
+            "cover_url": "https://melonbooks.akamaized.net/user_data/packages/resize_image.php?image=21200123456.jpg",
+        }
+    })
+
+    saved_calls = []
+    monkeypatch.setattr(
+        app_mod_local,
+        "save_cover_from_url_or_page",
+        lambda url, ckey, overwrite=True: (saved_calls.append((url, ckey)) or (f"/api/covers/{ckey}.webp", url)),
+    )
+    flask_app = app_mod_local.create_app()
+    client = flask_app.test_client()
+    r = client.post("/api/doujin/start_local_audit", json={"mode": "covers_only"})
+    assert r.status_code == 200
+    d = r.get_json()
+    assert d["ok"] is True
+    assert d["started"] is True
+    assert d["mode"] == "covers_only"
+    # 等背景執行緒迅速完成（純本機快取命中，無外網請求）
+    for _ in range(30):
+        st_res = client.get("/api/doujin/local_audit_status").get_json()
+        if not st_res["audit"].get("running"):
+            break
+        _time.sleep(0.05)
+    assert len(saved_calls) == 1
+    assert "21200123456.jpg" in saved_calls[0][0]
+
+    html_src = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    for marker in (
+        "renderCollapsibleChipList",
+        "toggleChipListExpand",
+        "_applyAndScheduleAffixSave",
+        "state._djAffixDirty",
+        "toggleDoujinAffixEnabled",
+        "startDoujinMissingCoversRecovery",
+        "btn-dj-covers-only",
+        "btn-shelf-dj-covers-only",
+    ):
+        assert marker in html_src
+
+    ext_bg = (ROOT / "browser_extension" / "background.js").read_text(encoding="utf-8")
+    assert 'mode: "post_audit"' in ext_bg
+
 
 
 

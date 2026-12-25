@@ -2029,6 +2029,25 @@
       color: #ffffff;
       border: 1px solid #c4b5fd;
     }
+    .chip-expand-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px dashed rgba(148, 163, 184, 0.55);
+      background: rgba(30, 41, 59, 0.85);
+      color: #93c5fd;
+      font-size: 0.72rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.14s;
+    }
+    .chip-expand-btn:hover {
+      border-color: #60a5fa;
+      color: #ffffff;
+      background: rgba(37, 99, 235, 0.35);
+    }
   </style>
 </head>
 <body>
@@ -2037,7 +2056,7 @@
       <div class="header-top-row">
         <div class="brand" style="margin-bottom:0;">
           📚 BookTracker 追書小幫手
-          <span id="header-version-badge" class="badge badge-blue" style="font-size:0.74rem;vertical-align:middle;">v4.4.4</span>
+          <span id="header-version-badge" class="badge badge-blue" style="font-size:0.74rem;vertical-align:middle;">v4.4.5</span>
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <button type="button" id="btn-sync-pill" class="sync-pill" onclick="handleSyncPillClick()" title="Local-First 雲端同步狀態（有待上傳變更時點擊立即推送）">🟢 已同步雲端</button>
@@ -2494,6 +2513,7 @@
           </div>
           <div class="toolbar">
             <span id="shelf-vault-pill" class="badge badge-blue" style="font-size:0.78rem;">💾 本機永久封面：載入中...</span>
+            <button type="button" id="btn-shelf-dj-covers-only" class="btn btn-sm btn-warn" onclick="startDoujinMissingCoversRecovery()" title="針對缺少封面的同人／簽名本，以去前後綴純書名從社團作品清單快速反查一般版無遮罩封面並同步至手機">🖼️ 反查缺圖同人封面</button>
             <button type="button" id="btn-shelf-push-cloud-covers" class="btn btn-sm btn-primary" onclick="pushLocalCoversToCloud()" title="將電腦端已抓到的既有封面網址批次補推至雲端「_BookTracker手機精簡索引」，讓手機端開啟封面後首次讀取自動快取顯示">☁️ 補推封面網址至手機</button>
             <button type="button" id="btn-shelf-drip-now" class="btn btn-sm btn-accent" onclick="triggerDripBackfillNow()" title="背景溫和補齊一批缺漏封面與書目並永久存成 WebP">🐢 立即滴灌補舊書封面</button>
           </div>
@@ -2617,7 +2637,8 @@
             </div>
           </div>
           <div class="toolbar">
-            <button type="button" id="btn-dj-local-audit" class="btn btn-sm btn-warn" onclick="startLocalDoujinAudit()" title="由本機 BookTracker 背景每 10 本分段校正哈密瓜／虎之穴書單：商業成人漫畫歸位實體書架、過濾職稱偽作者、補齊繪師並覆蓋無遮罩 R18 封面（免開擴充視窗）">🧹 背景校正哈密瓜／虎之穴書單</button>
+            <button type="button" id="btn-dj-covers-only" class="btn btn-sm btn-success" onclick="startDoujinMissingCoversRecovery()" title="跳過整表重掃，直接針對目前缺少封面的簽名本／404 同人本，以隱藏前後綴後的純書名反查社團作品清單補回一般版無遮罩封面並同步至手機！">🖼️ 反查缺圖同人封面（社團清單）</button>
+            <button type="button" id="btn-dj-local-audit" class="btn btn-sm btn-warn" onclick="startLocalDoujinAudit()" title="由本機 BookTracker 背景分段執行完整 4 步驟：離線清商業社／去作品數 → 商品頁校正 → 反查空白繪師社團 → 社團清單反查簽名書封面">🧹 背景校正哈密瓜／虎之穴書單</button>
             <button type="button" id="btn-dj-local-audit-stop" class="btn btn-sm btn-danger" style="display:none;" onclick="stopLocalDoujinAudit()">⏹️ 暫停校正</button>
             <button type="button" class="btn btn-sm btn-primary" onclick="loadDoujinOverview()">🔄 重新整理同人統計</button>
           </div>
@@ -2662,16 +2683,17 @@
           </div>
         </div>
 
-        <!-- v4.4.4 同人書名前／後綴非破壞性隱藏設定（電腦＋手機同步・支援 * 萬用字元與自動偵測高頻候選池） -->
+        <!-- v4.4.4 / v4.4.5 同人書名前／後綴非破壞性隱藏設定（點選即自動儲存防洗白・智慧過長收合・電腦＋手機同步） -->
         <div style="padding:10px 12px;border-radius:10px;border:1px solid rgba(168,85,247,0.45);background:rgba(59,7,100,0.16);margin-bottom:12px;">
           <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
             <label style="display:inline-flex;align-items:center;gap:6px;font-size:0.85rem;color:#e9d5ff;font-weight:700;cursor:pointer;">
-              <input type="checkbox" id="cfg-dj-hide-affixes" checked />
+              <input type="checkbox" id="cfg-dj-hide-affixes" checked onchange="toggleDoujinAffixEnabled(this.checked)" />
               🏷️ 同人書名前／後綴非破壞性隱藏（保留試算表原始書名，於電腦與手機書架／清單隱藏標籤並以 ✍️ 簽名徽章顯示）
             </label>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <span id="dj-affix-save-status" style="font-size:0.74rem;color:#86efac;"></span>
               <button type="button" class="btn btn-sm" onclick="applyPresetDoujinAffixes()" title="一鍵加入常見簽名本與會場（C10x／コミティア／GW／特典付）組合">⚡ 套用推薦簽名＋會場組合</button>
-              <button type="button" class="btn btn-sm btn-primary" id="btn-dj-save-affixes" onclick="saveDoujinAffixRules()">💾 儲存前後綴規則（同步手機）</button>
+              <button type="button" class="btn btn-sm btn-primary" id="btn-dj-save-affixes" onclick="saveDoujinAffixRules(false)">💾 儲存前後綴規則（同步手機）</button>
             </div>
           </div>
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:10px;">
@@ -2682,8 +2704,8 @@
                 <input type="text" id="dj-inp-pref" placeholder="輸入要隱藏的前綴（如 【サイン本】 或 【*サイン*】）" style="flex:1;font-size:0.78rem;padding:4px 8px;" />
                 <button type="button" class="btn btn-sm btn-success" onclick="addDoujinAffixFromInput('prefix')">➕ 加入</button>
               </div>
-              <div style="font-size:0.72rem;color:var(--muted);margin-bottom:3px;">🤖 自動偵測本機高頻前綴（點選即可加入／移除）：</div>
-              <div id="dj-cand-pref-chips" style="display:flex;flex-wrap:wrap;gap:4px;max-height:76px;overflow-y:auto;"></div>
+              <div style="font-size:0.72rem;color:var(--muted);margin-bottom:3px;">🤖 自動偵測本機高頻前綴（點選即生效並自動儲存，超過 10 項自動收合）：</div>
+              <div id="dj-cand-pref-chips" style="display:flex;flex-wrap:wrap;gap:4px;"></div>
             </div>
             <div style="padding:8px 10px;border-radius:8px;background:rgba(15,23,42,0.55);border:1px solid rgba(148,163,184,0.2);">
               <div style="font-size:0.78rem;color:#93c5fd;font-weight:700;margin-bottom:5px;">隱藏「後綴」（支援 <code>*</code> 萬用字元，例：<code>【C*】</code>、<code>【コミティア*】</code>）</div>
@@ -2692,8 +2714,8 @@
                 <input type="text" id="dj-inp-suff" placeholder="輸入要隱藏的後綴（如 【C107】 或 【C*】）" style="flex:1;font-size:0.78rem;padding:4px 8px;" />
                 <button type="button" class="btn btn-sm btn-success" onclick="addDoujinAffixFromInput('suffix')">➕ 加入</button>
               </div>
-              <div style="font-size:0.72rem;color:var(--muted);margin-bottom:3px;">🤖 自動偵測本機高頻後綴（點選即可加入／移除）：</div>
-              <div id="dj-cand-suff-chips" style="display:flex;flex-wrap:wrap;gap:4px;max-height:76px;overflow-y:auto;"></div>
+              <div style="font-size:0.72rem;color:var(--muted);margin-bottom:3px;">🤖 自動偵測本機高頻後綴（點選即生效並自動儲存，超過 10 項自動收合）：</div>
+              <div id="dj-cand-suff-chips" style="display:flex;flex-wrap:wrap;gap:4px;"></div>
             </div>
           </div>
         </div>
@@ -7113,8 +7135,8 @@
     async function loadConfigAndScrapers() {
       const [cfgRes, scRes] = await Promise.all([api("/api/config"), api("/api/scrapers")]);
       state.config = cfgRes.config;
-      state.appVersion = cfgRes.app_version || "4.4.4";
-      state.requiredGasVersion = cfgRes.required_gas_version || state.appVersion || "4.4.4";
+      state.appVersion = cfgRes.app_version || "4.4.5";
+      state.requiredGasVersion = cfgRes.required_gas_version || "4.4.4";
       const hvb = document.getElementById("header-version-badge");
       if (hvb) hvb.textContent = "v" + state.appVersion;
       const ucr = document.getElementById("update-check-result");
@@ -7707,22 +7729,55 @@
       });
     }
 
+    // v4.4.5 全站通用「長標籤／選項列表智慧收合」元件（超過門檻自動隱藏，點開才展開並記憶展開狀態）
+    state._chipExpandedMap = state._chipExpandedMap || {};
+    state._chipRenderers = state._chipRenderers || {};
+    function renderCollapsibleChipList(boxId, chipsHtmlArr, opts = {}) {
+      const box = document.getElementById(boxId);
+      if (!box) return;
+      const limit = Math.max(1, Number(opts.limit || 10));
+      const emptyHtml = opts.emptyHtml || "";
+      if (typeof opts.onToggle === "function") state._chipRenderers[boxId] = opts.onToggle;
+      if (!chipsHtmlArr || !chipsHtmlArr.length) {
+        box.innerHTML = emptyHtml;
+        return;
+      }
+      const expanded = Boolean(state._chipExpandedMap[boxId]);
+      if (chipsHtmlArr.length <= limit) {
+        box.innerHTML = chipsHtmlArr.join("");
+        return;
+      }
+      const shown = expanded ? chipsHtmlArr : chipsHtmlArr.slice(0, limit);
+      const hiddenCnt = chipsHtmlArr.length - limit;
+      const safeId = esc(boxId).replace(/'/g, "\\'");
+      const toggleBtn = expanded
+        ? `<button type="button" class="chip-expand-btn" onclick="toggleChipListExpand('${safeId}')">▲ 收合（僅顯示前 ${limit} 項）</button>`
+        : `<button type="button" class="chip-expand-btn" onclick="toggleChipListExpand('${safeId}')">＋ 展開其餘 ${hiddenCnt} 項 ▾</button>`;
+      box.innerHTML = shown.join("") + toggleBtn;
+    }
+    window.toggleChipListExpand = (boxId) => {
+      state._chipExpandedMap[boxId] = !state._chipExpandedMap[boxId];
+      const fn = state._chipRenderers && state._chipRenderers[boxId];
+      if (typeof fn === "function") fn();
+    };
+
     function renderSeriesTargetChips() {
       const box = document.getElementById("cfg-series-target-chips");
       if (!box) return;
       const ov = (state.config && state.config.series_target_overrides) || {};
       const entries = Object.entries(ov);
-      if (!entries.length) {
-        box.innerHTML = `<span style="font-size:0.78rem;color:var(--muted);">尚未釘選任何系列（可於新書卡片點擊 ⇄、待購清單互轉或追蹤系列分頁隨時釘選）</span>`;
-        return;
-      }
-      box.innerHTML = entries.map(([sName, tgt]) => {
+      const chips = entries.map(([sName, tgt]) => {
         const isPhys = tgt === "physical";
         const badgeStyle = isPhys
           ? "background:rgba(37,99,235,0.22);border-color:rgba(96,165,250,0.65);color:#bfdbfe;"
           : "background:rgba(13,148,136,0.22);border-color:rgba(45,212,191,0.65);color:#99f6e4;";
         return `<span class="rule-chip" style="${badgeStyle}">${isPhys ? "📦 固定實體" : "📱 固定電子書"}：${esc(sName)} <button type="button" title="移除釘選" onclick="removeSeriesTargetRule('${esc(sName).replace(/'/g, "\\'")}')">×</button></span>`;
-      }).join("");
+      });
+      renderCollapsibleChipList("cfg-series-target-chips", chips, {
+        limit: 10,
+        emptyHtml: `<span style="font-size:0.78rem;color:var(--muted);">尚未釘選任何系列（可於新書卡片點擊 ⇄、待購清單互轉或追蹤系列分頁隨時釘選）</span>`,
+        onToggle: renderSeriesTargetChips,
+      });
     }
 
     window.removeSeriesTargetRule = async (seriesName) => {
@@ -7757,7 +7812,7 @@
       const vip = state.config.vip_watch || { series: [], authors: [], keywords: [] };
       const bl = state.config.blacklist || { series: [], authors: [], keywords: [], publishers: [], genres: [] };
 
-      function buildHtml(obj, kind, cls, fields) {
+      function buildChips(obj, kind, cls, fields) {
         const chips = [];
         for (const field of fields) {
           (obj[field] || []).forEach(v => {
@@ -7766,10 +7821,15 @@
             );
           });
         }
-        return chips.length ? chips.join("") : `<span style="font-size:0.78rem;color:var(--muted);">尚未新增任何項目（可在新書列表卡片直接點選新增）</span>`;
+        return chips;
       }
-      document.getElementById("vip-rules-chips").innerHTML = buildHtml(vip, "vip", "vip", ["series", "authors", "keywords"]);
-      document.getElementById("bl-rules-chips").innerHTML = buildHtml(bl, "blacklist", "bl", ["series", "authors", "publishers", "keywords"]);
+      const emptyRule = `<span style="font-size:0.78rem;color:var(--muted);">尚未新增任何項目（可在新書列表卡片直接點選新增）</span>`;
+      renderCollapsibleChipList("vip-rules-chips", buildChips(vip, "vip", "vip", ["series", "authors", "keywords"]), {
+        limit: 12, emptyHtml: emptyRule, onToggle: renderRuleChips,
+      });
+      renderCollapsibleChipList("bl-rules-chips", buildChips(bl, "blacklist", "bl", ["series", "authors", "publishers", "keywords"]), {
+        limit: 12, emptyHtml: emptyRule, onToggle: renderRuleChips,
+      });
       renderGenreBlacklistUI();
     }
 
@@ -9778,11 +9838,16 @@
       }
       wrap.style.display = "block";
       if (titleEl) titleEl.textContent = `✅ 已標記「整理完畢／不再顯示」的群組（${list.length} 組・點 × 可隨時還原）`;
-      chipsEl.innerHTML = list.map(ig => {
+      const nbChips = list.map(ig => {
         const kSafe = esc(ig.key).replace(/'/g, "\\'");
         const lSafe = esc(ig.label || ig.key).replace(/'/g, "\\'");
         return `<span class="rule-chip" style="background:rgba(20,83,45,0.28);border-color:rgba(74,222,128,0.5);color:#bbf7d0;">✅ ${esc(ig.label || ig.key)}${ig.book_count ? ` (${ig.book_count}本)` : ""} <button type="button" title="還原回待整理清單" onclick="restoreNbIgnored('${kSafe}','${lSafe}')">×</button></span>`;
-      }).join("");
+      });
+      renderCollapsibleChipList("nb-ignored-chips", nbChips, {
+        limit: 12,
+        emptyHtml: "",
+        onToggle: renderNbIgnoredBox,
+      });
     }
 
     function renderNbAutoGroups() {
@@ -12040,6 +12105,10 @@
       return { text: out, isSigned, changed: out !== raw };
     }
 
+    let _djAffixAutoSaveTimer = null;
+    let _djAffixSaving = false;
+    state._djAffixDirty = false;
+
     function _getAffixEditState() {
       if (!state._djAffixDraft) {
         const ds = (state.config && state.config.doujin_settings) || {};
@@ -12052,6 +12121,37 @@
       return state._djAffixDraft;
     }
 
+    function _setAffixSaveStatus(msg, color = "#86efac") {
+      const el = document.getElementById("dj-affix-save-status");
+      if (el) {
+        el.style.color = color;
+        el.textContent = msg || "";
+      }
+    }
+
+    function _applyAndScheduleAffixSave() {
+      const draft = _getAffixEditState();
+      state._djAffixDirty = true;
+      if (!state.config) state.config = {};
+      state.config.doujin_settings = {
+        ...(state.config.doujin_settings || {}),
+        hide_title_affixes_enabled: draft.enabled !== false,
+        hidden_title_prefixes: [...draft.prefixes],
+        hidden_title_suffixes: [...draft.suffixes],
+      };
+      state.dirtyTabs.bookshelf = true;
+      state.dirtyTabs.purchased = true;
+      state.dirtyTabs.wishlist = true;
+      renderDoujinAffixRulesUI();
+      renderDoujinTable();
+      _setAffixSaveStatus("⏳ 自動儲存中...", "#fde68a");
+      if (_djAffixAutoSaveTimer) clearTimeout(_djAffixAutoSaveTimer);
+      _djAffixAutoSaveTimer = setTimeout(() => {
+        _djAffixAutoSaveTimer = null;
+        saveDoujinAffixRules(true);
+      }, 600);
+    }
+
     function renderDoujinAffixRulesUI() {
       const draft = _getAffixEditState();
       const chk = document.getElementById("cfg-dj-hide-affixes");
@@ -12059,32 +12159,30 @@
       const cands = (state.doujinData && state.doujinData.affix_candidates) || { prefixes: [], suffixes: [] };
 
       const renderActive = (elId, arr, kind) => {
-        const el = document.getElementById(elId);
-        if (!el) return;
-        if (!arr.length) {
-          el.innerHTML = `<span style="font-size:0.74rem;color:var(--muted);">（尚未設定，可點下方偵測候選或手動輸入）</span>`;
-          return;
-        }
-        el.innerHTML = arr.map((t, i) => {
+        const chips = (arr || []).map(t => {
           const safe = esc(t).replace(/'/g, "\\'");
           return `<span class="badge ${kind === "prefix" ? "badge-amber" : "badge-blue"}" style="display:inline-flex;align-items:center;gap:4px;font-size:0.73rem;">${esc(t)}<button type="button" style="background:none;border:none;color:inherit;cursor:pointer;padding:0;font-weight:900;" onclick="toggleDoujinAffixRule('${kind}','${safe}')">×</button></span>`;
-        }).join("");
+        });
+        renderCollapsibleChipList(elId, chips, {
+          limit: 8,
+          emptyHtml: `<span style="font-size:0.74rem;color:var(--muted);">（尚未設定，可點下方偵測候選或手動輸入）</span>`,
+          onToggle: renderDoujinAffixRulesUI,
+        });
       };
 
       const renderCand = (elId, list, activeArr, kind) => {
-        const el = document.getElementById(elId);
-        if (!el) return;
-        const activeLow = new Set(activeArr.map(x => String(x).toLowerCase()));
-        if (!list || !list.length) {
-          el.innerHTML = `<span style="font-size:0.72rem;color:var(--muted);">（書庫內無偵測到高頻括號標籤）</span>`;
-          return;
-        }
-        el.innerHTML = list.slice(0, 24).map(c => {
+        const activeLow = new Set((activeArr || []).map(x => String(x).toLowerCase()));
+        const chips = (list || []).map(c => {
           const isOn = activeLow.has(String(c.tag || "").toLowerCase());
           const safe = esc(c.tag).replace(/'/g, "\\'");
           const tip = c.label ? ` title="${esc(c.label)}"` : "";
           return `<button type="button" class="btn btn-sm" style="padding:2px 7px;font-size:0.71rem;${isOn ? "background:rgba(168,85,247,0.35);border-color:#c084fc;color:#f3e8ff;" : "opacity:0.85;"}"${tip} onclick="toggleDoujinAffixRule('${kind}','${safe}')">${isOn ? "✓ " : "+ "}${esc(c.tag)} <span style="opacity:0.75;">(${c.count})</span></button>`;
-        }).join("");
+        });
+        renderCollapsibleChipList(elId, chips, {
+          limit: 10,
+          emptyHtml: `<span style="font-size:0.72rem;color:var(--muted);">（書庫內無偵測到高頻括號標籤）</span>`,
+          onToggle: renderDoujinAffixRulesUI,
+        });
       };
 
       renderActive("dj-affix-pref-chips", draft.prefixes, "prefix");
@@ -12093,13 +12191,19 @@
       renderCand("dj-cand-suff-chips", cands.suffixes || [], draft.suffixes, "suffix");
     }
 
+    window.toggleDoujinAffixEnabled = (checked) => {
+      const draft = _getAffixEditState();
+      draft.enabled = Boolean(checked);
+      _applyAndScheduleAffixSave();
+    };
+
     window.toggleDoujinAffixRule = (kind, tag) => {
       const draft = _getAffixEditState();
       const arr = kind === "prefix" ? draft.prefixes : draft.suffixes;
       const idx = arr.findIndex(x => String(x).toLowerCase() === String(tag).toLowerCase());
       if (idx >= 0) arr.splice(idx, 1);
       else arr.push(tag);
-      renderDoujinAffixRulesUI();
+      _applyAndScheduleAffixSave();
     };
 
     window.addDoujinAffixFromInput = (kind) => {
@@ -12110,7 +12214,7 @@
       const arr = kind === "prefix" ? draft.prefixes : draft.suffixes;
       if (!arr.some(x => x.toLowerCase() === val.toLowerCase())) arr.push(val);
       if (inp) inp.value = "";
-      renderDoujinAffixRulesUI();
+      _applyAndScheduleAffixSave();
     };
 
     window.applyPresetDoujinAffixes = () => {
@@ -12121,36 +12225,59 @@
       pp.forEach(x => { if (!draft.prefixes.some(y => y.toLowerCase() === x.toLowerCase())) draft.prefixes.push(x); });
       ps.forEach(x => { if (!draft.suffixes.some(y => y.toLowerCase() === x.toLowerCase())) draft.suffixes.push(x); });
       draft.enabled = true;
-      renderDoujinAffixRulesUI();
-      showToast("⚡ 已填入推薦簽名＋會場組合（請按「💾 儲存前後綴規則」生效並同步手機）");
+      _applyAndScheduleAffixSave();
+      showToast("⚡ 已套用推薦簽名＋會場組合並自動儲存同步至手機！");
     };
 
-    window.saveDoujinAffixRules = async () => {
+    window.saveDoujinAffixRules = async (silent = false) => {
+      if (_djAffixAutoSaveTimer) {
+        clearTimeout(_djAffixAutoSaveTimer);
+        _djAffixAutoSaveTimer = null;
+      }
       const draft = _getAffixEditState();
       draft.enabled = document.getElementById("cfg-dj-hide-affixes")?.checked !== false;
+      const snapPayload = {
+        hide_title_affixes_enabled: draft.enabled,
+        hidden_title_prefixes: [...draft.prefixes],
+        hidden_title_suffixes: [...draft.suffixes],
+      };
       const btn = document.getElementById("btn-dj-save-affixes");
-      if (btn) btn.disabled = true;
+      if (!silent && btn) btn.disabled = true;
+      _djAffixSaving = true;
       try {
         const res = await api("/api/doujin/settings", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            hide_title_affixes_enabled: draft.enabled,
-            hidden_title_prefixes: draft.prefixes,
-            hidden_title_suffixes: draft.suffixes,
-          }),
+          body: JSON.stringify(snapPayload),
         });
         if (!state.config) state.config = {};
-        state.config.doujin_settings = res.doujin_settings || { ...(state.config.doujin_settings || {}), hide_title_affixes_enabled: draft.enabled, hidden_title_prefixes: [...draft.prefixes], hidden_title_suffixes: [...draft.suffixes] };
+        // 僅當使用者在網路請求期間沒有繼續點選其他標籤，才解除 dirty 標記
+        const curNow = _getAffixEditState();
+        const unchanged = (
+          curNow.enabled === snapPayload.hide_title_affixes_enabled &&
+          curNow.prefixes.length === snapPayload.hidden_title_prefixes.length &&
+          curNow.suffixes.length === snapPayload.hidden_title_suffixes.length &&
+          curNow.prefixes.every((v, i) => v === snapPayload.hidden_title_prefixes[i]) &&
+          curNow.suffixes.every((v, i) => v === snapPayload.hidden_title_suffixes[i])
+        );
+        if (unchanged) {
+          state._djAffixDirty = false;
+          state.config.doujin_settings = res.doujin_settings || { ...(state.config.doujin_settings || {}), ...snapPayload };
+          _setAffixSaveStatus(`✅ 已儲存並同步手機（${snapPayload.hidden_title_prefixes.length} 前綴・${snapPayload.hidden_title_suffixes.length} 後綴）`, "#86efac");
+        }
         state.dirtyTabs.bookshelf = true;
         state.dirtyTabs.purchased = true;
         state.dirtyTabs.wishlist = true;
         renderDoujinTable();
-        showToast(`✅ 已儲存同人前後綴隱藏規則（${draft.prefixes.length} 前綴・${draft.suffixes.length} 後綴）並同步至手機端！`);
+        if (!silent) {
+          showToast(`✅ 已儲存同人前後綴隱藏規則（${snapPayload.hidden_title_prefixes.length} 前綴・${snapPayload.hidden_title_suffixes.length} 後綴）並同步至手機端！`);
+        }
       } catch (e) {
-        showToast("儲存失敗：" + e.message, true);
+        _setAffixSaveStatus("❌ 儲存失敗，請再按一次儲存", "#fca5a5");
+        if (!silent) showToast("儲存失敗：" + e.message, true);
       } finally {
-        if (btn) btn.disabled = false;
+        _djAffixSaving = false;
+        if (!silent && btn) btn.disabled = false;
       }
     };
 
@@ -12178,12 +12305,15 @@
         state.doujinData = res;
         if (res.doujin_settings) {
           if (!state.config) state.config = {};
-          state.config.doujin_settings = res.doujin_settings;
-          state._djAffixDraft = {
-            enabled: res.doujin_settings.hide_title_affixes_enabled !== false,
-            prefixes: Array.isArray(res.doujin_settings.hidden_title_prefixes) ? [...res.doujin_settings.hidden_title_prefixes] : [],
-            suffixes: Array.isArray(res.doujin_settings.hidden_title_suffixes) ? [...res.doujin_settings.hidden_title_suffixes] : [],
-          };
+          // v4.4.5：僅在未編輯且無自動儲存進行中時才從後端同步草稿，徹底杜絕背景刷新洗掉使用者剛點的標籤！
+          if (!state._djAffixDirty && !_djAffixSaving && !_djAffixAutoSaveTimer) {
+            state.config.doujin_settings = res.doujin_settings;
+            state._djAffixDraft = {
+              enabled: res.doujin_settings.hide_title_affixes_enabled !== false,
+              prefixes: Array.isArray(res.doujin_settings.hidden_title_prefixes) ? [...res.doujin_settings.hidden_title_prefixes] : [],
+              suffixes: Array.isArray(res.doujin_settings.hidden_title_suffixes) ? [...res.doujin_settings.hidden_title_suffixes] : [],
+            };
+          }
         }
         renderDoujinAffixRulesUI();
         const sm = res.summary || {};
@@ -12494,10 +12624,36 @@
       } catch (_) {}
     };
 
+    window.startDoujinMissingCoversRecovery = async () => {
+      if (!confirm("確定立即啟動「🖼️ 反查缺圖同人封面（社團清單）」嗎？\n\n系統會直接跳過耗時的整表重掃，針對目前沒有封面的同人／簽名本：\n1. 依您設定的隱藏前／後綴還原純書名\n2. 查詢該社團的哈密瓜作品清單（第 1～3 頁）與純書名搜尋\n3. 抓回一般販售版無遮罩封面存成永久 WebP，並自動同步封面網址至手機索引！")) return;
+      try {
+        if (state._djAffixDirty || _djAffixAutoSaveTimer) {
+          await saveDoujinAffixRules(true);
+        }
+        const res = await api("/api/doujin/start_local_audit", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode: "covers_only" }),
+        });
+        if (res.audit) {
+          state._localAuditWasRunning = Boolean(res.audit.running);
+          _renderLocalAuditBar(res.audit);
+        }
+        showToast(res.started ? "🖼️ 已在背景啟動缺圖同人封面反查（書架會隨進度自動刷新顯示救回的封面）！" : (res.message || "目前所有同人書皆已有封面"));
+      } catch (e) { showToast("啟動封面反查失敗：" + e.message, true); }
+    };
+
     window.startLocalDoujinAudit = async () => {
       if (!confirm("確定啟動「🧹 本機背景分段校正哈密瓜／虎之穴書單」嗎？\n\n系統將依序執行 4 步驟並即時存檔：\n• 第 0 步（離線大掃除）：剝除社團名「(作品数:N)」並合併重複社團，將 404 下架商業書系歸位一般實體書架\n• 階段 1（商品頁校正）：逐頁過濾職稱偽作者、補齊繪師並覆蓋無遮罩 R18 封面\n• 階段 2（社團主頁反查）：針對空白繪師社團反查哈密瓜社團主頁補齊繪師、ID、Pixiv／X 連結與空白書作者\n• 階段 3（簽名書／缺圖封面反查）：以去前後綴純書名從社團作品清單反查一般販售版無遮罩封面並同步至手機索引！\n\n啟動後可自由切換分頁，畫面將自動即時刷新！")) return;
       try {
-        const res = await api("/api/doujin/start_local_audit", { method: "POST" });
+        if (state._djAffixDirty || _djAffixAutoSaveTimer) {
+          await saveDoujinAffixRules(true);
+        }
+        const res = await api("/api/doujin/start_local_audit", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode: "full" }),
+        });
         if (res.audit) {
           state._localAuditWasRunning = Boolean(res.audit.running);
           _renderLocalAuditBar(res.audit);

@@ -1216,7 +1216,7 @@ def test_v301_mobile_zero_cost_local_lookup_and_purchased_tab():
 
     gs_path = Path(app_mod.__file__).resolve().parent / "gas" / "Code.gs"
     code = gs_path.read_text(encoding="utf-8")
-    assert f'const GAS_VERSION = "{app_mod.APP_VERSION}";' in code
+    assert f'const GAS_VERSION = "{app_mod.REQUIRED_GAS_VERSION}";' in code
 
     # mobileGetWishlists + rebuildMobileIndexIfStale_ 必須回傳完整已購欄位與舊表整合
     wl_fn = code.split("function rebuildMobileIndexIfStale_(")[1].split("function mobileBatchTransferPurchased")[0]
@@ -1375,11 +1375,11 @@ def test_v302_all_features(tmp_path, monkeypatch):
     monkeypatch.setattr(app_mod, "get_logs_dir", lambda: tmp_path / "logs")
     monkeypatch.setattr(log_mod, "_GLOBAL_LOGGER", log_mod.ActionLogger(logs_dir=tmp_path / "logs"))
 
-    # 1. 檢查版本一致與 GAS Code.gs 包含 v3.0.2+ 全部新功能
-    assert app_mod.APP_VERSION == "4.4.4"
+    # 1. 檢查版本與 GAS Code.gs 包含 v3.0.2+ 全部新功能
+    assert app_mod.APP_VERSION == "4.4.5"
     gas_text = (Path(__file__).resolve().parents[1] / "gas" / "Code.gs").read_text(encoding="utf-8")
     for token in (
-        f'const GAS_VERSION = "{app_mod.APP_VERSION}"',
+        f'const GAS_VERSION = "{app_mod.REQUIRED_GAS_VERSION}"',
         "const GOOGLE_CSE_API_KEY",
         "function getSheetRevision_()",
         "function bumpSheetRevision_()",
@@ -1795,14 +1795,14 @@ def test_v304_normalize_duplicate_delete_and_single_row_safety(tmp_path, monkeyp
     root = Path(__file__).resolve().parents[1]
     gas_src = (root / "gas" / "Code.gs").read_text(encoding="utf-8")
     html_src = (root / "web" / "index.html").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "4.4.4";' in gas_src
+    assert f'const GAS_VERSION = "{app_mod.REQUIRED_GAS_VERSION}";' in gas_src
     assert "function findSingleRowIndex_(" in gas_src
     assert "function batchDeleteBooks_(" in gas_src
     assert 'action === "batch_delete_books"' in gas_src
     assert 'id="nb-del-warning-box"' in html_src
     assert 'id="chk-nb-confirm-delete"' in html_src
     assert "toggleNbRowDelete" in html_src
-    assert app_mod.APP_VERSION == "4.4.4"
+    assert app_mod.APP_VERSION == "4.4.5"
 
 
 def test_v305_atomic_undo_reconcile_and_safe_rewrite(tmp_path, monkeypatch):
@@ -1868,7 +1868,7 @@ def test_v305_atomic_undo_reconcile_and_safe_rewrite(tmp_path, monkeypatch):
             return {"updated": len(items), "revision": 23}
 
         def check_revision(self):
-            return {"revision": sim["cloud_rev"], "version": app_mod.APP_VERSION}
+            return {"revision": sim["cloud_rev"], "version": app_mod.REQUIRED_GAS_VERSION}
 
         def get_state(self):
             return {

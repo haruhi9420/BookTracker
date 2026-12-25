@@ -125,7 +125,7 @@ from core.storage import LocalStorage
 from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible, is_gas_version_exact_match
 from core.tray import start_system_tray
 
-APP_VERSION = "4.4.4"
+APP_VERSION = "4.4.5"
 # 嚴格所需最新雲端 GAS 版號（獨立於 APP_VERSION：僅在 gas/Code.gs 實際有改動時才進版；
 # 兩端各自維持最新代號即可安全放行，不強迫未改 Code.gs 時也要同版號重貼！）
 REQUIRED_GAS_VERSION = "4.4.4"
@@ -8950,57 +8950,77 @@ def create_app() -> Flask:
 
     @app.route("/api/doujin/start_local_audit", methods=["POST"])
     def api_doujin_start_local_audit():
-        """v4.4.3：第 0 步離線大掃除 → 階段 1 逐頁校正商品 → 階段 2 反查空白繪師社團補齊繪師／連結與空白書作者，最後高速單批上雲。"""
+        """
+        v4.4.5：支援三種模式：
+        - mode='full'（預設）：第 0 步離線大掃除 → 階段 1 逐頁校正商品 → 階段 2 反查空白繪師社團 → 階段 3 社團作品清單反查簽名／缺圖封面
+        - mode='post_audit'（擴充套件完成階段 1 後自動接棒）：跳過第 0/1 步，直接執行階段 2 ＋ 階段 3
+        - mode='covers_only'（一鍵快跑）：跳過第 0/1/2 步，直接針對缺封面同人／簽名本跑階段 3 社團清單反查封面！
+        """
         with local_audit_lock:
             if local_audit_state["running"]:
                 return jsonify({"ok": True, "already_running": True, "audit": dict(local_audit_state)})
 
-        # 第 0 步：先秒速完成離線大掃除（404 下架商業書系歸位、剝除 (作品数:N) 尾綴、合併重複社團）
+        req_data = request.get_json(silent=True) or {}
+        audit_mode = str(req_data.get("mode") or "full").strip().lower()
+        if audit_mode not in ("full", "post_audit", "covers_only"):
+            audit_mode = "full"
+        run_stage01 = (audit_mode == "full")
+        run_stage2 = (audit_mode in ("full", "post_audit"))
+        run_stage3 = True
+
+        # 第 0 步：先秒速完成離線大掃除（僅 full 模式執行）
         sweep_res = {"updated": 0, "fixed_commercial": 0, "cleaned_suffix": 0, "removed_circles": 0, "merged_circles": 0}
-        try:
-            sweep_res = _sweep_offline_circles_and_imprints(record_undo=True, defer_sync=True)
-            if sweep_res["updated"] or sweep_res["removed_circles"] or sweep_res["merged_circles"]:
-                logger.success(
-                    "同人",
-                    "doujin.offline_sweep.done",
-                    f"🧹 離線清理完成：商業書系歸位 {sweep_res['fixed_commercial']} 本、剝除作品數尾綴 {sweep_res['cleaned_suffix']} 本、移出商業社 {sweep_res['removed_circles']} 個、合併重複社團 {sweep_res['merged_circles']} 個",
-                )
-        except Exception as exc:
-            logger.warn("同人", "doujin.offline_sweep.warn", f"離線清理步驟發生警告：{exc}")
+        if run_stage01:
+            try:
+                sweep_res = _sweep_offline_circles_and_imprints(record_undo=True, defer_sync=True)
+                if sweep_res["updated"] or sweep_res["removed_circles"] or sweep_res["merged_circles"]:
+                    logger.success(
+                        "同人",
+                        "doujin.offline_sweep.done",
+                        f"🧹 離線清理完成：商業書系歸位 {sweep_res['fixed_commercial']} 本、剝除作品數尾綴 {sweep_res['cleaned_suffix']} 本、移出商業社 {sweep_res['removed_circles']} 個、合併重複社團 {sweep_res['merged_circles']} 個",
+                    )
+            except Exception as exc:
+                logger.warn("同人", "doujin.offline_sweep.warn", f"離線清理步驟發生警告：{exc}")
 
         state_cur = storage.get_kv("sheet_state") or {}
         targets: List[Dict[str, Any]] = []
-        for stype, lfield in (("purchased", "purchased"), ("physical", "wishlist"), ("ebook", "ebook_wishlist")):
-            for r in (state_cur.get(lfield) or []):
-                url = str(r.get("連結") or "").strip()
-                st_id, pid = extract_product_id_from_url(url)
-                if not st_id or not pid:
-                    continue
-                targets.append({
-                    "sheet_type": stype,
-                    "store": st_id,
-                    "product_id": pid,
-                    "url": url,
-                    "record_id": str(r.get("系統ID") or "").strip(),
-                    "book_key": str(r.get("辨識鍵") or r.get("書名") or "").strip(),
-                    "orig_title": str(r.get("書名") or "").strip(),
-                    "orig_isbn": normalize_isbn(str(r.get("ISBN") or "")),
-                })
+        if run_stage01:
+            for stype, lfield in (("purchased", "purchased"), ("physical", "wishlist"), ("ebook", "ebook_wishlist")):
+                for r in (state_cur.get(lfield) or []):
+                    url = str(r.get("連結") or "").strip()
+                    st_id, pid = extract_product_id_from_url(url)
+                    if not st_id or not pid:
+                        continue
+                    targets.append({
+                        "sheet_type": stype,
+                        "store": st_id,
+                        "product_id": pid,
+                        "url": url,
+                        "record_id": str(r.get("系統ID") or "").strip(),
+                        "book_key": str(r.get("辨識鍵") or r.get("書名") or "").strip(),
+                        "orig_title": str(r.get("書名") or "").strip(),
+                        "orig_isbn": normalize_isbn(str(r.get("ISBN") or "")),
+                    })
 
-        # 預查是否仍有空白繪師社團（即使表單無連結，只要有空白繪師社團也能跑階段 2 社團反查！）
+        # 預查是否仍有空白繪師社團與缺封面同人書
         cfg_now = load_config()
-        cat_pre = build_doujin_catalog(
-            state_cur,
-            circles_cfg=cfg_now.get("doujin_circles") or [],
-            works_cache=storage.get_kv("doujin_works_cache") or {},
-            doujin_settings=cfg_now.get("doujin_settings") or {},
-            commercial_overrides=cfg_now.get("commercial_imprint_overrides") or [],
-        )
-        has_blank_circles = any(not (c.get("authors") or []) for c in (cat_pre.get("circles") or []))
-        has_missing_dj_covers = False
+        has_blank_circles = False
+        if run_stage2:
+            cat_pre = build_doujin_catalog(
+                state_cur,
+                circles_cfg=cfg_now.get("doujin_circles") or [],
+                works_cache=storage.get_kv("doujin_works_cache") or {},
+                doujin_settings=cfg_now.get("doujin_settings") or {},
+                commercial_overrides=cfg_now.get("commercial_imprint_overrides") or [],
+            )
+            has_blank_circles = any(not (c.get("authors") or []) for c in (cat_pre.get("circles") or []))
+
+        missing_dj_cover_cnt = 0
         for _lfield in ("purchased", "wishlist", "ebook_wishlist"):
             for r in (state_cur.get(_lfield) or []):
-                if not str(r.get("社團") or "").strip():
+                cir_chk = clean_circle_name(r.get("社團") or "")
+                u_low = str(r.get("連結") or "").lower()
+                if not cir_chk and ("melonbooks" not in u_low and "toranoana" not in u_low and "同人" not in str(r.get("版本") or "")):
                     continue
                 ck_chk = cover_key_for_book(
                     isbn=normalize_isbn(str(r.get("ISBN") or "")),
@@ -9009,27 +9029,40 @@ def create_app() -> Flask:
                     record_id=str(r.get("系統ID") or ""),
                 )
                 if ck_chk and not resolve_local_cover_path(ck_chk):
-                    has_missing_dj_covers = True
-                    break
-            if has_missing_dj_covers:
-                break
+                    missing_dj_cover_cnt += 1
+        has_missing_dj_covers = missing_dj_cover_cnt > 0
 
         if not targets and not has_blank_circles and not has_missing_dj_covers:
             if sweep_res["updated"] and _can_use_local_first(state_cur):
                 threading.Thread(target=sync_engine.flush_now, daemon=True).start()
-            msg_only = (
-                f"✅ 已完成離線清理（商業歸位 {sweep_res['fixed_commercial']} 本・去作品數 {sweep_res['cleaned_suffix']} 本・合併社團 {sweep_res['merged_circles']} 個），目前無需進一步掃描"
-                if (sweep_res["updated"] or sweep_res["removed_circles"] or sweep_res["merged_circles"])
-                else "目前表單內沒有哈密瓜／虎之穴商品連結或空白繪師社團可校正"
+            if audit_mode == "covers_only":
+                msg_only = "✅ 目前所有同人／社團書籍皆已有本機封面圖，無缺圖項目需要反查！"
+            elif sweep_res["updated"] or sweep_res["removed_circles"] or sweep_res["merged_circles"]:
+                msg_only = f"✅ 已完成離線清理（商業歸位 {sweep_res['fixed_commercial']} 本・去作品數 {sweep_res['cleaned_suffix']} 本・合併社團 {sweep_res['merged_circles']} 個），目前無需進一步掃描"
+            else:
+                msg_only = "目前表單內沒有待校正項目、空白繪師社團或缺封面同人書"
+            return jsonify({"ok": True, "started": False, "mode": audit_mode, "message": msg_only, "sweep": sweep_res, "audit": dict(local_audit_state)})
+
+        init_msg = (
+            f"🖼️ 啟動缺圖同人封面快速反查（共 {missing_dj_cover_cnt} 本缺封面，直接依隱藏前後綴後之純書名查詢社團作品清單）..."
+            if audit_mode == "covers_only"
+            else (
+                f"🔎 接棒執行階段 2（空白繪師社團反查）＋ 階段 3（{missing_dj_cover_cnt} 本缺圖同人封面反查）..."
+                if audit_mode == "post_audit"
+                else (
+                    f"第 0 步已離線歸位 {sweep_res['fixed_commercial']} 本商業書・去作品數 {sweep_res['cleaned_suffix']} 本；"
+                    f"開始階段 1 逐頁校正 {len(targets)} 本（完成後自動進入階段 2 補繪師與階段 3 反查缺圖封面）..."
+                )
             )
-            return jsonify({"ok": True, "started": False, "message": msg_only, "sweep": sweep_res, "audit": dict(local_audit_state)})
+        )
 
         with local_audit_lock:
             local_audit_state.update({
                 "running": True,
                 "stop_requested": False,
+                "mode": audit_mode,
                 "done": 0,
-                "total": max(1, len(targets)),
+                "total": max(1, len(targets) if run_stage01 and targets else missing_dj_cover_cnt),
                 "updated": int(sweep_res.get("updated") or 0),
                 "fixed_commercial": int(sweep_res.get("fixed_commercial") or 0),
                 "removed_circles": int(sweep_res.get("removed_circles") or 0),
@@ -9038,14 +9071,12 @@ def create_app() -> Flask:
                 "fixed_authors": 0,
                 "fixed_circles_authors": 0,
                 "fixed_covers": 0,
+                "circle_covers_recovered": 0,
                 "failed": 0,
                 "current_title": "準備開始...",
                 "started_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 "finished_at": "",
-                "last_message": (
-                    f"第 0 步已離線歸位 {sweep_res['fixed_commercial']} 本商業書・去作品數 {sweep_res['cleaned_suffix']} 本；"
-                    f"開始階段 1 逐頁校正 {len(targets)} 本（完成後自動進入階段 2 反查空白繪師社團）..."
-                ),
+                "last_message": init_msg,
             })
 
         def _audit_worker():
@@ -9115,7 +9146,7 @@ def create_app() -> Flask:
                 # 階段 2（v4.4.3）：針對仍空白繪師的社團（舊書 404 或商品頁漏填作家名），走哈密瓜社團搜尋／社團主頁反查補完
                 fetched_circle_works: Dict[str, List[Dict[str, Any]]] = {}
                 with local_audit_lock:
-                    should_run_p2 = not bool(local_audit_state["stop_requested"])
+                    should_run_p2 = run_stage2 and (not bool(local_audit_state["stop_requested"]))
                 if should_run_p2:
                     cfg_p2 = load_config()
                     st_p2 = storage.get_kv("sheet_state") or {}
@@ -9183,9 +9214,9 @@ def create_app() -> Flask:
                             f"🎨 階段 2 社團主頁反查完成：掃描 {len(blank_circles)} 個空白社團，補齊 {local_audit_state.get('fixed_circles_authors', 0)} 個社團繪師與連結！",
                         )
 
-                # 階段 3（v4.4.4）：簽名書／期間限定 404 同人本缺封面 → 依「社團作品清單（第 1～3 頁）＋純書名搜尋」三層反查一般版封面！
+                # 階段 3（v4.4.4 / v4.4.5）：簽名書／期間限定 404 同人本缺封面 → 依「去前後綴純書名＋社團作品清單（第 1～3 頁）＋純書名搜尋」三層反查一般版封面！
                 with local_audit_lock:
-                    should_run_p3 = not bool(local_audit_state["stop_requested"])
+                    should_run_p3 = run_stage3 and (not bool(local_audit_state["stop_requested"]))
                 if should_run_p3:
                     from urllib.parse import quote
                     cfg_p3 = load_config()
@@ -9204,7 +9235,8 @@ def create_app() -> Flask:
                     for _lf in ("purchased", "wishlist", "ebook_wishlist"):
                         for r in (st_p3.get(_lf) or []):
                             cir_raw = clean_circle_name(r.get("社團") or "")
-                            if not cir_raw:
+                            u_low = str(r.get("連結") or "").lower()
+                            if not cir_raw and ("melonbooks" not in u_low and "toranoana" not in u_low and "同人" not in str(r.get("版本") or "")):
                                 continue
                             rid3 = str(r.get("系統ID") or "").strip()
                             bk3 = str(r.get("辨識鍵") or "").strip()
@@ -9213,7 +9245,7 @@ def create_app() -> Flask:
                             ckey3 = cover_key_for_book(isbn=isbn3, book_key=bk3, title=t3, record_id=rid3)
                             if not ckey3 or resolve_local_cover_path(ckey3):
                                 continue
-                            ck_grp = normalize_doujin_key(cir_raw)
+                            ck_grp = normalize_doujin_key(cir_raw) if cir_raw else "__nocircle__"
                             missing_by_circle.setdefault(ck_grp, []).append({
                                 "circle_name": cir_raw,
                                 "ck": ck_grp,
@@ -9270,8 +9302,8 @@ def create_app() -> Flask:
                                         continue
                                 still_unmatched.append(b_m)
 
-                            # 第 2 層：若仍有缺封面，抓該社團哈密瓜作品清單（第 1～3 頁，1 次抓取服務該社團全部書）
-                            if still_unmatched:
+                            # 第 2 層：若仍有缺封面且具社團名，抓該社團哈密瓜作品清單（第 1～3 頁，1 次抓取服務該社團全部書）
+                            if still_unmatched and cname_g:
                                 if not cid_g:
                                     meta_c = _lookup_melon_circle_meta_py(cname_g, "")
                                     cid_g = str(meta_c.get("melon_circle_id") or "").strip()
@@ -9399,7 +9431,7 @@ def create_app() -> Flask:
         threading.Thread(target=_audit_worker, daemon=True).start()
         with local_audit_lock:
             snap = dict(local_audit_state)
-        return jsonify({"ok": True, "started": True, "sweep": sweep_res, "audit": snap})
+        return jsonify({"ok": True, "started": True, "mode": audit_mode, "sweep": sweep_res, "audit": snap})
 
     @app.route("/api/doujin/purge_cancelled", methods=["POST"])
     def api_doujin_purge_cancelled():

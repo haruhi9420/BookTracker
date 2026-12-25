@@ -593,12 +593,19 @@ async function runAuditBackgroundLoop() {
     }
 
     await flushChunk(true);
+    let postAuditTriggered = false;
+    if (!auditStopFlag) {
+      try {
+        const pa = await callLocalApi("/api/doujin/start_local_audit", "POST", { mode: "post_audit" });
+        postAuditTriggered = Boolean(pa && pa.ok && pa.started);
+      } catch (_) {}
+    }
     st.running = false;
     st.current_title = "";
     st.finished_at = new Date().toLocaleTimeString();
     st.last_message = auditStopFlag
       ? `⏹️ 已手動暫停（已存 ${st.done}/${st.total} 本：商業歸位 ${st.fixed_commercial}・補繪師 ${st.fixed_authors}・封面 ${st.fixed_covers}）`
-      : `✅ 背景校正完成（共 ${st.done}/${st.total} 本）：商業社歸位 ${st.fixed_commercial} 本、移出誤登社團 ${st.removed_circles} 個、補齊繪師 ${st.fixed_authors} 本、重抓無遮罩封面 ${st.fixed_covers} 張！`;
+      : `✅ 階段 1 商品頁校正完成（${st.done}/${st.total} 本：商業歸位 ${st.fixed_commercial}・補繪師 ${st.fixed_authors}・封面 ${st.fixed_covers}）${postAuditTriggered ? "；已自動交棒本機執行階段 2 補繪師＋階段 3 社團清單救簽名書封面！" : "！"}`;
     await saveAuditStateBg(st);
     await chrome.storage.local.remove(["bt_audit_queue"]);
     try { chrome.alarms.clear("bt_audit_keepalive"); } catch (_) {}

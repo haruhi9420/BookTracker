@@ -40,7 +40,7 @@ def _make_v433_env(tmp_path, monkeypatch, fake_gas):
     )
     storage = LocalStorage(tmp_path / "data" / "booktracker.db")
     storage.set_kv("sheet_state", {
-        "version": app_mod.APP_VERSION,
+        "version": app_mod.REQUIRED_GAS_VERSION,
         "revision": 50,
         "purchased": [
             {
@@ -94,7 +94,7 @@ class _MockCloudGas:
         self.calls: list[tuple[str, object]] = []
         self.revision = 50
         self.cloud_state = {
-            "version": app_mod.APP_VERSION,
+            "version": app_mod.REQUIRED_GAS_VERSION,
             "revision": 51,
             "purchased": [],
             "wishlist": [],
@@ -108,7 +108,7 @@ class _MockCloudGas:
         self.calls.append(("check_revision", None))
         if self.offline:
             raise GasClientError("離線模擬：無法連線 GAS")
-        return {"ok": True, "version": app_mod.APP_VERSION, "revision": self.revision}
+        return {"ok": True, "version": app_mod.REQUIRED_GAS_VERSION, "revision": self.revision}
 
     def get_changes_since(self, rev):
         self.calls.append(("get_changes_since", rev))
@@ -405,12 +405,12 @@ def test_v434_single_click_unlock_persists_across_all_tabs(tmp_path, monkeypatch
     assert flask_app.sync_engine.get_status()["gas_version_locked"] is True
     r_chk = client.post("/api/sheet/sync_if_changed", json={"force_check": True}).get_json()
     assert r_chk["sync_status"]["gas_version_locked"] is False
-    assert r_chk["sync_status"]["cloud_gas_version"] == app_mod.APP_VERSION
+    assert r_chk["sync_status"]["cloud_gas_version"] == app_mod.REQUIRED_GAS_VERSION
 
 
 def test_v433_version_sync_and_guards_present():
-    """v4.4.4：嚴格檢查主程式、REQUIRED_GAS_VERSION、GAS、擴充套件、前端與預設 3 秒防抖、跨分頁廣播全數對齊。"""
-    assert app_mod.APP_VERSION == "4.4.4"
+    """v4.4.5：嚴格檢查主程式、REQUIRED_GAS_VERSION、GAS、擴充套件、前端與預設 3 秒防抖、跨分頁廣播全數對齊。"""
+    assert app_mod.APP_VERSION == "4.4.5"
     assert app_mod.REQUIRED_GAS_VERSION == "4.4.4"
     assert DEFAULT_CONFIG["local_first"]["debounce_sec"] == 3
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
@@ -419,8 +419,8 @@ def test_v433_version_sync_and_guards_present():
     assert "Array.isArray(op.books)" in gas_src
     assert "Array.isArray(op.items)" in gas_src
     manifest = json.loads((ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "4.4.4"
+    assert manifest["version"] == "4.4.5"
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert "v4.4.4" in html
+    assert "v4.4.5" in html
     assert 'addEventListener("beforeunload"' in html
     assert "bt_gas_version_unlocked" in html

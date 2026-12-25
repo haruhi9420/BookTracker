@@ -376,8 +376,8 @@ def detect_doujin_title_affix_candidates(sheet_state: Optional[Dict[str, Any]]) 
         smart_suff.append({"tag": "【20*GW】", "count": gw_s_total, "is_wildcard": True, "label": "所有黃金週 (20xxGW) 後綴"})
 
     return {
-        "prefixes": smart_pref + [{"tag": tag, "count": cnt, "is_wildcard": False} for tag, cnt in pref_cnt.most_common(30)],
-        "suffixes": smart_suff + [{"tag": tag, "count": cnt, "is_wildcard": False} for tag, cnt in suff_cnt.most_common(30)],
+        "prefixes": smart_pref + [{"tag": tag, "count": cnt, "is_wildcard": False} for tag, cnt in pref_cnt.most_common(50)],
+        "suffixes": smart_suff + [{"tag": tag, "count": cnt, "is_wildcard": False} for tag, cnt in suff_cnt.most_common(50)],
         "preset_prefixes": list(DEFAULT_DOUJIN_PREFIX_PRESETS),
         "preset_suffixes": list(DEFAULT_DOUJIN_SUFFIX_PRESETS),
     }

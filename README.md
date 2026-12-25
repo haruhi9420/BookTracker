@@ -1,8 +1,8 @@
 # 📚 BookTracker 追書小幫手
 
-![Version](https://img.shields.io/badge/version-v4.4.4-blue?style=flat-square)
+![Version](https://img.shields.io/badge/version-v4.4.5-blue?style=flat-square)
 ![GAS](https://img.shields.io/badge/Google%20Apps%20Script-v4.4.4-16a34a?style=flat-square)
-![Extension](https://img.shields.io/badge/Browser%20Extension-v4.4.4-f59e0b?style=flat-square)
+![Extension](https://img.shields.io/badge/Browser%20Extension-v4.4.5-f59e0b?style=flat-square)
 ![CI](https://github.com/haruhi9420/BookTracker/actions/workflows/ci.yml/badge.svg)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square)
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0ea5e9?style=flat-square)
@@ -12,24 +12,24 @@
 
 > 📖 **完整圖文使用說明書**：[docs/使用說明書.md](docs/使用說明書.md) ｜ **Google Apps Script 部署教學**：[gas/SETUP.md](gas/SETUP.md) ｜ **瀏覽器伴侶擴充套件說明**：[browser_extension/README.md](browser_extension/README.md)
 
-![BookTracker v4.4.4 每日新書勾選主介面](docs/images/tab1_newbooks.png)
+![BookTracker v4.4.5 每日新書勾選主介面](docs/images/tab1_newbooks.png)
 
 ---
 
-## 🏗️ 系統運作架構（v4.4.4）
+## 🏗️ 系統運作架構（v4.4.5）
 
 ```mermaid
 flowchart LR
     subgraph Sources["📚 9 大書源・硬體・3 站點伴侶擴充套件"]
         S1["誠品・金石堂・東立(含小說行事曆)<br/>角川・青文・尖端・長鴻・台灣東販<br/>(5 執行緒並發・可熱修 scrapers/)"]
         S2["Discord 官方唯讀 Bot<br/>(博客來新書速報 Embed)"]
-        S3["USB-COM / HID 條碼槍<br/>＋ Chrome / Edge 伴侶套件 v4.4.4<br/>(哈密瓜・虎之穴・BOOK☆WALKER)"]
+        S3["USB-COM / HID 條碼槍<br/>＋ Chrome / Edge 伴侶套件 v4.4.5<br/>(哈密瓜・虎之穴・BOOK☆WALKER)"]
     end
 
-    subgraph Core["⚡ BookTracker.exe v4.4.4（全面 Local-First・系統匣常駐）"]
+    subgraph Core["⚡ BookTracker.exe v4.4.5（全面 Local-First・系統匣常駐）"]
         C1["SQLite 本機主庫 (<50ms 秒寫)<br/>智慧折疊切塊推送＋指數退避防疊鎖"]
         C2["24 欄獨立系列名 (A–X) 引擎<br/>書架／追蹤／斷集 100% 動態連動"]
-        C3["永久 WebP 圖庫 (R18 無遮罩＋社團清單救簽名書封面)<br/>同人前後綴同步隱藏・台幣/日圓＋台銀即時匯率"]
+        C3["永久 WebP 圖庫 (R18 無遮罩＋社團清單救簽名書封面)<br/>同人前後綴自動儲存同步隱藏・全站長清單智慧收合"]
     end
 
     subgraph Cloud["☁️ Google 試算表（GAS v4.4.4・獨立最新版號閘門）"]
@@ -47,7 +47,7 @@ flowchart LR
 
 ---
 
-## ✨ 完整功能總覽（v4.4.4 — 10 大核心模組）
+## ✨ 完整功能總覽（v4.4.5 — 10 大核心模組）
 
 | 功能模組 | 核心能力一覽 |
 | :--- | :--- |
@@ -65,6 +65,12 @@ flowchart LR
 ---
 
 ## 📜 版本更新紀錄（Changelog）
+
+### 🔹 v4.4.5（2026-12-25）— 前後綴自動儲存防洗白・獨立快跑「社團清單反查缺圖同人封面」・伴侶套件自動接棒階段 2／3・全站長清單智慧收合（免重貼 GAS）
+- **🛡️ 根治前後綴點選後被背景刷新還原 ＋ 0.6 秒自動儲存**：新增 `_djAffixDirty` 草稿保護鎖，無論背景校正或定期同步刷新皆絕不覆蓋正在編輯的標籤；點選候選膠囊、輸入新增、刪除、套用組合或切換啟用開關即刻生效，並於停手 **0.6 秒自動寫入 `config.json` 與靜默同步雲端備份**！
+- **🖼️ 獨立快鍵「反查缺圖同人封面（社團清單）」＋ 伴侶套件自動接棒階段 2／3**：於「🎨 同人社團／作者」與「🖼️ 藏書書架牆」新增獨立按鈕（`mode: "covers_only"`），跳過耗時整表商品頁重掃，直接以去前後綴純書名從社團哈密瓜作品清單救回簽名書／404 同人本一般版封面並同步手機索引；Chrome／Edge 伴侶套件跑完商品頁校正後亦自動呼叫本機接棒執行階段 2（補空白繪師）＋階段 3（社團清單救封面）。
+- **📂 全站 5 處長標籤／選項清單統一「智慧過長收合」**：同人已啟用前後綴（8 項）、自動偵測高頻前後綴（10 項・上限擴至 50 項）、設定頁特別關注（12 項）、黑名單（12 項）、釘選系列分流（10 項）與整理精靈已排除群組（12 項），超過門檻自動隱藏多餘項目並提供 `＋ 展開其餘 N 項 ▾ / ▲ 收合` 記憶開關！
+- **🔐 獨立版號閘門生效（免重貼 Apps Script）**：本次主程式與伴侶套件進版 **`v4.4.5`**、所需雲端 GAS 維持 **`v4.4.4`**，已部署 v4.4.4 的使用者完全不需重貼部署 `gas/Code.gs`。
 
 ### 🔹 v4.4.4（2026-12-25）— 同人書名前後綴非破壞性同步隱藏・社團作品清單反查簽名書封面・電腦→雲端→手機首次讀取自動快取封面
 - **🏷️ 同人書名前／後綴「非破壞性」隱藏（電腦 ＋ 手機同步生效）**：於「🎨 同人社團／作者」新增前後綴隱藏設定卡，支援多組自訂詞與 `*` 萬用字元（如 `【サイン本】`、`【*サイン*】`、`【当選者用】`、`【C*】`、`【コミティア*】`），並自動掃描藏書高頻 `【...】`／`[...]` 標籤產生一鍵候選膠囊！完全不改動 Google 試算表原始書名，書架、已購、待購與手機端顯示時即時隱去多餘前後綴（簽名書自動加上 `✍️ 簽名` 徽章），儲存後同步寫入 `_BookTracker設定備份` 讓手機端 `?page=mobile` 同步套用。
@@ -149,8 +155,8 @@ flowchart LR
 ## 🚀 快速開始
 
 ### 方式一：一般使用者（免安裝 Python，下載打包版）
-1. 前往右側 **[Releases](../../releases)** 下載最新版 `BookTracker_v4.4.4_Windows.zip` 並解壓縮（舊版升級請先從系統匣退出舊版，覆蓋檔案即可保留 `config.json`、`data/` 與 `logs/`）。
-2. 依 [gas/SETUP.md](gas/SETUP.md) 將 `gas/Code.gs`（所需最新 GAS 版號 **v4.4.4**）貼入 Google 試算表「擴充功能 → Apps Script」部署為網頁應用程式（舊版選「管理部署作業 → 編輯 → 新版本 → 部署」，原 `/exec` 網址不變）。
+1. 前往右側 **[Releases](../../releases)** 下載最新版 `BookTracker_v4.4.5_Windows.zip` 並解壓縮（舊版升級請先從系統匣退出舊版，覆蓋檔案即可保留 `config.json`、`data/` 與 `logs/`）。
+2. 依 [gas/SETUP.md](gas/SETUP.md) 將 `gas/Code.gs`（所需最新 GAS 版號 **v4.4.4**；若您已是 v4.4.4 免重貼）貼入 Google 試算表「擴充功能 → Apps Script」部署為網頁應用程式（舊版選「管理部署作業 → 編輯 → 新版本 → 部署」，原 `/exec` 網址不變）。
 3. 雙擊 `BookTracker.exe`（自動開啟 `http://127.0.0.1:8765` 並常駐右下角系統匣），於 **⚙️ 外附模組與系統設定** 貼上 `/exec` 網址儲存並測試連線即可啟用！
 4. （選用伴侶擴充套件）在 Chrome（`chrome://extensions/`）或 Edge（`edge://extensions/`）開啟「開發人員模式」→「載入未封裝項目」，選擇 `browser_extension/` 資料夾即可啟用哈密瓜／虎之穴／BOOK☆WALKER 伴侶擴充套件（舊版點 ↻ 重新載入）。
 
@@ -164,7 +170,7 @@ pip install -r requirements.txt
 # 2. 啟動本機網頁伺服器
 python app.py
 
-# 3. 執行完整自動化測試（87 項）
+# 3. 執行完整自動化測試（88 項）
 pytest -c pytest.ini tests -q
 
 # 4. 打包獨立 Windows 執行檔（產出至 dist/BookTracker/）
@@ -177,19 +183,19 @@ python build_exe.py
 
 ```text
 BookTracker/
-├── app.py                   # Flask / Waitress 本機伺服器（v4.4.4：全面 Local-First、獨立最新版號閘門、同人前後綴同步隱藏、四階段背景校正含社團清單救封面、手機封面網址同步、台銀匯率、BW 新書、Beta 拍照）
+├── app.py                   # Flask / Waitress 本機伺服器（v4.4.5：全面 Local-First、獨立最新版號閘門、同人前後綴同步隱藏、獨立缺圖同人封面反查、手機封面網址同步、台銀匯率、BW 新書、Beta 拍照）
 ├── build_exe.py             # PyInstaller 打包腳本（--onedir --noconsole，一併封裝 scrapers/、gas/、browser_extension/）
 ├── core/                    # 核心引擎（sync_engine、doujin、cover_vault、analytics、normalizer、organizer、photo_recognizer、calendar_ics、scheduler、barcode_scanner）
-├── browser_extension/       # ★ Chrome / Edge Manifest V3 伴侶擴充套件 v4.4.4（哈密瓜・虎之穴含 R18/去作品數/背景分段校正/新刊保活 ＋ BOOK☆WALKER 書櫃/訂單/願望/電子新書）
+├── browser_extension/       # ★ Chrome / Edge Manifest V3 伴侶擴充套件 v4.4.5（哈密瓜・虎之穴含 R18/背景分段校正自動交棒階段2+3/新刊保活 ＋ BOOK☆WALKER 書櫃/訂單/願望/電子新書）
 ├── scrapers/                # ★ 9 大外部可熱修爬蟲模組（誠品、金石堂、博客來、東立、角川、青文、尖端、長鴻、台灣東販官網）
-├── web/                     # 單頁式前端介面（index.html：10 大分頁、24 欄編輯、三視角四大分類書架牆、同人前後綴隱藏與補推手機封面、雙幣台銀匯率、IME 優化）
+├── web/                     # 單頁式前端介面（index.html：10 大分頁、24 欄編輯、書架牆、同人前後綴自動儲存防洗白、全站長清單智慧收合、雙幣台銀匯率、IME 優化）
 ├── gas/
 │   ├── Code.gs              # Google Apps Script v4.4.4（24 欄 A–X 自動遷移＋高速單次整表批次同步＋3 隱藏系統分頁＋保護鎖＋.ics＋5 分頁行動 App 含首次讀取自動快取與同人前後綴隱藏）
 │   └── SETUP.md             # Apps Script v4.4.4 部署、升級與行動 5 分頁 App 教學
 ├── docs/
-│   ├── 使用說明書.md          # 完整圖文操作指南（v4.4.4）
+│   ├── 使用說明書.md          # 完整圖文操作指南（v4.4.5）
 │   └── images/              # 100% 去識別化功能截圖
-├── tests/                   # 自動化單元與整合測試套件（87 項）
+├── tests/                   # 自動化單元與整合測試套件（88 項）
 ├── requirements.txt         # Python 相依套件清單
 └── LICENSE                  # MIT License
 ```

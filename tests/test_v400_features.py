@@ -246,11 +246,11 @@ def test_v400_zero_wipe_newbooks_and_endpoints(monkeypatch, tmp_path):
             return True
 
         def check_revision(self):
-            return {"revision": 20, "version": app_mod.APP_VERSION}
+            return {"revision": 20, "version": app_mod.REQUIRED_GAS_VERSION}
 
         def get_state(self):
             return {
-                "version": app_mod.APP_VERSION,
+                "version": app_mod.REQUIRED_GAS_VERSION,
                 "revision": 20,
                 "protection_enabled": True,
                 "purchased": [{"書名": "測試藏書 (01)", "系統ID": "bt_001", "辨識鍵": "k_001", "載體類型": "實體書", "備註": ""}],
