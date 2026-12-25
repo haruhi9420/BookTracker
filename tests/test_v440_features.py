@@ -31,7 +31,7 @@ from core.sync_engine import LocalFirstSyncEngine
 
 
 def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
-    assert app_mod.APP_VERSION == "4.11.0"
+    assert app_mod.APP_VERSION == "4.11.1"
     assert app_mod.REQUIRED_GAS_VERSION == "4.10.0"
     gas_text = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     assert 'const GAS_VERSION = "4.10.0";' in gas_text
@@ -44,7 +44,7 @@ def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
     assert manifest["version"] == "4.11.0"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert "v4.11.0" in html
+    assert "v4.11.1" in html
     assert "bt_gas_version_unlocked" in html
 
     # 測試 set_cloud_gas_version 單一真相源可立刻清除舊版鎖定狀態
@@ -945,7 +945,7 @@ def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, mo
     import app as app_mod_local
     import time as _time
 
-    assert app_mod_local.APP_VERSION == "4.11.0"
+    assert app_mod_local.APP_VERSION == "4.11.1"
     assert app_mod_local.REQUIRED_GAS_VERSION == "4.10.0"
     gs_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     assert 'const GAS_VERSION = "4.10.0";' in gs_src
@@ -1739,7 +1739,7 @@ def test_v490_signed_book_col_and_commercial_affixes(tmp_path, monkeypatch):
     # 6. 驗證桌面前端與手機端 v4.9.0 關鍵 UI／同步標記
     html_src = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     for marker in (
-        "v4.11.0",
+        "v4.11.1",
         'id="eb-signed-book"',
         'id="be-signed-book"',
         'id="btn-shelf-signed-only"',
@@ -1985,9 +1985,18 @@ def test_v4110_tcsb_scraper_and_eslite_spa_fix():
     assert det["isbn"] == "9786264686594"
     assert det["image_url"].endswith("demo-large.webp")
 
-    # 5. 驗證前端商店篩選納入墊腳石
+    # 5. 驗證前端商店篩選納入墊腳石與 v4.11.1 淺色模式高對比規則
     html_src = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     assert '<option value="墊腳石">墊腳石</option>' in html_src
+    for m in (
+        "html[data-theme=\"light\"] .btn-outline-green",
+        "html[data-theme=\"light\"] .wl-rel-pill.active-all",
+        "html[data-theme=\"light\"] .btn-toggle-active",
+        "html[data-theme=\"light\"] .nb-changed-input",
+        "html[data-theme=\"light\"] .nb-step-pill.done",
+        "html[data-theme=\"light\"] [style*=\"color:#e2e8f0\" i]",
+    ):
+        assert m in html_src, f"web/index.html 缺少 v4.11.1 淺色高對比樣式：{m}"
 
 
 
