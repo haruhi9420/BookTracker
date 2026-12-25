@@ -313,9 +313,9 @@ def test_v400_gas_and_web_static_integrity():
     gas_src = (root / "gas" / "Code.gs").read_text(encoding="utf-8")
     web_src = (root / "web" / "index.html").read_text(encoding="utf-8")
 
-    # 1. GAS v4.0.0 關鍵版本與 23 欄／系統分頁／保護鎖／行事曆／行動 5 分頁檢查
+    # 1. GAS v4.0.0 關鍵版本與 24 欄／系統分頁／保護鎖／行事曆／行動 5 分頁檢查
     for marker in (
-        'const GAS_VERSION = "4.4.4"',
+        'const GAS_VERSION = "4.5.0"',
         "SHEET_SYNC_LOG",
         "SHEET_CLOUD_ROLLBACK",
         "SHEET_MOBILE_INDEX",

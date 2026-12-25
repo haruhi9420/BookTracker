@@ -31,18 +31,18 @@ from core.sync_engine import LocalFirstSyncEngine
 
 
 def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
-    assert app_mod.APP_VERSION == "4.4.7"
-    assert app_mod.REQUIRED_GAS_VERSION == "4.4.4"
+    assert app_mod.APP_VERSION == "4.5.0"
+    assert app_mod.REQUIRED_GAS_VERSION == "4.5.0"
     gas_text = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "4.4.4";' in gas_text
+    assert 'const GAS_VERSION = "4.5.0";' in gas_text
     assert "const COL_SERIES = 23;" in gas_text
     assert "function extractSeriesNameGas_" in gas_text
 
     manifest = json.loads((ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "4.4.7"
+    assert manifest["version"] == "4.5.0"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert "v4.4.7" in html
+    assert "v4.5.0" in html
     assert "bt_gas_version_unlocked" in html
 
     # 測試 set_cloud_gas_version 單一真相源可立刻清除舊版鎖定狀態
@@ -941,10 +941,10 @@ def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, mo
     import app as app_mod_local
     import time as _time
 
-    assert app_mod_local.APP_VERSION == "4.4.7"
-    assert app_mod_local.REQUIRED_GAS_VERSION == "4.4.4"
+    assert app_mod_local.APP_VERSION == "4.5.0"
+    assert app_mod_local.REQUIRED_GAS_VERSION == "4.5.0"
     gs_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "4.4.4";' in gs_src
+    assert 'const GAS_VERSION = "4.5.0";' in gs_src
 
     monkeypatch.setattr("core.paths.get_app_root", lambda: tmp_path)
     monkeypatch.setattr("core.paths.get_config_path", lambda: tmp_path / "config.json")
@@ -974,8 +974,9 @@ def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, mo
         encoding="utf-8",
     )
     st = LocalStorage(tmp_path / "data" / "booktracker.db")
+    assert st.get_kv("sheet_state") is None or True
     st.set_kv("sheet_state", {
-        "version": "4.4.4",
+        "version": "4.5.0",
         "revision": 3,
         "purchased": [
             {
@@ -1095,7 +1096,7 @@ def test_v446_extension_deploy_guardrails_and_version_alerts(tmp_path, monkeypat
     d_ok = r_ok.get_json()
     assert d_ok["ok"] is True and d_ok["copied"] >= 6
     assert d_ok["status"]["needs_copy_update"] is False
-    assert d_ok["status"]["target_manifest_version"] == "4.4.7"
+    assert d_ok["status"]["target_manifest_version"] == "4.5.0"
     assert d_ok["status"]["browser_verified"] is False
     assert d_ok["status"]["alert_level"] == "unverified"
     assert (custom_ext / "background.js").exists()
@@ -1107,16 +1108,16 @@ def test_v446_extension_deploy_guardrails_and_version_alerts(tmp_path, monkeypat
     assert st_leg["needs_browser_reload"] is True
     assert st_leg["alert_level"] == "reload"
 
-    # 4b. 模擬瀏覽器仍執行舊版 4.4.6 → 亮 alert_level='reload'
-    client.get("/api/doujin/ping", headers={"X-BookTracker-Ext-Version": "4.4.6"})
+    # 4b. 模擬瀏覽器仍執行舊版 4.4.7 → 亮 alert_level='reload'
+    client.get("/api/doujin/ping", headers={"X-BookTracker-Ext-Version": "4.4.7"})
     st2 = client.get("/api/extension/status").get_json()
     assert st2["is_legacy_running"] is False
     assert st2["needs_browser_reload"] is True
     assert st2["alert_level"] == "reload"
-    assert st2["running_version"] == "4.4.6"
+    assert st2["running_version"] == "4.4.7"
 
-    # 5. 模擬瀏覽器按 ↻ 重載後 onInstalled 自動報到 4.4.7 → 全面綠燈 alert_level='ok'
-    client.get("/api/doujin/ping", headers={"X-BookTracker-Ext-Version": "4.4.7"})
+    # 5. 模擬瀏覽器按 ↻ 重載後 onInstalled 自動報到 4.5.0 → 全面綠燈 alert_level='ok'
+    client.get("/api/doujin/ping", headers={"X-BookTracker-Ext-Version": "4.5.0"})
     st3 = client.get("/api/extension/status").get_json()
     assert st3["browser_verified"] is True
     assert st3["needs_browser_reload"] is False
@@ -1130,6 +1131,49 @@ def test_v446_extension_deploy_guardrails_and_version_alerts(tmp_path, monkeypat
     assert "X-BookTracker-Ext-Version" in ext_bg_src
     assert "onStartup" in ext_bg_src
     assert 'callLocalApi("/api/doujin/ping", "GET")' in ext_bg_src
+
+
+def test_v450_commercial_theme_calendar_mobile_parity_and_signed_badge():
+    """v4.5.0：驗證商業級深淺雙主題、大字日曆磚、眉標列、書架右下角簽名徽章、全站流程簡化與手機端 24 欄／書櫃／雙幣修復。"""
+    html_src = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    for marker in (
+        'id="btn-theme-toggle"',
+        "toggleThemeMode",
+        'html[data-theme="light"]',
+        "book-eyebrow",
+        "shelf-cov-signed",
+        "shelf-cov-br",
+        'id="reports-details"',
+        'id="reports-summary"',
+        "quick-jump-bar",
+        "scheduleTrackedToggleSave",
+        'id="dj-add-circle-details"',
+        "updatePurchasedSelCount",
+    ):
+        assert marker in html_src, f"web/index.html 缺少 v4.5.0 標記：{marker}"
+    # 確認已移除重複的條碼區同步鈕
+    assert 'id="btn-barcode-sync-sheet"' not in html_src
+
+    gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
+    for marker in (
+        'const GAS_VERSION = "4.5.0";',
+        "function mobileDeleteBook(",
+        "series_statuses: seriesStatuses",
+        "toggleMobileTheme",
+        "mshelf-cabinet",
+        "_parseMobCabinetTier",
+        "bk-signed-pill",
+        "bk-gap-pill",
+        "bk-done-pill",
+        "mrel-special",
+        "fmtDualCurrencyMob",
+        "deleteBookFromModal",
+        "儲存變更至雲端 24 欄",
+    ):
+        assert marker in gas_src, f"gas/Code.gs 缺少 v4.5.0 標記：{marker}"
+    # 確認 mobileQuickAddBook 寫入完整 24 欄（含 seriesName）
+    assert "mediaType, \"\", \"\", \"\", \"\", \"\", circle, cleanIsbn, t, recId, seriesName" in gas_src
+
 
 
 

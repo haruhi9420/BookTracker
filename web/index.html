@@ -4,13 +4,21 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>📚 BookTracker 追書小幫手</title>
+  <script>
+    (function(){try{const t=localStorage.getItem("bt_theme");if(t==="light")document.documentElement.setAttribute("data-theme","light");}catch(_){}})();
+  </script>
   <style>
     :root {
-      --bg: #0f172a;
-      --panel: #1e293b;
-      --panel-2: #26334a;
-      --border: #334155;
+      --bg: #090d16;
+      --bg-glow: radial-gradient(ellipse 80% 45% at 50% -10%, rgba(59, 130, 246, 0.14), transparent 70%);
+      --panel: rgba(20, 28, 44, 0.9);
+      --panel-solid: #141c2c;
+      --panel-2: #1c273d;
+      --surface-inset: #0c1220;
+      --border: rgba(148, 163, 184, 0.18);
+      --border-strong: rgba(148, 163, 184, 0.32);
       --text: #f1f5f9;
+      --text-2: #cbd5e1;
       --muted: #94a3b8;
       --primary: #3b82f6;
       --primary-hover: #2563eb;
@@ -19,41 +27,50 @@
       --success: #22c55e;
       --warn: #f59e0b;
       --danger: #ef4444;
-      --radius: 12px;
+      --radius: 14px;
+      --shadow-card: 0 4px 20px rgba(0, 0, 0, 0.24);
+      --shadow-hover: 0 12px 28px rgba(0, 0, 0, 0.38);
+      --header-bg: rgba(9, 13, 22, 0.88);
+      --link: #60a5fa;
     }
     * { box-sizing: border-box; }
     html { scrollbar-gutter: stable; }
     body {
       margin: 0;
-      font-family: "Microsoft JhengHei", "Segoe UI", system-ui, sans-serif;
-      background: var(--bg);
+      font-family: "Microsoft JhengHei", "Segoe UI", system-ui, -apple-system, sans-serif;
+      background-color: var(--bg);
+      background-image: var(--bg-glow);
+      background-attachment: fixed;
       color: var(--text);
-      line-height: 1.5;
-      padding-bottom: 90px;
+      line-height: 1.52;
+      padding-bottom: 92px;
       overflow-x: hidden;
+      -webkit-font-smoothing: antialiased;
     }
-    a { color: #60a5fa; text-decoration: none; }
+    a { color: var(--link); text-decoration: none; }
     a:hover { text-decoration: underline; }
 
-    /* Top bar（v4.2.0 固定雙層置中，與 main 寬度完全對齊不跑版） */
+    /* Top bar（商業級毛玻璃雙層置中・膠囊導覽） */
     header {
       position: sticky;
       top: 0;
       z-index: 30;
-      background: rgba(15, 23, 42, 0.94);
-      backdrop-filter: blur(10px);
+      background: var(--header-bg);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
       border-bottom: 1px solid var(--border);
-      padding: 10px clamp(12px, 2vw, 28px);
+      padding: 11px clamp(14px, 2vw, 28px);
       display: flex;
       flex-direction: column;
       align-items: center;
+      box-shadow: 0 2px 16px rgba(0, 0, 0, 0.18);
     }
     .header-inner {
       width: 100%;
       max-width: min(96vw, 1880px);
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 9px;
     }
     .header-top-row {
       display: flex;
@@ -67,8 +84,9 @@
       display: flex;
       align-items: center;
       gap: 10px;
-      font-size: 1.2rem;
-      font-weight: 700;
+      font-size: 1.18rem;
+      font-weight: 800;
+      letter-spacing: -0.01em;
       white-space: nowrap;
     }
     .brand small {
@@ -78,34 +96,39 @@
     }
     nav {
       display: flex;
-      gap: 6px;
+      gap: 4px;
       flex-wrap: wrap;
       align-items: center;
       min-width: 0;
+      padding: 4px;
+      border-radius: 12px;
+      background: var(--surface-inset);
+      border: 1px solid var(--border);
     }
     .tab-btn {
       background: transparent;
       color: var(--muted);
       border: 1px solid transparent;
-      padding: 6px 11px;
-      border-radius: 999px;
+      padding: 6px 12px;
+      border-radius: 8px;
       cursor: pointer;
-      font-size: 0.86rem;
-      font-weight: 600;
-      transition: all 0.15s;
+      font-size: 0.84rem;
+      font-weight: 700;
+      transition: all 0.16s ease;
     }
-    .tab-btn:hover { color: var(--text); background: var(--panel); }
+    .tab-btn:hover { color: var(--text); background: var(--panel-2); }
     .tab-btn.active {
       color: #fff;
-      background: var(--primary);
-      border-color: var(--primary);
+      background: linear-gradient(135deg, #2563eb, #3b82f6);
+      border-color: rgba(96, 165, 250, 0.45);
+      box-shadow: 0 2px 10px rgba(37, 99, 235, 0.35);
     }
 
     main {
       width: 100%;
       max-width: min(96vw, 1880px);
       margin: 18px auto;
-      padding: 0 clamp(12px, 2vw, 28px);
+      padding: 0 clamp(14px, 2vw, 28px);
     }
     .tab-panel { display: none; }
     .tab-panel.active { display: block; }
@@ -116,52 +139,64 @@
       border-radius: var(--radius);
       padding: 18px 20px;
       margin-bottom: 16px;
+      box-shadow: var(--shadow-card);
     }
     .card h2 {
       margin: 0 0 12px 0;
-      font-size: 1.1rem;
+      font-size: 1.08rem;
+      font-weight: 800;
+      letter-spacing: -0.01em;
       display: flex;
       align-items: center;
       gap: 8px;
     }
     .card h3 {
       margin: 0 0 10px 0;
-      font-size: 1rem;
+      font-size: 0.98rem;
+      font-weight: 700;
     }
 
     /* Buttons & Inputs */
     .btn {
       display: inline-flex;
       align-items: center;
+      justify-content: center;
       gap: 6px;
       padding: 8px 14px;
-      border-radius: 8px;
-      border: 1px solid var(--border);
+      border-radius: 9px;
+      border: 1px solid var(--border-strong);
       background: var(--panel-2);
       color: var(--text);
-      font-size: 0.9rem;
-      font-weight: 600;
+      font-size: 0.88rem;
+      font-weight: 700;
       cursor: pointer;
-      transition: 0.15s;
+      transition: transform 0.12s ease, filter 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
     }
-    .btn:hover { filter: brightness(1.12); }
-    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
-    .btn-primary { background: var(--primary); border-color: var(--primary); color: #fff; }
-    .btn-success { background: #16a34a; border-color: #16a34a; color: #fff; }
-    .btn-accent { background: #7c3aed; border-color: #7c3aed; color: #fff; }
-    .btn-warn { background: #b45309; border-color: #b45309; color: #fff; }
-    .btn-danger { background: #b91c1c; border-color: #b91c1c; color: #fff; }
-    .btn-discord { background: #5865f2; border-color: #5865f2; color: #fff; }
-    .btn-sm { padding: 5px 10px; font-size: 0.82rem; }
+    .btn:hover { filter: brightness(1.08); border-color: rgba(96, 165, 250, 0.55); }
+    .btn:active { transform: translateY(1px); }
+    .btn:disabled { opacity: 0.48; cursor: not-allowed; }
+    .btn-primary { background: linear-gradient(135deg, #2563eb, #3b82f6); border-color: rgba(96, 165, 250, 0.45); color: #fff; box-shadow: 0 2px 8px rgba(37, 99, 235, 0.25); }
+    .btn-success { background: linear-gradient(135deg, #15803d, #16a34a); border-color: rgba(74, 222, 128, 0.4); color: #fff; }
+    .btn-accent { background: linear-gradient(135deg, #6d28d9, #7c3aed); border-color: rgba(196, 181, 253, 0.35); color: #fff; }
+    .btn-warn { background: linear-gradient(135deg, #b45309, #d97706); border-color: rgba(251, 191, 36, 0.4); color: #fff; }
+    .btn-danger { background: linear-gradient(135deg, #b91c1c, #dc2626); border-color: rgba(248, 113, 113, 0.4); color: #fff; }
+    .btn-discord { background: linear-gradient(135deg, #4f46e5, #5865f2); border-color: rgba(129, 140, 248, 0.45); color: #fff; }
+    .btn-sm { padding: 5px 11px; font-size: 0.81rem; border-radius: 8px; }
 
-    input[type="text"], input[type="number"], input[type="password"], select, textarea {
-      background: #0b1220;
-      border: 1px solid var(--border);
+    input[type="text"], input[type="number"], input[type="password"], input[type="time"], select, textarea {
+      background: var(--surface-inset);
+      border: 1px solid var(--border-strong);
       color: var(--text);
-      border-radius: 8px;
-      padding: 8px 10px;
-      font-size: 0.9rem;
+      border-radius: 9px;
+      padding: 7px 11px;
+      font-size: 0.88rem;
       font-family: inherit;
+      transition: border-color 0.14s ease, box-shadow 0.14s ease;
+    }
+    input[type="text"]:focus, input[type="number"]:focus, input[type="password"]:focus, select:focus, textarea:focus {
+      outline: none;
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.22);
     }
     input[type="checkbox"] {
       width: 17px;
@@ -174,25 +209,65 @@
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 10px;
+      gap: 9px;
+    }
+    .toolbar-sub {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-top: 9px;
+      padding-top: 9px;
+      border-top: 1px solid var(--border);
+    }
+    .quick-jump-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 14px;
+      padding: 8px 12px;
+      border-radius: 12px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      box-shadow: var(--shadow-card);
+    }
+    .quick-jump-pill {
+      padding: 4px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-inset);
+      color: var(--text-2);
+      font-size: 0.78rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.14s;
+    }
+    .quick-jump-pill:hover {
+      border-color: var(--primary);
+      color: #fff;
+      background: var(--primary);
     }
     .spacer { flex: 1; }
 
     /* Badges */
     .badge {
-      display: inline-block;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
       padding: 2px 8px;
       border-radius: 999px;
-      font-size: 0.76rem;
+      font-size: 0.74rem;
       font-weight: 700;
+      line-height: 1.35;
     }
-    .badge-blue { background: rgba(59,130,246,0.2); color: #93c5fd; }
-    .badge-purple { background: rgba(168,85,247,0.25); color: #d8b4fe; }
-    .badge-amber { background: rgba(245,158,11,0.22); color: #fcd34d; }
-    .badge-green { background: rgba(34,197,94,0.2); color: #86efac; }
-    .badge-gray { background: rgba(148,163,184,0.2); color: #cbd5e1; }
-    .badge-red { background: rgba(239,68,68,0.2); color: #fca5a5; }
-    .badge-teal { background: rgba(20,184,166,0.22); color: #5eead4; }
+    .badge-blue { background: rgba(59,130,246,0.18); color: #93c5fd; border: 1px solid rgba(96,165,250,0.28); }
+    .badge-purple { background: rgba(168,85,247,0.22); color: #d8b4fe; border: 1px solid rgba(192,132,252,0.3); }
+    .badge-amber { background: rgba(245,158,11,0.2); color: #fcd34d; border: 1px solid rgba(251,191,36,0.32); }
+    .badge-green { background: rgba(34,197,94,0.18); color: #86efac; border: 1px solid rgba(74,222,128,0.3); }
+    .badge-gray { background: rgba(148,163,184,0.16); color: #cbd5e1; border: 1px solid rgba(148,163,184,0.25); }
+    .badge-red { background: rgba(239,68,68,0.2); color: #fca5a5; border: 1px solid rgba(248,113,113,0.35); }
+    .badge-teal { background: rgba(20,184,166,0.2); color: #5eead4; border: 1px solid rgba(45,212,191,0.3); }
     .target-toggle {
       cursor: pointer;
       border: 1px solid currentColor;
@@ -202,53 +277,83 @@
     .target-toggle:hover { transform: scale(1.04); }
     .subtab-btn {
       padding: 6px 14px;
-      border-radius: 8px;
-      border: 1px solid var(--border);
-      background: #0b1220;
+      border-radius: 9px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-inset);
       color: var(--muted);
       font-weight: 700;
       cursor: pointer;
-      font-size: 0.86rem;
+      font-size: 0.85rem;
+      transition: all 0.14s;
     }
-    .subtab-btn.active { background: var(--primary); color: #fff; border-color: var(--primary); }
-    .subtab-btn.active.ebook { background: #0f766e; border-color: #0f766e; }
+    .subtab-btn:hover { color: var(--text); border-color: var(--primary); }
+    .subtab-btn.active { background: linear-gradient(135deg, #2563eb, #3b82f6); color: #fff; border-color: rgba(96,165,250,0.5); box-shadow: 0 2px 8px rgba(37,99,235,0.28); }
+    .subtab-btn.active.ebook { background: linear-gradient(135deg, #0d9488, #0f766e); border-color: rgba(45,212,191,0.5); box-shadow: 0 2px 8px rgba(15,118,110,0.28); }
 
-    /* Report pills */
+    /* Report pills（預設精簡單行收合，異常自動展開） */
+    .reports-collapse {
+      margin-top: 9px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface-inset);
+      padding: 6px 11px;
+    }
+    .reports-collapse summary {
+      cursor: pointer;
+      font-size: 0.81rem;
+      font-weight: 700;
+      color: var(--text-2);
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .reports-collapse summary::-webkit-details-marker { display: none; }
     .reports-bar {
       display: flex;
       flex-wrap: wrap;
-      gap: 8px;
-      margin-top: 12px;
+      gap: 7px;
+      margin-top: 9px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
     }
     .report-pill {
-      padding: 6px 12px;
+      padding: 5px 11px;
       border-radius: 8px;
-      font-size: 0.84rem;
-      background: #0b1220;
+      font-size: 0.81rem;
+      background: var(--panel-solid);
       border: 1px solid var(--border);
     }
     .report-pill.warn { border-color: var(--warn); color: #fde68a; }
     .report-pill.error { border-color: var(--danger); color: #fecaca; }
-    .report-pill.ok { border-color: #166534; color: #bbf7d0; }
+    .report-pill.ok { border-color: rgba(34,197,94,0.45); color: #bbf7d0; }
 
-    /* Book list */
+    /* Book list（商業書店級書卡・大日曆磚＋大封面＋眉標列＋粗體書名） */
     .book-grid {
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 11px;
     }
     .book-row {
       position: relative;
       overflow: hidden;
       display: grid;
-      grid-template-columns: 28px 64px 54px 1fr auto;
-      gap: 12px;
+      grid-template-columns: 26px 86px 68px 1fr auto;
+      gap: 14px;
       align-items: center;
       background: var(--panel);
       border: 1px solid var(--border);
-      border-radius: 11px;
-      padding: 12px 14px;
-      transition: border-color 0.15s, background 0.15s;
+      border-radius: 13px;
+      padding: 13px 16px;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14);
+      transition: transform 0.14s ease, border-color 0.15s ease, box-shadow 0.16s ease, background 0.15s ease;
+    }
+    .book-row:hover {
+      border-color: rgba(96, 165, 250, 0.48);
+      box-shadow: var(--shadow-hover);
+      transform: translateY(-1px);
     }
     .book-row > *:not(.pub-watermark) {
       position: relative;
@@ -256,7 +361,7 @@
     }
     .pub-watermark {
       position: absolute;
-      right: 124px;
+      right: 136px;
       top: 50%;
       transform: translateY(-50%) rotate(-2.5deg);
       font-size: 56px;
@@ -268,43 +373,130 @@
       user-select: none;
       z-index: 0;
     }
+    /* v4.5.0 大字立體日曆磚 */
     .date-box {
-      width: 64px;
+      width: 86px;
       text-align: center;
-      background: #0b1220;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 6px 4px;
+      background: var(--surface-inset);
+      border: 1px solid var(--border-strong);
+      border-radius: 11px;
+      overflow: hidden;
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.22);
+      flex-shrink: 0;
+      font-variant-numeric: tabular-nums;
     }
-    .date-box .yr { font-size: 0.7rem; color: var(--muted); font-weight: 700; line-height: 1.1; }
-    .date-box .md { font-size: 0.94rem; color: #f8fafc; font-weight: 900; line-height: 1.25; }
+    .date-box .yr {
+      font-size: 0.72rem;
+      color: #dbeafe;
+      background: linear-gradient(135deg, rgba(37, 99, 235, 0.55), rgba(30, 58, 138, 0.72));
+      font-weight: 800;
+      padding: 3px 4px;
+      letter-spacing: 0.04em;
+      line-height: 1.15;
+    }
+    .date-box.is-today .yr { background: linear-gradient(135deg, #ea580c, #dc2626); color: #fff7ed; }
+    .date-box.is-upcoming .yr { background: linear-gradient(135deg, #4f46e5, #6366f1); color: #eef2ff; }
+    .date-box.is-hot { border-color: rgba(251, 146, 60, 0.75); box-shadow: 0 0 12px rgba(234, 88, 12, 0.28); }
+    .date-box .md {
+      font-size: 1.36rem;
+      color: var(--text);
+      font-weight: 900;
+      line-height: 1.18;
+      padding: 6px 4px 2px;
+      letter-spacing: -0.02em;
+    }
+    .date-box .wk {
+      font-size: 0.69rem;
+      font-weight: 800;
+      color: var(--muted);
+      padding: 0 4px 5px;
+      line-height: 1.2;
+      white-space: nowrap;
+    }
+    .date-box.is-today .wk { color: #fb923c; }
+    .date-box.is-upcoming .wk { color: #a5b4fc; }
     .cover-wrap {
       position: relative;
-      width: 54px;
-      height: 76px;
+      width: 68px;
+      height: 96px;
       flex-shrink: 0;
     }
+    .book-cover {
+      width: 68px;
+      height: 96px;
+      object-fit: cover;
+      border-radius: 8px;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.34);
+      background: var(--surface-inset);
+      transition: transform 0.16s ease;
+      display: block;
+    }
+    .book-row:hover .book-cover { transform: scale(1.04); }
     .cover-fallback {
-      width: 54px;
-      height: 76px;
-      border-radius: 6px;
-      border: 1px solid rgba(148,163,184,0.38);
+      width: 68px;
+      height: 96px;
+      border-radius: 8px;
+      border: 1px solid rgba(148,163,184,0.34);
       display: flex;
       flex-direction: column;
       align-items: center;
       justify-content: center;
       text-align: center;
-      padding: 4px 3px;
+      padding: 5px 4px;
       color: #f8fafc;
-      font-size: 0.68rem;
+      font-size: 0.7rem;
       font-weight: 800;
-      line-height: 1.18;
+      line-height: 1.2;
       overflow: hidden;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.26);
     }
     .cover-fallback .cf-pub {
-      font-size: 0.6rem;
-      opacity: 0.82;
+      font-size: 0.62rem;
+      opacity: 0.85;
       margin-top: 3px;
+    }
+    .book-eyebrow {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 5px;
+      margin-bottom: 5px;
+    }
+    .book-title {
+      font-size: 1.04rem;
+      font-weight: 800;
+      line-height: 1.38;
+      letter-spacing: -0.01em;
+      color: var(--text);
+    }
+    .book-title a { color: var(--text); }
+    .book-title a:hover { color: var(--link); }
+    .book-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 12px;
+      margin-top: 6px;
+      font-size: 0.81rem;
+      color: var(--muted);
+    }
+    .book-price {
+      text-align: right;
+      min-width: 96px;
+      font-variant-numeric: tabular-nums;
+    }
+    .book-price .price-sale {
+      font-size: 1.22rem;
+      font-weight: 900;
+      color: #4ade80;
+      line-height: 1.2;
+    }
+    .book-price .price-list {
+      font-size: 0.76rem;
+      color: var(--muted);
+      text-decoration: line-through;
+      margin-top: 2px;
     }
     .cover-tag {
       position: absolute;
@@ -1973,18 +2165,44 @@
       color: #fef2f2;
       border: 1px solid #fca5a5;
     }
-    .shelf-cov-done {
+    .shelf-cov-br {
       position: absolute;
       bottom: 6px;
       right: 6px;
-      z-index: 2;
+      z-index: 3;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 4px;
+      pointer-events: none;
+    }
+    .shelf-cov-done {
+      display: inline-flex;
+      align-items: center;
       padding: 2px 6px;
       border-radius: 6px;
-      font-size: 0.67rem;
+      font-size: 0.66rem;
       font-weight: 900;
       background: rgba(217, 119, 6, 0.92);
       color: #fffbeb;
       border: 1px solid #fde68a;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
+    }
+    /* v4.5.0 同人書架封面右下角「✍️ 簽名」香檳鎏金收藏徽章 */
+    .shelf-cov-signed {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-size: 0.68rem;
+      font-weight: 900;
+      letter-spacing: 0.02em;
+      background: linear-gradient(135deg, rgba(251, 191, 36, 0.96), rgba(217, 119, 6, 0.96));
+      color: #3b1502;
+      border: 1px solid #fef08a;
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.55), 0 0 10px rgba(251, 191, 36, 0.42);
+      backdrop-filter: blur(4px);
     }
     .cab-wrap { display: flex; flex-direction: column; gap: 14px; grid-column: 1 / -1; }
     .cab-card {
@@ -2048,6 +2266,149 @@
       color: #ffffff;
       background: rgba(37, 99, 235, 0.35);
     }
+
+    /* ==================== v4.5.0 商業級淺色模式（Light Commercial Theme） ==================== */
+    html[data-theme="light"] {
+      --bg: #f1f5f9;
+      --bg-glow: radial-gradient(ellipse 80% 40% at 50% -10%, rgba(37, 99, 235, 0.08), transparent 70%);
+      --panel: #ffffff;
+      --panel-solid: #ffffff;
+      --panel-2: #f8fafc;
+      --surface-inset: #f8fafc;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --text: #0f172a;
+      --text-2: #334155;
+      --muted: #64748b;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --header-bg: rgba(255, 255, 255, 0.92);
+      --shadow-card: 0 2px 12px rgba(15, 23, 42, 0.06);
+      --shadow-hover: 0 10px 24px rgba(15, 23, 42, 0.11);
+      --link: #1d4ed8;
+    }
+    html[data-theme="light"] header { box-shadow: 0 1px 10px rgba(15, 23, 42, 0.06); }
+    html[data-theme="light"] nav { background: #f1f5f9; border-color: #e2e8f0; }
+    html[data-theme="light"] .tab-btn:hover { background: #e2e8f0; color: #0f172a; }
+    html[data-theme="light"] .btn { background: #ffffff; color: #1e293b; border-color: #cbd5e1; box-shadow: 0 1px 2px rgba(15,23,42,0.04); }
+    html[data-theme="light"] .btn:hover { background: #f8fafc; border-color: #3b82f6; filter: none; }
+    html[data-theme="light"] .btn-primary,
+    html[data-theme="light"] .btn-success,
+    html[data-theme="light"] .btn-accent,
+    html[data-theme="light"] .btn-warn,
+    html[data-theme="light"] .btn-danger,
+    html[data-theme="light"] .btn-discord { color: #ffffff; border-color: transparent; }
+    html[data-theme="light"] .btn-primary:hover,
+    html[data-theme="light"] .btn-success:hover,
+    html[data-theme="light"] .btn-accent:hover,
+    html[data-theme="light"] .btn-warn:hover,
+    html[data-theme="light"] .btn-danger:hover,
+    html[data-theme="light"] .btn-discord:hover { filter: brightness(1.06); }
+    html[data-theme="light"] th { background: #f1f5f9; color: #334155; }
+    html[data-theme="light"] tr:hover td { background: rgba(37, 99, 235, 0.04); }
+    html[data-theme="light"] .stat-box,
+    html[data-theme="light"] .sched-box,
+    html[data-theme="light"] .priority-item,
+    html[data-theme="light"] .weight-box,
+    html[data-theme="light"] .bv-top,
+    html[data-theme="light"] .bv-cand-card,
+    html[data-theme="light"] .eb-cover-panel,
+    html[data-theme="light"] .eb-cover-cand,
+    html[data-theme="light"] .progress-track,
+    html[data-theme="light"] pre.code-box,
+    html[data-theme="light"] .pub-dropdown-panel,
+    html[data-theme="light"] .modal-dialog,
+    html[data-theme="light"] #toast {
+      background: #ffffff;
+      border-color: #cbd5e1;
+      color: #0f172a;
+    }
+    html[data-theme="light"] .sched-box h3,
+    html[data-theme="light"] .bv-field label { color: #1d4ed8; }
+    html[data-theme="light"] .log-stream { background: #f8fafc; border-color: #cbd5e1; }
+    html[data-theme="light"] .log-row { border-bottom-color: #e2e8f0; }
+    html[data-theme="light"] .log-row:hover { background: #f1f5f9; }
+    html[data-theme="light"] .log-msg { color: #0f172a; }
+    html[data-theme="light"] .log-cat { background: #e2e8f0; color: #334155; }
+    html[data-theme="light"] .log-details { background: #ffffff; border-color: #cbd5e1; color: #334155; }
+    html[data-theme="light"] .status-pill,
+    html[data-theme="light"] .special-toggle-pill,
+    html[data-theme="light"] .wl-rel-pill,
+    html[data-theme="light"] .pub-preset-chip,
+    html[data-theme="light"] .genre-chk-chip,
+    html[data-theme="light"] .ms-subtab-btn,
+    html[data-theme="light"] .scan-mode-pill,
+    html[data-theme="light"] .pub-dropdown-btn {
+      background: #ffffff;
+      color: #334155;
+      border-color: #cbd5e1;
+    }
+    html[data-theme="light"] .status-pill:hover,
+    html[data-theme="light"] .special-toggle-pill:hover { color: #0f172a; border-color: #2563eb; }
+    html[data-theme="light"] .status-pill.active-all,
+    html[data-theme="light"] .status-pill.active-vip,
+    html[data-theme="light"] .status-pill.active-tracked,
+    html[data-theme="light"] .status-pill.active-normal,
+    html[data-theme="light"] .status-pill.active-wishlist,
+    html[data-theme="light"] .status-pill.active-purchased,
+    html[data-theme="light"] .special-toggle-pill.active-vip { color: #ffffff; }
+    html[data-theme="light"] .book-price .price-sale { color: #15803d; }
+    html[data-theme="light"] .date-box { background: #ffffff; border-color: #cbd5e1; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08); }
+    html[data-theme="light"] .date-box .yr { background: linear-gradient(135deg, #2563eb, #1d4ed8); color: #ffffff; }
+    html[data-theme="light"] .date-box.is-today .wk { color: #c2410c; }
+    html[data-theme="light"] .date-box.is-upcoming .wk { color: #4338ca; }
+    html[data-theme="light"] .badge-blue { background: #dbeafe; color: #1d4ed8; border-color: #bfdbfe; }
+    html[data-theme="light"] .badge-purple { background: #f3e8ff; color: #6d28d9; border-color: #e9d5ff; }
+    html[data-theme="light"] .badge-amber { background: #fef3c7; color: #b45309; border-color: #fde68a; }
+    html[data-theme="light"] .badge-green { background: #dcfce7; color: #15803d; border-color: #bbf7d0; }
+    html[data-theme="light"] .badge-gray { background: #f1f5f9; color: #475569; border-color: #cbd5e1; }
+    html[data-theme="light"] .badge-red { background: #fee2e2; color: #b91c1c; border-color: #fecaca; }
+    html[data-theme="light"] .badge-teal { background: #ccfbf1; color: #0f766e; border-color: #99f6e4; }
+    html[data-theme="light"] .badge-discord { background: #e0e7ff; color: #3730a3; border-color: #c7d2fe; }
+    html[data-theme="light"] .report-pill.ok { color: #15803d; background: #f0fdf4; border-color: #86efac; }
+    html[data-theme="light"] .report-pill.warn { color: #b45309; background: #fffbeb; border-color: #fcd34d; }
+    html[data-theme="light"] .report-pill.error { color: #b91c1c; background: #fef2f2; border-color: #fca5a5; }
+    html[data-theme="light"] .qa-btn { background: #f8fafc; color: #334155; border-color: #cbd5e1; }
+    html[data-theme="light"] .sync-pill { background: #f0fdf4; color: #15803d; border-color: #86efac; }
+    html[data-theme="light"] .sync-pill.st-pending { background: #fffbeb; color: #b45309; border-color: #f59e0b; }
+    html[data-theme="light"] .sync-pill.st-offline { background: #fef2f2; color: #b91c1c; border-color: #ef4444; }
+    html[data-theme="light"] .shelf-cat-bar { background: #f8fafc; border-color: #e2e8f0; }
+    html[data-theme="light"] .shelf-cat-tab { background: #ffffff; color: #334155; border-color: #cbd5e1; }
+    html[data-theme="light"] .shelf-cat-tab:hover { color: #0f172a; }
+    html[data-theme="light"] .shelf-cat-tab .cat-cnt { background: rgba(15, 23, 42, 0.08); }
+    html[data-theme="light"] .shelf-cat-tab.active .cat-cnt { background: rgba(255, 255, 255, 0.25); }
+    html[data-theme="light"] .shelf-card { background: #ffffff; border-color: #e2e8f0; box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06); }
+    html[data-theme="light"] .shelf-card.series-stack { box-shadow: 4px 4px 0 #e2e8f0, 5px 5px 0 #cbd5e1; }
+    html[data-theme="light"] .shelf-wall.cat-novel .shelf-card,
+    html[data-theme="light"] .shelf-wall.cat-manga .shelf-card,
+    html[data-theme="light"] .shelf-wall.cat-doujin .shelf-card { background: #ffffff; }
+    html[data-theme="light"] .shelf-title { color: #0f172a; }
+    html[data-theme="light"] .shelf-sub { color: #64748b; }
+    html[data-theme="light"] .cab-card { background: #ffffff; border-color: #cbd5e1; }
+    html[data-theme="light"] .cab-head { color: #b45309; }
+    html[data-theme="light"] .cab-tier { background: #f8fafc; border-color: #e2e8f0; border-bottom-color: #b45309; }
+    html[data-theme="light"] .cab-tier-title { color: #1d4ed8; }
+    html[data-theme="light"] .settings-save-bar { background: rgba(255, 255, 255, 0.96); border-color: #2563eb; box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14); }
+    html[data-theme="light"] .settings-save-bar span { color: #334155 !important; }
+    html[data-theme="light"] .fx-bar { background: linear-gradient(135deg, #f0f9ff, #ffffff); border-color: #bae6fd; }
+    html[data-theme="light"] .fx-bar strong { color: #0369a1 !important; }
+    html[data-theme="light"] .fx-bar #stats-bot-fx-info { color: #334155 !important; }
+    html[data-theme="light"] .book-row.is-vip { background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%) !important; }
+    html[data-theme="light"] .book-row.tracked { background: linear-gradient(135deg, #faf5ff 0%, #f3e8ff 100%); }
+    html[data-theme="light"] .section-divider { color: #6d28d9; }
+    html[data-theme="light"] .section-divider.vip-div { color: #b45309; background: linear-gradient(90deg, rgba(245,158,11,0.16), transparent); }
+    html[data-theme="light"] .section-divider.normal-div { color: #1d4ed8; }
+    html[data-theme="light"] .chip-expand-btn { background: #f1f5f9; color: #1d4ed8; border-color: #94a3b8; }
+    html[data-theme="light"] .cal-cell { background: #ffffff; border-color: #e2e8f0; }
+    html[data-theme="light"] .kpi-card { background: #ffffff; border-color: #e2e8f0; }
+    html[data-theme="light"] .wizard-banner { background: linear-gradient(135deg, #eff6ff, #f5f3ff); border-color: #60a5fa; color: #1e293b; }
+    html[data-theme="light"] .wizard-banner strong { color: #1d4ed8 !important; }
+    html[data-theme="light"] .wizard-banner div { color: #334155 !important; }
+    html[data-theme="light"] .row-act-btn { background: #f8fafc; color: #334155; border-color: #cbd5e1; }
+    html[data-theme="light"] .action-bar { background: rgba(255, 255, 255, 0.96); border-top-color: #cbd5e1; color: #0f172a; }
+    html[data-theme="light"] .conflict-item { background: #f8fafc; border-color: #cbd5e1; }
+    html[data-theme="light"] .legend-bar { background: #f8fafc; border-color: #e2e8f0; }
+    html[data-theme="light"] .legend-chip { color: #475569; }
   </style>
 </head>
 <body>
@@ -2056,9 +2417,10 @@
       <div class="header-top-row">
         <div class="brand" style="margin-bottom:0;">
           📚 BookTracker 追書小幫手
-          <span id="header-version-badge" class="badge badge-blue" style="font-size:0.74rem;vertical-align:middle;">v4.4.7</span>
+          <span id="header-version-badge" class="badge badge-blue" style="font-size:0.74rem;vertical-align:middle;">v4.5.0</span>
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button type="button" id="btn-theme-toggle" class="btn btn-sm" onclick="toggleThemeMode()" title="切換精緻商業風深色／淺色主題（自動記憶）">☀️ 淺色</button>
           <button type="button" id="btn-sync-pill" class="sync-pill" onclick="handleSyncPillClick()" title="Local-First 雲端同步狀態（有待上傳變更時點擊立即推送）">🟢 已同步雲端</button>
           <button type="button" id="btn-sync-sheet-top" class="btn btn-sm btn-primary" onclick="syncSheetGlobalTop()" title="推送待上傳變更、從 Google 試算表拉取最新書單並即時刷新目前分頁">🔄 同步試算表</button>
           <button type="button" id="btn-global-search" class="btn btn-sm" title="快捷鍵 Ctrl+K：瞬間跨已購／待購／新書／追蹤零延遲搜尋">🔍 全域速查 (Ctrl+K)</button>
@@ -2131,13 +2493,22 @@
       <div class="card">
         <div class="toolbar">
           <button id="btn-fetch" class="btn btn-primary">🔄 立即抓取最新新書</button>
-          <button id="btn-sync-discord" class="btn btn-discord" title="讀取你設定的 Discord 頻道最新博客來速報並自動補齊 ISBN">💬 同步 Discord 博客來速報</button>
-          <select id="filter-sort" style="border-color:#60a5fa;font-weight:700;">
+          <button id="btn-sync-discord" class="btn btn-discord" title="讀取你設定的 Discord 頻道最新博客來速報並自動補齊 ISBN">💬 同步博客來速報</button>
+          <select id="filter-sort" style="border-color:rgba(96,165,250,0.6);font-weight:700;">
             <option value="tracked_date_desc">排序：⭐ 追蹤置頂 ＋ 📅 出版日（新 → 舊）[預設]</option>
             <option value="date_desc">排序：📅 出版日（新 → 舊，全部混排）</option>
             <option value="date_asc">排序：📅 出版日（舊 → 新）</option>
             <option value="series">排序：📚 依系列名＋集數</option>
           </select>
+          <input type="text" id="filter-keyword" placeholder="🔍 搜尋書名／作者／出版社..." style="min-width:210px;flex:1;max-width:340px;" />
+          <div class="spacer"></div>
+          <label class="btn btn-sm" title="可匯入瀏覽器另存的博客來新書網頁 (.html) 或外部書單 CSV">
+            📥 匯入 HTML / CSV
+            <input type="file" id="input-import-html" accept=".html,.htm,.csv" style="display:none;" />
+          </label>
+        </div>
+
+        <div class="toolbar-sub">
           <select id="filter-category">
             <option value="">全部分類</option>
             <option value="輕小說">輕小說</option>
@@ -2183,42 +2554,40 @@
             <option value="30">近 30 天出版</option>
             <option value="future">尚未發售（預購）</option>
           </select>
-          <input type="text" id="filter-keyword" placeholder="搜尋書名／作者／出版社..." style="min-width:170px;" />
-          <label style="display:inline-flex;align-items:center;gap:5px;font-size:0.83rem;">
+          <label style="display:inline-flex;align-items:center;gap:5px;font-size:0.82rem;cursor:pointer;">
             <input type="checkbox" id="chk-hide-dismissed" checked /> 隱藏已略過
           </label>
-          <label style="display:inline-flex;align-items:center;gap:5px;font-size:0.83rem;">
+          <label style="display:inline-flex;align-items:center;gap:5px;font-size:0.82rem;cursor:pointer;">
             <input type="checkbox" id="chk-show-blacklisted" /> 顯示黑名單 (<span id="bl-hidden-count">0</span>)
-          </label>
-          <div class="spacer"></div>
-          <label class="btn btn-sm" title="可匯入瀏覽器另存的博客來新書網頁 (.html)，或你原本程式產出的 books_export.csv / comic_books_export.csv">
-            📥 匯入博客來 HTML / CSV
-            <input type="file" id="input-import-html" accept=".html,.htm,.csv" style="display:none;" />
           </label>
         </div>
 
         <div id="status-filter-bar" class="status-bar">
-          <span style="font-size:0.82rem;color:var(--muted);font-weight:700;">快速分流檢視：</span>
+          <span style="font-size:0.8rem;color:var(--muted);font-weight:700;">快速分流：</span>
           <button class="status-pill active-all" data-status="all">全部顯示 (0)</button>
-          <button class="status-pill" data-status="vip">👑 只看特別關注 (0)</button>
-          <button class="status-pill" data-status="tracked">⭐ 只看追蹤續集 (0)</button>
-          <button class="status-pill" data-status="normal">🆕 只看一般新書 (0)</button>
-          <button class="status-pill" data-status="wishlist">📋 只看需確認／已在待購 (0)</button>
-          <button class="status-pill" data-status="purchased">⚠️ 只看已購買過 (0)</button>
+          <button class="status-pill" data-status="vip">👑 特別關注 (0)</button>
+          <button class="status-pill" data-status="tracked">⭐ 追蹤續集 (0)</button>
+          <button class="status-pill" data-status="normal">🆕 一般新書 (0)</button>
+          <button class="status-pill" data-status="wishlist">📋 待購重複 (0)</button>
+          <button class="status-pill" data-status="purchased">⚠️ 已買過 (0)</button>
           <button type="button" id="btn-nb-special-only" class="special-toggle-pill" onclick="toggleNbSpecialOnly()" title="僅顯示特裝版／限定版／首刷附錄版">🎁 只看特裝／限定版</button>
         </div>
 
-        <div id="fetch-meta" style="margin-top:10px;font-size:0.85rem;color:var(--muted);">
+        <div id="fetch-meta" style="margin-top:9px;font-size:0.83rem;color:var(--muted);">
           尚未抓取新書，請點選「立即抓取最新新書」。
         </div>
         <div id="auto-fetch-banner" class="auto-fetch-banner"></div>
-        <div id="reports-bar" class="reports-bar"></div>
-        <div class="legend-bar">
-          <span class="legend-chip"><span class="legend-dot" style="background:#fbbf24;box-shadow:0 0 6px #fbbf24;"></span> 👑 特別關注（鎏金豪華置頂・預設打勾）</span>
-          <span class="legend-chip"><span class="legend-dot" style="background:#d8b4fe;box-shadow:0 0 6px #c084fc;"></span> 💜 追蹤續集（淡紫高亮・預設打勾）</span>
-          <span class="legend-chip"><span class="legend-dot" style="background:#3b82f6;"></span> 一般新書</span>
-          <span class="legend-chip"><span class="legend-dot" style="background:#f59e0b;"></span> 需確認／已在待購（黃虛線・2 次確認）</span>
-          <span class="legend-chip"><span class="legend-dot" style="background:#ef4444;"></span> 已購買過（紅框・2 次確認防誤買）</span>
+        <details id="reports-details" class="reports-collapse">
+          <summary id="reports-summary">📊 各大書源抓取健康摘要（點擊展開詳細筆數 ▾）</summary>
+          <div id="reports-bar" class="reports-bar"></div>
+        </details>
+        <div class="legend-bar" style="margin-top:8px;padding:5px 10px;font-size:0.74rem;">
+          <span class="legend-chip"><span class="legend-dot" style="background:#fbbf24;"></span> 👑 特別關注</span>
+          <span class="legend-chip"><span class="legend-dot" style="background:#c084fc;"></span> 💜 追蹤續集</span>
+          <span class="legend-chip"><span class="legend-dot" style="background:#3b82f6;"></span> 實體書</span>
+          <span class="legend-chip"><span class="legend-dot" style="background:#10b981;"></span> 電子書</span>
+          <span class="legend-chip"><span class="legend-dot" style="background:#f59e0b;"></span> 已在待購</span>
+          <span class="legend-chip"><span class="legend-dot" style="background:#ef4444;"></span> 已購買過</span>
         </div>
       </div>
 
@@ -2240,7 +2609,6 @@
             <input type="checkbox" id="chk-barcode-autopopup" checked /> 查到清單外新書時自動彈出核對視窗
           </label>
           <span id="barcode-cache-pill" class="badge badge-blue" style="font-size:0.76rem;" title="按需比對雲端版本戳：手機有入庫時會自動同步最新表單，無變動不耗流">☁️ 快取：尚未同步</span>
-          <button type="button" id="btn-barcode-sync-sheet" class="btn btn-sm" onclick="refreshSheetState()" title="立即從 Google 試算表同步最新待購與已購狀態">🔄 同步試算表</button>
           <div class="spacer"></div>
           <button id="btn-open-manual-book" class="btn btn-sm btn-warn" onclick="openManualBookModal()" title="手動錄入會場限定版、同人誌或無條碼書籍，並可搜尋所有書店一般版當範本比對攝取">✍️ 手動錄入書籍（會場／無網路資料）</button>
           <button type="button" id="btn-sheet-beta-photo" class="btn btn-sm" style="display:none;border-color:#a855f7;color:#e9d5ff;background:rgba(88,28,135,0.28);" onclick="openBetaPhotoModal()" title="Beta 實驗室：手機拍照上傳辨識找書工作台">🧪 📸 拍照辨識 (Beta)</button>
@@ -2267,15 +2635,15 @@
           <button type="button" id="btn-sheet-protect-on" class="btn btn-sm" style="border-color:#22c55e;color:#86efac;" onclick="toggleSheetProtection(true)" title="鎖定試算表防止手滑誤刪／誤改，僅放行待購清單 A 欄自由打勾">🔒 啟用分頁保護鎖</button>
           <button type="button" id="btn-sheet-protect-off" class="btn btn-sm" style="border-color:#f59e0b;color:#fde68a;" onclick="toggleSheetProtection(false)" title="暫時解除分頁保護鎖，恢復自由手動編輯">🔓 解除保護鎖</button>
         </div>
-        <details style="margin-top:10px;padding:8px 12px;border-radius:10px;border:1px solid var(--border);background:rgba(15,23,42,0.45);">
-          <summary style="cursor:pointer;font-size:0.84rem;font-weight:700;color:#cbd5e1;">
-            🧰 表單修復與舊表初始化工具（初次建表、升級 23 欄表頭或批次匯入舊表時展開）
+        <details style="margin-top:10px;padding:8px 12px;border-radius:10px;border:1px solid var(--border);background:var(--surface-inset);">
+          <summary style="cursor:pointer;font-size:0.84rem;font-weight:700;color:var(--text-2);">
+            🧰 表單初始化與進階維護工具（初次建表、24 欄對齊或批次重整時展開）
           </summary>
           <div class="toolbar" style="margin-top:10px;">
-            <button id="btn-refresh-fix-sheets" class="btn btn-accent">✨ 刷新並修正現有表單（23 欄對齊・統出版社・依規則分流・補轉舊已購）</button>
-            <button type="button" class="btn btn-primary" onclick="resetPurchasedMediaToPhysical()" title="將既有非 BOOK☆WALKER 的已購書一鍵重設為「實體書」（附還原點），之後匯入 BW 自動標記雙版本">📦 一鍵將既有已購書重設為「實體書」</button>
-            <button id="btn-migrate-purchased-only" class="btn btn-success">📥 匯入舊「已購買」至「已購買清單(新)」</button>
-            <button id="btn-init-sheets" class="btn">📋 初始化標準分頁（不動舊分頁）</button>
+            <button id="btn-init-sheets" class="btn btn-primary">📋 初始化標準 24 欄分頁</button>
+            <button id="btn-refresh-fix-sheets" class="btn btn-accent">✨ 刷新並對齊現有表單（24 欄表頭・統出版社・依規則分流）</button>
+            <button type="button" id="btn-reset-pur-physical" class="btn" onclick="resetPurchasedMediaToPhysical()" title="將既有非 BOOK☆WALKER 的已購書一鍵重設為「實體書」（附還原點），之後匯入 BW 自動標記雙版本">📦 重設既有已購為「實體書」</button>
+            <button id="btn-migrate-purchased-only" class="btn">📥 匯入舊「已購買」分頁</button>
           </div>
         </details>
         <div id="sheet-overview" style="margin-top:12px;font-size:0.88rem;color:var(--muted);">
@@ -2395,8 +2763,8 @@
           <button type="button" class="btn btn-sm" onclick="openUndoHistoryModal()" title="檢視本機最近 15 筆快照與試算表雲端回滾庫，一鍵救回誤刪書籍">♻️ 還原最近操作</button>
           <button type="button" class="btn btn-warn btn-sm" onclick="openManualBookModal()">✍️ 手動錄入（會場／同人）</button>
         </div>
-        <div id="wl-batch-bar" class="toolbar" style="margin-bottom:8px;gap:6px;padding:7px 10px;border-radius:10px;border:1px solid var(--border);background:rgba(15,23,42,0.5);">
-          <span id="wl-sel-count" style="font-size:0.8rem;color:#93c5fd;font-weight:700;">已勾選 0 本</span>
+        <div id="wl-batch-bar" class="toolbar" style="display:none;margin-bottom:8px;gap:8px;padding:8px 12px;border-radius:10px;border:1.5px solid rgba(59,130,246,0.55);background:rgba(37,99,235,0.12);">
+          <span id="wl-sel-count" style="font-size:0.83rem;color:var(--link);font-weight:800;">已勾選 0 本</span>
           <button id="btn-transfer-selected" class="btn btn-success btn-sm">📦 轉移至「已購買清單(新)」</button>
           <button type="button" id="btn-wl-batch-move" class="btn btn-sm" title="一次將勾選的待購書轉至實體／電子書分頁">⇄ 批次互轉</button>
           <button type="button" id="btn-wl-batch-del" class="btn btn-sm btn-danger" title="一次移除勾選的待購書籍">🗑️ 批次移除</button>
@@ -2442,17 +2810,17 @@
     <!-- ==================== TAB: 已購買清單（實體／電子書分流＋特別關注＋退回待購／刪除） ==================== -->
     <section id="tab-purchased" class="tab-panel">
       <div class="card">
-        <h2>📚 已購買清單管理（實體書／電子書自動分流 ＋ 特別關注 ＋ 誤刷退回待購／刪除）</h2>
-        <p style="margin:0 0 12px 0;font-size:0.86rem;color:var(--muted);">
-          讀取 Google 試算表「已購買清單(新)」，依備註 <code>[電子書]</code> 與實體出版社規則自動分為 <strong>📦 實體書已購買</strong> 與 <strong>📱 電子書已購買</strong>；每列皆提供 <strong>👑 特別關注</strong>、<strong>↩️ 退回待購</strong>（誤刷救回）與 <strong>🗑️ 刪除</strong>！
+        <h2>📚 已購買清單管理（實體／電子／雙版本分流 ＋ 閱讀與借閱管理）</h2>
+        <p style="margin:0 0 12px 0;font-size:0.85rem;color:var(--muted);">
+          依標準 24 欄 <code>N 載體類型</code> 自動區分 <strong>📦 實體書</strong>、<strong>📱 電子書</strong> 與 <strong>📦+📱 雙版本</strong>；每列皆支援即時編輯、閱讀進度、借閱登記、<strong>↩️ 退回待購</strong> 與 <strong>🗑️ 刪除</strong>。
         </p>
         <div class="toolbar" style="margin-bottom:10px;">
           <button id="subtab-pur-physical" class="subtab-btn active">📦 實體書已購買<span id="cnt-pur-physical"></span></button>
           <button id="subtab-pur-ebook" class="subtab-btn ebook">📱 電子書已購買<span id="cnt-pur-ebook"></span></button>
-          <button id="subtab-pur-dual" class="subtab-btn" style="border-color:rgba(139,92,246,0.7);color:#ddd6fe;">📦+📱 雙版本<span id="cnt-pur-dual"></span></button>
+          <button id="subtab-pur-dual" class="subtab-btn" style="border-color:rgba(139,92,246,0.7);">📦+📱 雙版本<span id="cnt-pur-dual"></span></button>
           <button id="subtab-pur-all" class="subtab-btn">📚 全部已購買<span id="cnt-pur-all"></span></button>
           <button id="subtab-pur-lent" class="subtab-btn" style="border-color:rgba(192,132,252,0.5);">🤝 借出中<span id="cnt-pur-lent"></span></button>
-          <input type="text" id="purchased-search" placeholder="搜尋書名／作者／出版社／ISBN／借閱人..." style="min-width:230px;" />
+          <input type="text" id="purchased-search" placeholder="搜尋書名／作者／出版社／ISBN／借閱人..." style="min-width:220px;flex:1;max-width:340px;" />
           <select id="purchased-sort" title="選擇快速排序，或直接點擊下方欄位標題切換升冪／降冪">
             <option value="">排序：預設（依系列與集數）</option>
             <option value="buy_date:desc">購買日期（新 → 舊）</option>
@@ -2467,22 +2835,23 @@
             <option value="_custom" hidden>自訂欄位排序中...</option>
           </select>
           <div class="spacer"></div>
-          <button type="button" id="btn-reset-pur-physical" class="btn btn-primary btn-sm" onclick="resetPurchasedMediaToPhysical()" title="將既有非 BOOK☆WALKER 的已購書一鍵重設為「實體書」（附還原點），之後匯入 BW 自動升級雙版本">📦 一鍵重設舊已購為實體書</button>
           <button type="button" id="btn-open-normalize-wizard" class="btn btn-accent btn-sm" title="手動整理相近書名與集數格式（系列名 (01)），一次寫回並自動縮減追蹤系列">🧹 書名／集數一致化整理</button>
           <button type="button" class="btn btn-sm" onclick="openUndoHistoryModal()" title="檢視本機最近 15 筆快照與試算表雲端回滾庫，一鍵救回誤刪書籍">♻️ 還原最近操作</button>
-          <button type="button" class="btn btn-warn btn-sm" onclick="openManualBookModal()">✍️ 手動錄入（會場／同人）</button>
+          <button type="button" class="btn btn-warn btn-sm" onclick="openManualBookModal()">✍️ 手動錄入</button>
         </div>
-        <div class="toolbar" style="margin-bottom:8px;gap:6px;padding:7px 10px;border-radius:10px;border:1px solid var(--border);background:rgba(15,23,42,0.5);">
+        <div class="toolbar" style="margin-bottom:8px;gap:6px;padding:7px 10px;border-radius:10px;border:1px solid var(--border);background:var(--surface-inset);">
           <span style="font-size:0.78rem;color:var(--muted);font-weight:700;">📖 閱讀狀態快篩：</span>
           <button type="button" class="wl-rel-pill active-all pur-read-pill" data-read="all">全部</button>
           <button type="button" class="wl-rel-pill pur-read-pill" data-read="unread">📕 未看</button>
           <button type="button" class="wl-rel-pill pur-read-pill" data-read="reading">📖 閱讀中</button>
           <button type="button" class="wl-rel-pill pur-read-pill" data-read="read">✅ 已讀</button>
           <div class="spacer"></div>
-          <span style="font-size:0.78rem;color:var(--muted);">批次操作已勾選：</span>
-          <button type="button" class="btn btn-sm" onclick="batchSetPurchasedRead('read')">✅ 批次已讀</button>
-          <button type="button" class="btn btn-sm" onclick="batchSetPurchasedRead('unread')">📕 批次未看</button>
-          <button type="button" class="btn btn-sm" onclick="batchSetPurchasedLocation()">🗄️ 批次設書櫃</button>
+          <span id="pur-batch-actions" style="display:none;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span id="pur-sel-count" style="font-size:0.79rem;color:var(--link);font-weight:800;">已勾選 0 本</span>
+            <button type="button" class="btn btn-sm btn-success" onclick="batchSetPurchasedRead('read')">✅ 批次已讀</button>
+            <button type="button" class="btn btn-sm" onclick="batchSetPurchasedRead('unread')">📕 批次未看</button>
+            <button type="button" class="btn btn-sm btn-primary" onclick="batchSetPurchasedLocation()">🗄️ 批次設書櫃</button>
+          </span>
         </div>
         <div id="purchased-count-label" style="font-size:0.82rem;color:var(--muted);margin-bottom:8px;"></div>
         <div class="table-wrap" style="max-height:64vh;">
@@ -2517,9 +2886,9 @@
       <div class="card">
         <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;">
           <div>
-            <h2 style="margin:0;">🖼️ 藏書書架牆（永久本機 WebP 封面・套書堆疊 ⇄ 單冊書架）</h2>
+            <h2 style="margin:0;">🖼️ 藏書書架牆（永久本機 WebP 封面・套書 ⇄ 單冊 ⇄ 書櫃地圖）</h2>
             <div style="font-size:0.82rem;color:var(--muted);margin-top:2px;">
-              點擊套書卡片可展開該系列全部藏書；點擊單本封面可直接編輯 23 欄屬性（載體／閱讀／評分／書櫃／借閱／社團／純備註）。
+              點擊套書卡片可展開該系列全部藏書；點擊單本封面可直接編輯 24 欄屬性與修正封面。
             </div>
           </div>
           <div class="toolbar">
@@ -2541,10 +2910,18 @@
           <button type="button" id="btn-shelf-safe-mode" class="btn btn-sm" onclick="toggleShelfSafeMode()" title="安全瀏覽模式：自動模糊限制級 (限) 與同人本封面防社死">🙈 安全模式：關</button>
         </div>
 
-        <div class="toolbar" style="margin-bottom:8px;gap:7px;">
-          <button type="button" id="btn-shelf-mode-series" class="subtab-btn active" onclick="setBookshelfMode('series')">📦 套書卡片（預設）</button>
+        <div class="toolbar" style="margin-bottom:6px;gap:8px;">
+          <button type="button" id="btn-shelf-mode-series" class="subtab-btn active" onclick="setBookshelfMode('series')">📦 套書卡片</button>
           <button type="button" id="btn-shelf-mode-single" class="subtab-btn" onclick="setBookshelfMode('single')">📖 單冊書架</button>
           <button type="button" id="btn-shelf-mode-cabinet" class="subtab-btn" onclick="setBookshelfMode('cabinet')" title="依 Q 書櫃位置自動展開成實體書櫃分層地圖">🗄️ 實體書櫃地圖</button>
+          <input type="text" id="shelf-search" placeholder="🔍 搜尋書名／系列／作者／社團／書櫃／ISBN..." style="min-width:220px;flex:1;" />
+          <select id="shelf-card-size" onchange="renderBookshelfWall(true)" title="調整書封卡片大小">
+            <option value="sm">小卡 (S)</option>
+            <option value="md" selected>中卡 (M)</option>
+            <option value="lg">大卡 (L)</option>
+          </select>
+        </div>
+        <div class="toolbar-sub" style="margin-top:0;margin-bottom:8px;">
           <select id="shelf-filter-media" onchange="renderBookshelfWall(false)">
             <option value="all">全部載體</option>
             <option value="physical">📦 實體書（含雙版本）</option>
@@ -2584,12 +2961,6 @@
             <option value="circle">排序：社團名稱</option>
           </select>
           <button type="button" id="btn-shelf-sort-dir" class="btn btn-sm" onclick="toggleBookshelfSortDir()" title="切換升冪／降冪">▼ 降冪</button>
-          <select id="shelf-card-size" onchange="renderBookshelfWall(true)" title="調整書封卡片大小">
-            <option value="sm">小卡 (S)</option>
-            <option value="md" selected>中卡 (M)</option>
-            <option value="lg">大卡 (L)</option>
-          </select>
-          <input type="text" id="shelf-search" placeholder="搜尋書名／系列／作者／社團／書櫃／ISBN..." style="min-width:210px;flex:1;" />
         </div>
         <div id="shelf-drip-progress" style="display:none;padding:7px 10px;margin-bottom:8px;border-radius:8px;border:1px solid rgba(96,165,250,0.45);background:rgba(30,58,138,0.22);font-size:0.8rem;color:#bfdbfe;"></div>
         <div id="shelf-summary-bar" style="font-size:0.82rem;color:#93c5fd;margin-bottom:6px;"></div>
@@ -2608,12 +2979,13 @@
           系統會自動彙整你在 <strong>待購買清單</strong>、<strong>電子書待購買清單</strong>、<strong>已購買清單(新)</strong> 及你在設定頁勾選納入的<strong>自訂額外分頁</strong>裡的所有作品系列。可隨時切換 <strong>🟢 追更中／🏆 已完結／⏸️ 暫緩／🚫 已棄坑</strong>（已棄坑／暫緩自動排除斷集警報與新書預設勾選），或使用「🧩 合併精靈」統一同名異寫系列！
         </p>
         <div class="toolbar" style="margin-bottom:8px;">
-          <button id="btn-sync-tracked" class="btn btn-primary">📝 重新彙整並寫回「追蹤系列」分頁</button>
-          <button id="btn-save-tracked" class="btn btn-success">💾 儲存追蹤開關變更至試算表</button>
+          <button id="btn-sync-tracked" class="btn btn-primary">🔄 重新彙整並同步「追蹤系列」</button>
+          <button id="btn-save-tracked" class="btn btn-sm" style="display:none;">💾 儲存追蹤開關</button>
           <button type="button" id="btn-open-merge-wizard" class="btn btn-warn">🧩 疑似同名系列合併精靈</button>
           <button type="button" class="btn btn-accent" onclick="openNormalizeBooksWizard()" title="直接從已購買／待購書單源頭統一書名與集數並縮減追蹤名單">🧹 書名一致化整理</button>
-          <input type="text" id="tracked-search" placeholder="搜尋系列名、別名或來源..." style="min-width:210px;" />
-          <span id="tracked-count-label" style="font-size:0.86rem;color:var(--muted);"></span>
+          <input type="text" id="tracked-search" placeholder="🔍 搜尋系列名、別名或來源..." style="min-width:210px;flex:1;max-width:320px;" />
+          <span id="tr-autosave-status" style="font-size:0.78rem;color:#86efac;"></span>
+          <span id="tracked-count-label" style="font-size:0.84rem;color:var(--muted);"></span>
         </div>
         <div id="tracked-patrol-bar" class="wl-rel-bar" style="margin-bottom:10px;">
           <span style="font-size:0.8rem;color:var(--muted);font-weight:700;">巡視與合併進度篩選：</span>
@@ -2740,9 +3112,11 @@
           <div id="dj-nr-list" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:8px;"></div>
         </div>
 
-        <div style="padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:rgba(15,23,42,0.5);margin-bottom:12px;">
-          <div style="font-size:0.83rem;font-weight:700;color:#93c5fd;margin-bottom:8px;">➕ 新增／更新「社團 ↔ 作者／繪師」對應</div>
-          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:8px;margin-bottom:8px;">
+        <details id="dj-add-circle-details" style="padding:9px 12px;border-radius:10px;border:1px solid var(--border);background:var(--surface-inset);margin-bottom:12px;">
+          <summary style="cursor:pointer;font-size:0.85rem;font-weight:700;color:var(--link);">
+            ➕ 新增／編輯「社團 ↔ 作者／繪師」對應（點此展開表單，或直接點擊下方列表「✏️ 編輯」帶入）
+          </summary>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:8px;margin:10px 0 8px;">
             <input type="text" id="dj-inp-circle" placeholder="社團名稱（必填）" />
             <input type="text" id="dj-inp-authors" placeholder="作者／筆名（多個用逗號分隔）" />
             <input type="text" id="dj-inp-melon" placeholder="哈密瓜 circle_id（選填，純數字）" />
@@ -2754,7 +3128,7 @@
             <input type="text" id="dj-inp-note" placeholder="備註（選填）" style="flex:1;min-width:180px;" />
             <button type="button" id="btn-dj-add-circle" class="btn btn-sm btn-success">💾 儲存社團↔作者對應</button>
           </div>
-        </div>
+        </details>
 
         <div class="toolbar" style="margin-bottom:8px;">
           <input type="text" id="doujin-search" placeholder="搜尋社團名、作者筆名、哈密瓜/虎之穴 ID 或已購作品..." style="flex:1;min-width:240px;" />
@@ -2803,7 +3177,15 @@
 
     <!-- ==================== TAB 6: 統計・斷集・月曆 ==================== -->
     <section id="tab-stats" class="tab-panel">
-      <div class="card">
+      <div class="quick-jump-bar">
+        <span style="font-size:0.78rem;color:var(--muted);font-weight:700;">快速定位：</span>
+        <button type="button" class="quick-jump-pill" onclick="jumpToSec('stats-budget-sec')">💰 預算與雙幣統計</button>
+        <button type="button" class="quick-jump-pill" onclick="jumpToSec('yearly-recap-card')">🏆 年度回顧</button>
+        <button type="button" class="quick-jump-pill" onclick="jumpToSec('stats-upcoming-sec')">⏰ 即將發售倒數</button>
+        <button type="button" class="quick-jump-pill" onclick="jumpToSec('stats-gaps-sec')">🔍 斷集偵測器</button>
+        <button type="button" class="quick-jump-pill" onclick="jumpToSec('stats-calendar-sec')">📅 發售月曆</button>
+      </div>
+      <div class="card" id="stats-budget-sec">
         <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">
           <h2 style="margin:0;">💰 購書預算與藏書消費統計儀表板（台幣 NT$ ／ 日圓 ¥ 雙幣分計）</h2>
           <div class="toolbar">
@@ -2844,7 +3226,7 @@
         <div id="yearly-recap-body" style="font-size:0.86rem;color:var(--muted);">載入中...</div>
       </div>
 
-      <div class="card">
+      <div class="card" id="stats-upcoming-sec">
         <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
           <h2 style="margin:0;">⏰ 即將發售倒數清單（未來 14 天・待購／特別關注／追蹤續集）</h2>
           <button id="btn-push-release-now" class="btn btn-warn btn-sm" title="立即將符合天數條件的發售清單發送至發售倒數專屬 Discord Webhook">📨 立即推送至發售倒數通知</button>
@@ -2852,7 +3234,7 @@
         <div id="upcoming-releases-box" style="font-size:0.84rem;color:var(--muted);">載入中...</div>
       </div>
 
-      <div class="card">
+      <div class="card" id="stats-gaps-sec">
         <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
           <h2 style="margin:0;">🔍 藏書斷集／漏集偵測器（Gap Detector — 點擊缺集可直接補登已購或加入待購）</h2>
           <input type="text" id="gap-search" placeholder="篩選系列名或出版社..." style="min-width:210px;" />
@@ -2872,7 +3254,7 @@
         </div>
       </div>
 
-      <div class="card">
+      <div class="card" id="stats-calendar-sec">
         <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
           <h2 style="margin:0;">📅 新書發售月曆檢視（Release Calendar）</h2>
           <div class="toolbar">
@@ -2893,7 +3275,18 @@
 
     <!-- ==================== TAB 4: 外附模組與系統設定 ==================== -->
     <section id="tab-settings" class="tab-panel">
-      <div class="card">
+      <div class="quick-jump-bar">
+        <span style="font-size:0.78rem;color:var(--muted);font-weight:700;">設定分區快跳：</span>
+        <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-sec-gas')">🔌 試算表連線</button>
+        <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-sec-sched')">⏰ 自動排程</button>
+        <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-sec-v4')">🚀 書架與同步</button>
+        <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-sec-rules')">👑 關注與黑名單</button>
+        <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-sec-notif')">🔔 通知與條碼</button>
+        <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-ext-card')">🧩 伴侶套件</button>
+        <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-sec-codegs')">📜 Code.gs</button>
+        <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-sec-scrapers')">🔧 爬蟲模組</button>
+      </div>
+      <div class="card" id="cfg-sec-gas">
         <h2>🔌 Google 試算表（Apps Script 橋接）設定</h2>
         <div class="form-grid">
           <label>Apps Script 網址（/exec）</label>
@@ -2980,7 +3373,7 @@
         <div id="gas-test-result" style="margin-top:10px;font-size:0.86rem;"></div>
       </div>
 
-      <div class="card">
+      <div class="card" id="cfg-sec-sched">
         <h2>⏰ 自動刷新新書排程（方案 A・B・C 自由搭配）與 LOG 上限設定</h2>
         <p style="margin:0 0 10px 0;font-size:0.86rem;color:var(--muted);">
           三種自動抓書方式皆可依個人習慣獨立開關或混用；所有觸發紀錄與異常詳情都會完整記載於 <strong>📋 執行紀錄 LOG</strong> 與後台 <code>logs/</code> 資料夾。
@@ -3048,8 +3441,8 @@
       </div>
 
       <!-- v4.0.0：書架牆預設・每日滴灌補舊書・Local-First 本地優先・保護鎖與封面圖庫 -->
-      <div class="card" style="border-color:#3b82f6;">
-        <h2>🚀 v4.0.0 書架牆・每日滴灌補舊書・Local-First 同步與分頁保護鎖</h2>
+      <div class="card" id="cfg-sec-v4" style="border-color:rgba(59,130,246,0.55);">
+        <h2>🚀 書架牆・每日滴灌補舊書・Local-First 同步與分頁保護鎖</h2>
         <div class="form-grid">
           <label>🐢 每日自動分段滴灌補舊書</label>
           <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
@@ -3135,7 +3528,7 @@
         </div>
       </div>
 
-      <div class="card">
+      <div class="card" id="cfg-sec-rules">
         <h2>👑 特別關注（豪華鎏金高亮）＆ 🚫 黑名單規則管理</h2>
         <p style="margin:0 0 10px 0;font-size:0.85rem;color:var(--muted);">
           除了可以直接在「🆕 每日新書勾選」卡片上按 <strong>👑 關注</strong> 或 <strong>🚫 封鎖</strong> 一鍵加入外，也可以在這裡統一檢視、解除或手動新增自訂關鍵字（例如 <code>特裝版</code>、<code>首刷限定</code>）。
@@ -3185,7 +3578,7 @@
         </div>
       </div>
 
-      <div class="card">
+      <div class="card" id="cfg-sec-notif">
         <h2>🔔 主動通知・🔫 條碼槍硬體設定・🩺 健康監控・📦 乾淨分享包</h2>
         <div class="sched-grid">
           <div class="sched-box">
@@ -3363,8 +3756,8 @@
         </details>
       </div>
 
-      <div class="card">
-        <h2>📜 第一次設定：複製專屬 Google Apps Script（免裝瀏覽器插件）</h2>
+      <div class="card" id="cfg-sec-codegs">
+        <h2>📜 初次設定／升級：複製專屬 Google Apps Script（<code>Code.gs</code>）</h2>
         <ol style="font-size:0.88rem;color:var(--muted);padding-left:20px;margin:0 0 10px 0;">
           <li>開啟你的 Google 試算表 → 點選上方 <strong>擴充功能（Extensions）→ Apps Script</strong>。</li>
           <li>點擊下方「一鍵複製 Code.gs」按鈕，貼上覆蓋編輯器內容並按 <code>Ctrl+S</code> 儲存。</li>
@@ -3401,7 +3794,7 @@
         <div id="cfg-ext-deploy-msg" style="margin-top:8px;font-size:0.82rem;color:#cbd5e1;"></div>
       </div>
 
-      <div class="card">
+      <div class="card" id="cfg-sec-scrapers">
         <h2>🧩 外附書店爬蟲模組（<code>scrapers/</code>）</h2>
         <p style="margin:0 0 10px 0;font-size:0.86rem;color:var(--muted);">
           外部模組位置：<code id="scrapers-dir-text"></code><br/>
@@ -4686,12 +5079,59 @@
       `;
     }
 
-    function buildDateBoxHtml(pubDate) {
+    function syncThemeBtnUI() {
+      const btn = document.getElementById("btn-theme-toggle");
+      if (!btn) return;
+      const isLight = document.documentElement.getAttribute("data-theme") === "light";
+      btn.textContent = isLight ? "🌙 深色" : "☀️ 淺色";
+      btn.title = isLight ? "目前為精緻商業淺色主題（點擊切換至深色）" : "目前為精緻商業深色主題（點擊切換至淺色）";
+    }
+    window.toggleThemeMode = () => {
+      const isLight = document.documentElement.getAttribute("data-theme") === "light";
+      if (isLight) {
+        document.documentElement.removeAttribute("data-theme");
+        try { localStorage.setItem("bt_theme", "dark"); } catch (_) {}
+      } else {
+        document.documentElement.setAttribute("data-theme", "light");
+        try { localStorage.setItem("bt_theme", "light"); } catch (_) {}
+      }
+      syncThemeBtnUI();
+    };
+    window.jumpToSec = (id) => {
+      const el = document.getElementById(id);
+      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+    };
+    syncThemeBtnUI();
+
+    function buildDateBoxHtml(pubDate, isSpecial) {
       const s = String(pubDate || "").trim();
       if (s.length >= 10 && s[4] === "-") {
-        return `<div class="date-box"><div class="yr">${esc(s.slice(0, 4))}</div><div class="md">${esc(s.slice(5, 7))}/${esc(s.slice(8, 10))}</div></div>`;
+        const ymd = s.slice(0, 10);
+        const dt = new Date(ymd + "T00:00:00");
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+        const wkNames = ["週日", "週一", "週二", "週三", "週四", "週五", "週六"];
+        let wkTxt = !isNaN(dt.getTime()) ? wkNames[dt.getDay()] : "";
+        let cls = "date-box";
+        if (!isNaN(dt.getTime())) {
+          const diff = Math.round((dt - today) / 86400000);
+          if (diff === 0) {
+            cls += " is-today is-hot";
+            wkTxt = "🔥 今日發售";
+          } else if (diff === 1) {
+            cls += " is-today is-hot";
+            wkTxt = "⏰ 明日發售";
+          } else if (diff > 1 && diff <= 14) {
+            cls += isSpecial ? " is-upcoming is-hot" : " is-upcoming";
+            wkTxt = `⏳ ${diff}天後・${wkTxt}`;
+          } else if (diff > 14) {
+            cls += " is-upcoming";
+            wkTxt = `預購・${wkTxt}`;
+          }
+        }
+        return `<div class="${cls}"><div class="yr">${esc(s.slice(0, 4))} 年</div><div class="md">${esc(s.slice(5, 7))}/${esc(s.slice(8, 10))}</div><div class="wk">${esc(wkTxt)}</div></div>`;
       }
-      return `<div class="date-box"><div class="yr">出版日</div><div class="md" style="font-size:0.8rem;color:var(--muted);">未定</div></div>`;
+      return `<div class="date-box"><div class="yr">出版日</div><div class="md" style="font-size:0.95rem;color:var(--muted);padding:12px 4px;">未定</div><div class="wk">待公佈</div></div>`;
     }
 
     function renderBookCard(b) {
@@ -4763,22 +5203,27 @@
         ? `<div style="font-size:0.75rem;color:var(--muted);">另售：${b.alt_stores.map(a => a.url ? `<a href="${esc(a.url)}" target="_blank" style="color:var(--muted);">${esc(a.store)} $${a.sale_price ?? "?"}</a>` : `${esc(a.store)} $${a.sale_price ?? "?"}`).join(" / ")}</div>`
         : "";
 
+      const eyebrowHtml = [
+        vipBadge, blBadge, existBadge, trackedBadge, targetBadge, bwCrossBadge,
+        editionBadge, finalBadge, savingsBadge, catBadge, genreBadges, discordBadge, countdownBadge,
+      ].filter(Boolean).join("");
+
       return `
         <div class="${rowCls}">
-          <div class="pub-watermark" style="color:${pubStyle.wm};opacity:${pubName ? 0.19 : 0.1};">${esc(wmText)}</div>
+          <div class="pub-watermark" style="color:${pubStyle.wm};opacity:${pubName ? 0.14 : 0.08};">${esc(wmText)}</div>
           <input type="checkbox" class="book-chk" data-key="${esc(b.book_key)}" ${checked} />
-          ${buildDateBoxHtml(b.publish_date)}
+          ${buildDateBoxHtml(b.publish_date, isSpecialEditionBook(b.title, b.edition, b.is_special))}
           ${buildCoverHtml(b, pubStyle)}
-          <div>
+          <div style="min-width:0;">
+            ${eyebrowHtml ? `<div class="book-eyebrow">${eyebrowHtml}</div>` : ""}
             <div class="book-title">
-              ${vipBadge} ${blBadge} ${existBadge} ${trackedBadge} ${discordBadge} ${targetBadge} ${bwCrossBadge} ${countdownBadge} ${catBadge} ${genreBadges} ${editionBadge} ${finalBadge} ${savingsBadge}
               ${b.url ? `<a href="${esc(b.url)}" target="_blank">${esc(b.title)}</a>` : esc(b.title)}
             </div>
             <div class="book-meta">
               ${b.volume_label ? `<span>📖 第 ${esc(b.volume_label)} 集</span>` : ""}
               ${b.author ? `<span>✍️ ${esc(b.author)}</span>` : ""}
               ${pubName ? `<span>🏢 ${esc(pubName)}</span>` : `<span style="color:#fcd34d;">🏢 未標示出版社</span>`}
-              ${b.isbn ? `<span>🔖 ISBN ${esc(b.isbn)}</span>` : ""}
+              ${b.isbn ? `<span>🔖 ${esc(b.isbn)}</span>` : ""}
               ${b.original_name ? `<span title="日文原書名">🇯🇵 ${esc(b.original_name)}</span>` : ""}
               <span>🏪 ${esc(b.store)}</span>
               <span class="card-quick-acts">
@@ -4900,13 +5345,27 @@
       const meta = document.getElementById("fetch-meta");
       if (data.fetched_at) {
         const trackedCount = (data.books || []).filter(b => b.is_tracked && !b.already_in_sheet).length;
-        meta.innerHTML = `最後更新：<strong>${esc(data.fetched_at)}</strong> ｜ 原始抓取 ${data.raw_count || 0} 筆 → 智慧去重後 <strong>${data.deduped_count || 0}</strong> 筆 ｜ <span style="color:#d8b4fe;font-weight:700;">⭐ 追蹤系列續集推薦：${trackedCount} 本（已預設打勾置頂）</span>`;
+        meta.innerHTML = `最後更新：<strong>${esc(data.fetched_at)}</strong> ｜ 原始抓取 ${data.raw_count || 0} 筆 → 智慧去重後 <strong>${data.deduped_count || 0}</strong> 筆 ｜ <span style="color:var(--accent);font-weight:700;">⭐ 追蹤系列續集推薦：${trackedCount} 本（已預設打勾置頂）</span>`;
       }
+      const reps = data.reports || [];
       const bar = document.getElementById("reports-bar");
-      bar.innerHTML = (data.reports || []).map(r => {
+      bar.innerHTML = reps.map(r => {
         const cls = r.status === "ok" ? "ok" : (r.status === "warning" ? "warn" : (r.status === "error" ? "error" : ""));
         return `<div class="report-pill ${cls}"><strong>${esc(r.store_name)}</strong>：${r.count} 筆${r.warning ? ` — ${esc(r.warning)}` : ""}</div>`;
       }).join("");
+      const sumEl = document.getElementById("reports-summary");
+      const detEl = document.getElementById("reports-details");
+      if (sumEl && reps.length) {
+        const okCnt = reps.filter(r => r.status === "ok").length;
+        const errCnt = reps.filter(r => r.status === "error").length;
+        const warnCnt = reps.filter(r => r.status === "warning").length;
+        const statusIcon = errCnt ? "🔴" : (warnCnt ? "🟡" : "🟢");
+        const statusDesc = errCnt
+          ? `${errCnt} 家異常／${okCnt} 家正常`
+          : (warnCnt ? `${warnCnt} 家提醒／${okCnt} 家正常` : `${okCnt}/${reps.length} 書源全部正常`);
+        sumEl.innerHTML = `<span>📊 書源健康狀態：${statusIcon} <strong>${statusDesc}</strong></span><span style="font-size:0.75rem;color:var(--muted);">點擊展開各店明細 ▾</span>`;
+        if (detEl && (errCnt > 0 || warnCnt > 0)) detEl.open = true;
+      }
     }
 
     function applyBooksData(data, autoCheckTracked = true) {
@@ -5548,6 +6007,8 @@
       const cnt = document.querySelectorAll(".wl-buy-chk:checked").length;
       const el = document.getElementById("wl-sel-count");
       if (el) el.textContent = `已勾選 ${cnt} 本`;
+      const bar = document.getElementById("wl-batch-bar");
+      if (bar) bar.style.display = cnt > 0 ? "flex" : "none";
     }
     document.getElementById("wl-chk-all")?.addEventListener("change", (e) => {
       const checked = Boolean(e.target.checked);
@@ -6132,21 +6593,21 @@
     });
 
     document.getElementById("btn-refresh-fix-sheets").addEventListener("click", async () => {
-      if (!confirm("確定立即刷新並修正現有試算表？\n1. 自動升級表頭至 v4.0/4.1 完整 23 欄獨立架構（純備註＋載體／閱讀／評分／書櫃／書況／借閱／社團／ISBN／系統ID）\n2. 統一所有出版社名稱\n3. 依你在設定頁指派的「實體／電子出版社規則」與「系列釘選」自動分流待購清單\n4. 一併將舊「已購買」歷史書單整理合併寫入「已購買清單(新)」\n5. 重新依集數由小至大排序（所有舊備份分頁完全不會被更動）")) return;
+      if (!confirm("確定立即刷新並對齊現有試算表？\n1. 自動對齊標準 24 欄獨立架構（A–X，含獨立 X 系列名）\n2. 統一所有出版社名稱\n3. 依你在設定頁指派的「實體／電子出版社規則」與「系列釘選」自動分流待購清單\n4. 重新依集數由小至大排序")) return;
       const btn = document.getElementById("btn-refresh-fix-sheets");
       btn.disabled = true;
-      btn.textContent = "⏳ 刷新、對齊 23 欄並合併舊已購買中...";
+      btn.textContent = "⏳ 刷新並對齊 24 欄中...";
       try {
         const res = await api("/api/sheet/refresh_fix", { method: "POST" });
         const r = res.result || {};
         const pm = r.purchased_merged || {};
-        showToast(`表單刷新修正完成！實體待購 ${r.physical_count} 本、電子書待購 ${r.ebook_count} 本、已購買清單(新)共 ${pm.total_purchased ?? 0} 本！`);
+        showToast(`表單刷新對齊完成！實體待購 ${r.physical_count} 本、電子書待購 ${r.ebook_count} 本、已購買清單(新)共 ${pm.total_purchased ?? 0} 本！`);
         await refreshSheetState();
       } catch (e) {
         showToast("刷新修正失敗：" + e.message, true);
       } finally {
         btn.disabled = false;
-        btn.textContent = "✨ 刷新並修正現有表單（23 欄對齊・統出版社・依規則分流・補轉舊已購）";
+        btn.textContent = "✨ 刷新並對齊現有表單（24 欄表頭・統出版社・依規則分流）";
       }
     });
 
@@ -6638,6 +7099,16 @@
         rowsHtml += `<tr><td colspan="13" style="text-align:center;padding:10px;"><button type="button" class="btn btn-sm btn-primary" onclick="state.purchasedLimit+=150;renderPurchasedTable(true)">➕ 載入更多（尚餘 ${rows.length - lim} 本）</button></td></tr>`;
       }
       tbody.innerHTML = rowsHtml;
+      tbody.querySelectorAll(".pur-row-chk").forEach(chk => chk.addEventListener("change", updatePurchasedSelCount));
+      updatePurchasedSelCount();
+    }
+
+    function updatePurchasedSelCount() {
+      const cnt = document.querySelectorAll(".pur-row-chk:checked").length;
+      const box = document.getElementById("pur-batch-actions");
+      const lbl = document.getElementById("pur-sel-count");
+      if (lbl) lbl.textContent = `已勾選 ${cnt} 本`;
+      if (box) box.style.display = cnt > 0 ? "inline-flex" : "none";
     }
 
     window.cyclePurchasedRead = async (idx) => {
@@ -6702,6 +7173,7 @@
 
     document.getElementById("pur-chk-all")?.addEventListener("change", (e) => {
       document.querySelectorAll(".pur-row-chk").forEach(c => { c.checked = e.target.checked; });
+      updatePurchasedSelCount();
     });
     document.querySelectorAll(".pur-read-pill").forEach(btn => {
       btn.addEventListener("click", () => {
@@ -7008,6 +7480,7 @@
         chk.addEventListener("change", () => {
           const item = state.trackedList.find(x => x.series_name === chk.dataset.name);
           if (item) item.enabled = chk.checked;
+          scheduleTrackedToggleSave();
         });
       });
       tbody.querySelectorAll(".tr-status-sel").forEach(sel => {
@@ -7048,6 +7521,27 @@
           mutateRule("vip", vipInfo.isVip ? "remove" : "add", "series", sName);
         });
       });
+    }
+
+    let _trSaveTimer = null;
+    function scheduleTrackedToggleSave() {
+      const stEl = document.getElementById("tr-autosave-status");
+      if (stEl) { stEl.style.color = "#fde68a"; stEl.textContent = "⏳ 自動儲存開關變更..."; }
+      if (_trSaveTimer) clearTimeout(_trSaveTimer);
+      _trSaveTimer = setTimeout(async () => {
+        _trSaveTimer = null;
+        try {
+          await api("/api/sheet/tracked/update", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({ series_list: state.trackedList }),
+          });
+          if (stEl) { stEl.style.color = "#4ade80"; stEl.textContent = "✅ 開關已自動儲存"; }
+        } catch (e) {
+          if (stEl) { stEl.style.color = "#f87171"; stEl.textContent = "⚠️ 自動儲存失敗"; }
+          showToast("自動儲存追蹤開關失敗：" + e.message, true);
+        }
+      }, 650);
     }
 
     bindSmartSearch("tracked-search", () => { state.trackedLimit = 120; renderTrackedTable(); }, 180);
@@ -11720,17 +12214,20 @@
                 ? `<img src="${esc(x.r._cover_url)}" loading="lazy" alt="" onload="this.parentElement.classList.add('has-cover')" onerror="this.style.display='none';this.parentElement.classList.remove('has-cover')" />`
                 : "";
               const dispC = formatDoujinDisplayTitleJs(x.r, x.bookCat === "doujin");
-              const signC = (dispC.isSigned && dispC.changed) ? `<span class="badge badge-amber" style="font-size:0.62rem;padding:0 4px;margin-right:2px;">✍️</span>` : "";
+              const signBadgeC = (x.bookCat === "doujin" && dispC.isSigned)
+                ? `<div class="shelf-cov-br"><span class="shelf-cov-signed" title="簽名本收藏">✍️ 簽名</span></div>`
+                : "";
               return `
                 <div class="shelf-card ${x.attrs.loan ? "is-lent" : ""} ${x.sensitive ? "is-sensitive" : ""}" onclick="openShelfEditBook(${fIdx})">
                   <div class="shelf-cov" style="background:${pStyle.grad};">
                     ${img}
                     <div class="shelf-safe-shield"><span>🙈</span><span>模糊保護</span></div>
                     <span class="shelf-cov-media ${x.kind === "dual" ? "is-dual" : (x.kind === "ebook" ? "is-eb" : "is-ph")}">${x.kind === "dual" ? "📦+📱 雙版" : (x.kind === "ebook" ? "📱 電子" : "📦 實體")}</span>
+                    ${signBadgeC}
                     <div class="shelf-cov-fb">${esc(dispC.text.slice(0, 22))}</div>
                   </div>
                   <div class="shelf-meta">
-                    <div class="shelf-title" title="${esc(x.r["書名"] || "")}">${signC}${esc(dispC.text)}</div>
+                    <div class="shelf-title" title="${esc(x.r["書名"] || "")}">${esc(dispC.text)}</div>
                   </div>
                 </div>
               `;
@@ -11804,7 +12301,9 @@
             : "";
           const doneBadge = g.isCompleted ? `<span class="shelf-cov-done">🏁 完結</span>` : "";
           const dispG = g.bookCat === "doujin" ? formatDoujinDisplayTitleJs(g.name, true) : { text: g.name, isSigned: false, changed: false };
-          const signG = (dispG.isSigned && dispG.changed) ? `<span class="badge badge-amber" style="font-size:0.62rem;padding:0 4px;margin-right:2px;">✍️</span>` : "";
+          const hasSignedInGroup = g.bookCat === "doujin" && (dispG.isSigned || g.items.some(it => formatDoujinDisplayTitleJs(it.r, true).isSigned));
+          const signedBadgeG = hasSignedInGroup ? `<span class="shelf-cov-signed" title="含簽名本收藏">✍️ 簽名</span>` : "";
+          const brStackG = (doneBadge || signedBadgeG) ? `<div class="shelf-cov-br">${doneBadge}${signedBadgeG}</div>` : "";
           return `
             <div class="shelf-card series-stack ${g.sensitive ? "is-sensitive" : ""}" data-series-key="${esc(g.groupKey)}" onclick="openShelfSeriesDrawer(${gi})">
               <div class="shelf-cov" style="background:${pStyle.grad};">
@@ -11812,11 +12311,11 @@
                 <div class="shelf-safe-shield"><span>🙈</span><span>已啟用模糊保護</span></div>
                 <span class="shelf-cov-media ${g.kind === "dual" ? "is-dual" : (g.kind === "ebook" ? "is-eb" : "is-ph")}">${g.kind === "dual" ? "📦+📱 雙版" : (g.kind === "ebook" ? "📱 電子" : "📦 實體")}</span>
                 <span class="shelf-cov-pill">共 ${g.items.length} 冊</span>
-                ${gapBadge}${doneBadge}
+                ${gapBadge}${brStackG}
                 <div class="shelf-cov-fb">${esc(dispG.text.slice(0, 26))}</div>
               </div>
               <div class="shelf-meta">
-                <div class="shelf-title" title="${esc(g.name)}">${state.shelfCategory === "all" ? catChipHtml(g.bookCat) : ""}${signG}${esc(dispG.text)}</div>
+                <div class="shelf-title" title="${esc(g.name)}">${state.shelfCategory === "all" ? catChipHtml(g.bookCat) : ""}${esc(dispG.text)}</div>
                 <div class="shelf-sub">${esc(subLine)}</div>
               </div>
             </div>
@@ -11845,7 +12344,9 @@
             ? `${x.r["作者"] ? "✍️ " + x.r["作者"] + "｜" : ""}${x.r["出版社"] || ""}`
             : `${x.r["出版社"] || ""}${x.r["購買日期"] ? "｜" + x.r["購買日期"] : ""}`);
         const dispS = formatDoujinDisplayTitleJs(x.r, x.bookCat === "doujin");
-        const signS = (dispS.isSigned && dispS.changed) ? `<span class="badge badge-amber" style="font-size:0.62rem;padding:0 4px;margin-right:2px;">✍️</span>` : "";
+        const signBadgeS = (x.bookCat === "doujin" && dispS.isSigned)
+          ? `<div class="shelf-cov-br"><span class="shelf-cov-signed" title="簽名本收藏">✍️ 簽名</span></div>`
+          : "";
         return `
           <div class="shelf-card ${x.attrs.loan ? "is-lent" : ""} ${x.sensitive ? "is-sensitive" : ""}" data-book-uid="${esc(uid)}" onclick="openShelfEditBook(${idx})">
             <div class="shelf-cov" style="background:${pStyle.grad};">
@@ -11853,10 +12354,11 @@
               <div class="shelf-safe-shield"><span>🙈</span><span>已啟用模糊保護</span></div>
               <span class="shelf-cov-media ${x.kind === "dual" ? "is-dual" : (x.kind === "ebook" ? "is-eb" : "is-ph")}">${x.kind === "dual" ? "📦+📱 雙版" : (x.kind === "ebook" ? "📱 電子" : "📦 實體")}</span>
               ${pill ? `<span class="shelf-cov-pill">${pill}</span>` : ""}
+              ${signBadgeS}
               <div class="shelf-cov-fb">${esc(dispS.text.slice(0, 26))}</div>
             </div>
             <div class="shelf-meta">
-              <div class="shelf-title" title="${esc(x.r["書名"] || "")}">${state.shelfCategory === "all" ? catChipHtml(x.bookCat) : ""}${signS}${esc(dispS.text)}</div>
+              <div class="shelf-title" title="${esc(x.r["書名"] || "")}">${state.shelfCategory === "all" ? catChipHtml(x.bookCat) : ""}${esc(dispS.text)}</div>
               <div class="shelf-sub">${esc(subLine)}</div>
             </div>
           </div>
@@ -12490,6 +12992,8 @@
     window.fillDoujinFormFromRow = (idx) => {
       const c = (state._doujinRendered || [])[idx];
       if (!c) return;
+      const det = document.getElementById("dj-add-circle-details");
+      if (det) { det.open = true; det.scrollIntoView({ behavior: "smooth", block: "nearest" }); }
       document.getElementById("dj-inp-circle").value = c.circle_name || "";
       document.getElementById("dj-inp-authors").value = (c.authors || []).join(", ");
       document.getElementById("dj-inp-melon").value = c.melon_circle_id || "";
