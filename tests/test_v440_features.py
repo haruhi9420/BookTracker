@@ -31,7 +31,7 @@ from core.sync_engine import LocalFirstSyncEngine
 
 
 def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
-    assert app_mod.APP_VERSION == "4.10.0"
+    assert app_mod.APP_VERSION == "4.11.0"
     assert app_mod.REQUIRED_GAS_VERSION == "4.10.0"
     gas_text = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     assert 'const GAS_VERSION = "4.10.0";' in gas_text
@@ -41,10 +41,10 @@ def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
     assert "function extractSeriesNameGas_" in gas_text
 
     manifest = json.loads((ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "4.8.0"
+    assert manifest["version"] == "4.11.0"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert "v4.10.0" in html
+    assert "v4.11.0" in html
     assert "bt_gas_version_unlocked" in html
 
     # 測試 set_cloud_gas_version 單一真相源可立刻清除舊版鎖定狀態
@@ -945,7 +945,7 @@ def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, mo
     import app as app_mod_local
     import time as _time
 
-    assert app_mod_local.APP_VERSION == "4.10.0"
+    assert app_mod_local.APP_VERSION == "4.11.0"
     assert app_mod_local.REQUIRED_GAS_VERSION == "4.10.0"
     gs_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     assert 'const GAS_VERSION = "4.10.0";' in gs_src
@@ -1100,7 +1100,7 @@ def test_v446_extension_deploy_guardrails_and_version_alerts(tmp_path, monkeypat
     d_ok = r_ok.get_json()
     assert d_ok["ok"] is True and d_ok["copied"] >= 6
     assert d_ok["status"]["needs_copy_update"] is False
-    assert d_ok["status"]["target_manifest_version"] == "4.8.0"
+    assert d_ok["status"]["target_manifest_version"] == "4.11.0"
     assert d_ok["status"]["browser_verified"] is False
     assert d_ok["status"]["alert_level"] == "unverified"
     assert (custom_ext / "background.js").exists()
@@ -1120,8 +1120,8 @@ def test_v446_extension_deploy_guardrails_and_version_alerts(tmp_path, monkeypat
     assert st2["alert_level"] == "reload"
     assert st2["running_version"] == "4.4.7"
 
-    # 5. 模擬瀏覽器按 ↻ 重載後 onInstalled 自動報到 4.8.0 → 全面綠燈 alert_level='ok'
-    client.get("/api/doujin/ping", headers={"X-BookTracker-Ext-Version": "4.8.0"})
+    # 5. 模擬瀏覽器按 ↻ 重載後 onInstalled 自動報到 4.11.0 → 全面綠燈 alert_level='ok'
+    client.get("/api/doujin/ping", headers={"X-BookTracker-Ext-Version": "4.11.0"})
     st3 = client.get("/api/extension/status").get_json()
     assert st3["browser_verified"] is True
     assert st3["needs_browser_reload"] is False
@@ -1507,8 +1507,8 @@ def test_v480_tw_bookstores_extension_and_version_decoupling(tmp_path, monkeypat
     client = flask_app.test_client()
 
     # 1. /api/doujin/ping 明確回傳獨立 required_extension_version，且 popup.js 不再比對 app_version
-    rp = client.get("/api/doujin/ping", headers={"X-BookTracker-Ext-Version": "4.8.0"}).get_json()
-    assert rp["ok"] is True and rp["required_extension_version"] == "4.8.0"
+    rp = client.get("/api/doujin/ping", headers={"X-BookTracker-Ext-Version": "4.11.0"}).get_json()
+    assert rp["ok"] is True and rp["required_extension_version"] == "4.11.0"
     popup_js = (ROOT / "browser_extension" / "popup.js").read_text(encoding="utf-8")
     assert "required_extension_version" in popup_js
     assert "extVer === r.app_version" not in popup_js
@@ -1585,7 +1585,7 @@ def test_v480_tw_bookstores_extension_and_version_decoupling(tmp_path, monkeypat
 
     # 6. 驗證擴充套件三大書店腳本與背景同步標記完整
     tw_js = (ROOT / "browser_extension" / "content_tw_bookstores.js").read_text(encoding="utf-8")
-    for m in ("parseBooksProductPage", "parseBooksListPage", "parseEsliteProductPage", "parseKingstoneProductPage", "/api/books/ext_match", "/api/books/ext_quick_add", "/api/books/ingest_store_newbooks"):
+    for m in ("parseBooksProductPage", "parseBooksListPage", "parseEsliteProductPage", "waitAndRenderEsliteProduct", "MutationObserver", "ldMatchesCurrent", "parseKingstoneProductPage", "/api/books/ext_match", "/api/books/ext_quick_add", "/api/books/ingest_store_newbooks"):
         assert m in tw_js
     bg_js = (ROOT / "browser_extension" / "background.js").read_text(encoding="utf-8")
     assert "syncBooksComNewbooksFromBrowser" in bg_js and "sync_books_newbooks" in bg_js
@@ -1739,7 +1739,7 @@ def test_v490_signed_book_col_and_commercial_affixes(tmp_path, monkeypatch):
     # 6. 驗證桌面前端與手機端 v4.9.0 關鍵 UI／同步標記
     html_src = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     for marker in (
-        "v4.10.0",
+        "v4.11.0",
         'id="eb-signed-book"',
         'id="be-signed-book"',
         'id="btn-shelf-signed-only"',
@@ -1928,6 +1928,67 @@ def test_v4100_completed_col_tracked_prune_and_merged_col(tmp_path, monkeypatch)
     html_src = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     for m in ('id="eb-completed-book"', 'id="be-completed-book"', 'id="btn-shelf-completed-only"', 'id="btn-pur-completed-only"', "isRowCompletedBookJs", "<th>已合併舊名稱</th>"):
         assert m in html_src, f"web/index.html 缺少 v4.10.0 標記：{m}"
+
+
+def test_v4110_tcsb_scraper_and_eslite_spa_fix():
+    """v4.11.0：驗證墊腳石（tcsb.com.tw）外附爬蟲 API JSON／SSR x-template v-html 詳情解析、自動載入與設定整合，以及誠品 Vue SPA 自適應等待修正。"""
+    from core.config import DEFAULT_CONFIG
+    from core.normalizer import is_jpy_book, normalize_publisher
+    from core.scraper_loader import load_external_scrapers
+    from scrapers.tcsb import parse_api_item, parse_detail_html
+
+    # 1. 驗證預設設定已納入「墊腳石」與 tcsb 爬蟲
+    assert "墊腳石" in DEFAULT_CONFIG["store_priority"]
+    assert DEFAULT_CONFIG["enabled_scrapers"].get("tcsb") is True
+    assert is_jpy_book({"書店來源": "墊腳石", "定價": 250}) is False
+
+    # 2. 驗證外部爬蟲載入器可無誤載入 scrapers/tcsb.py
+    loaded = load_external_scrapers(DEFAULT_CONFIG["enabled_scrapers"])
+    tcsb_sc = next((s for s in loaded if s.store_id == "tcsb"), None)
+    assert tcsb_sc is not None and tcsb_sc.load_error == "" and tcsb_sc.store_name == "墊腳石"
+
+    # 3. 驗證墊腳石 /api/products JSON 解析（含【預購】前綴清理、SKU ISBN 擷取、特裝版無折扣價）
+    item1 = parse_api_item(
+        {
+            "id": 244580,
+            "sku": "9786264686594",
+            "name": "【預購】星穹魔法錄 (05)【特裝版】",
+            "url_key": "9786264686594",
+            "base_image": {"large_image_url": "https://www.tcsb.com.tw/media/product/244580/demo-large.webp"},
+            "prices": {"regular": {"price": 270}, "final": {"price": 243}},
+        },
+        category_label="輕小說",
+    )
+    assert item1 is not None
+    assert item1["title"] == "星穹魔法錄 (05)【特裝版】"
+    assert item1["note"] == "預購"
+    assert item1["isbn"] == "9786264686594"
+    assert item1["list_price"] == 270 and item1["sale_price"] == 243
+    assert item1["url"] == "https://www.tcsb.com.tw/product/9786264686594"
+    assert item1["store"] == "墊腳石" and item1["category"] == "輕小說"
+
+    # 4. 驗證墊腳石 SSR <script type="text/x-template"> 內 v-html JSON 字串詳情解析（含出版社倉別碼清理與全形日期斜線）
+    sample_ssr = (
+        '<script type="application/ld+json">'
+        '{"@type":"Product","sku":"9786264686594","image":["https://www.tcsb.com.tw/media/product/244580/demo-large.webp"]}'
+        '</script>'
+        '<script type="text/x-template" id="v-prod-template">'
+        '<div class="text-sm leading-6 text-zinc-500 capitalize">銷售重點</div>\n'
+        '<div class="text-sm leading-6 text-black" v-html=\'"\\u4f5c\\u8005: \\u003Ca href=\\u0022#\\u0022\\u003E\\u9752\\u6728\\u96ea\\u003C\\/a\\u003E\\n\\u7cfb\\u5217: Kadokawa Fantastic Novels\\n\\u51fa\\u7248\\u793e: \\u53f0\\u7063\\u89d2\\u5ddd\\u66f8\\u5e97C\\n\\u51fa\\u7248\\u65e5\\u671f: 2026\\uff0f12\\uff0f16\\nISBN: 9786264686594\\n\\u9801\\u6578: 292"\'></div>'
+        '</script>'
+    )
+    det = parse_detail_html(sample_ssr)
+    assert det["author"] == "青木雪"
+    assert det["publisher"] == "台灣角川書店"
+    assert normalize_publisher(det["publisher"]) == "台灣角川"
+    assert det["publish_date"] == "2026-12-16"
+    assert det["isbn"] == "9786264686594"
+    assert det["image_url"].endswith("demo-large.webp")
+
+    # 5. 驗證前端商店篩選納入墊腳石
+    html_src = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    assert '<option value="墊腳石">墊腳石</option>' in html_src
+
 
 
 

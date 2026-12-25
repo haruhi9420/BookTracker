@@ -177,7 +177,7 @@ def normalize_completed_flag(val: Any) -> str:
 
 
 _JPY_STORE_RE = re.compile(r"(?:melonbooks|メロンブックス|哈密瓜|toranoana|とらのあな|虎之穴|bookwalker\.jp|booth\.pm|dlsite|comic\s*zin|同人)", re.IGNORECASE)
-_TWD_STORE_RE = re.compile(r"(?:博客來|誠品|金石堂|東立|台灣角川|青文|尖端|長鴻|台灣東販|讀墨|readmoo|三民|讀冊|taaze|bookwalker\.com\.tw)", re.IGNORECASE)
+_TWD_STORE_RE = re.compile(r"(?:博客來|誠品|金石堂|墊腳石|tcsb|東立|台灣角川|青文|尖端|長鴻|台灣東販|讀墨|readmoo|三民|讀冊|taaze|bookwalker\.com\.tw)", re.IGNORECASE)
 
 
 def is_jpy_book(row_or_dict: Optional[Dict[str, Any]]) -> bool:

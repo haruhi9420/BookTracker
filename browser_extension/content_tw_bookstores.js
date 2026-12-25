@@ -1,8 +1,8 @@
 /**
- * BookTracker 追書伴侶 — 台灣三大書店整合腳本（v4.8.0）
+ * BookTracker 追書伴侶 — 台灣三大書店整合腳本（v4.11.0）
  * 支援站點（均依 2026-12 實測 DOM ＋ JSON-LD 結構精準解析）：
  *  1. 博客來（books.com.tw）：新書頁／分類頁一鍵送入每日新書 ＋ 商品頁即時查重／一鍵入庫
- *  2. 誠品線上（eslite.com）：商品頁即時查重（含 Vue SPA 路由監控）＋ 一鍵入庫
+ *  2. 誠品線上（eslite.com）：商品頁即時查重（含 Vue SPA 非同步等待、防舊 SSR JSON-LD 與路由監控）＋ 一鍵入庫
  *  3. 金石堂（kingstone.com.tw）：商品頁即時查重 ＋ 一鍵入庫
  */
 (function () {
@@ -260,24 +260,37 @@
 
   // ==================== 2. 誠品線上（eslite.com）商品頁解析器 ====================
   function parseEsliteProductPage() {
-    if (!/\/product\/\d+/.test(location.pathname)) return null;
+    const prodIdM = location.pathname.match(/\/product\/(\d+)/);
+    if (!prodIdM) return null;
+    const prodId = prodIdM[1];
     const ldBlocks = parseJsonLdBlocks();
-    const prodLd = ldBlocks.find((x) => x && (x["@type"] === "Product" || (Array.isArray(x["@type"]) && x["@type"].includes("Product")))) || {};
+    const rawProdLd = ldBlocks.find((x) => x && (x["@type"] === "Product" || (Array.isArray(x["@type"]) && x["@type"].includes("Product")))) || {};
     const breadLd = ldBlocks.find((x) => x && x["@type"] === "BreadcrumbList") || {};
 
-    const h1 = document.querySelector(".product-information h1") || document.querySelector("h1");
-    const title = cleanText((h1 && h1.textContent) || prodLd.name || "");
+    // Vue SPA 站內切換時，head 內的 SSR JSON-LD／og:image 可能是前一頁殘留，先比對商品 ID 再決定是否採信
+    const ldBlob = JSON.stringify(rawProdLd || "");
+    const ldMatchesCurrent = Boolean(rawProdLd && rawProdLd.name && (ldBlob.includes(prodId) || !document.querySelector(".product-information h1")));
+    const prodLd = ldMatchesCurrent ? rawProdLd : {};
+
+    const h1 = document.querySelector(".product-information h1")
+      || document.querySelector("main h1")
+      || document.querySelector("h1");
+    const h1Text = cleanText(h1 ? h1.textContent : "");
+    // 排除尚未載入完成時的空標題或純網站名稱
+    const validH1 = (h1Text && h1Text !== "誠品線上" && h1Text !== "eslite") ? h1Text : "";
+    const title = validH1 || cleanText(prodLd.name || "");
     if (!title) return null;
 
     const author = cleanText(document.querySelector('a[data-test-id="author-link"]')?.textContent || "");
     const publisher = cleanPublisher(document.querySelector('a[data-test-id="supplier-link"]')?.textContent || (prodLd.brand && prodLd.brand.name) || "");
     const publishDate = normalizeDateStr(document.querySelector(".books-publication .publicDate")?.textContent || "");
 
-    let isbn = normalizeIsbnStr(prodLd.gtin13 || prodLd.isbn || "");
-    if (!isbn) {
-      const specTxt = document.querySelector("#content-998")?.textContent || "";
-      const m = specTxt.match(/ISBN13\s*[\/／:：]\s*([0-9Xx-]{10,17})/);
-      if (m) isbn = normalizeIsbnStr(m[1]);
+    let isbn = "";
+    const specTxt = document.querySelector("#content-998")?.textContent || document.querySelector(".product-specification, .product-detail-content")?.textContent || "";
+    const isbnDomM = specTxt.match(/ISBN\s*13\s*[\/／:：]\s*([0-9Xx-]{10,17})/i) || specTxt.match(/ISBN\s*[\/／:：]\s*([0-9Xx-]{10,17})/i);
+    if (isbnDomM) isbn = normalizeIsbnStr(isbnDomM[1]);
+    if (!isbn && ldMatchesCurrent) {
+      isbn = normalizeIsbnStr(prodLd.gtin13 || prodLd.isbn || "");
     }
 
     const listRaw = document.querySelector(".product-price .pre-product-price")?.textContent || "";
@@ -285,17 +298,18 @@
     const listPrice = parseInt(listRaw.replace(/[^\d]/g, ""), 10) || null;
     const salePrice = parseInt(saleRaw.replace(/[^\d]/g, ""), 10) || (prodLd.offers && parseInt(String(prodLd.offers.price || ""), 10)) || null;
 
+    const liveImgEl = document.querySelector(".product-information img.object-contain, .product-slider img, main img.object-contain");
+    const liveImgSrc = liveImgEl && liveImgEl.src && !liveImgEl.src.startsWith("data:") ? liveImgEl.src : "";
     const imageUrl = String(
-      document.querySelector('link#imagePreload[rel="preload"][as="image"]')?.getAttribute("href")
-      || document.querySelector('meta[property="og:image"]')?.content
-      || (Array.isArray(prodLd.image) ? prodLd.image[0] : prodLd.image)
+      liveImgSrc
+      || (ldMatchesCurrent ? (document.querySelector('link#imagePreload[rel="preload"][as="image"]')?.getAttribute("href") || document.querySelector('meta[property="og:image"]')?.content || (Array.isArray(prodLd.image) ? prodLd.image[0] : prodLd.image) || "") : "")
       || document.querySelector("img.object-contain")?.src
       || ""
     ).trim();
 
     const breadTxt = cleanText(
       document.querySelector('nav[aria-label="breadcrumb"]')?.textContent
-      || (Array.isArray(breadLd.itemListElement) ? breadLd.itemListElement.map((x) => x.name).join(" ") : "")
+      || (ldMatchesCurrent && Array.isArray(breadLd.itemListElement) ? breadLd.itemListElement.map((x) => x.name).join(" ") : "")
     );
     const activeEbookBlock = document.querySelector(".product-ebook-schema .product-ebook-price-item.green-price-block:not(.disabled)");
     const isEbook = /\/product\/1007/.test(location.pathname) || Boolean(activeEbookBlock) || /電子書/.test(title);
@@ -582,6 +596,92 @@
   }
 
   let _lastHref = "";
+  let _esliteScanToken = 0;
+  let _lastEsliteTitle = "";
+  let _esliteDomObserver = null;
+
+  function stopEsliteObserver() {
+    if (_esliteDomObserver) {
+      try { _esliteDomObserver.disconnect(); } catch (_) {}
+      _esliteDomObserver = null;
+    }
+  }
+
+  function waitAndRenderEsliteProduct(targetHref) {
+    stopEsliteObserver();
+    const token = ++_esliteScanToken;
+    const prevTitle = _lastEsliteTitle;
+    const startedAt = Date.now();
+    let renderedTitle = "";
+    let renderedIsbn = "";
+    let attempts = 0;
+
+    function tryParseAndRender() {
+      if (token !== _esliteScanToken || location.href !== targetHref) {
+        stopEsliteObserver();
+        return true;
+      }
+      attempts++;
+      const elapsed = Date.now() - startedAt;
+      const prod = parseEsliteProductPage();
+      if (prod && prod.title) {
+        // 若從商品 A 切至商品 B，前 2.2 秒先等 Vue 把舊標題替換掉，避免誤查舊商品
+        if (prevTitle && prod.title === prevTitle && elapsed < 2200) {
+          return false;
+        }
+        const needInitial = !renderedTitle;
+        const gotBetterIsbn = Boolean(prod.isbn && prod.isbn !== renderedIsbn);
+        if (needInitial || gotBetterIsbn) {
+          renderedTitle = prod.title;
+          renderedIsbn = prod.isbn || "";
+          _lastEsliteTitle = prod.title;
+          renderProductHelper(prod);
+        }
+        // 若已取得完整 ISBN 或已等超過 3.5 秒即可停止觀察
+        if (prod.isbn || elapsed >= 3500) {
+          stopEsliteObserver();
+          return true;
+        }
+        return false;
+      }
+      if (attempts >= 28 || elapsed >= 14000) {
+        stopEsliteObserver();
+        return true;
+      }
+      return false;
+    }
+
+    // 1. 立即嘗試一次（SSR 首載可瞬間命中）
+    if (tryParseAndRender()) return;
+
+    // 2. 綁定輕量 MutationObserver：Vue 一掛載完商品標題／規格立刻響應（免苦等固定秒數）
+    let mutTimer = null;
+    try {
+      _esliteDomObserver = new MutationObserver(() => {
+        if (mutTimer) return;
+        mutTimer = setTimeout(() => {
+          mutTimer = null;
+          tryParseAndRender();
+        }, 220);
+      });
+      if (document.body) {
+        _esliteDomObserver.observe(document.body, { childList: true, subtree: true });
+      }
+    } catch (_) {}
+
+    // 3. 搭配保險輪詢（涵蓋非 body 異動與規格區延遲載入），最長監測 14 秒
+    const poll = () => {
+      if (token !== _esliteScanToken || location.href !== targetHref) {
+        stopEsliteObserver();
+        return;
+      }
+      if (!tryParseAndRender()) {
+        setTimeout(poll, attempts < 8 ? 350 : 650);
+      }
+    };
+    setTimeout(poll, 350);
+  }
+
   function scanCurrentPage() {
     const curHref = location.href;
     if (curHref === _lastHref) return;
@@ -599,12 +699,11 @@
     }
     if (HOST.includes("eslite.com")) {
       if (/\/product\/\d+/.test(location.pathname)) {
-        // 誠品為 Vue SPA，稍等 650ms 確保價格與書目元件完成渲染
-        setTimeout(() => {
-          const prod = parseEsliteProductPage();
-          if (prod) renderProductHelper(prod);
-        }, 650);
+        waitAndRenderEsliteProduct(curHref);
       } else {
+        ++_esliteScanToken;
+        _lastEsliteTitle = "";
+        stopEsliteObserver();
         removeBar();
       }
       return;
@@ -616,9 +715,15 @@
     }
   }
 
-  setTimeout(scanCurrentPage, 400);
-  // 支援 SPA 路由切換（特別是誠品線上）
+  setTimeout(scanCurrentPage, 250);
+  window.addEventListener("popstate", () => setTimeout(scanCurrentPage, 120));
+  document.addEventListener("click", () => {
+    setTimeout(() => {
+      if (location.href !== _lastHref) scanCurrentPage();
+    }, 180);
+  }, true);
+  // 支援 SPA 路由切換（特別是誠品線上 Vue Router pushState）
   setInterval(() => {
     if (location.href !== _lastHref) scanCurrentPage();
-  }, 900);
+  }, 450);
 })();

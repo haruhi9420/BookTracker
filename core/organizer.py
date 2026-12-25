@@ -987,8 +987,9 @@ def enrich_single_book(
 
     eslite_sc = next((s for s in scrapers if s.store_id == "eslite" and s.module and not s.load_error), None)
     kingstone_sc = next((s for s in scrapers if s.store_id == "kingstone" and s.module and not s.load_error), None)
+    tcsb_sc = next((s for s in scrapers if s.store_id == "tcsb" and s.module and not s.load_error), None)
 
-    # 階段 0：已有誠品／金石堂網址時直接讀商品詳情頁補 ISBN、出版日、作者、日文原名！
+    # 階段 0：已有誠品／金石堂／墊腳石網址時直接讀商品詳情頁補 ISBN、出版日、作者、日文原名！
     url_updated = False
     if book.url and (not book.isbn or not book.publish_date or not book.author or not book.publisher):
         low_u = book.url.lower()
@@ -997,6 +998,8 @@ def enrich_single_book(
             det = eslite_sc.module.fetch_product_by_url(book.url) or {}
         elif "kingstone.com.tw/basic/" in low_u and kingstone_sc and callable(getattr(kingstone_sc.module, "fetch_product_by_url", None)):
             det = kingstone_sc.module.fetch_product_by_url(book.url) or {}
+        elif "tcsb.com.tw/product/" in low_u and tcsb_sc and callable(getattr(tcsb_sc.module, "fetch_product_by_url", None)):
+            det = tcsb_sc.module.fetch_product_by_url(book.url) or {}
         if det:
             before_snap = (book.isbn, book.publish_date, book.author, book.publisher, book.original_name)
             _apply_enrichment(

@@ -1,8 +1,8 @@
 # 📚 BookTracker 追書小幫手
 
-![Version](https://img.shields.io/badge/version-v4.10.0-blue?style=flat-square)
+![Version](https://img.shields.io/badge/version-v4.11.0-blue?style=flat-square)
 ![GAS](https://img.shields.io/badge/Google%20Apps%20Script-v4.10.0-16a34a?style=flat-square)
-![Extension](https://img.shields.io/badge/Browser%20Extension-v4.8.0-f59e0b?style=flat-square)
+![Extension](https://img.shields.io/badge/Browser%20Extension-v4.11.0-f59e0b?style=flat-square)
 ![CI](https://github.com/haruhi9420/BookTracker/actions/workflows/ci.yml/badge.svg)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square)
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0ea5e9?style=flat-square)
@@ -30,7 +30,7 @@
 ## 🚀 5 分鐘快速開始（全新使用者）
 
 ### 步驟 1：下載並解壓縮程式
-前往右側 **[Releases](../../releases)** 下載最新版 `BookTracker_v4.10.0_Windows.zip`，解壓縮至任一資料夾（例如 `D:\BookTracker\`），免安裝 Python。
+前往右側 **[Releases](../../releases)** 下載最新版 `BookTracker_v4.11.0_Windows.zip`，解壓縮至任一資料夾（例如 `D:\BookTracker\`），免安裝 Python。
 
 ### 步驟 2：建立空白 Google 試算表並部署 Apps Script（一次設定）
 1. 在你的 Google 雲端硬碟新建一份 **全新空白 Google 試算表**（免手動建立任何分頁，系統會自動建立標準 26 欄工作表）。
@@ -167,6 +167,7 @@ BookTracker/
 <details>
 <summary>📜 展開檢視版本更新紀錄（Changelog）</summary>
 
+- **v4.11.0（2026-12-25，免重貼 GAS・需更新伴侶擴充套件至 v4.11.0）**：新增 **墊腳石網路書店（`scrapers/tcsb.py`）** 外附爬蟲模組作為漫畫與輕小說輔助新書來源（直讀站內 `/api/products` 商品 API ＋ 6 執行緒快取解析 SSR 商品頁 `銷售重點` 擷取作者、出版社、出版日與 13 碼 ISBN，同步支援詳情頁 URL 補齊與商店篩選）；並徹底修復 **誠品線上（eslite.com）** Vue SPA 站內切換商品頁須手動 F5 重整才會彈出輔助查重視窗的問題（改採 `MutationObserver` ＋最長 14 秒自適應等待與防舊 SSR JSON-LD 殘留）。
 - **v4.10.0（2026-12-25，需同步更新 GAS v4.10.0；瀏覽器套件維持 v4.8.0 免重載）**：Google 試算表正式升級為完整工整的 **26 欄（`A–Z`）**，新增獨立第 26 欄 **`Z 完結`**（自動偵測 `(完)`、`完結`、`END`、`最終卷` 及單行本 **`(全)`／`全一冊`**；舊書單升級時自動掃描回填；執行書名一致化或前後綴批次刪除前自動永久鎖存不遺失；電腦＋手機編輯、批次修改、書架／清單 `🏁 完結` 徽章與 `🏁 只看完結` 快篩全面同步）；`追蹤系列` 升級為 9 欄（`A–I`）新增獨立 **`I 已合併舊名稱`** 欄並還原 `H 備註` 為 100% 純個人筆記；徹底修復已改名／合併後 0 本舊追蹤列無限復活問題，並讓斷集偵測嚴格遵守設定頁對舊 `已購買` 分頁之忽略規則。
 - **v4.9.0（2026-12-25，需同步更新 GAS v4.9.0；瀏覽器套件維持 v4.8.0 免重載）**：Google 試算表與行動索引無痛升級為標準 **25 欄（`A–Y`）**，正式新增獨立第 25 欄 **`Y 簽名書`**（舊 24 欄試算表自動無痛擴欄），支援輕小說／漫畫／同人本全分類單本編輯、批次修改屬性、電腦＋手機書架封面右下角香檳鎏金 `✍️ 簽名` 徽章、已購／待購徽章與 **`✍️ 只看簽名書`** 一鍵快篩；同時為輕小說與漫畫導入獨立的 **✂️ 書名前後綴管理**，完整提供 **👁️ 非破壞性隱藏**（不改原表・自動偵測候選排除純集數・電腦與手機同步）與 **✂️ 破壞性批次刪除修正**（先預覽逐筆原書名 → 可微調新書名對照・寫回自動留存還原點）。
 - **v4.8.0（2026-12-25，免重貼 GAS）**：Chrome / Edge 伴侶擴充套件大幅擴展至 **6 大站點**——新增 **博客來／誠品線上／金石堂** 商品頁實測 DOM＋JSON-LD 即時查重輔助面板（「✅ 已購買・顯示集數與書櫃位置／📋 已在待購／🆕 未收錄」＋同系列已收範圍＋一鍵加入待購／標記已購＋自動擷取 13 碼 ISBN 與高清封面）與 **博客來近期新書背景／前景一鍵同步**；徹底修復擴充套件 Popup 版本解綁漏網之魚（改比對獨立 `required_extension_version`）並新增背景自動報到心跳。
