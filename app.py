@@ -65,12 +65,15 @@ from core.cover_vault import (
 )
 from core.doujin import (
     build_doujin_catalog,
+    clean_circle_name,
     detect_circle_new_releases,
     extract_product_id_from_url,
     filter_active_doujin_new_releases,
+    is_commercial_imprint_name,
     match_doujin_item,
     merge_doujin_circle_records,
     merge_doujin_works_cache,
+    normalize_doujin_key,
     sanitize_circle_entry,
     split_author_names,
 )
@@ -117,7 +120,7 @@ from core.storage import LocalStorage
 from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible, is_gas_version_exact_match
 from core.tray import start_system_tray
 
-APP_VERSION = "4.4.1"
+APP_VERSION = "4.4.2"
 
 # 背景長任務狀態（例如批量補齊舊書資訊）
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -7363,6 +7366,7 @@ def create_app() -> Flask:
             circles_cfg=cfg.get("doujin_circles") or [],
             works_cache=works_cache,
             doujin_settings=cfg.get("doujin_settings") or {},
+            commercial_overrides=cfg.get("commercial_imprint_overrides") or [],
         )
         stored_alerts = storage.get_kv("doujin_new_releases") or []
         dismissed = storage.get_kv("doujin_new_releases_dismissed") or []
@@ -7452,10 +7456,16 @@ def create_app() -> Flask:
         added_c = 0
         updated_c = 0
         circles_now = list(cfg.get("doujin_circles") or [])
+        comm_ov = list(cfg.get("commercial_imprint_overrides") or [])
         if in_circles:
-            merged_c, added_c, updated_c = merge_doujin_circle_records(circles_now, in_circles)
-            save_config({"doujin_circles": merged_c})
-            circles_now = merged_c
+            valid_in_circles = [
+                c for c in in_circles
+                if isinstance(c, dict) and not is_commercial_imprint_name(c.get("circle_name") or c.get("name") or "", comm_ov)
+            ]
+            if valid_in_circles:
+                merged_c, added_c, updated_c = merge_doujin_circle_records(circles_now, valid_in_circles)
+                save_config({"doujin_circles": merged_c})
+                circles_now = merged_c
         added_w = 0
         new_alerts: List[Dict[str, Any]] = []
         if in_works:
@@ -7600,9 +7610,16 @@ def create_app() -> Flask:
             title = str(raw.get("title") or "").strip()
             if not title:
                 continue
-            raw_circle = str(raw.get("circle_name") or raw.get("circle") or "").strip()
-            pub_raw = str(raw.get("publisher") or "").strip()
-            is_commercial = bool(raw.get("is_commercial", False)) or (bool(pub_raw) and not raw_circle)
+            comm_ov = cfg.get("commercial_imprint_overrides") or []
+            raw_circle = clean_circle_name(raw.get("circle_name") or raw.get("circle") or "")
+            pub_raw = clean_circle_name(raw.get("publisher") or "")
+            is_commercial = (
+                bool(raw.get("is_commercial", False))
+                or (bool(pub_raw) and not raw_circle)
+                or is_commercial_imprint_name(raw_circle, comm_ov)
+            )
+            if is_commercial and not pub_raw and raw_circle:
+                pub_raw = raw_circle
             circle_name = "" if (is_bw_import or is_commercial) else raw_circle
             authors_clean = split_author_names(raw.get("authors") or raw.get("author") or "")
             author_str = " / ".join(authors_clean)
@@ -7766,8 +7783,20 @@ def create_app() -> Flask:
 
     @app.route("/api/doujin/store_audit_targets", methods=["GET"])
     def api_doujin_store_audit_targets():
-        """v4.4.0：列出試算表快取中所有指向哈密瓜／虎之穴商品詳情頁的書籍，供擴充套件用已登入 R18 狀態逐筆校正（出版社 vs 社團・繪師・無遮罩封面）。"""
+        """v4.4.2：列出試算表快取中所有指向哈密瓜／虎之穴商品詳情頁的書籍（若帶 sweep=1 會先執行第 0 步離線大掃除）。"""
         store_filter = str(request.args.get("store") or "all").strip().lower()
+        sweep_res = None
+        if str(request.args.get("sweep") or "").strip().lower() in ("1", "true", "yes"):
+            try:
+                sweep_res = _sweep_offline_circles_and_imprints(record_undo=True, defer_sync=True)
+                if sweep_res["updated"] or sweep_res["removed_circles"] or sweep_res["merged_circles"]:
+                    logger.success(
+                        "同人",
+                        "doujin.offline_sweep.done",
+                        f"🧹 擴充套件校正前置離線清理完成：商業書系歸位 {sweep_res['fixed_commercial']} 本、去作品數 {sweep_res['cleaned_suffix']} 本、移出商業社 {sweep_res['removed_circles']} 個、合併重複社團 {sweep_res['merged_circles']} 個",
+                    )
+            except Exception as exc:
+                logger.warn("同人", "doujin.offline_sweep.warn", f"離線清理步驟發生警告：{exc}")
         state = storage.get_kv("sheet_state") or {}
         targets: List[Dict[str, Any]] = []
         for stype, lfield in (("purchased", "purchased"), ("physical", "wishlist"), ("ebook", "ebook_wishlist")):
@@ -7791,7 +7820,48 @@ def create_app() -> Flask:
                     "cur_circle": str(r.get("社團") or "").strip(),
                     "cur_author": str(r.get("作者") or "").strip(),
                 })
-        return jsonify({"ok": True, "count": len(targets), "targets": targets})
+        return jsonify({"ok": True, "count": len(targets), "targets": targets, "sweep": sweep_res})
+
+    @app.route("/api/doujin/promote_commercial", methods=["POST"])
+    def api_doujin_promote_commercial():
+        """
+        v4.4.2：將指定名稱（如冷門商業書系 GALVAS）一鍵改歸商業出版社：
+        1. 記住至 config.json["commercial_imprint_overrides"] 永不再誤判為同人社團；
+        2. 立即將全表對應書籍清空 T 社團、保留 F 出版社、同人誌改普通版，並從同人社團設定表移出；
+        3. 自動留存「♻️ 操作還原中心」快照並單批快速推送上雲端。
+        """
+        data = request.get_json(force=True) or {}
+        raw_name = str(data.get("circle_name") or data.get("name") or "").strip()
+        clean_name = clean_circle_name(raw_name)
+        if not clean_name:
+            return jsonify({"ok": False, "error": "請提供要改歸商業出版社的名稱"}), 400
+        cfg = load_config()
+        overrides = list(cfg.get("commercial_imprint_overrides") or [])
+        norm_new = normalize_doujin_key(clean_name)
+        if not any(normalize_doujin_key(x) == norm_new for x in overrides):
+            overrides.append(clean_name)
+            save_config({"commercial_imprint_overrides": overrides})
+        try:
+            res = _sweep_offline_circles_and_imprints(
+                extra_commercial_names=[clean_name],
+                record_undo=True,
+                defer_sync=False,
+                undo_label=f"🏢 改歸商業出版社：{clean_name}",
+            )
+        except GasClientError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        logger.success(
+            "同人",
+            "doujin.promote_commercial",
+            f"🏢 已將「{clean_name}」永久改歸商業出版社：更新 {res['updated']} 本（歸位一般實體書架 {res['fixed_commercial']} 本・移出社團表 {res['removed_circles']} 個）",
+        )
+        return jsonify({
+            "ok": True,
+            "name": clean_name,
+            **res,
+            "sync_status": sync_engine.get_status(),
+            "local_data_seq": local_data_seq[0],
+        })
 
     def _parse_store_detail_html_py(store_id: str, html: str, product_id: str = "") -> Dict[str, Any]:
         """v4.4.1：於本機端使用 BeautifulSoup 精準解析哈密瓜／虎之穴商品詳情頁（嚴格區分 サークル名 vs 出版社／レーベル，只抓 .item-img 主圖）。"""
@@ -7822,15 +7892,15 @@ def create_app() -> Flask:
                         mc = re.search(r"circle_id=(\d+)", str(a.get("href") or ""), re.I)
                         if mc:
                             melon_circle_id = mc.group(1)
-                        circle_name = a.get_text(" ", strip=True)
+                        circle_name = clean_circle_name(a.get_text(" ", strip=True))
                     else:
-                        circle_name = td_t
+                        circle_name = clean_circle_name(td_t)
                 elif "出版社" in th_t:
                     a = td.find("a")
-                    publisher = a.get_text(" ", strip=True) if a else td_t
+                    publisher = clean_circle_name(a.get_text(" ", strip=True) if a else td_t)
                 elif "レーベル" in th_t:
                     a = td.find("a")
-                    label_name = a.get_text(" ", strip=True) if a else td_t
+                    label_name = clean_circle_name(a.get_text(" ", strip=True) if a else td_t)
                 elif "作家名" in th_t:
                     a_links = td.find_all("a", href=re.compile(r"text_type=author", re.I))
                     if a_links:
@@ -7843,8 +7913,9 @@ def create_app() -> Flask:
                     if md:
                         release_date = f"{md.group(1)}-{int(md.group(2)):02d}-{int(md.group(3)):02d}"
 
-            is_commercial = (not circle_name) and bool(publisher or label_name)
-            final_pub = publisher or (label_name if is_commercial else "")
+            comm_ov = (load_config() or {}).get("commercial_imprint_overrides") or []
+            is_commercial = ((not circle_name) and bool(publisher or label_name)) or is_commercial_imprint_name(circle_name, comm_ov)
+            final_pub = publisher or (label_name if is_commercial else "") or (circle_name if is_commercial else "")
             cover_url = ""
             # 嚴格優先抓 .item-img 商品主圖，絕不誤抓頁首／側欄其他商品縮圖
             for img in soup.select(".item-img .slider figure img, .item-img figure img, .item-img img"):
@@ -7882,12 +7953,12 @@ def create_app() -> Flask:
                     mc = re.search(r"/cot/circle/(\d+)", str(a.get("href") or ""), re.I)
                     if mc:
                         tora_circle_id = mc.group(1)
-                    circle_name = a.get_text(" ", strip=True)
+                    circle_name = clean_circle_name(a.get_text(" ", strip=True))
                 else:
-                    circle_name = td_t
+                    circle_name = clean_circle_name(td_t)
             elif any(k in th_t for k in ("出版社", "メーカー", "レーベル")):
                 if not publisher:
-                    publisher = td_t
+                    publisher = clean_circle_name(td_t)
             elif "作家" in th_t:
                 a_links = td.find_all("a")
                 if a_links:
@@ -7899,7 +7970,10 @@ def create_app() -> Flask:
                 md = re.search(r"(20\d{2}|19\d{2})[/\-年](\d{1,2})[/\-月](\d{1,2})", td_t)
                 if md:
                     release_date = f"{md.group(1)}-{int(md.group(2)):02d}-{int(md.group(3)):02d}"
-        is_commercial = (not circle_name) and bool(publisher)
+        comm_ov = (load_config() or {}).get("commercial_imprint_overrides") or []
+        is_commercial = ((not circle_name) and bool(publisher)) or is_commercial_imprint_name(circle_name, comm_ov)
+        if is_commercial and not publisher and circle_name:
+            publisher = circle_name
         cover_url = ""
         for img in soup.select(".product-detail-image img, .item-img img, img"):
             src = str(img.get("src") or img.get("data-src") or "").strip()
@@ -7917,15 +7991,171 @@ def create_app() -> Flask:
             "cover_url": cover_url,
         }
 
+    def _sweep_offline_circles_and_imprints(
+        *,
+        extra_commercial_names: Optional[List[str]] = None,
+        record_undo: bool = True,
+        defer_sync: bool = False,
+        undo_label: str = "🧹 離線清理社團作品數與商業書系歸位",
+    ) -> Dict[str, Any]:
+        """
+        v4.4.2 第 0 步全表離線大掃除（不依賴商店網頁是否 404）：
+        1. 剝除所有書籍 T 社團與 doujin_circles 尾端的「(作品数:N)」等動態計數雜訊，並自動合併分裂重複的社團；
+        2. 依內建商業書系／出版社規則（GA文庫、電撃文庫、○○コミックス、BAVEL COMICS、メロンブックス 等）與個人白名單，
+           將 404 漏網商業單行本一鍵清空 T 社團、歸位 F 出版社、同人誌版改普通版，並從同人社團設定表移出。
+        """
+        state = storage.get_kv("sheet_state") or {}
+        cfg = load_config()
+        comm_ov = list(cfg.get("commercial_imprint_overrides") or []) + list(extra_commercial_names or [])
+        field_pairs = (("purchased", "purchased"), ("physical", "wishlist"), ("ebook", "ebook_wishlist"))
+
+        gas_patch_items: List[Dict[str, Any]] = []
+        revert_updates: List[Dict[str, Any]] = []
+        fixed_commercial = 0
+        cleaned_suffix = 0
+
+        for stype, lfield in field_pairs:
+            for r in (state.get(lfield) or []):
+                cur_cir = str(r.get("社團") or "").strip()
+                if not cur_cir:
+                    continue
+                clean_cir = clean_circle_name(cur_cir)
+                cur_pub = str(r.get("出版社") or "").strip()
+                cur_ed = str(r.get("版本") or "").strip()
+                updates: Dict[str, Any] = {}
+                rev_u: Dict[str, Any] = {}
+
+                if is_commercial_imprint_name(clean_cir, comm_ov):
+                    updates["circle"] = ""
+                    rev_u["circle"] = cur_cir
+                    if not cur_pub or cur_pub == cur_cir or clean_circle_name(cur_pub) == clean_cir:
+                        if cur_pub != clean_cir:
+                            updates["publisher"] = clean_cir
+                            rev_u["publisher"] = cur_pub
+                    if "同人" in cur_ed:
+                        updates["edition"] = "普通版"
+                        rev_u["edition"] = cur_ed
+                    fixed_commercial += 1
+                elif clean_cir != cur_cir:
+                    updates["circle"] = clean_cir
+                    rev_u["circle"] = cur_cir
+                    if cur_pub == cur_cir:
+                        updates["publisher"] = clean_cir
+                        rev_u["publisher"] = cur_pub
+                    cleaned_suffix += 1
+
+                if updates:
+                    col_rev_map = {"circle": "社團", "publisher": "出版社", "edition": "版本"}
+                    for uk, cname in col_rev_map.items():
+                        if uk in updates:
+                            r[cname] = updates[uk]
+                    rid = str(r.get("系統ID") or "").strip()
+                    bk = str(r.get("辨識鍵") or r.get("書名") or "").strip()
+                    ot = str(r.get("書名") or "").strip()
+                    oi = normalize_isbn(str(r.get("ISBN") or ""))
+                    gas_patch_items.append({
+                        "sheet_type": stype,
+                        "record_id": rid,
+                        "book_key": bk,
+                        "orig_title": ot,
+                        "orig_isbn": oi,
+                        "updates": updates,
+                    })
+                    revert_updates.append({
+                        "sheet_type": stype,
+                        "record_id": rid,
+                        "book_key": bk,
+                        "orig_title": ot,
+                        "orig_isbn": oi,
+                        "updates": rev_u,
+                    })
+
+        # 同步清理 config.json["doujin_circles"]：去作品數、移出商業書系、自動合併重複社團
+        raw_circles = list(cfg.get("doujin_circles") or [])
+        filtered_circles: List[Dict[str, Any]] = []
+        removed_circles = 0
+        for c in raw_circles:
+            if not isinstance(c, dict):
+                continue
+            cname_clean = clean_circle_name(c.get("circle_name") or c.get("name") or "")
+            if not cname_clean or is_commercial_imprint_name(cname_clean, comm_ov):
+                removed_circles += 1
+                continue
+            filtered_circles.append(c)
+        merged_circles, _, _ = merge_doujin_circle_records(filtered_circles, [])
+        merged_dups = max(0, len(filtered_circles) - len(merged_circles))
+        circles_changed = (
+            removed_circles > 0
+            or merged_dups > 0
+            or len(merged_circles) != len(raw_circles)
+            or any(
+                (raw_circles[i].get("circle_name") != merged_circles[i].get("circle_name"))
+                for i in range(min(len(raw_circles), len(merged_circles)))
+            )
+        )
+        if circles_changed:
+            save_config({"doujin_circles": merged_circles})
+
+        # 順手清理本機 doujin_works_cache 內殘留的作品數後綴
+        try:
+            w_cache = storage.get_kv("doujin_works_cache") or {}
+            if isinstance(w_cache, dict) and w_cache:
+                w_dirty = False
+                for wv in w_cache.values():
+                    if isinstance(wv, dict) and wv.get("circle_name"):
+                        nc = clean_circle_name(wv["circle_name"])
+                        if nc != wv["circle_name"]:
+                            wv["circle_name"] = nc
+                            w_dirty = True
+                if w_dirty:
+                    storage.set_kv("doujin_works_cache", w_cache)
+        except Exception:
+            pass
+
+        undo_id = ""
+        if gas_patch_items:
+            _save_sheet_state_with_meta(state)
+            if record_undo and revert_updates:
+                u_rec = _push_undo_snapshot(
+                    op_type="batch_update",
+                    label=f"{undo_label}（{len(gas_patch_items)} 本）",
+                    summary=f"商業書系歸位 {fixed_commercial} 本、剝除作品數尾綴 {cleaned_suffix} 本、移出商業社 {removed_circles} 個、合併重複社團 {merged_dups} 個",
+                    revert_updates=revert_updates,
+                )
+                undo_id = u_rec["id"]
+            if _can_use_local_first(state):
+                sync_engine.enqueue({
+                    "op": "batch_patch",
+                    "sheet_type": "purchased",
+                    "items": gas_patch_items,
+                    "orig_title": f"{undo_label} {len(gas_patch_items)} 本",
+                }, delay_override=(15.0 if defer_sync else None))
+            elif get_gas().is_configured():
+                get_gas().batch_update_books(gas_patch_items)
+
+        if gas_patch_items or circles_changed:
+            _bump_local_data_seq()
+
+        return {
+            "updated": len(gas_patch_items),
+            "fixed_commercial": fixed_commercial,
+            "cleaned_suffix": cleaned_suffix,
+            "removed_circles": removed_circles,
+            "merged_circles": merged_dups,
+            "undo_id": undo_id,
+        }
+
     def _apply_store_audit_items_internal(
         items: List[Dict[str, Any]],
         *,
         sync_covers_inline: bool = False,
         record_undo: bool = True,
+        defer_sync: bool = False,
     ) -> Dict[str, Any]:
-        """v4.4.1：統一執行商業單行本歸位（清社團・改商業版・移出同人設定）、過濾職稱偽作者、補齊繪師與覆蓋無遮罩 R18 封面。"""
+        """v4.4.2：統一執行商業單行本歸位（清社團・改商業版・移出同人設定）、去作品數尾綴、過濾職稱偽作者、補齊繪師與覆蓋無遮罩 R18 封面。"""
         state = storage.get_kv("sheet_state") or {}
         cfg = load_config()
+        comm_ov = list(cfg.get("commercial_imprint_overrides") or [])
         field_map = {"purchased": "purchased", "physical": "wishlist", "ebook": "ebook_wishlist"}
 
         gas_patch_items: List[Dict[str, Any]] = []
@@ -7956,9 +8186,12 @@ def create_app() -> Flask:
             if matched_row is None:
                 continue
 
-            is_commercial = bool(it.get("is_commercial", False))
-            new_pub = str(it.get("publisher") or "").strip()
-            new_circle = "" if is_commercial else str(it.get("circle_name") or it.get("circle") or "").strip()
+            raw_in_circle = clean_circle_name(it.get("circle_name") or it.get("circle") or "")
+            new_pub = clean_circle_name(it.get("publisher") or "")
+            is_commercial = bool(it.get("is_commercial", False)) or is_commercial_imprint_name(raw_in_circle, comm_ov)
+            if is_commercial and not new_pub and raw_in_circle:
+                new_pub = raw_in_circle
+            new_circle = "" if is_commercial else raw_in_circle
             authors_clean = split_author_names(it.get("authors") or it.get("author") or [])
             new_author = " / ".join(authors_clean)
             new_date = str(it.get("release_date") or "").strip()[:10]
@@ -8050,18 +8283,18 @@ def create_app() -> Flask:
         removed_circles = 0
         circles_cleaned = False
         for c in raw_circles:
-            cname_l = str(c.get("circle_name") or "").strip().lower()
-            if cname_l in commercial_names_to_drop:
+            cname_clean = clean_circle_name(c.get("circle_name") or "")
+            cname_l = cname_clean.lower()
+            if not cname_clean or cname_l in commercial_names_to_drop or is_commercial_imprint_name(cname_clean, comm_ov):
                 removed_circles += 1
                 continue
             san = sanitize_circle_entry(c)
             if san:
-                if san.get("authors") != c.get("authors"):
+                if san.get("authors") != c.get("authors") or san.get("circle_name") != c.get("circle_name"):
                     circles_cleaned = True
                 cur_circles.append(san)
-        if circles_to_upsert:
-            cur_circles, _, _ = merge_doujin_circle_records(cur_circles, circles_to_upsert)
-        if removed_circles or circles_to_upsert or circles_cleaned:
+        cur_circles, _, _ = merge_doujin_circle_records(cur_circles, circles_to_upsert)
+        if removed_circles or circles_to_upsert or circles_cleaned or len(cur_circles) != len(raw_circles):
             save_config({"doujin_circles": cur_circles})
 
         undo_id = ""
@@ -8081,7 +8314,7 @@ def create_app() -> Flask:
                     "sheet_type": "purchased",
                     "items": gas_patch_items,
                     "orig_title": f"商店舊表校正 {len(gas_patch_items)} 本",
-                })
+                }, delay_override=(18.0 if defer_sync else None))
             elif get_gas().is_configured():
                 get_gas().batch_update_books(gas_patch_items)
 
@@ -8137,10 +8370,11 @@ def create_app() -> Flask:
         """
         data = request.get_json(force=True) or {}
         items = data.get("items") if isinstance(data.get("items"), list) else []
+        defer_sync = bool(data.get("defer_sync", False))
         if not items:
             return jsonify({"ok": False, "error": "沒有待套用的校正結果"}), 400
         try:
-            res = _apply_store_audit_items_internal(items, sync_covers_inline=False, record_undo=True)
+            res = _apply_store_audit_items_internal(items, sync_covers_inline=False, record_undo=True, defer_sync=defer_sync)
         except GasClientError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400
 
@@ -8190,10 +8424,23 @@ def create_app() -> Flask:
 
     @app.route("/api/doujin/start_local_audit", methods=["POST"])
     def api_doujin_start_local_audit():
-        """v4.4.1：由 BookTracker 本機背景每 10 本分段校正哈密瓜／虎之穴書單，即時回寫表單、覆蓋 R18 封面與推送進度。"""
+        """v4.4.2：先執行第 0 步離線大掃除（去作品數尾綴＋404商業書系歸位＋合併重複社團），再背景每 10 本分段校正哈密瓜／虎之穴書單並統一上雲。"""
         with local_audit_lock:
             if local_audit_state["running"]:
                 return jsonify({"ok": True, "already_running": True, "audit": dict(local_audit_state)})
+
+        # 第 0 步：先秒速完成離線大掃除（404 下架商業書系歸位、剝除 (作品数:N) 尾綴、合併重複社團）
+        sweep_res = {"updated": 0, "fixed_commercial": 0, "cleaned_suffix": 0, "removed_circles": 0, "merged_circles": 0}
+        try:
+            sweep_res = _sweep_offline_circles_and_imprints(record_undo=True, defer_sync=True)
+            if sweep_res["updated"] or sweep_res["removed_circles"] or sweep_res["merged_circles"]:
+                logger.success(
+                    "同人",
+                    "doujin.offline_sweep.done",
+                    f"🧹 離線清理完成：商業書系歸位 {sweep_res['fixed_commercial']} 本、剝除作品數尾綴 {sweep_res['cleaned_suffix']} 本、移出商業社 {sweep_res['removed_circles']} 個、合併重複社團 {sweep_res['merged_circles']} 個",
+                )
+        except Exception as exc:
+            logger.warn("同人", "doujin.offline_sweep.warn", f"離線清理步驟發生警告：{exc}")
 
         state_cur = storage.get_kv("sheet_state") or {}
         targets: List[Dict[str, Any]] = []
@@ -8215,7 +8462,14 @@ def create_app() -> Flask:
                 })
 
         if not targets:
-            return jsonify({"ok": True, "started": False, "message": "目前表單內沒有哈密瓜／虎之穴商品連結可校正", "audit": dict(local_audit_state)})
+            if sweep_res["updated"] and _can_use_local_first(state_cur):
+                threading.Thread(target=sync_engine.flush_now, daemon=True).start()
+            msg_only = (
+                f"✅ 已完成離線清理（商業歸位 {sweep_res['fixed_commercial']} 本・去作品數 {sweep_res['cleaned_suffix']} 本・合併社團 {sweep_res['merged_circles']} 個），表單內無額外商店連結需重掃"
+                if (sweep_res["updated"] or sweep_res["removed_circles"] or sweep_res["merged_circles"])
+                else "目前表單內沒有哈密瓜／虎之穴商品連結可校正"
+            )
+            return jsonify({"ok": True, "started": False, "message": msg_only, "sweep": sweep_res, "audit": dict(local_audit_state)})
 
         with local_audit_lock:
             local_audit_state.update({
@@ -8223,16 +8477,21 @@ def create_app() -> Flask:
                 "stop_requested": False,
                 "done": 0,
                 "total": len(targets),
-                "updated": 0,
-                "fixed_commercial": 0,
-                "removed_circles": 0,
+                "updated": int(sweep_res.get("updated") or 0),
+                "fixed_commercial": int(sweep_res.get("fixed_commercial") or 0),
+                "removed_circles": int(sweep_res.get("removed_circles") or 0),
+                "cleaned_suffix": int(sweep_res.get("cleaned_suffix") or 0),
+                "merged_circles": int(sweep_res.get("merged_circles") or 0),
                 "fixed_authors": 0,
                 "fixed_covers": 0,
                 "failed": 0,
                 "current_title": "準備開始...",
                 "started_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 "finished_at": "",
-                "last_message": f"開始背景分段校正共 {len(targets)} 本哈密瓜／虎之穴書籍...",
+                "last_message": (
+                    f"第 0 步已離線歸位 {sweep_res['fixed_commercial']} 本商業書・去作品數 {sweep_res['cleaned_suffix']} 本；"
+                    f"開始逐頁校正共 {len(targets)} 本哈密瓜／虎之穴書籍..."
+                ),
             })
 
         def _audit_worker():
@@ -8247,7 +8506,7 @@ def create_app() -> Flask:
                 batch = list(chunk)
                 chunk.clear()
                 try:
-                    r_ap = _apply_store_audit_items_internal(batch, sync_covers_inline=True, record_undo=True)
+                    r_ap = _apply_store_audit_items_internal(batch, sync_covers_inline=True, record_undo=True, defer_sync=True)
                     with local_audit_lock:
                         local_audit_state["updated"] += int(r_ap.get("updated") or 0)
                         local_audit_state["fixed_commercial"] += int(r_ap.get("fixed_commercial") or 0)
@@ -8256,7 +8515,8 @@ def create_app() -> Flask:
                         local_audit_state["fixed_covers"] += int(r_ap.get("fixed_covers") or 0)
                         local_audit_state["last_message"] = (
                             f"進度 {local_audit_state['done']}/{local_audit_state['total']}："
-                            f"商業社歸位 {local_audit_state['fixed_commercial']}・補繪師 {local_audit_state['fixed_authors']}・重抓無遮罩封面 {local_audit_state['fixed_covers']}"
+                            f"商業社歸位 {local_audit_state['fixed_commercial']}・去作品數 {local_audit_state.get('cleaned_suffix', 0)}・"
+                            f"補繪師 {local_audit_state['fixed_authors']}・無遮罩封面 {local_audit_state['fixed_covers']}"
                         )
                 except Exception as exc:
                     logger.warn("同人", "doujin.local_audit.chunk_warn", f"分段套用校正失敗：{exc}")
@@ -8307,11 +8567,13 @@ def create_app() -> Flask:
                         f"{'⏹️ 已手動暫停' if stopped else '✅ 背景校正全部完成'}（耗時 {time.monotonic() - t_start:.1f}s）："
                         f"已掃描 {local_audit_state['done']}/{local_audit_state['total']} 本，"
                         f"更新 {local_audit_state['updated']} 本（商業社歸位 {local_audit_state['fixed_commercial']}、"
-                        f"移出誤登社團 {local_audit_state['removed_circles']}、補繪師 {local_audit_state['fixed_authors']}、"
-                        f"無遮罩封面 {local_audit_state['fixed_covers']} 張、失敗 {local_audit_state['failed']}）"
+                        f"去作品數 {local_audit_state.get('cleaned_suffix', 0)}、移出誤登社團 {local_audit_state['removed_circles']}、"
+                        f"補繪師 {local_audit_state['fixed_authors']}、無遮罩封面 {local_audit_state['fixed_covers']} 張、失敗 {local_audit_state['failed']}）"
                     )
                     local_audit_state["last_message"] = msg_done
                 logger.success("同人", "doujin.local_audit.done", msg_done)
+                if sync_engine.has_pending():
+                    threading.Thread(target=sync_engine.flush_now, daemon=True).start()
 
         threading.Thread(target=_audit_worker, daemon=True).start()
         with local_audit_lock:

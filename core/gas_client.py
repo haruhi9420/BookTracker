@@ -39,7 +39,7 @@ class GasClient:
             body.update(payload)
 
         max_attempts = 3 if action in _SAFE_RETRY_ACTIONS else 2
-        req_timeout = max(self.timeout, 90) if action in _HEAVY_WRITE_ACTIONS else self.timeout
+        req_timeout = max(self.timeout, 120) if action in _HEAVY_WRITE_ACTIONS else self.timeout
         last_err: Optional[Exception] = None
 
         for attempt in range(1, max_attempts + 1):
@@ -53,6 +53,9 @@ class GasClient:
                 )
             except requests.RequestException as exc:
                 last_err = exc
+                # 重型寫入若為逾時（GAS 可能仍在伺服器端持有 DocumentLock 執行中），絕不立即重試疊鎖！
+                if isinstance(exc, requests.Timeout) and action in _HEAVY_WRITE_ACTIONS:
+                    raise GasClientError(f"Google Apps Script 寫入回應逾時（已停止重試避免疊鎖，將由背景稍後重推）：{exc}") from exc
                 if attempt < max_attempts:
                     time.sleep(1.5 * attempt)
                     continue

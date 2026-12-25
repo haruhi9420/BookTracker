@@ -45,10 +45,30 @@ async function callLocalApi(path, method = "GET", body = null) {
   return json;
 }
 
+function cleanCircleNameBg(raw) {
+  let s = String(raw || "").replace(/[\u00a0\u3000]+/g, " ").replace(/\s+/g, " ").trim();
+  for (let i = 0; i < 3; i++) {
+    const nxt = s
+      .replace(/\s*[(（\[]\s*(?:作品[数數]|登録[数數]|商品[数數]|該当)\s*[:：]?\s*\d+\s*(?:件|冊|点|作品)?\s*[)）\]]\s*$/i, "")
+      .replace(/\s*[(（\[]\s*\d+\s*(?:作品|件|冊|点)\s*[)）\]]\s*$/i, "")
+      .replace(/\s*作品[数數]\s*[:：]\s*\d+\s*$/i, "")
+      .trim();
+    if (nxt === s) break;
+    s = nxt;
+  }
+  return s;
+}
+
+function isCommercialImprintNameBg(raw) {
+  const s = cleanCircleNameBg(raw);
+  if (!s) return false;
+  return /(?:文庫(?:[A-Za-z0-9Ｊ・\-\s]*)$|コミックス|\bCOMICS?\b|(?:ノベルズ|ノベルス|ノベル)$|^MFC(?:\s|$|・)|(?:キューン|フォワード|ピクシブ)シリーズ$|カドカワBOOKS|MFブックス|PASH!ブックス|メロンブックス|melonbooks|とらのあな|toranoana|KADOKAWA|角川書店|富士見書房|SBクリエイティブ|講談社|集英社|小学館|芳文社|一迅社|秋田書店|白泉社|双葉社|竹書房|ワニマガジン|WANIMAGAZINE|コアマガジン|ジーオーティー|キルタイムコミュニケーション|文苑堂|茜新社|三和出版|富士美出版|エンジェル出版|フランス書院|スクウェア・エニックス|オーバーラップ|ホビージャパン)/i.test(s);
+}
+
 function parseMelonCircleHtml(html, circleId) {
   const clean = (s) => String(s || "").replace(/<[^>]+>/g, " ").replace(/&amp;/g, "&").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
   const mName = html.match(/<h1[^>]*class=["'][^"']*page-header[^"']*["'][^>]*>([\s\S]*?)<\/h1>/i);
-  const circleName = mName ? clean(mName[1]) : "";
+  const circleName = mName ? cleanCircleNameBg(clean(mName[1])) : "";
   const authors = [];
   const mPen = html.match(/(?:ペンネーム|作家名)[\s\S]{0,80}?<td[^>]*>([\s\S]*?)<\/td>/i);
   if (mPen) {
@@ -95,7 +115,7 @@ function parseMelonCircleHtml(html, circleId) {
 function parseToraCircleHtml(html, circleId) {
   const clean = (s) => String(s || "").replace(/<[^>]+>/g, " ").replace(/&amp;/g, "&").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
   const mName = html.match(/<h1[^>]*class=["'][^"']*p-heading-01[^"']*["'][^>]*>([\s\S]*?)<\/h1>/i);
-  const circleName = mName ? clean(mName[1]).replace(/\s*の商品一覧.*$/, "").trim() : "";
+  const circleName = mName ? cleanCircleNameBg(clean(mName[1]).replace(/\s*の商品一覧.*$/, "").trim()) : "";
   const authors = [];
   const reAct = /name=["']product-list-actor["'][^>]*>([\s\S]*?)<\/a>/gi;
   let ma;
@@ -380,13 +400,13 @@ function parseMelonDetailHtmlBg(html) {
       const mc = tdHtml.match(/circle_id=(\d+)/i);
       if (mc) melonCircleId = mc[1];
       const ma = tdHtml.match(/<a[^>]*circle_id=[^>]*>([\s\S]*?)<\/a>/i);
-      circleName = ma ? clean(ma[1]) : td;
+      circleName = cleanCircleNameBg(ma ? clean(ma[1]) : td);
     } else if (th.includes("出版社")) {
       const ma = tdHtml.match(/<a[^>]*>([\s\S]*?)<\/a>/i);
-      publisher = ma ? clean(ma[1]) : td;
+      publisher = cleanCircleNameBg(ma ? clean(ma[1]) : td);
     } else if (th.includes("レーベル")) {
       const ma = tdHtml.match(/<a[^>]*>([\s\S]*?)<\/a>/i);
-      labelName = ma ? clean(ma[1]) : td;
+      labelName = cleanCircleNameBg(ma ? clean(ma[1]) : td);
     } else if (th.includes("作家名")) {
       const reA = /<a[^>]*text_type=author[^>]*>([\s\S]*?)<\/a>/gi;
       let ma;
@@ -402,8 +422,8 @@ function parseMelonDetailHtmlBg(html) {
       if (md) releaseDate = `${md[1]}-${String(md[2]).padStart(2, "0")}-${String(md[3]).padStart(2, "0")}`;
     }
   }
-  const isCommercial = !circleName && Boolean(publisher || labelName);
-  const finalPub = publisher || (isCommercial ? labelName : "");
+  const isCommercial = (!circleName && Boolean(publisher || labelName)) || isCommercialImprintNameBg(circleName);
+  const finalPub = publisher || (isCommercial ? (labelName || circleName) : "");
   // v4.4.1：嚴格優先從 .item-img 商品主圖區塊擷取封面，避免誤抓頁首或側欄推薦書縮圖
   let coverUrl = "";
   const itemImgBlock = html.match(/<div[^>]*class=["'][^"']*item-img[^"']*["'][^>]*>[\s\S]{0,6000}?<\/div>/i);
@@ -444,9 +464,9 @@ function parseToraDetailHtmlBg(html) {
       const mc = tdHtml.match(/\/cot\/circle\/(\d+)/i);
       if (mc) toraCircleId = mc[1];
       const ma = tdHtml.match(/<a[^>]*\/cot\/circle\/[^>]*>([\s\S]*?)<\/a>/i);
-      circleName = ma ? clean(ma[1]) : td;
+      circleName = cleanCircleNameBg(ma ? clean(ma[1]) : td);
     } else if (th.includes("出版社") || th.includes("メーカー") || th.includes("レーベル")) {
-      if (!publisher) publisher = td;
+      if (!publisher) publisher = cleanCircleNameBg(td);
     } else if (th.includes("作家")) {
       const reA = /<a[^>]*spec-actor[^>]*>([\s\S]*?)<\/a>/gi;
       let ma;
@@ -462,13 +482,14 @@ function parseToraDetailHtmlBg(html) {
       if (md) releaseDate = `${md[1]}-${String(md[2]).padStart(2, "0")}-${String(md[3]).padStart(2, "0")}`;
     }
   }
-  const isCommercial = !circleName && Boolean(publisher);
+  const isCommercial = (!circleName && Boolean(publisher)) || isCommercialImprintNameBg(circleName);
+  const finalPub = publisher || (isCommercial ? circleName : "");
   const mImg = html.match(/https?:\/\/ecdnimg\.toranoana\.jp\/[^\s"'<>]+/i);
   return {
     is_commercial: isCommercial,
     circle_name: isCommercial ? "" : circleName,
     tora_circle_id: isCommercial ? "" : toraCircleId,
-    publisher,
+    publisher: finalPub,
     authors,
     release_date: releaseDate,
     cover_url: mImg ? mImg[0] : "",
@@ -520,12 +541,12 @@ async function runAuditBackgroundLoop() {
   const CHUNK_SIZE = 10;
   let chunk = [];
 
-  const flushChunk = async () => {
+  const flushChunk = async (isFinal = false) => {
     if (!chunk.length) return;
     const batch = chunk.slice();
     chunk = [];
     try {
-      const applied = await callLocalApi("/api/doujin/apply_store_audit", "POST", { items: batch });
+      const applied = await callLocalApi("/api/doujin/apply_store_audit", "POST", { items: batch, defer_sync: !isFinal });
       if (applied && applied.ok) {
         st.updated = (st.updated || 0) + Number(applied.updated || 0);
         st.fixed_commercial = (st.fixed_commercial || 0) + Number(applied.fixed_commercial || 0);
@@ -564,14 +585,14 @@ async function runAuditBackgroundLoop() {
       st.done += 1;
 
       if (chunk.length >= CHUNK_SIZE || st.done >= queue.length) {
-        await flushChunk();
+        await flushChunk(st.done >= queue.length);
         st.last_message = `進度 ${st.done}/${st.total}｜商業歸位 ${st.fixed_commercial}・補繪師 ${st.fixed_authors}・重抓封面 ${st.fixed_covers}`;
         await saveAuditStateBg(st);
       }
       await new Promise((r) => setTimeout(r, 150));
     }
 
-    await flushChunk();
+    await flushChunk(true);
     st.running = false;
     st.current_title = "";
     st.finished_at = new Date().toLocaleTimeString();
@@ -591,7 +612,7 @@ async function startAuditStoreBooksBg() {
   if (cur.running && auditWorkerActive) {
     return { ok: true, started: true, already_running: true, state: cur };
   }
-  const res = await callLocalApi("/api/doujin/store_audit_targets", "GET");
+  const res = await callLocalApi("/api/doujin/store_audit_targets?sweep=1", "GET");
   if (!res || !res.ok) return res || { ok: false, error: "無法取得待校正清單" };
   const targets = Array.isArray(res.targets) ? res.targets : [];
   if (!targets.length) {

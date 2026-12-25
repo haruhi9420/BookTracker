@@ -15,12 +15,77 @@ from datetime import datetime
 import re
 import unicodedata
 import uuid
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+
+
+_CIRCLE_COUNT_SUFFIX_RE = re.compile(
+    r"(?:\s*[(（\[]\s*(?:作品[数數]|登録[数數]|商品[数數]|該当)\s*[:：]?\s*\d+\s*(?:件|冊|点|作品)?\s*[)）\]]"
+    r"|\s*[(（\[]\s*\d+\s*(?:作品|件|冊|点)\s*[)）\]]"
+    r"|\s*作品[数數]\s*[:：]\s*\d+)\s*$",
+    re.IGNORECASE,
+)
+
+
+def clean_circle_name(raw: Any) -> str:
+    """清理社團名稱尾端動態計數雜訊（如「(作品数:42)」「（12作品）」），並保留真正社團別名括號。"""
+    s = str(raw or "").replace("\xa0", " ").replace("\u3000", " ")
+    s = re.sub(r"\s+", " ", s).strip()
+    if not s:
+        return ""
+    for _ in range(3):
+        nxt = _CIRCLE_COUNT_SUFFIX_RE.sub("", s).strip()
+        if nxt == s:
+            break
+        s = nxt
+    return s
+
+
+# 明確的商業書系／文庫／漫畫標籤／大型出版社（即使商品頁 404 也能 100% 精準辨識，不誤傷含「書店／堂」的真實同人社團）
+_COMMERCIAL_IMPRINT_REGEXES = (
+    re.compile(r"文庫(?:[A-Za-z0-9Ｊ・\-\s]*)$", re.IGNORECASE),
+    re.compile(r"(?:コミックス|\bCOMICS?\b)", re.IGNORECASE),
+    re.compile(r"(?:ノベルズ|ノベルス|ノベル)$", re.IGNORECASE),
+    re.compile(r"^MFC(?:\s|$|・)", re.IGNORECASE),
+    re.compile(r"(?:キューン|フォワード|ピクシブ)シリーズ$", re.IGNORECASE),
+    re.compile(r"(?:カドカワBOOKS|MFブックス|PASH!ブックス|ツギクルブックス|電撃の新文芸|サーガフォレスト|モンスター文庫)", re.IGNORECASE),
+    re.compile(r"^(?:GA|MF|HJ|GC|ダッシュエックス|ファンタジア|スニーカー|ガガガ|ファミ通|オーバーラップ|講談社ラノベ|集英社|美少女|二次元ドリーム)(?:文庫|ノベルズ|ノベルス|ブックス)", re.IGNORECASE),
+)
+
+_COMMERCIAL_BRAND_EXACT_OR_SUB = {
+    "メロンブックス", "melonbooks", "とらのあな", "toranoana",
+    "kadokawa", "角川書店", "角川", "富士見書房", "アスキーメディアワークス", "メディアファクトリー", "エンターブレイン",
+    "sbクリエイティブ", "講談社", "集英社", "小学館", "芳文社", "一迅社", "秋田書店", "白泉社", "双葉社", "竹書房",
+    "新潮社", "徳間書店", "幻冬舎", "ワニマガジン", "ワニマガジン社", "wanimagazine", "コアマガジン",
+    "ジーオーティー", "got", "キルタイムコミュニケーション", "文苑堂", "茜新社", "三和出版", "笠倉出版社",
+    "ヒット出版社", "ジーウォーク", "エンジェル出版", "フランス書院", "プランタン出版", "オークラ出版",
+    "リブレ", "スクウェアエニックス", "オーバーラップ", "ホビージャパン", "マイクロマガジン社",
+    "マッグガーデン", "フロンティアワークス", "アーススターエンターテイメント", "アルファポリス",
+    "東立", "台灣角川", "青文", "尖端", "長鴻", "台灣東販", "平心", "三日月", "蓋亞", "四季",
+}
+
+
+def is_commercial_imprint_name(name: Any, extra_overrides: Optional[Iterable[str]] = None) -> bool:
+    """判斷名稱是否為商業出版社／商業文庫／商業漫畫書系（含使用者自訂白名單）。"""
+    cleaned = clean_circle_name(name)
+    if not cleaned:
+        return False
+    norm_k = normalize_doujin_key(cleaned)
+    if extra_overrides:
+        for ov in extra_overrides:
+            ov_k = normalize_doujin_key(clean_circle_name(ov))
+            if ov_k and ov_k == norm_k:
+                return True
+    if norm_k in {normalize_doujin_key(b) for b in _COMMERCIAL_BRAND_EXACT_OR_SUB}:
+        return True
+    for rx in _COMMERCIAL_IMPRINT_REGEXES:
+        if rx.search(cleaned):
+            return True
+    return False
 
 
 def normalize_doujin_key(text: Any) -> str:
     """正規化同人社團名、作者筆名或作品標題，供跨商店精準比對。"""
-    s = unicodedata.normalize("NFKC", str(text or "")).strip().lower()
+    s = unicodedata.normalize("NFKC", clean_circle_name(text)).strip().lower()
     s = re.sub(r"[\s\u3000・·\-－_＿:：~～!！?？,，.。()（）\[\]【】「」『』/／\\]+", "", s)
     return s
 
@@ -110,10 +175,10 @@ def extract_product_id_from_url(url: str) -> Tuple[str, str]:
 
 
 def sanitize_circle_entry(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """清理並正規化單筆同人社團設定物件。"""
+    """清理並正規化單筆同人社團設定物件（自動剝除尾端作品數雜訊）。"""
     if not isinstance(raw, dict):
         return None
-    cname = re.sub(r"\s+", " ", str(raw.get("circle_name") or raw.get("name") or "")).strip()
+    cname = clean_circle_name(raw.get("circle_name") or raw.get("name") or "")
     if not cname:
         return None
     authors = split_author_names(raw.get("authors") or raw.get("author") or [])
@@ -156,12 +221,37 @@ def merge_doujin_circle_records(
         if entry.get("tora_circle_id"):
             by_tora[entry["tora_circle_id"]] = entry
 
+    def _merge_into(hit: Dict[str, Any], c: Dict[str, Any]) -> bool:
+        changed = False
+        merged_authors = split_author_names(list(hit.get("authors") or []) + list(c.get("authors") or []))
+        if merged_authors != list(hit.get("authors") or []):
+            hit["authors"] = merged_authors
+            changed = True
+        for f in ("melon_circle_id", "tora_circle_id", "pixiv_url", "twitter_url", "site_url", "last_crawled_at"):
+            if c.get(f) and not hit.get(f):
+                hit[f] = c[f]
+                changed = True
+            elif f == "last_crawled_at" and c.get(f) and str(c.get(f)) > str(hit.get(f) or ""):
+                hit[f] = c[f]
+                changed = True
+        if c.get("note") and not hit.get("note"):
+            hit["note"] = c["note"]
+            changed = True
+        _index(hit)
+        return changed
+
     for raw in (existing or []):
         c = sanitize_circle_entry(raw)
         if not c:
             continue
         k = normalize_doujin_key(c["circle_name"])
-        if k in by_key:
+        hit = (
+            (c["melon_circle_id"] and by_melon.get(c["melon_circle_id"]))
+            or (c["tora_circle_id"] and by_tora.get(c["tora_circle_id"]))
+            or by_key.get(k)
+        )
+        if hit:
+            _merge_into(hit, c)
             continue
         merged.append(c)
         _index(c)
@@ -179,24 +269,8 @@ def merge_doujin_circle_records(
             or by_key.get(k)
         )
         if hit:
-            changed = False
-            merged_authors = split_author_names(list(hit.get("authors") or []) + list(c.get("authors") or []))
-            if merged_authors != list(hit.get("authors") or []):
-                hit["authors"] = merged_authors
-                changed = True
-            for f in ("melon_circle_id", "tora_circle_id", "pixiv_url", "twitter_url", "site_url", "last_crawled_at"):
-                if c.get(f) and not hit.get(f):
-                    hit[f] = c[f]
-                    changed = True
-                elif f == "last_crawled_at" and c.get(f):
-                    hit[f] = c[f]
-                    changed = True
-            if c.get("note") and not hit.get("note"):
-                hit["note"] = c["note"]
-                changed = True
-            if changed:
+            if _merge_into(hit, c):
                 updated += 1
-            _index(hit)
         else:
             merged.append(c)
             _index(c)
@@ -241,7 +315,7 @@ def merge_doujin_works_cache(
             "store": store,
             "product_id": pid or prev.get("product_id", ""),
             "title": title,
-            "circle_name": str(w.get("circle_name") or prev.get("circle_name") or "").strip(),
+            "circle_name": clean_circle_name(w.get("circle_name") or prev.get("circle_name") or ""),
             "melon_circle_id": re.sub(r"[^\d]", "", str(w.get("melon_circle_id") or prev.get("melon_circle_id") or "")),
             "tora_circle_id": re.sub(r"[^\d]", "", str(w.get("tora_circle_id") or prev.get("tora_circle_id") or "")),
             "authors": split_author_names(w.get("authors") or w.get("author") or prev.get("authors") or []),
@@ -284,7 +358,7 @@ def _collect_sheet_doujin_index(sheet_state: Optional[Dict[str, Any]]) -> Dict[s
             title = str(r.get("書名") or "").strip()
             if not title:
                 continue
-            circle = str(r.get("社團") or "").strip()
+            circle = clean_circle_name(r.get("社團") or "")
             author_raw = str(r.get("作者") or "").strip()
             authors = split_author_names(author_raw)
             url = str(r.get("連結") or "").strip()
@@ -343,17 +417,20 @@ def build_doujin_catalog(
     circles_cfg: Optional[List[Dict[str, Any]]] = None,
     works_cache: Optional[Dict[str, Dict[str, Any]]] = None,
     doujin_settings: Optional[Dict[str, Any]] = None,
+    commercial_overrides: Optional[Iterable[str]] = None,
 ) -> Dict[str, Any]:
     """彙整同人社團 ↔ 作者對應表、各社團已購／待購／已知作品統計與入手率。"""
     idx = _collect_sheet_doujin_index(sheet_state)
     settings = doujin_settings or {}
     works = works_cache or {}
+    ov_list = list(commercial_overrides or [])
 
-    # 將「使用者設定的社團」與「試算表 T 欄社團」合併呈現
+    # 將「使用者設定的社團」與「試算表 T 欄社團」合併呈現（自動濾除已明確判定為商業出版社／書系者）
     base_circles, _, _ = merge_doujin_circle_records(circles_cfg or [], [])
+    base_circles = [c for c in base_circles if not is_commercial_imprint_name(c["circle_name"], ov_list)]
     known_ckeys = {normalize_doujin_key(c["circle_name"]) for c in base_circles}
     for ck, info in idx["discovered_circles"].items():
-        if ck not in known_ckeys:
+        if ck not in known_ckeys and not is_commercial_imprint_name(info["circle_name"], ov_list):
             base_circles.append({
                 "id": f"sheet_{ck[:10]}",
                 "circle_name": info["circle_name"],

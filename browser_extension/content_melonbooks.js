@@ -36,6 +36,24 @@
   function isCancelledStatus(raw) {
     return /(?:キャンセル|注文取消|取消済|取消し|取り消し|返品|無効)/i.test(String(raw || ""));
   }
+  function cleanCircleName(raw) {
+    let s = String(raw || "").replace(/[\u00a0\u3000]+/g, " ").replace(/\s+/g, " ").trim();
+    for (let i = 0; i < 3; i++) {
+      const nxt = s
+        .replace(/\s*[(（\[]\s*(?:作品[数數]|登録[数數]|商品[数數]|該当)\s*[:：]?\s*\d+\s*(?:件|冊|点|作品)?\s*[)）\]]\s*$/i, "")
+        .replace(/\s*[(（\[]\s*\d+\s*(?:作品|件|冊|点)\s*[)）\]]\s*$/i, "")
+        .replace(/\s*作品[数數]\s*[:：]\s*\d+\s*$/i, "")
+        .trim();
+      if (nxt === s) break;
+      s = nxt;
+    }
+    return s;
+  }
+  function isCommercialImprintName(raw) {
+    const s = cleanCircleName(raw);
+    if (!s) return false;
+    return /(?:文庫(?:[A-Za-z0-9Ｊ・\-\s]*)$|コミックス|\bCOMICS?\b|(?:ノベルズ|ノベルス|ノベル)$|^MFC(?:\s|$|・)|(?:キューン|フォワード|ピクシブ)シリーズ$|カドカワBOOKS|MFブックス|PASH!ブックス|メロンブックス|melonbooks|とらのあな|toranoana|KADOKAWA|角川書店|富士見書房|SBクリエイティブ|講談社|集英社|小学館|芳文社|一迅社|秋田書店|白泉社|双葉社|竹書房|ワニマガジン|WANIMAGAZINE|コアマガジン|ジーオーティー|キルタイムコミュニケーション|文苑堂|茜新社|三和出版|富士美出版|エンジェル出版|フランス書院|スクウェア・エニックス|オーバーラップ|ホビージャパン)/i.test(s);
+  }
   function cleanMelonCoverUrl(rawUrl) {
     let u = String(rawUrl || "").trim();
     if (!u) return "";
@@ -73,7 +91,7 @@
     const headerLink = doc.querySelector(".item-header p.author-name a[href]");
     if (headerLink) {
       const href = String(headerLink.getAttribute("href") || "");
-      const txt = textOf(headerLink);
+      const txt = cleanCircleName(textOf(headerLink));
       if (href.includes("circle_id=")) {
         circleName = txt;
         const cm = href.match(/circle_id=(\d+)/);
@@ -90,17 +108,17 @@
       if (!th || !td) return;
       if (th.includes("サークル名")) {
         const a = tdEl && tdEl.querySelector('a[href*="circle_id="]');
-        circleName = textOf(a) || td;
+        circleName = cleanCircleName(textOf(a) || td);
         if (a && !melonCircleId) {
           const cm = String(a.getAttribute("href") || "").match(/circle_id=(\d+)/);
           if (cm) melonCircleId = cm[1];
         }
       } else if (th.includes("出版社")) {
         const a = tdEl && tdEl.querySelector("a");
-        publisher = textOf(a) || td;
+        publisher = cleanCircleName(textOf(a) || td);
       } else if (th.includes("レーベル")) {
         const a = tdEl && tdEl.querySelector('a[href*="label_id="], a[href*="maker_id="], a');
-        labelName = textOf(a) || td;
+        labelName = cleanCircleName(textOf(a) || td);
       } else if (th.includes("作家名")) {
         const links = tdEl ? [...tdEl.querySelectorAll("a")].map(textOf).filter(Boolean) : [];
         (links.length ? links : td.split(/[,、/\n]+/)).forEach((a) => {
@@ -115,8 +133,8 @@
       }
     });
 
-    const isCommercial = !circleName && Boolean(publisher || labelName);
-    const finalPub = publisher || (isCommercial ? labelName : "");
+    const isCommercial = (!circleName && Boolean(publisher || labelName)) || isCommercialImprintName(circleName);
+    const finalPub = publisher || (isCommercial ? (labelName || circleName) : "");
     const imgEl = doc.querySelector(".item-img .slider figure.slick-slide a img")
       || doc.querySelector(".item-img img")
       || doc.querySelector('meta[property="og:image"]');
@@ -262,7 +280,7 @@
     const cidMatch = location.search.match(/circle_id=(\d+)/);
     const melonCircleId = cidMatch ? cidMatch[1] : "";
     const h1 = document.querySelector("h1.page-header.exception") || document.querySelector("h1.page-header");
-    const circleName = textOf(h1);
+    const circleName = cleanCircleName(textOf(h1));
     if (!circleName) return;
 
     const authors = [];
@@ -517,10 +535,11 @@
           else if (th.includes("商品名") && td) title = td;
           else if ((th.includes("サークル") || th.includes("レーベル") || th.includes("出版社")) && td) {
             const aHref = String((tdEl && tdEl.querySelector("a") && tdEl.querySelector("a").getAttribute("href")) || "");
-            if (th.includes("サークル") || aHref.includes("circle_id=")) {
-              circle = td;
+            const cleanVal = cleanCircleName(td);
+            if ((th.includes("サークル") || aHref.includes("circle_id=")) && !isCommercialImprintName(cleanVal)) {
+              circle = cleanVal;
             } else {
-              publisher = td;
+              publisher = cleanVal;
               isCommercial = true;
             }
           } else if (th.includes("価格") && td) price = parseYen(td);
@@ -643,8 +662,8 @@
     const circles = [];
     items.forEach((el) => {
       const a = el.querySelector('a[href*="circle_id="], a');
-      const name = textOf(a) || textOf(el);
-      if (!name) return;
+      const name = cleanCircleName(textOf(a) || textOf(el));
+      if (!name || isCommercialImprintName(name)) return;
       const cm = a ? String(a.getAttribute("href") || "").match(/circle_id=(\d+)/) : null;
       if (isAuthor) {
         circles.push({ circle_name: name, authors: [name] });

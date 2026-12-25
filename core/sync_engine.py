@@ -142,6 +142,7 @@ class LocalFirstSyncEngine:
         self._last_error: str = ""
         self._last_sync_at: str = ""
         self._cloud_gas_version: str = ""
+        self._consecutive_failures: int = 0
 
     def get_outbox(self) -> List[Dict[str, Any]]:
         return list(self.storage.get_kv("sync_outbox") or [])
@@ -261,7 +262,12 @@ class LocalFirstSyncEngine:
             "last_error": self._last_error,
         }
 
-    def enqueue(self, op_payload: Dict[str, Any], immediate: bool = False) -> Dict[str, Any]:
+    def enqueue(
+        self,
+        op_payload: Dict[str, Any],
+        immediate: bool = False,
+        delay_override: Optional[float] = None,
+    ) -> Dict[str, Any]:
         """將單筆或已組裝好的欄位級變更放入 SQLite Outbox，並啟動防抖定時推送。"""
         op = dict(op_payload or {})
         if not op.get("op_id"):
@@ -272,7 +278,8 @@ class LocalFirstSyncEngine:
             ops.append(op)
             self._save_outbox(ops)
             self._state = "pending"
-            self._schedule_timer_locked(delay=0.2 if immediate else None)
+            eff_delay = 0.2 if immediate else delay_override
+            self._schedule_timer_locked(delay=eff_delay)
         return op
 
     def _schedule_timer_locked(self, delay: Optional[float] = None) -> None:
@@ -301,23 +308,136 @@ class LocalFirstSyncEngine:
         self.wait_until_idle(timeout_sec=wait_timeout)
         if not self.has_pending():
             return {"ok": True, "flushed": 0, "pending_count": 0, "status": self.get_status()}
-        res = self.flush_now(wait_if_busy=True, wait_timeout=wait_timeout)
+        total_flushed = 0
+        for _ in range(12):
+            res = self.flush_now(wait_if_busy=True, wait_timeout=wait_timeout)
+            total_flushed += int(res.get("pushed") or 0)
+            rem = len(self.get_outbox())
+            if not res.get("ok"):
+                return {
+                    "ok": False,
+                    "pending_count": rem,
+                    "error": res.get("error") or f"仍有 {rem} 筆本機待上傳變更尚未寫入雲端",
+                    "offline": bool(res.get("offline")),
+                    "gas_version_mismatch": bool(res.get("gas_version_mismatch")),
+                    "status": self.get_status(),
+                }
+            if rem == 0:
+                break
         rem = len(self.get_outbox())
-        if not res.get("ok") or rem > 0:
+        if rem > 0:
             return {
                 "ok": False,
                 "pending_count": rem,
-                "error": res.get("error") or f"仍有 {rem} 筆本機待上傳變更尚未寫入雲端",
-                "offline": bool(res.get("offline")),
-                "gas_version_mismatch": bool(res.get("gas_version_mismatch")),
+                "error": f"仍有 {rem} 筆本機待上傳變更尚未寫入雲端",
+                "offline": False,
+                "gas_version_mismatch": False,
                 "status": self.get_status(),
             }
         return {
             "ok": True,
-            "flushed": int(res.get("pushed") or 0),
+            "flushed": total_flushed,
             "pending_count": 0,
             "status": self.get_status(),
         }
+
+    @staticmethod
+    def _coalesce_ops_slice(
+        ops: List[Dict[str, Any]],
+        max_ops: int = 20,
+        max_patch_items: int = 120,
+    ) -> Tuple[List[Dict[str, Any]], List[List[str]]]:
+        """
+        v4.4.2 智慧折疊與安全切塊：
+        - 連續多筆 patch / batch_patch 自動合併為單一 batch_patch（同書多次異動自動欄位合併），
+          大幅減少 GAS 呼叫次數與整表讀寫次數。
+        - 單次請求上限 max_ops 筆 op 且累計不超過 max_patch_items 本更新，杜絕超大批次逾時鎖死。
+        回傳 (send_ops, covered_op_ids_per_send_op)。
+        """
+        patch_kinds = {"patch", "update", "batch_patch", "batch_update"}
+        send_ops: List[Dict[str, Any]] = []
+        covered: List[List[str]] = []
+        total_patch_cnt = 0
+        idx = 0
+        n = len(ops)
+
+        while idx < n and len(send_ops) < max_ops:
+            op = ops[idx] or {}
+            kind = str(op.get("op") or op.get("type") or "").lower()
+            if kind in patch_kinds:
+                # 蒐集連續的 patch/batch_patch（上限 max_patch_items 本）
+                merged_items: List[Dict[str, Any]] = []
+                merged_by_sig: Dict[Tuple[str, str], Dict[str, Any]] = {}
+                src_ids: List[str] = []
+                first_sheet = str(op.get("sheet_type") or "purchased").lower()
+                j = idx
+                hit_cap = False
+                while j < n:
+                    cur = ops[j] or {}
+                    ck = str(cur.get("op") or cur.get("type") or "").lower()
+                    if ck not in patch_kinds:
+                        break
+                    sub_items = list(cur.get("items") or []) if ck in ("batch_patch", "batch_update") else [{
+                        "sheet_type": str(cur.get("sheet_type") or "purchased").lower(),
+                        "record_id": cur.get("record_id") or "",
+                        "book_key": cur.get("book_key") or "",
+                        "orig_title": cur.get("orig_title") or cur.get("title") or "",
+                        "orig_isbn": cur.get("orig_isbn") or "",
+                        "updates": dict(cur.get("updates") or {}),
+                    }]
+                    # 若已累積本數加上這筆會爆上限（且這不是本批第一筆），就先切段留待下一波
+                    if src_ids and (total_patch_cnt + len(merged_items) + len(sub_items) > max_patch_items):
+                        hit_cap = True
+                        break
+                    for sit in sub_items:
+                        st = str(sit.get("sheet_type") or cur.get("sheet_type") or "purchased").lower()
+                        rid = str(sit.get("record_id") or "").strip()
+                        bk = str(sit.get("book_key") or "").strip()
+                        ot = str(sit.get("orig_title") or "").strip()
+                        ident = rid or bk or ot
+                        sig = (st, ident) if ident else None
+                        if sig and sig in merged_by_sig:
+                            merged_by_sig[sig]["updates"].update(dict(sit.get("updates") or {}))
+                        else:
+                            entry = {
+                                "sheet_type": st,
+                                "record_id": rid,
+                                "book_key": bk,
+                                "orig_title": ot,
+                                "orig_isbn": str(sit.get("orig_isbn") or ""),
+                                "updates": dict(sit.get("updates") or {}),
+                            }
+                            merged_items.append(entry)
+                            if sig:
+                                merged_by_sig[sig] = entry
+                    if cur.get("op_id"):
+                        src_ids.append(str(cur["op_id"]))
+                    j += 1
+
+                if len(src_ids) == 1 and kind in ("patch", "update"):
+                    send_ops.append(op)
+                    covered.append(src_ids)
+                else:
+                    # 以第一筆原始 op_id 作為代表（確保幂等防重）
+                    rep_id = src_ids[0] if src_ids else ("op_" + uuid.uuid4().hex[:12])
+                    send_ops.append({
+                        "op": "batch_patch",
+                        "op_id": rep_id,
+                        "sheet_type": first_sheet,
+                        "items": merged_items,
+                        "orig_title": f"合併批次更新 {len(merged_items)} 本",
+                    })
+                    covered.append(src_ids or [rep_id])
+                total_patch_cnt += len(merged_items)
+                idx = j
+                if hit_cap or total_patch_cnt >= max_patch_items:
+                    break
+            else:
+                send_ops.append(op)
+                covered.append([str(op.get("op_id"))] if op.get("op_id") else [])
+                idx += 1
+
+        return send_ops, covered
 
     def flush_now(self, wait_if_busy: bool = False, wait_timeout: float = 8.0) -> Dict[str, Any]:
         """立即執行一次雙向同步：檢查版本閘門 → 拉取增量變更 → 推送 Outbox 批次變更。"""
@@ -385,24 +505,29 @@ class LocalFirstSyncEngine:
                 except Exception:
                     remote_changes = []
 
-            # 推送批次變更（帶 op_id 冪等防重）
-            res = gas.apply_sync_batch(ops, source="desktop") or {}
+            # v4.4.2：智慧折疊連續 patch/batch_patch 並限制單批上限，避免超大批次鎖死 GAS
+            send_ops, covered_id_groups = self._coalesce_ops_slice(ops, max_ops=20, max_patch_items=120)
+            res = gas.apply_sync_batch(send_ops, source="desktop") or {}
             res_list = res.get("results") or []
             failed_ops = []
             ok_ids = set()
             local_del_ids = set()
-            for op, r_item in zip(ops, res_list):
+            for s_op, cov_ids, r_item in zip(send_ops, covered_id_groups, res_list):
                 if r_item.get("ok"):
-                    ok_ids.add(op.get("op_id"))
-                    if str(op.get("op") or "").lower() == "delete":
-                        if op.get("record_id"):
-                            local_del_ids.add(op["record_id"])
-                        if op.get("book_key"):
-                            local_del_ids.add(op["book_key"])
+                    for cid in cov_ids:
+                        if cid:
+                            ok_ids.add(cid)
+                    if s_op.get("op_id"):
+                        ok_ids.add(s_op.get("op_id"))
+                    if str(s_op.get("op") or "").lower() == "delete":
+                        if s_op.get("record_id"):
+                            local_del_ids.add(s_op["record_id"])
+                        if s_op.get("book_key"):
+                            local_del_ids.add(s_op["book_key"])
                 else:
-                    failed_ops.append(op)
-            if len(res_list) < len(ops):
-                failed_ops.extend(ops[len(res_list):])
+                    failed_ops.append(s_op)
+            if len(res_list) < len(send_ops):
+                failed_ops.extend(send_ops[len(res_list):])
 
             # 檢查推送期間是否又有新 op 進來（先鎖定檢查，避免回讀舊雲端洗掉連刷剛進本機的新書！）
             with self._lock:
@@ -453,13 +578,15 @@ class LocalFirstSyncEngine:
 
             with self._lock:
                 still_rem = self.get_outbox()
+                self._consecutive_failures = 0
                 self._last_sync_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 self._last_error = ""
                 self._state = "pending" if still_rem else "synced"
                 if still_rem:
-                    self._schedule_timer_locked()
+                    # 仍有剩餘切塊佇列：短暫間隔 1.5 秒後續推下一批，不疊鎖
+                    self._schedule_timer_locked(delay=1.5)
 
-            pushed = int(res.get("applied") or len(ok_ids))
+            pushed = max(int(res.get("applied") or 0), len(ok_ids))
             if self.logger and pushed > 0:
                 self.logger.success(
                     "同步",
@@ -475,10 +602,15 @@ class LocalFirstSyncEngine:
             }
         except GasClientError as exc:
             with self._lock:
+                self._consecutive_failures = min(self._consecutive_failures + 1, 6)
                 self._state = "offline"
                 self._last_error = str(exc)
+                # 指數退避自動重試（10s -> 20s -> 40s -> 60s），絕不狂撞雲端鎖也不必手動重按
+                backoff_sec = min(60.0, 10.0 * (2 ** (self._consecutive_failures - 1)))
+                if self.get_outbox():
+                    self._schedule_timer_locked(delay=backoff_sec)
             if self.logger:
-                self.logger.warn("同步", "sync.flush.offline", f"雲端暫時無法連線，已安全暫存於本機 SQLite（待上傳 {len(ops)} 筆）：{exc}")
+                self.logger.warn("同步", "sync.flush.offline", f"雲端暫時無法連線，已安全暫存於本機 SQLite（待上傳 {len(ops)} 筆，{int(backoff_sec)}s 後自動重試）：{exc}")
             return {"ok": False, "offline": True, "error": str(exc), "status": self.get_status()}
         finally:
             with self._lock:

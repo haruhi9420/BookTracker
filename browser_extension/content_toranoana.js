@@ -36,6 +36,24 @@
   function isCancelledStatus(raw) {
     return /(?:キャンセル|注文取消|取消済|取消し|取り消し|返品|無効)/i.test(String(raw || ""));
   }
+  function cleanCircleName(raw) {
+    let s = String(raw || "").replace(/[\u00a0\u3000]+/g, " ").replace(/\s+/g, " ").trim();
+    for (let i = 0; i < 3; i++) {
+      const nxt = s
+        .replace(/\s*[(（\[]\s*(?:作品[数數]|登録[数數]|商品[数數]|該当)\s*[:：]?\s*\d+\s*(?:件|冊|点|作品)?\s*[)）\]]\s*$/i, "")
+        .replace(/\s*[(（\[]\s*\d+\s*(?:作品|件|冊|点)\s*[)）\]]\s*$/i, "")
+        .replace(/\s*作品[数數]\s*[:：]\s*\d+\s*$/i, "")
+        .trim();
+      if (nxt === s) break;
+      s = nxt;
+    }
+    return s;
+  }
+  function isCommercialImprintName(raw) {
+    const s = cleanCircleName(raw);
+    if (!s) return false;
+    return /(?:文庫(?:[A-Za-z0-9Ｊ・\-\s]*)$|コミックス|\bCOMICS?\b|(?:ノベルズ|ノベルス|ノベル)$|^MFC(?:\s|$|・)|(?:キューン|フォワード|ピクシブ)シリーズ$|カドカワBOOKS|MFブックス|PASH!ブックス|メロンブックス|melonbooks|とらのあな|toranoana|KADOKAWA|角川書店|富士見書房|SBクリエイティブ|講談社|集英社|小学館|芳文社|一迅社|秋田書店|白泉社|双葉社|竹書房|ワニマガジン|WANIMAGAZINE|コアマガジン|ジーオーティー|キルタイムコミュニケーション|文苑堂|茜新社|三和出版|富士美出版|エンジェル出版|フランス書院|スクウェア・エニックス|オーバーラップ|ホビージャパン)/i.test(s);
+  }
   function pickRealToraImg(container) {
     const imgs = container ? [...container.querySelectorAll("img")] : [];
     for (const img of imgs) {
@@ -78,7 +96,7 @@
       const td = textOf(tdEl);
       if (th.includes("サークル")) {
         const a = tdEl.querySelector('a[href*="/cot/circle/"]');
-        circleName = (a && a.getAttribute("data-view-circle-name")) || textOf(a) || td;
+        circleName = cleanCircleName((a && a.getAttribute("data-view-circle-name")) || textOf(a) || td);
         toraCircleId = (a && a.getAttribute("data-view-circle-id")) || "";
         if (!toraCircleId && a) {
           const cm = String(a.getAttribute("href") || "").match(/\/cot\/circle\/(\d+)/);
@@ -86,7 +104,7 @@
         }
       } else if (th.includes("出版社") || th.includes("メーカー") || th.includes("レーベル")) {
         const a = tdEl.querySelector("a");
-        if (!publisher) publisher = textOf(a) || td;
+        if (!publisher) publisher = cleanCircleName(textOf(a) || td);
       } else if (th.includes("作家")) {
         const links = [...tdEl.querySelectorAll('a[name="spec-actor"], a')].map(textOf).filter(Boolean);
         (links.length ? links : td.split(/[,、/\n]+/)).forEach((x) => {
@@ -102,14 +120,15 @@
       }
     });
 
-    const isCommercial = !circleName && Boolean(publisher);
+    const isCommercial = (!circleName && Boolean(publisher)) || isCommercialImprintName(circleName);
+    const finalPub = publisher || (isCommercial ? circleName : "");
     const item = {
       store: isEbook ? "虎之穴(電子)" : "虎之穴",
       product_id: productId,
       title,
       circle_name: isCommercial ? "" : circleName,
       tora_circle_id: isCommercial ? "" : toraCircleId,
-      publisher,
+      publisher: finalPub,
       is_commercial: isCommercial,
       authors,
       price,
@@ -200,7 +219,7 @@
     const cm = location.pathname.match(/\/cot\/circle\/(\d+)/);
     const toraCircleId = cm ? cm[1] : "";
     const h1 = document.querySelector("h1.p-heading-01") || document.querySelector("h1");
-    const circleName = textOf(h1).replace(/\s*の商品一覧.*$/, "").trim();
+    const circleName = cleanCircleName(textOf(h1).replace(/\s*の商品一覧.*$/, "").trim());
     if (!circleName) return;
 
     const cards = [...document.querySelectorAll("ul.product-list-container > li.product-list-item.catalog-item-card")];

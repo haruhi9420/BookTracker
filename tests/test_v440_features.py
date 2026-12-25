@@ -31,17 +31,17 @@ from core.sync_engine import LocalFirstSyncEngine
 
 
 def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
-    assert app_mod.APP_VERSION == "4.4.1"
+    assert app_mod.APP_VERSION == "4.4.2"
     gas_text = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "4.4.1";' in gas_text
+    assert 'const GAS_VERSION = "4.4.2";' in gas_text
     assert "const COL_SERIES = 23;" in gas_text
     assert "function extractSeriesNameGas_" in gas_text
 
     manifest = json.loads((ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "4.4.1"
+    assert manifest["version"] == "4.4.2"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert "v4.4.1" in html
+    assert "v4.4.2" in html
     assert "bt_gas_version_unlocked" in html
 
     # 測試 set_cloud_gas_version 單一真相源可立刻清除舊版鎖定狀態
@@ -50,18 +50,18 @@ def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
         storage,
         gas_factory=lambda: None,
         cfg_loader=lambda: {},
-        expected_gas_version="4.4.1",
+        expected_gas_version="4.4.2",
     )
     engine.set_cloud_gas_version("4.3.2")
     st_old = engine.get_status()
     assert st_old["gas_version_locked"] is True
     assert st_old["sheet_version"] == "4.3.2"
 
-    engine.set_cloud_gas_version("4.4.1")
+    engine.set_cloud_gas_version("4.4.2")
     st_new = engine.get_status()
     assert st_new["gas_version_locked"] is False
     assert st_new["state"] != "upgrade_required"
-    assert st_new["sheet_version"] == "4.4.1"
+    assert st_new["sheet_version"] == "4.4.2"
 
 
 def test_v440_independent_series_column_24cols(tmp_path):
@@ -460,4 +460,248 @@ def test_v441_author_role_filter_and_commercial_wishlist_isolation():
     assert c0["wishlist_count"] == 1
     assert c0["owned_count"] == 0
     assert cat["summary"]["total_wishlist_doujin"] == 1
+
+
+def test_v442_clean_circle_name_and_commercial_imprint_classifier():
+    """v4.4.2：社團名剝除 (作品数:N) 雜訊、合併重複社團，並精準辨識 404 商業書系不誤傷真實同人社團。"""
+    from core.doujin import (
+        clean_circle_name,
+        is_commercial_imprint_name,
+        merge_doujin_circle_records,
+    )
+
+    assert clean_circle_name("測試社團A\xa0(作品数:64)") == "測試社團A"
+    assert clean_circle_name("測試社團B（作品数：33229）") == "測試社團B"
+    assert clean_circle_name("測試社團C (12作品)") == "測試社團C"
+    # 保留真正社團別名括號
+    assert clean_circle_name("範例社團(別名)") == "範例社團(別名)"
+
+    # 應辨識為商業書系／出版社
+    for pub in (
+        "GA文庫",
+        "電撃文庫",
+        "BAVEL COMICS",
+        "WANIMAGAZINE COMICS SPECIAL",
+        "メガストアコミックス",
+        "まんがタイムKRコミックス",
+        "まんがタイムKRコミックス フォワードシリーズ",
+        "MFC キューンシリーズ",
+        "メロンブックス (作品数:33229)",
+    ):
+        assert is_commercial_imprint_name(pub) is True, f"應判定為商業書系：{pub}"
+
+    # 絕不可誤傷真實同人社團
+    for real_circle in ("範例書店社團", "範例堂社團", "範例社團(別名出版)", "TEST_CIRCLE"):
+        assert is_commercial_imprint_name(real_circle) is False, f"不應誤判同人社團：{real_circle}"
+
+    # 使用者自訂白名單可即時擴充冷門商業書系
+    assert is_commercial_imprint_name("NICHE_BRAND_X") is False
+    assert is_commercial_imprint_name("NICHE_BRAND_X", extra_overrides=["NICHE_BRAND_X"]) is True
+
+    # 重複社團（無作品數＋有作品數）自動合併保留兩邊作者與 ID
+    merged, _, _ = merge_doujin_circle_records(
+        [
+            {"circle_name": "TEST_CIRCLE", "authors": ["繪師A"]},
+            {"circle_name": "TEST_CIRCLE (作品数:47)", "authors": ["繪師B"], "melon_circle_id": "9999"},
+        ],
+        [],
+    )
+    assert len(merged) == 1
+    assert merged[0]["circle_name"] == "TEST_CIRCLE"
+    assert set(merged[0]["authors"]) == {"繪師A", "繪師B"}
+    assert merged[0]["melon_circle_id"] == "9999"
+
+
+def test_v442_offline_sweep_and_promote_commercial_api(tmp_path, monkeypatch):
+    """v4.4.2：背景校正第 0 步離線清理 404 商業書系與 (作品数:N)，並支援一鍵改歸商業社永久記住。"""
+    import app as app_mod
+    from core.storage import LocalStorage
+
+    monkeypatch.setattr("core.paths.get_app_root", lambda: tmp_path)
+    monkeypatch.setattr("core.paths.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("core.paths.get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr("core.paths.get_logs_dir", lambda: tmp_path / "logs")
+    monkeypatch.setattr("core.config.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr(app_mod, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(app_mod, "get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr(app_mod, "get_logs_dir", lambda: tmp_path / "logs")
+
+    (tmp_path / "data").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "config.json").write_text(
+        json.dumps(
+            {
+                "gas_url": "https://script.google.com/macros/s/test/exec",
+                "local_first": {"enabled": True, "debounce_sec": 30},
+                "doujin_circles": [
+                    {"circle_name": "GA文庫", "authors": ["輕小說作者"]},
+                    {"circle_name": "メロンブックス (作品数:33229)", "authors": ["繪師M"]},
+                    {"circle_name": "測試社團X", "authors": ["繪師X1"]},
+                    {"circle_name": "測試社團X (作品数:42)", "authors": ["繪師X2"], "melon_circle_id": "777"},
+                    {"circle_name": "NICHE_IMPRINT", "authors": ["商業漫作者"]},
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    storage = LocalStorage(tmp_path / "data" / "booktracker.db")
+    flask_app = app_mod.create_app()
+    client = flask_app.test_client()
+    storage.set_kv(
+        "sheet_state",
+        {
+            "version": app_mod.APP_VERSION,
+            "revision": 5,
+            "purchased": [
+                {
+                    "書名": "測試輕小說 (01)",
+                    "集數": "1",
+                    "版本": "同人誌",
+                    "作者": "輕小說作者",
+                    "出版社": "GA文庫",
+                    "社團": "GA文庫",
+                    "書店來源": "Melonbooks",
+                    "連結": "",
+                    "系統ID": "bt_ga_01",
+                    "辨識鍵": "ga::1",
+                },
+                {
+                    "書名": "測試同人本 (01)",
+                    "集數": "1",
+                    "版本": "同人誌",
+                    "作者": "繪師X1",
+                    "出版社": "測試社團X (作品数:42)",
+                    "社團": "測試社團X (作品数:42)",
+                    "書店來源": "Melonbooks",
+                    "連結": "",
+                    "系統ID": "bt_dj_01",
+                    "辨識鍵": "dj::1",
+                },
+                {
+                    "書名": "冷門商業書系漫 (01)",
+                    "集數": "1",
+                    "版本": "同人誌",
+                    "作者": "商業漫作者",
+                    "出版社": "NICHE_IMPRINT",
+                    "社團": "NICHE_IMPRINT",
+                    "書店來源": "Melonbooks",
+                    "連結": "",
+                    "系統ID": "bt_niche_01",
+                    "辨識鍵": "niche::1",
+                },
+            ],
+            "wishlist": [],
+            "ebook_wishlist": [],
+            "tracked": [],
+        },
+    )
+
+    # 啟動背景校正（無連結時直接完成第 0 步離線大掃除）
+    r_sw = client.post("/api/doujin/start_local_audit")
+    assert r_sw.status_code == 200
+    sw_d = r_sw.get_json()
+    assert sw_d["ok"] is True
+    assert sw_d["sweep"]["fixed_commercial"] == 1
+    assert sw_d["sweep"]["cleaned_suffix"] == 1
+    assert sw_d["sweep"]["removed_circles"] == 2
+    assert sw_d["sweep"]["merged_circles"] == 1
+
+    st1 = storage.get_kv("sheet_state", {})
+    row_ga = next(r for r in st1["purchased"] if r["系統ID"] == "bt_ga_01")
+    row_dj = next(r for r in st1["purchased"] if r["系統ID"] == "bt_dj_01")
+    assert row_ga["社團"] == ""
+    assert row_ga["出版社"] == "GA文庫"
+    assert row_ga["版本"] == "普通版"
+    assert row_dj["社團"] == "測試社團X"
+    assert row_dj["出版社"] == "測試社團X"
+
+    # 一鍵將冷門商業書系改歸商業出版社
+    r_pr = client.post("/api/doujin/promote_commercial", json={"circle_name": "NICHE_IMPRINT"})
+    assert r_pr.status_code == 200
+    pr_d = r_pr.get_json()
+    assert pr_d["ok"] is True
+    assert pr_d["fixed_commercial"] == 1
+    assert pr_d["removed_circles"] == 1
+
+    st2 = storage.get_kv("sheet_state", {})
+    row_n = next(r for r in st2["purchased"] if r["系統ID"] == "bt_niche_01")
+    assert row_n["社團"] == ""
+    assert row_n["版本"] == "普通版"
+    cfg_now = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    assert "NICHE_IMPRINT" in cfg_now.get("commercial_imprint_overrides", [])
+    assert all(c["circle_name"] != "NICHE_IMPRINT" for c in cfg_now.get("doujin_circles", []))
+
+
+def test_v442_sync_engine_coalesces_14_batch_patches_into_safe_chunks(tmp_path):
+    """v4.4.2：14 筆 batch_patch（共 129 本）自動折疊合併並依上限安全切塊，徹底杜絕 GAS 鎖死風暴。"""
+    from core.storage import LocalStorage
+    from core.sync_engine import LocalFirstSyncEngine
+
+    storage = LocalStorage(tmp_path / "sync_coalesce.db")
+    storage.set_kv("sheet_state", {"version": "4.4.2", "revision": 10, "purchased": [], "wishlist": [], "ebook_wishlist": []})
+
+    sent_batches = []
+
+    class FakeGas:
+        def is_configured(self):
+            return True
+
+        def check_revision(self):
+            return {"version": "4.4.2", "revision": 10}
+
+        def get_changes_since(self, rev):
+            return {"changes": []}
+
+        def apply_sync_batch(self, ops, source="desktop"):
+            sent_batches.append(ops)
+            return {
+                "applied": len(ops),
+                "skipped_duplicates": 0,
+                "revision": 10 + len(sent_batches),
+                "results": [{"op_id": o.get("op_id"), "ok": True} for o in ops],
+            }
+
+        def get_state(self):
+            return {"version": "4.4.2", "revision": 12, "purchased": [], "wishlist": [], "ebook_wishlist": []}
+
+    engine = LocalFirstSyncEngine(
+        storage=storage,
+        gas_factory=lambda: FakeGas(),
+        cfg_loader=lambda: {"local_first": {"enabled": True, "debounce_sec": 30}},
+        expected_gas_version="4.4.2",
+    )
+
+    # 模擬 14 筆 batch_patch（共 129 本書）塞入 Outbox
+    seq = 0
+    for b_idx in range(14):
+        cnt = 9 if b_idx in (0, 4, 10) else (2 if b_idx == 13 else 10)
+        items = []
+        for _ in range(cnt):
+            seq += 1
+            items.append({
+                "sheet_type": "purchased",
+                "record_id": f"bt_rec_{seq:03d}",
+                "updates": {"author": f"作者{seq}"},
+            })
+        engine.enqueue({"op": "batch_patch", "sheet_type": "purchased", "items": items}, delay_override=30.0)
+
+    assert len(engine.get_outbox()) == 14
+
+    # 呼叫 flush_before_pull_or_heavy_op 應分 2 批安全沖刷完畢（第 1 批 ≤120 本，第 2 批剩餘 12 本）
+    res = engine.flush_before_pull_or_heavy_op()
+    assert res["ok"] is True
+    assert res["pending_count"] == 0
+    assert len(engine.get_outbox()) == 0
+    assert len(sent_batches) == 2
+    assert len(sent_batches[0]) == 1
+    assert len(sent_batches[0][0]["items"]) <= 120
+    assert len(sent_batches[0][0]["items"]) + len(sent_batches[1][0]["items"]) == 129
+
+    # 同步驗證 gas/Code.gs 已經合併改走 batchUpdateBooks_ 並升版 4.4.2
+    gs_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
+    assert 'const GAS_VERSION = "4.4.2";' in gs_src
+    assert "getProcessedOpIdSet_" in gs_src
+    assert "batchUpdateBooks_(flatItems)" in gs_src
+
 

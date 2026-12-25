@@ -61,6 +61,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "bg_crawl_idle_sec": 300,
     },
     "doujin_circles": [],
+    "commercial_imprint_overrides": [],
     "monthly_budget_limit": 0,
     "jpy_to_twd_rate": 0.21,
     "favorite_publishers": ["東立", "台灣角川", "青文", "台灣東販"],
@@ -348,6 +349,16 @@ def save_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
     raw_dc = merged.get("doujin_circles")
     if not isinstance(raw_dc, list):
         merged["doujin_circles"] = []
+    raw_cio = merged.get("commercial_imprint_overrides")
+    clean_cio = []
+    seen_cio = set()
+    if isinstance(raw_cio, list):
+        for item in raw_cio:
+            s_c = str(item or "").strip()
+            if s_c and s_c.lower() not in seen_cio:
+                seen_cio.add(s_c.lower())
+                clean_cio.append(s_c)
+    merged["commercial_imprint_overrides"] = clean_cio
     try:
         mbl = int(merged.get("monthly_budget_limit") or 0)
         merged["monthly_budget_limit"] = max(0, min(mbl, 10000000))
@@ -423,6 +434,7 @@ PORTABLE_RULE_KEYS = (
     "book_category_overrides",
     "doujin_settings",
     "doujin_circles",
+    "commercial_imprint_overrides",
     "monthly_budget_limit",
     "favorite_publishers",
     "enabled_scrapers",

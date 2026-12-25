@@ -2037,7 +2037,7 @@
       <div class="header-top-row">
         <div class="brand" style="margin-bottom:0;">
           📚 BookTracker 追書小幫手
-          <span id="header-version-badge" class="badge badge-blue" style="font-size:0.74rem;vertical-align:middle;">v4.4.1</span>
+          <span id="header-version-badge" class="badge badge-blue" style="font-size:0.74rem;vertical-align:middle;">v4.4.2</span>
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <button type="button" id="btn-sync-pill" class="sync-pill" onclick="handleSyncPillClick()" title="Local-First 雲端同步狀態（有待上傳變更時點擊立即推送）">🟢 已同步雲端</button>
@@ -4177,7 +4177,7 @@
       const data = await resp.json();
       if (!resp.ok || data.ok === false) {
         if (data && data.gas_version_mismatch) {
-          showGasVersionMismatchBanner(data.cloud_gas_version || "舊版", data.expected_gas_version || state.appVersion || "4.4.1");
+          showGasVersionMismatchBanner(data.cloud_gas_version || "舊版", data.expected_gas_version || state.appVersion || "4.4.2");
         }
         const err = new Error(data.error || `HTTP ${resp.status}`);
         err.payload = data;
@@ -10770,7 +10770,7 @@
       upgBanner.style.display = "flex";
       const tEl = document.getElementById("gas-upgrade-banner-title");
       if (tEl) {
-        tEl.textContent = `⛔ Google Apps Script 版本不符（雲端 v${cloudVer || "未知"} ≠ 主程式 v${expectedVer || state.appVersion || "4.4.1"}）— 已全面鎖定試算表改動！`;
+        tEl.textContent = `⛔ Google Apps Script 版本不符（雲端 v${cloudVer || "未知"} ≠ 主程式 v${expectedVer || state.appVersion || "4.4.2"}）— 已全面鎖定試算表改動！`;
       }
       const pill = document.getElementById("btn-sync-pill");
       if (pill) {
@@ -10789,7 +10789,7 @@
         }
         if (!code) return showToast("找不到 Code.gs 原始碼", true);
         await navigator.clipboard.writeText(code);
-        showToast(`📋 已複製最新版 Code.gs（v${state.appVersion || "4.4.1"}）！請貼入 Apps Script 並以「新版本」部署。`);
+        showToast(`📋 已複製最新版 Code.gs（v${state.appVersion || "4.4.2"}）！請貼入 Apps Script 並以「新版本」部署。`);
       } catch (e) {
         showToast("複製失敗：" + e.message, true);
       }
@@ -10804,7 +10804,7 @@
         if (res.matched) {
           try {
             localStorage.setItem("bt_gas_version_unlocked", JSON.stringify({
-              version: res.cloud_gas_version || state.appVersion || "4.4.1",
+              version: res.cloud_gas_version || state.appVersion || "4.4.2",
               ts: Date.now(),
             }));
           } catch (_) {}
@@ -12047,6 +12047,7 @@
             <td>
               <div class="row-act-wrap">
                 <button type="button" class="row-act-btn act-edit" onclick="fillDoujinFormFromRow(${idx})">✏️ 編輯</button>
+                <button type="button" class="row-act-btn" style="background:rgba(245,158,11,0.16);border-color:rgba(245,158,11,0.45);color:#fde68a;" onclick="promoteCircleToCommercial('${nameSafe}')" title="將此名稱永久歸類為商業出版社（清空 T 社團並歸位一般實體書架，未來不再誤判為同人社團）">🏢 改歸商業社</button>
                 ${!c.from_sheet_only ? `<button type="button" class="row-act-btn act-del" onclick="deleteDoujinCircle('${idSafe}','${nameSafe}')">🗑️</button>` : ""}
               </div>
             </td>
@@ -12091,6 +12092,20 @@
         showToast(`🗑️ 已移除社團「${name}」`);
         await loadDoujinOverview();
       } catch (e) { showToast(e.message, true); }
+    };
+
+    window.promoteCircleToCommercial = async (name) => {
+      if (!confirm(`確定將「${name}」永久改歸「🏢 商業出版社」嗎？\n\n系統將立即：\n• 把所有 T 社團為「${name}」的書籍清空社團、歸位一般實體書架（同人誌版改回普通版）\n• 從同人社團清單移出，並記住為商業出版社永不再誤判\n• 自動留存「♻️ 操作還原中心」快照可供救回`)) return;
+      try {
+        const res = await api("/api/doujin/promote_commercial", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ circle_name: name }),
+        });
+        showToast(`🏢 已將「${name}」改歸商業出版社（歸位 ${res.fixed_commercial || 0} 本書・移出 ${res.removed_circles || 0} 個社團設定）`);
+        await loadCachedSheetState();
+        await loadDoujinOverview();
+      } catch (e) { showToast("改歸失敗：" + e.message, true); }
     };
 
     document.getElementById("btn-dj-add-circle")?.addEventListener("click", async () => {
@@ -12223,7 +12238,7 @@
     };
 
     window.startLocalDoujinAudit = async () => {
-      if (!confirm("確定啟動「🧹 本機背景分段校正哈密瓜／虎之穴書單」嗎？\n\n系統將於背景每 10 本即時存檔一次：\n• 商業成人漫畫（頁面上寫 出版社／レーベル）→ 清空社團、歸位一般實體書架、移出同人設定表\n• 同人本（頁面上寫 サークル名）→ 過濾職稱偽作者並補齊真正繪師\n• 全面覆蓋無遮罩 R18 封面並留存「♻️ 操作還原中心」快照\n\n啟動後可自由切換分頁，畫面將自動即時刷新！")) return;
+      if (!confirm("確定啟動「🧹 本機背景分段校正哈密瓜／虎之穴書單」嗎？\n\n系統將先執行第 0 步離線大掃除，再背景每 10 本分段校正：\n• 自動剝除社團名尾端「(作品数:N)」雜訊並合併重複社團\n• 商業書系與 404 下架商業單行本（GA文庫、○○コミックス、メロンブックス 等）→ 清空社團、歸位一般實體書架\n• 同人本 → 過濾職稱偽作者並補齊繪師、覆蓋無遮罩 R18 封面並留存還原點\n\n啟動後可自由切換分頁，畫面將自動即時刷新！")) return;
       try {
         const res = await api("/api/doujin/start_local_audit", { method: "POST" });
         if (res.audit) {
