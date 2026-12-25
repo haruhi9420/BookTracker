@@ -31,19 +31,20 @@ from core.sync_engine import LocalFirstSyncEngine
 
 
 def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
-    assert app_mod.APP_VERSION == "4.9.0"
-    assert app_mod.REQUIRED_GAS_VERSION == "4.9.0"
+    assert app_mod.APP_VERSION == "4.10.0"
+    assert app_mod.REQUIRED_GAS_VERSION == "4.10.0"
     gas_text = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "4.9.0";' in gas_text
+    assert 'const GAS_VERSION = "4.10.0";' in gas_text
     assert "const COL_SERIES = 23;" in gas_text
     assert "const COL_SIGNED = 24;" in gas_text
+    assert "const COL_COMPLETED = 25;" in gas_text
     assert "function extractSeriesNameGas_" in gas_text
 
     manifest = json.loads((ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["version"] == "4.8.0"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert "v4.9.0" in html
+    assert "v4.10.0" in html
     assert "bt_gas_version_unlocked" in html
 
     # 測試 set_cloud_gas_version 單一真相源可立刻清除舊版鎖定狀態
@@ -129,9 +130,10 @@ def test_v440_independent_series_column_24cols(tmp_path):
     wb = openpyxl.load_workbook(out_xlsx)
     ws_pur = wb["已購買清單(新)"]
     headers = [ws_pur.cell(1, c).value for c in range(1, ws_pur.max_column + 1)]
-    assert len(headers) == 25
+    assert len(headers) == 26
     assert headers[23] == "系列名"
     assert headers[24] == "簽名書"
+    assert headers[25] == "完結"
     assert ws_pur.cell(2, 24).value == "測試幻想編年史"
 
 
@@ -943,10 +945,10 @@ def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, mo
     import app as app_mod_local
     import time as _time
 
-    assert app_mod_local.APP_VERSION == "4.9.0"
-    assert app_mod_local.REQUIRED_GAS_VERSION == "4.9.0"
+    assert app_mod_local.APP_VERSION == "4.10.0"
+    assert app_mod_local.REQUIRED_GAS_VERSION == "4.10.0"
     gs_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "4.9.0";' in gs_src
+    assert 'const GAS_VERSION = "4.10.0";' in gs_src
 
     monkeypatch.setattr("core.paths.get_app_root", lambda: tmp_path)
     monkeypatch.setattr("core.paths.get_config_path", lambda: tmp_path / "config.json")
@@ -978,7 +980,7 @@ def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, mo
     st = LocalStorage(tmp_path / "data" / "booktracker.db")
     assert st.get_kv("sheet_state") is None or True
     st.set_kv("sheet_state", {
-        "version": "4.9.0",
+        "version": "4.10.0",
         "revision": 3,
         "purchased": [
             {
@@ -1158,7 +1160,7 @@ def test_v450_commercial_theme_calendar_mobile_parity_and_signed_badge():
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for marker in (
-        'const GAS_VERSION = "4.9.0";',
+        'const GAS_VERSION = "4.10.0";',
         "function mobileDeleteBook(",
         "series_statuses: seriesStatuses",
         "toggleMobileTheme",
@@ -1170,11 +1172,11 @@ def test_v450_commercial_theme_calendar_mobile_parity_and_signed_badge():
         "mrel-special",
         "fmtDualCurrencyMob",
         "deleteBookFromModal",
-        "儲存變更至雲端 25 欄",
+        "儲存變更至雲端 26 欄",
     ):
         assert marker in gas_src, f"gas/Code.gs 缺少 v4.5.0 標記：{marker}"
-    # 確認 mobileQuickAddBook 寫入完整 25 欄（含 seriesName 與 signedBook）
-    assert 'mediaType, "", "", "", "", "", circle, cleanIsbn, t, recId, seriesName, signedBook' in gas_src
+    # 確認 mobileQuickAddBook 寫入完整 26 欄（含 seriesName、signedBook 與 completedBook）
+    assert 'mediaType, "", "", "", "", "", circle, cleanIsbn, t, recId, seriesName, signedBook, completedBook' in gas_src
 
 
 def test_v451_custom_cover_protection_and_fast_commercial_backfill(tmp_path, monkeypatch):
@@ -1202,7 +1204,7 @@ def test_v451_custom_cover_protection_and_fast_commercial_backfill(tmp_path, mon
     dj_ckey = cover_key_for_book(isbn="", book_key="dj::3", title="測試同人本", record_id="bt_d3")
     st.set_kv("custom_cover_keys", [manual_ckey])
     st.set_kv("sheet_state", {
-        "version": "4.9.0",
+        "version": "4.10.0",
         "revision": 10,
         "purchased": [
             {
@@ -1307,7 +1309,7 @@ def test_v460_four_commercial_themes_and_layout_system():
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for marker in (
-        'const GAS_VERSION = "4.9.0";',
+        'const GAS_VERSION = "4.10.0";',
         "html[data-style='eslite']",
         "html[data-style='linear']",
         "html[data-style='bookwalker']",
@@ -1351,7 +1353,7 @@ def test_v470_unified_category_sync_and_multi_field_batch_edit(tmp_path, monkeyp
 
     st = LocalStorage(tmp_path / "data" / "booktracker.db")
     st.set_kv("sheet_state", {
-        "version": "4.9.0",
+        "version": "4.10.0",
         "revision": 20,
         "purchased": [
             {
@@ -1451,7 +1453,7 @@ def test_v470_unified_category_sync_and_multi_field_batch_edit(tmp_path, monkeyp
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for marker in (
-        'const GAS_VERSION = "4.9.0";',
+        'const GAS_VERSION = "4.10.0";',
         "book_category_overrides: bookCatOverrides",
         "series_category_overrides: seriesCatOverrides",
         "parseMobileNoteCat",
@@ -1482,7 +1484,7 @@ def test_v480_tw_bookstores_extension_and_version_decoupling(tmp_path, monkeypat
 
     st = LocalStorage(tmp_path / "data" / "booktracker.db")
     st.set_kv("sheet_state", {
-        "version": "4.9.0",
+        "version": "4.10.0",
         "revision": 30,
         "purchased": [
             {
@@ -1617,7 +1619,7 @@ def test_v490_signed_book_col_and_commercial_affixes(tmp_path, monkeypatch):
     assert f_plain["signed_book"] == "" and f_plain["is_signed"] is False
 
     sheet_seed = {
-        "version": "4.9.0",
+        "version": "4.10.0",
         "revision": 40,
         "purchased": [
             {
@@ -1651,7 +1653,7 @@ def test_v490_signed_book_col_and_commercial_affixes(tmp_path, monkeypatch):
     wb_490 = openpyxl.load_workbook(out_xlsx_490)
     ws_pur_490 = wb_490["已購買清單(新)"]
     hdrs_490 = [ws_pur_490.cell(1, c).value for c in range(1, ws_pur_490.max_column + 1)]
-    assert len(hdrs_490) == 25 and hdrs_490[24] == "簽名書"
+    assert len(hdrs_490) == 26 and hdrs_490[24] == "簽名書" and hdrs_490[25] == "完結"
     assert ws_pur_490.cell(4, 25).value == "是"
 
     # 2. 驗證商業書候選偵測排除同人本與純集數 (01)
@@ -1737,7 +1739,7 @@ def test_v490_signed_book_col_and_commercial_affixes(tmp_path, monkeypatch):
     # 6. 驗證桌面前端與手機端 v4.9.0 關鍵 UI／同步標記
     html_src = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     for marker in (
-        "v4.9.0",
+        "v4.10.0",
         'id="eb-signed-book"',
         'id="be-signed-book"',
         'id="btn-shelf-signed-only"',
@@ -1752,14 +1754,181 @@ def test_v490_signed_book_col_and_commercial_affixes(tmp_path, monkeypatch):
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for marker in (
-        'const GAS_VERSION = "4.9.0";',
+        'const GAS_VERSION = "4.10.0";',
         "const COL_SIGNED = 24;",
+        "const COL_COMPLETED = 25;",
         "function normalizeSignedJs_(",
+        "function normalizeCompletedJs_(",
+        "function isFinalVolumeTitleJs_(",
         "commercial_affix_rules",
         "isMobileSignedBook",
+        "isMobileCompletedBook",
         "id='ed-signed'",
+        "id='ed-completed'",
     ):
-        assert marker in gas_src, f"gas/Code.gs 缺少 v4.9.0 標記：{marker}"
+        assert marker in gas_src, f"gas/Code.gs 缺少 v4.9.0/v4.10.0 標記：{marker}"
+
+
+def test_v4100_completed_col_tracked_prune_and_merged_col(tmp_path, monkeypatch):
+    """v4.10.0：驗證 26 欄獨立 Z 完結（含單行本(全)自動偵測、整理前永久鎖存防遺失）、9 欄追蹤系列（獨立 I 已合併舊名稱＋100%純個人備註）、徹底清除 0 本幽靈追蹤列，以及斷集偵測嚴格忽略舊已購買。"""
+    import app as app_mod_local
+    from core.analytics import detect_volume_gaps, export_sheets_to_xlsx
+    from core.normalizer import extract_row_structured_fields, is_final_volume_title
+
+    # 1. 驗證 is_final_volume_title 同時涵蓋單行本 (全)／【全】／全一冊 與一般完結標記
+    for t_yes in (
+        "星海短篇集 (全)",
+        "星海短篇集（全）",
+        "星海短篇集【全】",
+        "星海短篇集 全一冊",
+        "蒼藍劍紀 (13)完",
+        "蒼藍劍紀 (12) END",
+        "蒼藍劍紀 完結篇",
+        "蒼藍劍紀 最終卷",
+    ):
+        assert is_final_volume_title(t_yes) is True, f"應判為完結：{t_yes}"
+    assert is_final_volume_title("蒼藍劍紀 (01)") is False
+
+    f_comp = extract_row_structured_fields({"書名": "蒼藍劍紀 (13)", "完結": "是"})
+    assert f_comp["completed_book"] == "是" and f_comp["is_completed"] is True
+    f_auto_full = extract_row_structured_fields({"書名": "短篇傑作選 (全)", "完結": ""})
+    assert f_auto_full["is_completed"] is True
+
+    # 2. 驗證 build_sheet_index：自動清除 0 本幽靈舊追蹤列、僅保留手動新增空列、純淨備註不混入系統標籤、獨立 merged_aliases_str
+    ghost_state = {
+        "purchased": [
+            {"書名": "銀月紀事 (01)", "系列名": "銀月紀事", "完結": "", "系統ID": "bt_g1"},
+            {"書名": "銀月紀事 (02)完", "系列名": "銀月紀事", "完結": "是", "系統ID": "bt_g2"},
+        ],
+        "wishlist": [],
+        "ebook_wishlist": [],
+        "tracked": [
+            # 改名前遺留的 0 本幽靈列（來源為已購買清單(新)）→ 必須被自動清除！
+            {"啟用追蹤": True, "系列名": "銀月紀事 END", "追蹤來源": "已購買清單(新)", "備註": ""},
+            {"啟用追蹤": True, "系列名": "銀月紀事 愛藏版", "追蹤來源": "舊已購買", "備註": ""},
+            # 使用者真正手動新增的空系列 → 必須保留！
+            {"啟用追蹤": True, "系列名": "未來想追的新作", "追蹤來源": "手動新增", "備註": "明年上市 [已巡視]"},
+            # 既有主系列帶舊系統標籤 → 還原為 100% 純個人備註！
+            {"啟用追蹤": True, "系列名": "銀月紀事", "追蹤來源": "已購買清單(新)", "備註": "神作必收 [已合併: 銀月紀事副標] [已巡視]"},
+        ],
+    }
+    idx = build_sheet_index(
+        ghost_state,
+        series_aliases={"銀月紀事副標": "銀月紀事"},
+        reviewed_series=["銀月紀事"],
+    )
+    t_names = [x["series_name"] for x in idx["tracked_list"]]
+    assert "銀月紀事" in t_names
+    assert "未來想追的新作" in t_names
+    assert "銀月紀事 END" not in t_names
+    assert "銀月紀事 愛藏版" not in t_names
+
+    tr_main = next(x for x in idx["tracked_list"] if x["series_name"] == "銀月紀事")
+    assert tr_main["note"] == "神作必收"
+    assert "[已合併" not in tr_main["note"] and "[已巡視]" not in tr_main["note"]
+    assert tr_main["merged_aliases"] == ["銀月紀事副標"]
+    assert tr_main["merged_aliases_str"] == "銀月紀事副標"
+    assert tr_main["has_completed_book"] is True
+    assert tr_main["is_reviewed"] is True
+
+    tr_manual = next(x for x in idx["tracked_list"] if x["series_name"] == "未來想追的新作")
+    assert tr_manual["note"] == "明年上市" and tr_manual["is_reviewed"] is True
+
+    # 3. 驗證斷集偵測嚴格遵守 extra_sheet_roles["已購買"] == "ignore"
+    gap_state = {
+        "purchased": [{"書名": "測試連載 (01)", "系列名": "測試連載"}],
+        "wishlist": [],
+        "ebook_wishlist": [],
+        "legacy_bought_titles": ["測試連載 (04)"],
+    }
+    gaps_with_legacy = detect_volume_gaps(gap_state, extra_sheet_roles={})
+    assert len(gaps_with_legacy) == 1 and gaps_with_legacy[0]["missing_vols"] == [2, 3]
+    gaps_ignored = detect_volume_gaps(gap_state, extra_sheet_roles={"已購買": "ignore"})
+    assert gaps_ignored == []
+
+    # 4. 驗證書名整理／前後綴批次刪除前自動永久鎖存第 26 欄「Z 完結 = 是」，即使新書名移除「完結」也不遺失
+    (tmp_path / "data").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "logs").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "config.json").write_text("{}", encoding="utf-8")
+
+    monkeypatch.setattr("core.paths.get_app_root", lambda: tmp_path)
+    monkeypatch.setattr("core.paths.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("core.paths.get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr("core.paths.get_logs_dir", lambda: tmp_path / "logs")
+    monkeypatch.setattr("core.config.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("core.cover_vault.get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr(app_mod_local, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(app_mod_local, "get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr(app_mod_local, "get_logs_dir", lambda: tmp_path / "logs")
+
+    st = LocalStorage(tmp_path / "data" / "booktracker.db")
+    st.set_kv("sheet_state", {
+        "version": "4.10.0",
+        "revision": 50,
+        "purchased": [
+            {
+                "書名": "白銀誓約 (10) 完結篇", "系列名": "白銀誓約 完結篇", "集數": "10",
+                "版本": "普通版", "出版社": "東立", "載體類型": "實體書", "完結": "",
+                "ISBN": "9786263333331", "辨識鍵": "silverp::10", "系統ID": "bt_end1",
+            },
+            {
+                "書名": "白銀誓約 (09)", "系列名": "白銀誓約", "集數": "9",
+                "版本": "普通版", "出版社": "東立", "載體類型": "實體書", "完結": "",
+                "ISBN": "9786263333330", "辨識鍵": "silverp::9", "系統ID": "bt_end0",
+            },
+        ],
+        "wishlist": [],
+        "ebook_wishlist": [],
+        "tracked": [
+            {"啟用追蹤": True, "系列名": "白銀誓約 完結篇", "追蹤來源": "已購買清單(新)", "備註": ""},
+            {"啟用追蹤": True, "系列名": "白銀誓約", "追蹤來源": "已購買清單(新)", "備註": ""},
+        ],
+    })
+
+    flask_app = app_mod_local.create_app()
+    client = flask_app.test_client()
+
+    # 批次移除後綴「完結篇」後：書名變乾淨、系列名合併、追蹤列縮減為 1 個、且 Z 完結欄永久鎖存為 "是"！
+    r_prev = client.post("/api/books/affix/preview_strip", json={
+        "sheet_types": ["purchased"],
+        "suffixes": ["完結篇"],
+    }).get_json()
+    assert r_prev["ok"] is True and r_prev["count"] == 1
+    assert r_prev["items"][0]["new_title"] == "白銀誓約 (10)"
+
+    r_com = client.post("/api/books/affix/commit_strip", json={
+        "local_first": True,
+        "sync_series": True,
+        "items": r_prev["items"],
+    }).get_json()
+    assert r_com["ok"] is True and r_com["tracked_count"] == 1
+    after = st.get_kv("sheet_state")
+    assert after["purchased"][0]["書名"] == "白銀誓約 (10)"
+    assert after["purchased"][0]["系列名"] == "白銀誓約"
+    assert after["purchased"][0]["完結"] == "是"
+    assert len(after["tracked"]) == 1 and after["tracked"][0]["系列名"] == "白銀誓約"
+
+    # 驗證單筆／批次 API 可手動開關 Z 完結
+    r_b = client.post("/api/sheet/batch_update_books", json={
+        "sheet_type": "purchased",
+        "completed_book": "是",
+        "items": [{"record_id": "bt_end0", "book_key": "silverp::9", "orig_title": "白銀誓約 (09)"}],
+    }).get_json()
+    assert r_b["ok"] is True and st.get_kv("sheet_state")["purchased"][1]["完結"] == "是"
+
+    # 驗證 Excel 匯出含 26 欄「完結」與 9 欄追蹤系列「已合併舊名稱」
+    out_xlsx = tmp_path / "export_v4100.xlsx"
+    export_sheets_to_xlsx(st.get_kv("sheet_state"), out_xlsx)
+    wb = openpyxl.load_workbook(out_xlsx)
+    ws_tr = wb["追蹤系列"]
+    tr_hdrs = [ws_tr.cell(1, c).value for c in range(1, ws_tr.max_column + 1)]
+    assert len(tr_hdrs) == 9 and tr_hdrs[8] == "已合併舊名稱"
+
+    # 驗證前端 UI 標記完整
+    html_src = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    for m in ('id="eb-completed-book"', 'id="be-completed-book"', 'id="btn-shelf-completed-only"', 'id="btn-pur-completed-only"', "isRowCompletedBookJs", "<th>已合併舊名稱</th>"):
+        assert m in html_src, f"web/index.html 缺少 v4.10.0 標記：{m}"
+
 
 
 

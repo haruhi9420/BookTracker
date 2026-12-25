@@ -157,13 +157,23 @@ def normalize_publisher(raw_publisher: str) -> str:
 
 
 def is_final_volume_title(title: str) -> bool:
-    """判斷書名是否標示為完結卷（例如 (13)完、(12)END、完結篇、最終卷，排除單行本(全)以免混淆）。"""
+    """判斷書名是否標示為完結卷或單行本完結（例如 (13)完、(12)END、(完)、【完】、完結、完結篇、最終卷、最終回、以及單行本 (全)／【全】／全一冊）。"""
     s = unicodedata.normalize("NFKC", str(title or "")).strip()
     if not s:
         return False
-    if re.search(r"(?:\(\s*\d+\s*\)\s*完|\(\s*\d+\s*完\s*\)|\d+\s*完(?:\s|$|【|\[|\()|\(\s*完\s*\)|\bEND\b|完結篇|最終卷|最終回)", s, re.IGNORECASE):
+    if re.search(
+        r"(?:\(\s*\d+\s*\)\s*完|\(\s*\d+\s*完\s*\)|\d+\s*完(?:\s|$|【|\[|\()|\(\s*完\s*\)|【\s*完\s*】|\[\s*完\s*\]|\(\s*全\s*\)|【\s*全\s*】|\[\s*全\s*\]|全[一1][冊册卷]|\bEND\b|完結|最終卷|最終回)",
+        s,
+        re.IGNORECASE,
+    ):
         return True
     return False
+
+
+def normalize_completed_flag(val: Any) -> str:
+    """正規化獨立第 26 欄「Z 完結」值：統一輸出 '是' 或 ''。"""
+    s = str(val or "").strip().lower()
+    return "是" if s in ("是", "true", "1", "yes", "y", "完", "完結", "全") else ""
 
 
 _JPY_STORE_RE = re.compile(r"(?:melonbooks|メロンブックス|哈密瓜|toranoana|とらのあな|虎之穴|bookwalker\.jp|booth\.pm|dlsite|comic\s*zin|同人)", re.IGNORECASE)
@@ -370,6 +380,11 @@ def extract_row_structured_fields(row: Dict[str, Any]) -> Dict[str, Any]:
         "series_name": str(row.get("系列名") or row.get("series_name") or "").strip(),
         "signed_book": "是" if str(row.get("簽名書") or row.get("signed_book") or "").strip().lower() in ("是", "true", "1", "yes", "y", "簽名", "簽名書") else "",
         "is_signed": str(row.get("簽名書") or row.get("signed_book") or "").strip().lower() in ("是", "true", "1", "yes", "y", "簽名", "簽名書"),
+        "completed_book": normalize_completed_flag(row.get("完結") or row.get("completed_book") or ""),
+        "is_completed": bool(
+            normalize_completed_flag(row.get("完結") or row.get("completed_book") or "")
+            or is_final_volume_title(str(row.get("書名") or row.get("title") or ""))
+        ),
         "is_jpy": is_jpy_book(row),
         "cover_url": cover_url,
         "clean_note": legacy["clean_note"],

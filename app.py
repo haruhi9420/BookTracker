@@ -97,6 +97,7 @@ from core.normalizer import (
     generate_record_id,
     get_row_series_name,
     is_final_volume_title,
+    normalize_completed_flag,
     normalize_isbn,
     normalize_publisher,
     parse_book_note_tags,
@@ -129,10 +130,10 @@ from core.storage import LocalStorage
 from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible, is_gas_version_exact_match
 from core.tray import start_system_tray
 
-APP_VERSION = "4.9.0"
+APP_VERSION = "4.10.0"
 # 嚴格所需最新雲端 GAS 版號（獨立於 APP_VERSION：僅在 gas/Code.gs 實際有改動時才進版；
 # 兩端各自維持最新代號即可安全放行，不強迫未改 Code.gs 時也要同版號重貼！）
-REQUIRED_GAS_VERSION = "4.9.0"
+REQUIRED_GAS_VERSION = "4.10.0"
 
 # 背景長任務狀態（例如批量補齊舊書資訊）
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -1028,6 +1029,10 @@ def create_app() -> Flask:
             b["media_type"] = inc_mt
             ser_val = str(b.get("series_name") or b.get("系列名") or "").strip() or parse_book_title(title).series_name
             b["series_name"] = ser_val
+            signed_val = "是" if str(b.get("signed_book") or b.get("簽名書") or "").strip().lower() in ("是", "true", "1", "yes", "y", "簽名", "簽名書") else ""
+            comp_val = normalize_completed_flag(b.get("completed_book") or b.get("完結") or b.get("is_completed") or "") or ("是" if is_final_volume_title(title) else "")
+            b["signed_book"] = signed_val
+            b["completed_book"] = comp_val
             new_row = {
                 "購買日期": str(b.get("purchased_date") or today_str),
                 "書名": title,
@@ -1053,6 +1058,8 @@ def create_app() -> Flask:
                 "辨識鍵": bk,
                 "系統ID": rec_id,
                 "系列名": ser_val,
+                "簽名書": signed_val,
+                "完結": comp_val,
             }
             pur_rows.append(new_row)
             by_key[bk] = new_row
@@ -1097,6 +1104,10 @@ def create_app() -> Flask:
             b["media_type"] = mt
             ser_val = str(b.get("series_name") or b.get("系列名") or "").strip() or parse_book_title(title).series_name
             b["series_name"] = ser_val
+            signed_val = "是" if str(b.get("signed_book") or b.get("簽名書") or "").strip().lower() in ("是", "true", "1", "yes", "y", "簽名", "簽名書") else ""
+            comp_val = normalize_completed_flag(b.get("completed_book") or b.get("完結") or b.get("is_completed") or "") or ("是" if is_final_volume_title(title) else "")
+            b["signed_book"] = signed_val
+            b["completed_book"] = comp_val
             row = {
                 "已購買": False,
                 "書名": title,
@@ -1122,6 +1133,8 @@ def create_app() -> Flask:
                 "辨識鍵": bk,
                 "系統ID": rec_id,
                 "系列名": ser_val,
+                "簽名書": signed_val,
+                "完結": comp_val,
             }
             cache_k = "ebook_wishlist" if tgt == "ebook" else "wishlist"
             state_obj.setdefault(cache_k, []).append(row)
@@ -3861,6 +3874,7 @@ def create_app() -> Flask:
             "book_key": "辨識鍵",
             "series_name": "系列名",
             "signed_book": "簽名書",
+            "completed_book": "完結",
         }
         orig_row_snap = None
         matched_row = None
@@ -3887,6 +3901,14 @@ def create_app() -> Flask:
         new_title_val = str(updates.get("title") or orig_title or "").strip()
         new_bk_val = str(updates.get("book_key") or book_key or new_title_val).strip()
 
+        if "completed_book" in updates:
+            updates["completed_book"] = normalize_completed_flag(updates.get("completed_book"))
+        elif (
+            matched_row is not None
+            and not normalize_completed_flag(matched_row.get("完結"))
+            and is_final_volume_title(str(updates.get("title") or orig_title or ""))
+        ):
+            updates["completed_book"] = "是"
         use_local_first = (
             bool(data.get("local_first"))
             or (sync_engine.is_enabled() and is_gas_v4_compatible(str(state.get("version") or "")))
@@ -4294,6 +4316,7 @@ def create_app() -> Flask:
         series_name = data.get("series_name")
         edition = data.get("edition")
         signed_book = data.get("signed_book")
+        completed_book = data.get("completed_book")
         if not items or not isinstance(items, list):
             return jsonify({"ok": False, "error": "請先勾選至少一本書籍"}), 400
         if book_category is not None:
@@ -4324,6 +4347,7 @@ def create_app() -> Flask:
             ("series_name", "系列名"),
             ("edition", "版本"),
             ("signed_book", "簽名書"),
+            ("completed_book", "完結"),
         )
 
         for it in items:
@@ -4387,6 +4411,8 @@ def create_app() -> Flask:
             if signed_book is not None:
                 sb_raw = str(signed_book).strip().lower()
                 updates["signed_book"] = "是" if sb_raw in ("是", "true", "1", "yes", "y", "signed", "簽名", "簽名書") else ""
+            if completed_book is not None:
+                updates["completed_book"] = normalize_completed_flag(completed_book)
             if book_category is not None:
                 base_note_for_cat = str(updates.get("note") if "note" in updates else cur_note)
                 updates["note"] = update_book_note_tags(
@@ -5244,9 +5270,24 @@ def create_app() -> Flask:
                         legacy["extra_sheets"] = ex_res["extra_sheets"]
                 except Exception:
                     pass
-            storage.set_kv("sheet_state", state)
             storage.set_kv("legacy_data", legacy)
             index = _build_index_for_cfg(cfg, state, legacy)
+            today_str = datetime.now().strftime("%Y-%m-%d")
+            state["tracked"] = [
+                {
+                    "啟用追蹤": bool(t.get("enabled", True)),
+                    "系列名": t.get("series_name") or "",
+                    "目前最高集數": t.get("max_volume_label") or "",
+                    "追蹤來源": t.get("sources") or "",
+                    "待買冊數": int(t.get("wishlist_count") or 0),
+                    "已買冊數": int(t.get("bought_count") or 0),
+                    "最新更新日": today_str,
+                    "備註": t.get("note") or "",
+                    "已合併舊名稱": t.get("merged_aliases_str") or "",
+                }
+                for t in (index.get("tracked_list") or [])
+            ]
+            storage.set_kv("sheet_state", state)
             res = gas.sync_tracked_series(index["tracked_list"])
             logger.success("試算表", "tracked.sync.done", f"已重新彙整並同步 {len(index['tracked_list'])} 個追蹤系列至試算表")
             return jsonify({"ok": True, "result": res, "tracked_list": index["tracked_list"]})
@@ -6514,6 +6555,9 @@ def create_app() -> Flask:
                 "book_key": new_book_key,
                 "series_name": new_series,
             }
+            # v4.10.0：書名一致化整理改名前先自動偵測原書名是否含完結／(全) 字樣，永久鎖存至第 26 欄「Z 完結」
+            if is_final_volume_title(orig_title) or is_final_volume_title(new_title):
+                updates["completed_book"] = "是"
             # v3.0.5：採單次原子請求 batch_normalize_and_delete，於記憶體同時定位刪除與更新，保留精準 row_num！
             gas_items.append({
                 "sheet_type": stype,
@@ -6610,17 +6654,23 @@ def create_app() -> Flask:
                 pre_upd_indices[st_k].add(hit_u)
                 r_orig = rows[hit_u]
                 upd = pspec["updates"]
+                if normalize_completed_flag(r_orig.get("完結")) == "是":
+                    upd["completed_book"] = "是"
+                rev_u_norm: Dict[str, Any] = {
+                    "title": str(r_orig.get("書名") or pspec.get("orig_title") or ""),
+                    "volume_label": str(r_orig.get("集數") or ""),
+                    "edition": str(r_orig.get("版本") or "普通版"),
+                    "book_key": str(r_orig.get("辨識鍵") or pspec.get("book_key") or ""),
+                    "series_name": str(r_orig.get("系列名") or ""),
+                }
+                if "completed_book" in upd:
+                    rev_u_norm["completed_book"] = normalize_completed_flag(r_orig.get("完結"))
                 snap_revert_updates.append({
                     "sheet_type": st_k,
                     "book_key": upd["book_key"],
                     "orig_title": upd["title"],
                     "orig_isbn": normalize_isbn(str(r_orig.get("ISBN") or pspec.get("orig_isbn") or "")),
-                    "updates": {
-                        "title": str(r_orig.get("書名") or pspec.get("orig_title") or ""),
-                        "volume_label": str(r_orig.get("集數") or ""),
-                        "edition": str(r_orig.get("版本") or "普通版"),
-                        "book_key": str(r_orig.get("辨識鍵") or pspec.get("book_key") or ""),
-                    },
+                    "updates": rev_u_norm,
                 })
 
         try:
@@ -6660,6 +6710,8 @@ def create_app() -> Flask:
                         rows[hit_i]["辨識鍵"] = upd["book_key"]
                         if upd.get("series_name"):
                             rows[hit_i]["系列名"] = upd["series_name"]
+                        if upd.get("completed_book"):
+                            rows[hit_i]["完結"] = upd["completed_book"]
 
             latest_rev = upd_res.get("revision") or del_res.get("revision")
             if latest_rev:
@@ -6709,9 +6761,25 @@ def create_app() -> Flask:
                 if cleaned_aliases:
                     cfg = save_config({"series_aliases": next_aliases})
 
-            # 重新彙整追蹤系列並選擇性同步至 Google 試算表「追蹤系列」分頁
+            # 重新彙整追蹤系列並同步更新本機 state["tracked"]（立即清除 0 本舊追蹤列）與雲端試算表
             legacy_now = storage.get_kv("legacy_data")
             idx = _build_index_for_cfg(cfg, state, legacy_now)
+            today_str_n = datetime.now().strftime("%Y-%m-%d")
+            state["tracked"] = [
+                {
+                    "啟用追蹤": bool(t.get("enabled", True)),
+                    "系列名": t.get("series_name") or "",
+                    "目前最高集數": t.get("max_volume_label") or "",
+                    "追蹤來源": t.get("sources") or "",
+                    "待買冊數": int(t.get("wishlist_count") or 0),
+                    "已買冊數": int(t.get("bought_count") or 0),
+                    "最新更新日": today_str_n,
+                    "備註": t.get("note") or "",
+                    "已合併舊名稱": t.get("merged_aliases_str") or "",
+                }
+                for t in (idx.get("tracked_list") or [])
+            ]
+            _save_sheet_state_with_meta(state)
             tracked_synced = False
             if sync_tracked and gas.is_configured():
                 try:
@@ -7072,6 +7140,7 @@ def create_app() -> Flask:
             legacy,
             series_statuses=cfg.get("series_statuses") or {},
             series_aliases=cfg.get("series_aliases") or {},
+            extra_sheet_roles=cfg.get("extra_sheet_roles") or {},
         )
         upcoming = compute_upcoming_releases(state, latest.get("books") or [], days_ahead=14, vip_cfg=cfg.get("vip_watch"))
         health = storage.get_scraper_health()
@@ -10933,6 +11002,11 @@ def create_app() -> Flask:
                 if next_ser:
                     updates["series_name"] = next_ser
 
+            old_comp = normalize_completed_flag(matched_row.get("完結")) if matched_row is not None else ""
+            should_lock_comp = bool(old_comp == "是" or is_final_volume_title(orig_title) or is_final_volume_title(new_title))
+            if should_lock_comp:
+                updates["completed_book"] = "是"
+
             gas_items.append({
                 "sheet_type": st_code,
                 "record_id": final_rid,
@@ -10950,6 +11024,9 @@ def create_app() -> Flask:
                 if sync_series and next_ser:
                     matched_row["系列名"] = next_ser
                     rev_u["series_name"] = old_ser
+                if should_lock_comp:
+                    matched_row["完結"] = "是"
+                    rev_u["completed_book"] = old_comp
                 revert_updates.append({
                     "sheet_type": st_code,
                     "record_id": final_rid,
@@ -10966,6 +11043,22 @@ def create_app() -> Flask:
             cfg_now = load_config()
             idx_now = _build_index_for_cfg(cfg_now, st_obj, storage.get_kv("legacy_data"))
             tracked_list = idx_now.get("tracked_list") or []
+            today_str_s = datetime.now().strftime("%Y-%m-%d")
+            st_obj["tracked"] = [
+                {
+                    "啟用追蹤": bool(t.get("enabled", True)),
+                    "系列名": t.get("series_name") or "",
+                    "目前最高集數": t.get("max_volume_label") or "",
+                    "追蹤來源": t.get("sources") or "",
+                    "待買冊數": int(t.get("wishlist_count") or 0),
+                    "已買冊數": int(t.get("bought_count") or 0),
+                    "最新更新日": today_str_s,
+                    "備註": t.get("note") or "",
+                    "已合併舊名稱": t.get("merged_aliases_str") or "",
+                }
+                for t in tracked_list
+            ]
+            _save_sheet_state_with_meta(st_obj)
             if get_gas().is_configured():
                 def _bg_sync_t(tl=list(tracked_list)):
                     try:

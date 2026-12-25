@@ -680,12 +680,14 @@ def detect_volume_gaps(
     legacy_data: Optional[Dict[str, Any]] = None,
     series_statuses: Optional[Dict[str, str]] = None,
     series_aliases: Optional[Dict[str, str]] = None,
+    extra_sheet_roles: Optional[Dict[str, str]] = None,
 ) -> List[Dict[str, Any]]:
     """
-    掃描所有藏書分頁，自動套用系列別名合併與「已棄坑／暫緩」排除，
+    掃描所有藏書分頁，自動套用系列別名合併與「已棄坑／暫緩」排除（v4.10.0 同步嚴格遵守 extra_sheet_roles 對舊「已購買」之忽略設定），
     揪出同系列中「缺少的中間集數」（例如已收 1,2,3,5 -> 提示缺少第 4 集）。
     """
     st = sheet_state or {}
+    roles_map: Dict[str, str] = dict(extra_sheet_roles or {})
     series_data: Dict[str, Dict[str, Any]] = {}
     status_lookup: Dict[str, str] = {}
     for k, v in (series_statuses or {}).items():
@@ -732,11 +734,12 @@ def detect_volume_gaps(
         _add(str(r.get("書名") or ""), _extract_int_vols(r), str(r.get("出版社") or ""), "wishlist", str(r.get("系列名") or ""))
     for r in st.get("purchased") or []:
         _add(str(r.get("書名") or ""), _extract_int_vols(r), str(r.get("出版社") or ""), "purchased", str(r.get("系列名") or ""))
-    for t in st.get("legacy_bought_titles") or []:
-        _add(str(t or ""), _extract_int_vols({"書名": t}), "", "purchased")
-    if legacy_data:
-        for r in legacy_data.get("legacy_bought") or []:
-            _add(str(r.get("title") or ""), _extract_int_vols({"書名": r.get("title")}), str(r.get("publisher") or ""), "purchased")
+    if roles_map.get("已購買", "purchased") != "ignore":
+        for t in st.get("legacy_bought_titles") or []:
+            _add(str(t or ""), _extract_int_vols({"書名": t}), "", "purchased")
+        if legacy_data:
+            for r in legacy_data.get("legacy_bought") or []:
+                _add(str(r.get("title") or ""), _extract_int_vols({"書名": r.get("title")}), str(r.get("publisher") or ""), "purchased")
 
     # 跨「主名 vs 主名＋副標題」安全歸併（例如「亂世千金倪亞利斯頓」與「亂世千金倪亞利斯頓 轉生為...」）
     # 嚴格排除外傳／短篇集／盤外篇／SS集／APPEND 等衍生作，避免誤併！
@@ -878,13 +881,13 @@ def export_sheets_to_xlsx(sheet_state: Dict[str, Any], output_path: Path) -> Pat
         "已購買", "書名", "集數", "版本", "作者", "出版社", "出版日", "定價", "優惠價",
         "書店來源", "連結", "加入日期", "備註",
         "載體類型", "閱讀進度", "個人評分", "書櫃位置", "書況", "借閱狀態", "社團",
-        "ISBN", "辨識鍵", "系統ID", "系列名", "簽名書",
+        "ISBN", "辨識鍵", "系統ID", "系列名", "簽名書", "完結",
     ]
     pur_headers = [
         "購買日期", "書名", "集數", "版本", "作者", "出版社", "出版日", "定價", "優惠價",
         "書店來源", "連結", "加入日期", "備註",
         "載體類型", "閱讀進度", "個人評分", "書櫃位置", "書況", "借閱狀態", "社團",
-        "ISBN", "辨識鍵", "系統ID", "系列名", "簽名書",
+        "ISBN", "辨識鍵", "系統ID", "系列名", "簽名書", "完結",
     ]
 
     specs = [
@@ -894,7 +897,7 @@ def export_sheets_to_xlsx(sheet_state: Dict[str, Any], output_path: Path) -> Pat
         (
             "追蹤系列",
             sheet_state.get("tracked") or [],
-            ["啟用追蹤", "系列名", "目前最高集數", "追蹤來源", "待買冊數", "已買冊數", "最新更新日", "備註"],
+            ["啟用追蹤", "系列名", "目前最高集數", "追蹤來源", "待買冊數", "已買冊數", "最新更新日", "備註", "已合併舊名稱"],
             "4C1D95",
         ),
     ]

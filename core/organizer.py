@@ -15,7 +15,9 @@ from core.normalizer import (
     expand_history_title_keys,
     get_row_series_name,
     int_to_roman,
+    is_final_volume_title,
     make_series_key,
+    normalize_completed_flag,
     normalize_isbn,
     normalize_publisher,
     parse_book_title,
@@ -28,6 +30,26 @@ from core.storage import LocalStorage
 
 _TRACKED_MERGED_TAG_RE = re.compile(r"\s*\[已合併:[^\]]*\]")
 _TRACKED_REVIEWED_TAG_RE = re.compile(r"\s*\[已巡視\]")
+
+
+def strip_tracked_note_system_tags(raw_note: str) -> str:
+    """v4.10.0：清除過去系統寫入備註欄的 [已合併:...] 與 [已巡視] 標籤，還原使用者 100% 純個人備註。"""
+    base = _TRACKED_MERGED_TAG_RE.sub("", str(raw_note or ""))
+    base = _TRACKED_REVIEWED_TAG_RE.sub("", base).strip()
+    return base
+
+
+def _is_manual_tracked_source(src_raw: str) -> bool:
+    """v4.10.0：判斷「追蹤系列」舊列是否為使用者真正手動新增（非書單自動衍生），避免已改名／合併／忽略之 0 本幽靈列無限復活。"""
+    s = str(src_raw or "").strip()
+    if not s:
+        return True
+    s_low = s.lower()
+    if s_low in ("手動新增", "手動", "manual"):
+        return True
+    if any(tok in s for tok in ("已購買", "待購買", "電子書", "額外分頁", "其他分頁", "工作表", "舊")):
+        return False
+    return "手動" in s
 
 
 def format_tracked_note_with_tags(
@@ -89,7 +111,7 @@ def build_sheet_index(
     # series_key -> 統計與來源資訊
     series_map: Dict[str, Dict[str, Any]] = {}
 
-    def touch_series(parsed, source_label: str, is_bought: bool = False, is_wishlist: bool = False, explicit_series: str = ""):
+    def touch_series(parsed, source_label: str, is_bought: bool = False, is_wishlist: bool = False, explicit_series: str = "", is_completed_book: bool = False):
         base_name = str(explicit_series or "").strip() or parsed.series_name
         canon_name = resolve_series_alias(base_name, series_aliases)
         sk = make_series_key(canon_name) if (explicit_series or canon_name != parsed.series_name) else parsed.series_key
@@ -108,6 +130,7 @@ def build_sheet_index(
                 "bought_count": 0,
                 "enabled": st_val not in ("dropped", "paused"),
                 "status": st_val,
+                "has_completed_book": False,
                 "note": "",
             }
             series_map[sk] = entry
@@ -122,6 +145,8 @@ def build_sheet_index(
             entry["bought_count"] += 1
         if is_wishlist:
             entry["wishlist_count"] += 1
+        if is_completed_book:
+            entry["has_completed_book"] = True
         if parsed.volume_num is not None and parsed.volume_num > entry["max_volume_num"]:
             entry["max_volume_num"] = parsed.volume_num
             entry["max_volume_label"] = parsed.volume_label
@@ -132,6 +157,7 @@ def build_sheet_index(
         if not title:
             continue
         exp_ser = str(row.get("系列名") or "").strip()
+        is_comp_row = bool(normalize_completed_flag(row.get("完結") or row.get("completed_book") or "") or is_final_volume_title(title))
         isbn = normalize_isbn(str(row.get("ISBN") or ""))
         detail = {
             "sheet": "已購買清單(新)",
@@ -146,7 +172,7 @@ def build_sheet_index(
             bought_volume_keys.add(p.base_volume_key)
             bought_book_keys.add(p.book_key)
             bought_vol_details.setdefault(p.base_volume_key, detail)
-            touch_series(p, "已購買清單(新)", is_bought=True, explicit_series=exp_ser)
+            touch_series(p, "已購買清單(新)", is_bought=True, explicit_series=exp_ser, is_completed_book=is_comp_row)
 
     # 2. 舊「已購買」分頁（若使用者在 extra_sheet_roles 明確設為 ignore 則尊重忽略）
     if roles_map.get("已購買", "purchased") != "ignore":
@@ -178,6 +204,7 @@ def build_sheet_index(
         if not title:
             continue
         exp_ser = str(row.get("系列名") or "").strip()
+        is_comp_row = bool(normalize_completed_flag(row.get("完結") or row.get("completed_book") or "") or is_final_volume_title(title))
         p = parse_book_title(title)
         isbn = normalize_isbn(str(row.get("ISBN") or ""))
         detail = {
@@ -192,7 +219,7 @@ def build_sheet_index(
         wishlist_book_keys.add(p.book_key)
         wishlist_volume_keys.add(p.base_volume_key)
         wishlist_vol_details.setdefault(p.base_volume_key, detail)
-        touch_series(p, "待購買清單", is_wishlist=True, explicit_series=exp_ser)
+        touch_series(p, "待購買清單", is_wishlist=True, explicit_series=exp_ser, is_completed_book=is_comp_row)
 
     # 3B. 新「電子書待購買清單」（電子書）
     for row in state.get("ebook_wishlist") or []:
@@ -200,6 +227,7 @@ def build_sheet_index(
         if not title:
             continue
         exp_ser = str(row.get("系列名") or "").strip()
+        is_comp_row = bool(normalize_completed_flag(row.get("完結") or row.get("completed_book") or "") or is_final_volume_title(title))
         p = parse_book_title(title)
         isbn = normalize_isbn(str(row.get("ISBN") or ""))
         detail = {
@@ -214,7 +242,7 @@ def build_sheet_index(
         ebook_wishlist_book_keys.add(p.book_key)
         ebook_wishlist_volume_keys.add(p.base_volume_key)
         ebook_vol_details.setdefault(p.base_volume_key, detail)
-        touch_series(p, "電子書待購買清單", is_wishlist=True, explicit_series=exp_ser)
+        touch_series(p, "電子書待購買清單", is_wishlist=True, explicit_series=exp_ser, is_completed_book=is_comp_row)
 
     # 4. v3.0.0 通用「自動偵測額外試算表分頁歸類」（支援 ignore / tracking_only / wishlist / purchased）
     if legacy_data and isinstance(legacy_data.get("extra_sheets"), dict) and roles_map:
@@ -254,36 +282,49 @@ def build_sheet_index(
             p = parse_book_title(t)
             touch_series(p, src)
 
-    # 5. 套用使用者在「追蹤系列」分頁中手動設定的啟用／停追、狀態與備註
+    # 5. 套用使用者在「追蹤系列」分頁中手動設定的啟用／停追、狀態與純個人備註
+    # v4.10.0：嚴格防幽靈復活——凡是書單自動衍生（非手動新增）且現有書單已剩 0 本的舊列，一律自動清除，不再復活！
     for row in state.get("tracked") or []:
         s_name = str(row.get("系列名") or "").strip()
         if not s_name:
             continue
         canon_s = resolve_series_alias(s_name, series_aliases)
-        p = parse_book_title(canon_s)
-        sk = p.series_key
+        sk = make_series_key(canon_s)
+        if not sk:
+            sk = parse_book_title(canon_s).series_key
+        if not sk:
+            continue
         st_val = status_lookup.get(sk, "ongoing")
         enabled = row.get("啟用追蹤") not in (False, "FALSE", "false", 0, "0")
         if st_val in ("dropped", "paused"):
             enabled = False
-        note = str(row.get("備註") or "")
+        raw_note = str(row.get("備註") or "")
+        had_rev_tag = "[已巡視]" in raw_note
+        clean_note = strip_tracked_note_system_tags(raw_note)
         if sk in series_map:
             series_map[sk]["enabled"] = enabled
             series_map[sk]["status"] = st_val
-            if note:
-                series_map[sk]["note"] = note
+            if clean_note:
+                series_map[sk]["note"] = clean_note
+            if had_rev_tag:
+                series_map[sk]["_legacy_reviewed"] = True
         else:
+            src_raw = str(row.get("追蹤來源") or "").strip()
+            if not _is_manual_tracked_source(src_raw):
+                continue
             series_map[sk] = {
                 "series_key": sk,
                 "series_name": canon_s,
                 "max_volume_num": -1.0,
                 "max_volume_label": str(row.get("目前最高集數") or ""),
-                "sources": {str(row.get("追蹤來源") or "手動新增")},
+                "sources": {src_raw or "手動新增"},
                 "wishlist_count": 0,
                 "bought_count": 0,
                 "enabled": enabled,
                 "status": st_val,
-                "note": note,
+                "has_completed_book": False,
+                "note": clean_note,
+                "_legacy_reviewed": had_rev_tag,
             }
 
     # 反向整理每個主系列對應的已合併別名清單，以及使用者已標記「已巡視」的系列鍵集合
@@ -293,7 +334,7 @@ def build_sheet_index(
         can_s = str(can_v or "").strip()
         if not al_s or not can_s or al_s == can_s:
             continue
-        sk_can = parse_book_title(can_s).series_key
+        sk_can = make_series_key(can_s) or parse_book_title(can_s).series_key
         if sk_can:
             lst = canonical_to_aliases.setdefault(sk_can, [])
             if al_s not in lst:
@@ -307,20 +348,25 @@ def build_sheet_index(
             continue
         reviewed_names_lower.add(rv_s.lower())
         rv_canon = resolve_series_alias(rv_s, series_aliases)
-        sk_rv = parse_book_title(rv_canon).series_key
+        sk_rv = make_series_key(rv_canon) or parse_book_title(rv_canon).series_key
         if sk_rv:
             reviewed_keys.add(sk_rv)
 
-    # 將 sources set 轉為排序後的字串，並補齊已合併／已巡視標記與結構化備註
+    # 將 sources set 轉為排序後的字串；v4.10.0 起「已合併舊名稱」獨立輸出至專屬欄，H 備註欄維持 100% 純個人筆記
     tracked_list: List[Dict[str, Any]] = []
     for sk, entry in series_map.items():
         entry["sources"] = " + ".join(sorted(entry["sources"]))
         m_aliases = list(canonical_to_aliases.get(sk) or [])
-        is_rev = (sk in reviewed_keys) or (entry["series_name"].lower() in reviewed_names_lower) or ("[已巡視]" in str(entry.get("note") or ""))
+        is_rev = (
+            (sk in reviewed_keys)
+            or (entry["series_name"].lower() in reviewed_names_lower)
+            or bool(entry.pop("_legacy_reviewed", False))
+        )
         entry["merged_aliases"] = m_aliases
+        entry["merged_aliases_str"] = "、".join(m_aliases)
         entry["is_merged"] = len(m_aliases) > 0
         entry["is_reviewed"] = is_rev
-        entry["note"] = format_tracked_note_with_tags(entry.get("note") or "", m_aliases, is_rev)
+        entry["note"] = strip_tracked_note_system_tags(entry.get("note") or "")
         tracked_list.append(entry)
     tracked_list.sort(key=lambda x: x["series_name"])
 

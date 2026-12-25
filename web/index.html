@@ -3249,7 +3249,7 @@
       <div class="header-top-row">
         <div class="brand" style="margin-bottom:0;">
           📚 BookTracker 追書小幫手
-          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v4.9.0</span>
+          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v4.10.0</span>
         </div>
         <div class="header-actions" style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
           <select id="sel-theme-style" class="theme-style-sel" onchange="setThemeStyle(this.value, true)" title="自由切換 4 套商業級網站視覺風格（自動記憶）">
@@ -3656,7 +3656,7 @@
       <div class="card">
         <h2>📚 已購買清單管理（實體／電子／雙版本分流 ＋ 閱讀與借閱管理）</h2>
         <p style="margin:0 0 12px 0;font-size:0.85rem;color:var(--muted);">
-          依標準 25 欄 <code>N 載體類型</code> 與 <code>Y 簽名書</code> 自動區分 <strong>📦 實體書</strong>、<strong>📱 電子書</strong>、<strong>📦+📱 雙版本</strong> 與 <strong>✍️ 簽名書</strong>；每列皆支援即時編輯、閱讀進度、借閱登記、<strong>↩️ 退回待購</strong> 與 <strong>🗑️ 刪除</strong>。
+          依標準 26 欄 <code>N 載體類型</code>、<code>Y 簽名書</code> 與 <code>Z 完結</code> 自動區分 <strong>📦 實體書</strong>、<strong>📱 電子書</strong>、<strong>📦+📱 雙版本</strong>、<strong>✍️ 簽名書</strong> 與 <strong>🏁 完結卷</strong>；每列皆支援即時編輯、閱讀進度、借閱登記、<strong>↩️ 退回待購</strong> 與 <strong>🗑️ 刪除</strong>。
         </p>
         <div class="toolbar" style="margin-bottom:10px;">
           <button id="subtab-pur-physical" class="subtab-btn active">📦 實體書已購買<span id="cnt-pur-physical"></span></button>
@@ -3698,6 +3698,7 @@
           <button type="button" class="wl-rel-pill pur-read-pill" data-read="read">✅ 已讀</button>
           <span style="color:var(--border-strong);">｜</span>
           <button type="button" id="btn-pur-signed-only" class="wl-rel-pill" onclick="togglePurchasedSignedOnly()" title="僅顯示標記為簽名書的藏書（涵蓋輕小說／漫畫／同人本）">✍️ 只看簽名書</button>
+          <button type="button" id="btn-pur-completed-only" class="wl-rel-pill" onclick="togglePurchasedCompletedOnly()" title="僅顯示標記為完結卷／單行本(全)的藏書">🏁 只看完結</button>
           <div class="spacer"></div>
           <span id="pur-batch-actions" style="display:none;align-items:center;gap:6px;flex-wrap:wrap;">
             <span id="pur-sel-count" style="font-size:0.79rem;color:var(--link);font-weight:800;">已勾選 0 本</span>
@@ -3742,7 +3743,7 @@
           <div>
             <h2 style="margin:0;">🖼️ 藏書書架牆（永久本機 WebP 封面・套書 ⇄ 單冊 ⇄ 書櫃地圖）</h2>
             <div style="font-size:0.82rem;color:var(--muted);margin-top:2px;">
-              點擊套書卡片可展開該系列全部藏書；點擊單本封面可直接編輯 25 欄屬性（含簽名書標記）與修正封面。
+              點擊套書卡片可展開該系列全部藏書；點擊單本封面可直接編輯 26 欄屬性（含簽名書與完結標記）與修正封面。
             </div>
           </div>
           <div class="toolbar">
@@ -3764,6 +3765,7 @@
           <div class="spacer"></div>
           <button type="button" id="btn-shelf-select-mode" class="btn btn-sm" onclick="toggleShelfSelectMode()" title="開啟書架批次多選：直接看封面點選多本或整套書，一次批次修改分類、簽名書、書櫃、閱讀、出版社等屬性">☑️ 批次多選</button>
           <button type="button" id="btn-shelf-signed-only" class="btn btn-sm" onclick="toggleShelfSignedOnly()" title="一鍵篩選全部簽名書收藏（輕小說／漫畫／同人本通用）">✍️ 只看簽名書</button>
+          <button type="button" id="btn-shelf-completed-only" class="btn btn-sm" onclick="toggleShelfCompletedOnly()" title="一鍵篩選已完結／單行本(全)藏書（依獨立 Z 完結欄與書名）">🏁 只看完結</button>
           <button type="button" id="btn-shelf-missing-cover" class="btn btn-sm" onclick="toggleShelfMissingCoverOnly()" title="一鍵篩選出目前還沒有封面圖的書籍，方便逐本點開補圖">🖼️ 僅顯示缺封面</button>
           <button type="button" id="btn-shelf-safe-mode" class="btn btn-sm" onclick="toggleShelfSafeMode()" title="安全瀏覽模式：自動模糊限制級 (限) 與同人本封面防社死">🙈 安全模式：關</button>
         </div>
@@ -3874,11 +3876,11 @@
           <table>
             <thead>
               <tr>
-                <th>啟用追蹤</th><th>特別關注</th><th>巡視／合併標記</th><th>系列名</th><th>系列狀態</th><th>待購分流規則</th><th>目前最高集數</th><th>追蹤來源</th><th>待買冊數</th><th>已買冊數</th><th>備註</th>
+                <th>啟用追蹤</th><th>特別關注</th><th>巡視／合併標記</th><th>系列名</th><th>系列狀態</th><th>待購分流規則</th><th>目前最高集數</th><th>追蹤來源</th><th>待買冊數</th><th>已買冊數</th><th>已合併舊名稱</th><th>個人備註</th>
               </tr>
             </thead>
             <tbody id="tracked-body">
-              <tr><td colspan="11" style="color:var(--muted);text-align:center;">請先連線 Google 試算表並按「重新從所有分頁彙整」</td></tr>
+              <tr><td colspan="12" style="color:var(--muted);text-align:center;">請先連線 Google 試算表並按「重新從所有分頁彙整」</td></tr>
             </tbody>
           </table>
         </div>
@@ -4912,6 +4914,13 @@
             <span>標記為 <strong>✍️ 簽名書</strong>（封面右下角顯示鎏金徽章）</span>
           </label>
         </div>
+        <div class="bv-field" id="eb-completed-wrap">
+          <label for="eb-completed-book">🏁 完結卷標記（獨立欄位 Z・書名整理後永久保留）</label>
+          <label style="display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:8px;border:1px solid rgba(217,119,6,0.45);background:rgba(217,119,6,0.1);cursor:pointer;font-size:0.82rem;color:var(--text);">
+            <input type="checkbox" id="eb-completed-book" />
+            <span>標記為 <strong>🏁 完結卷／單行本(全)</strong>（書架持續顯示完結徽章）</span>
+          </label>
+        </div>
         <div class="bv-field" id="eb-read-wrap">
           <label for="eb-read-status">📖 閱讀進度（獨立欄位 O）</label>
           <select id="eb-read-status">
@@ -5456,6 +5465,15 @@
             <option value="">— 維持原樣不變更 —</option>
             <option value="是">✍️ 標記為簽名書</option>
             <option value="clear">取消簽名書標記</option>
+          </select>
+        </div>
+
+        <div class="be-field">
+          <div class="be-field-head"><span>🏁 完結卷標記（獨立欄位 Z）</span></div>
+          <select id="be-completed-book">
+            <option value="">— 維持原樣不變更 —</option>
+            <option value="是">🏁 標記為完結卷</option>
+            <option value="clear">取消完結標記</option>
           </select>
         </div>
 
@@ -7233,7 +7251,8 @@
           : (wCat === "doujin" ? `<span class="shelf-cat-chip doujin">同人</span>` : `<span class="shelf-cat-chip manga">漫畫</span>`);
         const isSignedW = isRowSignedBookJs(r, wCat === "doujin");
         const signPillW = isSignedW ? `<span class="badge badge-amber" style="font-size:0.66rem;padding:1px 5px;margin-right:3px;" title="簽名書收藏（${esc(r["書名"])}）">✍️ 簽名</span>` : "";
-        const titleCell = mediaPill + wCatChip + signPillW + (r["連結"] ? `<a href="${esc(r["連結"])}" target="_blank" title="${esc(r["書名"])}">${esc(dispW.text)}</a>` : `<span title="${esc(r["書名"])}">${esc(dispW.text)}</span>`)
+        const compPillW = isRowCompletedBookJs(r) ? `<span class="badge" style="font-size:0.66rem;padding:1px 5px;margin-right:3px;background:rgba(217,119,6,0.22);color:#fed7aa;border:1px solid rgba(251,191,36,0.45);" title="已標記為完結卷／單行本(全)">🏁 完結</span>` : "";
+        const titleCell = mediaPill + wCatChip + compPillW + signPillW + (r["連結"] ? `<a href="${esc(r["連結"])}" target="_blank" title="${esc(r["書名"])}">${esc(dispW.text)}</a>` : `<span title="${esc(r["書名"])}">${esc(dispW.text)}</span>`)
           + relBadge
           + (isEbookTab ? buildEbookStoreLinksHtml(r["書名"]) : "");
         return `
@@ -7536,7 +7555,9 @@
       }
       const signedRaw = String(r["簽名書"] || "").trim();
       const signedBook = (signedRaw === "是" || signedRaw.toLowerCase() === "true" || signedRaw === "1" || signedRaw === "簽名書") ? "是" : "";
-      return { mediaType, read_status: readStatus, rating, location, condition, circle, loan, book_category: nt.book_category || "", signed_book: signedBook, is_signed: signedBook === "是" };
+      const compRaw = String(r["完結"] || "").trim();
+      const completedBook = (compRaw === "是" || compRaw.toLowerCase() === "true" || compRaw === "1" || compRaw === "完結" || compRaw === "完" || compRaw === "全") ? "是" : "";
+      return { mediaType, read_status: readStatus, rating, location, condition, circle, loan, book_category: nt.book_category || "", signed_book: signedBook, is_signed: signedBook === "是", completed_book: completedBook, is_completed: completedBook === "是" };
     }
 
     window.openEditBookModal = (sheetType, idx, directRowObj) => {
@@ -7600,6 +7621,8 @@
       }
       const signedEl = document.getElementById("eb-signed-book");
       if (signedEl) signedEl.checked = Boolean(attrs.is_signed);
+      const compEl = document.getElementById("eb-completed-book");
+      if (compEl) compEl.checked = isRowCompletedBookJs(r);
       document.getElementById("eb-read-status").value = attrs.read_status || "";
       document.getElementById("eb-rating").value = String(attrs.rating || 0);
       document.getElementById("eb-location").value = attrs.location || "";
@@ -7662,6 +7685,7 @@
         media_type: mediaVal,
         circle: circleVal,
         signed_book: document.getElementById("eb-signed-book")?.checked ? "是" : "",
+        completed_book: document.getElementById("eb-completed-book")?.checked ? "是" : "",
         note: finalNote,
       };
       if (ctx.sheetType === "purchased") {
@@ -8324,6 +8348,9 @@
       if (state.purchasedSignedOnly) {
         source = source.filter(r => isRowSignedBookJs(r, classifyBookShelfCategory(r, r._tags || extractRowAttrsJs(r)) === "doujin"));
       }
+      if (state.purchasedCompletedOnly) {
+        source = source.filter(r => isRowCompletedBookJs(r));
+      }
 
       const kw = (document.getElementById("purchased-search").value || "").trim().toLowerCase();
       let rows = kw ? source.filter(r => (r._searchHay || "").includes(kw)) : source.slice();
@@ -8373,7 +8400,8 @@
           : (pCat === "doujin" ? `<span class="shelf-cat-chip doujin">同人</span>` : `<span class="shelf-cat-chip manga">漫畫</span>`);
         const isSignedP = isRowSignedBookJs(r, pCat === "doujin");
         const signPillP = isSignedP ? `<span class="badge badge-amber" style="font-size:0.66rem;padding:1px 5px;margin-right:3px;" title="簽名書收藏（${esc(r["書名"])}）">✍️ 簽名</span>` : "";
-        const titleCell = pCatChip + signPillP + (r["連結"] ? `<a href="${esc(r["連結"])}" target="_blank" title="${esc(r["書名"])}">${esc(dispP.text)}</a>` : `<span title="${esc(r["書名"])}">${esc(dispP.text)}</span>`) + metaRow;
+        const compPillP = isRowCompletedBookJs(r) ? `<span class="badge" style="font-size:0.66rem;padding:1px 5px;margin-right:3px;background:rgba(217,119,6,0.22);color:#fed7aa;border:1px solid rgba(251,191,36,0.45);" title="已標記為完結卷／單行本(全)">🏁 完結</span>` : "";
+        const titleCell = pCatChip + compPillP + signPillP + (r["連結"] ? `<a href="${esc(r["連結"])}" target="_blank" title="${esc(r["書名"])}">${esc(dispP.text)}</a>` : `<span title="${esc(r["書名"])}">${esc(dispP.text)}</span>`) + metaRow;
         const vipBtn = `<button type="button" class="qa-btn qa-vip ${vipInfo.isVip ? "on" : ""}" onclick="openPurchasedVipPicker(${i})" title="將此已購書的系列或作者加入特別關注">${vipInfo.isVip ? "👑 已關注" : "👑 特別關注"}</button>`;
         const lendBtn = r._lend
           ? `<button type="button" class="row-act-btn act-lend on" onclick="toggleLendPurchasedRow(${i})" title="標記已歸還">📥 歸還</button>`
@@ -8483,7 +8511,7 @@
         const el = document.getElementById(id);
         if (el) el.style.display = isPur ? "flex" : "none";
       });
-      ["be-category", "be-media-type", "be-signed-book", "be-read-status", "be-rating"].forEach(id => {
+      ["be-category", "be-media-type", "be-signed-book", "be-completed-book", "be-read-status", "be-rating"].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.value = "";
       });
@@ -8538,6 +8566,8 @@
       if (mediaVal) { payload.media_type = mediaVal; changedCount++; }
       const signedVal = document.getElementById("be-signed-book")?.value || "";
       if (signedVal) { payload.signed_book = (signedVal === "clear" ? "" : signedVal); changedCount++; }
+      const compVal = document.getElementById("be-completed-book")?.value || "";
+      if (compVal) { payload.completed_book = (compVal === "clear" ? "" : compVal); changedCount++; }
       if (ctx.sheetType === "purchased") {
         const rsVal = document.getElementById("be-read-status")?.value || "";
         if (rsVal) { payload.read_status = rsVal; changedCount++; }
@@ -8715,6 +8745,15 @@
       if (btn) {
         btn.classList.toggle("active-all", Boolean(state.purchasedSignedOnly));
         btn.textContent = state.purchasedSignedOnly ? "✍️ 只看簽名書：開" : "✍️ 只看簽名書";
+      }
+      renderPurchasedTable();
+    };
+    window.togglePurchasedCompletedOnly = () => {
+      state.purchasedCompletedOnly = !state.purchasedCompletedOnly;
+      const btn = document.getElementById("btn-pur-completed-only");
+      if (btn) {
+        btn.classList.toggle("active-all", Boolean(state.purchasedCompletedOnly));
+        btn.textContent = state.purchasedCompletedOnly ? "🏁 只看完結：開" : "🏁 只看完結";
       }
       renderPurchasedTable();
     };
@@ -8951,7 +8990,7 @@
       document.getElementById("tracked-count-label").textContent = `顯示 ${filtered.length} / 共 ${cntAll} 個系列（待巡視 ${cntPending}｜已合併 ${cntMerged}｜已巡視 ${cntReviewed}）`;
       if (!filtered.length) {
         const emptyMsg = pMode === "pending" ? "🎉 太棒了！目前所有追蹤系列都已完成合併或標記已巡視！" : "尚無符合條件的追蹤系列資料";
-        tbody.innerHTML = `<tr><td colspan="11" style="color:var(--muted);text-align:center;">${emptyMsg}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="12" style="color:var(--muted);text-align:center;">${emptyMsg}</td></tr>`;
         return;
       }
       const trLim = state.trackedLimit || 120;
@@ -8977,12 +9016,16 @@
         const findBtn = (!s.is_reviewed)
           ? `<button type="button" class="row-act-btn" style="border-color:rgba(245,158,11,0.45);color:#fde68a;" onclick="quickSearchMergeSeries('${safeJs}')" title="用此系列名稱前幾字快速搜尋合併精靈">🔎 查合併</button>`
           : "";
+        const compSeriesTag = s.has_completed_book ? ` <span class="badge" style="font-size:0.66rem;padding:1px 5px;background:rgba(217,119,6,0.22);color:#fed7aa;border:1px solid rgba(251,191,36,0.45);" title="此系列已收錄完結卷或單行本(全)">🏁 含完結卷</span>` : "";
+        const mergedColHtml = mAliases.length
+          ? `<span style="font-size:0.76rem;color:var(--muted);">${esc(mAliases.join("、"))}</span>`
+          : `<span style="color:var(--muted);opacity:0.45;">—</span>`;
         return `
           <tr class="${s.is_reviewed ? "tr-reviewed-row" : ""}">
             <td><input type="checkbox" class="tr-enable-chk" data-name="${esc(s.series_name)}" ${s.enabled ? "checked" : ""} /></td>
             <td>${vipBtn}</td>
             <td><div class="row-act-wrap">${mergedBadge}${revBtn}${findBtn}</div></td>
-            <td class="wrap"><strong>${esc(s.series_name)}</strong></td>
+            <td class="wrap"><strong>${esc(s.series_name)}</strong>${compSeriesTag}</td>
             <td>
               <select class="tr-status-sel" data-series="${esc(s.series_name)}" style="font-size:0.78rem;padding:4px 6px;min-width:118px;">
                 <option value="ongoing" ${curStatus === "ongoing" ? "selected" : ""}>🟢 追更中</option>
@@ -9002,12 +9045,13 @@
             <td><span class="badge badge-purple">${esc(s.sources || "")}</span></td>
             <td>${s.wishlist_count || 0}</td>
             <td>${s.bought_count || 0}</td>
+            <td class="wrap">${mergedColHtml}</td>
             <td class="wrap">${esc(s.note || "")}</td>
           </tr>
         `;
       }).join("");
       if (filtered.length > trLim) {
-        trHtml += `<tr><td colspan="11" style="text-align:center;padding:10px;"><button type="button" class="btn btn-sm btn-primary" onclick="state.trackedLimit+=150;renderTrackedTable()">➕ 載入更多追蹤系列（尚餘 ${filtered.length - trLim} 個）</button></td></tr>`;
+        trHtml += `<tr><td colspan="12" style="text-align:center;padding:10px;"><button type="button" class="btn btn-sm btn-primary" onclick="state.trackedLimit+=150;renderTrackedTable()">➕ 載入更多追蹤系列（尚餘 ${filtered.length - trLim} 個）</button></td></tr>`;
       }
       tbody.innerHTML = trHtml;
 
@@ -13432,6 +13476,7 @@
     state.shelfSelectedCircle = "";
     state.shelfMissingCoverOnly = false;
     state.shelfSignedOnly = false;
+    state.shelfCompletedOnly = false;
     state.shelfSafeMode = localStorage.getItem("bt_shelf_safe_mode") === "1";
 
     function updateShelfSafeModeBtn() {
@@ -13468,6 +13513,16 @@
       if (btn) {
         btn.classList.toggle("btn-toggle-active", state.shelfSignedOnly);
         btn.textContent = state.shelfSignedOnly ? "✍️ 只看簽名書：開" : "✍️ 只看簽名書";
+      }
+      renderBookshelfWall(false);
+    };
+
+    window.toggleShelfCompletedOnly = () => {
+      state.shelfCompletedOnly = !state.shelfCompletedOnly;
+      const btn = document.getElementById("btn-shelf-completed-only");
+      if (btn) {
+        btn.classList.toggle("btn-toggle-active", state.shelfCompletedOnly);
+        btn.textContent = state.shelfCompletedOnly ? "🏁 只看完結：開" : "🏁 只看完結";
       }
       renderBookshelfWall(false);
     };
@@ -13764,6 +13819,7 @@
       const filtered = raw.filter(x => {
         if (state.shelfCategory !== "all" && x.bookCat !== state.shelfCategory) return false;
         if (state.shelfSignedOnly && !isRowSignedBookJs(x.r, x.bookCat === "doujin")) return false;
+        if (state.shelfCompletedOnly && !isRowCompletedBookJs(x.r)) return false;
         if (state.shelfMissingCoverOnly && x.r._cover_url) return false;
         if (fMedia === "physical" && x.kind !== "physical" && x.kind !== "dual") return false;
         if (fMedia === "ebook" && x.kind !== "ebook" && x.kind !== "dual") return false;
@@ -13827,9 +13883,9 @@
                 ? `<img src="${esc(x.r._cover_url)}" loading="lazy" alt="" onload="this.parentElement.classList.add('has-cover')" onerror="this.style.display='none';this.parentElement.classList.remove('has-cover')" />`
                 : "";
               const dispC = formatDoujinDisplayTitleJs(x.r, x.bookCat === "doujin");
-              const signBadgeC = isRowSignedBookJs(x.r, x.bookCat === "doujin")
-                ? `<div class="shelf-cov-br"><span class="shelf-cov-signed" title="簽名書收藏">✍️ 簽名</span></div>`
-                : "";
+              const doneBadgeC = isRowCompletedBookJs(x.r) ? `<span class="shelf-cov-done" title="完結卷／單行本(全)">🏁 完結</span>` : "";
+              const signBadgeC = isRowSignedBookJs(x.r, x.bookCat === "doujin") ? `<span class="shelf-cov-signed" title="簽名書收藏">✍️ 簽名</span>` : "";
+              const brStackC = (doneBadgeC || signBadgeC) ? `<div class="shelf-cov-br">${doneBadgeC}${signBadgeC}</div>` : "";
               const uidC = _shelfUidOfRow(x.r);
               const isSelC = state.shelfSelectMode && state.shelfSelectedUids.has(uidC);
               return `
@@ -13839,7 +13895,7 @@
                     ${state.shelfSelectMode ? `<span class="shelf-sel-mark">${isSelC ? "✓" : ""}</span>` : ""}
                     <div class="shelf-safe-shield"><span>🙈</span><span>模糊保護</span></div>
                     <span class="shelf-cov-media ${x.kind === "dual" ? "is-dual" : (x.kind === "ebook" ? "is-eb" : "is-ph")}" ${state.shelfSelectMode ? 'style="left:34px;"' : ""}>${x.kind === "dual" ? "📦+📱 雙版" : (x.kind === "ebook" ? "📱 電子" : "📦 實體")}</span>
-                    ${signBadgeC}
+                    ${brStackC}
                     <div class="shelf-cov-fb">${esc(dispC.text.slice(0, 22))}</div>
                   </div>
                   <div class="shelf-meta">
@@ -13878,7 +13934,7 @@
           if (x.sensitive) g.sensitive = true;
           const vn = _extractIntVolForShelf(x.r);
           if (vn !== null) g.volSet.add(vn);
-          if (/(?:[（(\[]\s*完\s*[）)\]]|完結|\bEND\b)/i.test(String(x.r["書名"] || ""))) g.hasEndMarker = true;
+          if (isRowCompletedBookJs(x.r)) g.hasEndMarker = true;
         });
         const groups = Array.from(map.values()).map(g => {
           const vols = Array.from(g.volSet).sort((a, b) => a - b);
@@ -13948,7 +14004,7 @@
         return;
       }
 
-      if (bar) bar.textContent = `${catNames[state.shelfCategory]}｜📖 單冊視角：顯示 ${Math.min(filtered.length, lim)} / 共 ${filtered.length} 冊（點擊書封直接編輯 25 欄與修正封面）`;
+      if (bar) bar.textContent = `${catNames[state.shelfCategory]}｜📖 單冊視角：顯示 ${Math.min(filtered.length, lim)} / 共 ${filtered.length} 冊（點擊書封直接編輯 26 欄與修正封面）`;
       grid.innerHTML = filtered.slice(0, lim).map((x, idx) => {
         const pStyle = PUB_STYLE[x.r["出版社"]] || { grad: x.bookCat === "doujin" ? "linear-gradient(145deg,#831843,#1e1b4b)" : (x.bookCat === "novel" ? "linear-gradient(145deg,#92400e,#0f172a)" : "linear-gradient(145deg,#1e3a8a,#0f172a)") };
         const img = x.r._cover_url
@@ -13962,9 +14018,9 @@
             ? `${x.r["作者"] ? "✍️ " + x.r["作者"] + "｜" : ""}${x.r["出版社"] || ""}`
             : `${x.r["出版社"] || ""}${x.r["購買日期"] ? "｜" + x.r["購買日期"] : ""}`);
         const dispS = formatDoujinDisplayTitleJs(x.r, x.bookCat === "doujin");
-        const signBadgeS = isRowSignedBookJs(x.r, x.bookCat === "doujin")
-          ? `<div class="shelf-cov-br"><span class="shelf-cov-signed" title="簽名書收藏">✍️ 簽名</span></div>`
-          : "";
+        const doneBadgeS = isRowCompletedBookJs(x.r) ? `<span class="shelf-cov-done" title="完結卷／單行本(全)">🏁 完結</span>` : "";
+        const signBadgeS = isRowSignedBookJs(x.r, x.bookCat === "doujin") ? `<span class="shelf-cov-signed" title="簽名書收藏">✍️ 簽名</span>` : "";
+        const brStackS = (doneBadgeS || signBadgeS) ? `<div class="shelf-cov-br">${doneBadgeS}${signBadgeS}</div>` : "";
         const isSelS = state.shelfSelectMode && state.shelfSelectedUids.has(uid);
         return `
           <div class="shelf-card ${x.attrs.loan ? "is-lent" : ""} ${x.sensitive ? "is-sensitive" : ""} ${isSelS ? "is-selected" : ""}" data-book-uid="${esc(uid)}" onclick="onShelfBookCardClick(${idx})">
@@ -13974,7 +14030,7 @@
               <div class="shelf-safe-shield"><span>🙈</span><span>已啟用模糊保護</span></div>
               <span class="shelf-cov-media ${x.kind === "dual" ? "is-dual" : (x.kind === "ebook" ? "is-eb" : "is-ph")}" ${state.shelfSelectMode ? 'style="left:34px;"' : ""}>${x.kind === "dual" ? "📦+📱 雙版" : (x.kind === "ebook" ? "📱 電子" : "📦 實體")}</span>
               ${pill ? `<span class="shelf-cov-pill">${pill}</span>` : ""}
-              ${signBadgeS}
+              ${brStackS}
               <div class="shelf-cov-fb">${esc(dispS.text.slice(0, 26))}</div>
             </div>
             <div class="shelf-meta">
@@ -14124,9 +14180,9 @@
           ? `<img src="${esc(x.r._cover_url)}" loading="lazy" alt="" onload="this.parentElement.classList.add('has-cover')" onerror="this.style.display='none';this.parentElement.classList.remove('has-cover')" />`
           : "";
         const dispD = formatDoujinDisplayTitleJs(x.r, x.bookCat === "doujin");
-        const signBadgeD = isRowSignedBookJs(x.r, x.bookCat === "doujin")
-          ? `<div class="shelf-cov-br"><span class="shelf-cov-signed" title="簽名書收藏">✍️ 簽名</span></div>`
-          : "";
+        const doneBadgeD = isRowCompletedBookJs(x.r) ? `<span class="shelf-cov-done" title="完結卷／單行本(全)">🏁 完結</span>` : "";
+        const signBadgeD = isRowSignedBookJs(x.r, x.bookCat === "doujin") ? `<span class="shelf-cov-signed" title="簽名書收藏">✍️ 簽名</span>` : "";
+        const brStackD = (doneBadgeD || signBadgeD) ? `<div class="shelf-cov-br">${doneBadgeD}${signBadgeD}</div>` : "";
         return `
           <div class="shelf-card ${x.attrs.loan ? "is-lent" : ""} ${x.sensitive ? "is-sensitive" : ""}" onclick="document.getElementById('shelf-series-modal').classList.remove('open');openEditBookModal('purchased', -1, state._drawerItems[${i}].r)">
             <div class="shelf-cov" style="background:${pStyle.grad};">
@@ -14134,7 +14190,7 @@
               <div class="shelf-safe-shield"><span>🙈</span><span>已啟用模糊保護</span></div>
               <span class="shelf-cov-media ${x.kind === "dual" ? "is-dual" : (x.kind === "ebook" ? "is-eb" : "is-ph")}">${x.kind === "dual" ? "📦+📱 雙版" : (x.kind === "ebook" ? "📱 電子" : "📦 實體")}</span>
               ${x.attrs.rating > 0 ? `<span class="shelf-cov-pill">${"★".repeat(x.attrs.rating)}</span>` : ""}
-              ${signBadgeD}
+              ${brStackD}
               <div class="shelf-cov-fb">${esc(dispD.text.slice(0, 24))}</div>
             </div>
             <div class="shelf-meta">
@@ -14322,6 +14378,21 @@
       } catch (_) {
         return null;
       }
+    }
+
+    function isRowCompletedBookJs(rowOrTitle) {
+      let raw = "";
+      if (rowOrTitle && typeof rowOrTitle === "object") {
+        const colC = String(rowOrTitle["完結"] || rowOrTitle.completed_book || "").trim().toLowerCase();
+        if (colC === "是" || colC === "true" || colC === "1" || colC === "完結" || colC === "完" || colC === "全") return true;
+        if (rowOrTitle._tags && rowOrTitle._tags.is_completed) return true;
+        raw = String(rowOrTitle["書名"] || rowOrTitle.title || "").trim();
+      } else {
+        raw = String(rowOrTitle || "").trim();
+      }
+      if (!raw) return false;
+      const s = raw.normalize("NFKC");
+      return /(?:\(\s*\d+\s*\)\s*完|\(\s*\d+\s*完\s*\)|\d+\s*完(?:\s|$|【|\[|\()|\(\s*完\s*\)|【\s*完\s*】|\[\s*完\s*\]|\(\s*全\s*\)|【\s*全\s*】|\[\s*全\s*\]|全[一1][冊册卷]|\bEND\b|完結|最終卷|最終回)/i.test(s);
     }
 
     function isRowSignedBookJs(rowOrTitle, isDoujinHint = false) {

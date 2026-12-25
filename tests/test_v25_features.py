@@ -1376,7 +1376,7 @@ def test_v302_all_features(tmp_path, monkeypatch):
     monkeypatch.setattr(log_mod, "_GLOBAL_LOGGER", log_mod.ActionLogger(logs_dir=tmp_path / "logs"))
 
     # 1. 檢查版本與 GAS Code.gs 包含 v3.0.2+ 全部新功能
-    assert app_mod.APP_VERSION == "4.9.0"
+    assert app_mod.APP_VERSION == "4.10.0"
     gas_text = (Path(__file__).resolve().parents[1] / "gas" / "Code.gs").read_text(encoding="utf-8")
     for token in (
         f'const GAS_VERSION = "{app_mod.REQUIRED_GAS_VERSION}"',
@@ -1587,7 +1587,7 @@ def test_v303_all_features(tmp_path, monkeypatch):
     assert r_rev["ok"] is True and r_rev["is_reviewed"] is True
     assert "蒼穹劍士錄" in cfg_mod.export_portable_rules(cfg_mod.load_config())["reviewed_series"]
     tr_sword = next(x for x in r_rev["tracked_summary"] if x["series_name"] == "蒼穹劍士錄")
-    assert tr_sword["is_reviewed"] is True and "[已巡視]" in tr_sword["note"]
+    assert tr_sword["is_reviewed"] is True and "[已巡視]" not in tr_sword["note"]
 
     # 測試步驟 3 一致化批次寫回（統一為「隔壁的天使 (01)/(02)/(03)」）
     r_norm = client.post("/api/sheet/normalize_books", json={
@@ -1604,9 +1604,9 @@ def test_v303_all_features(tmp_path, monkeypatch):
     # 舊別名「隔壁天使副標版」已不存在於任何書單，應自動清除！
     assert len(r_norm["cleaned_aliases"]) == 1
     assert r_norm["series_aliases"] == {}
-    # 追蹤系列縮減為 2 個（隔壁的天使 + 蒼穹劍士錄），且蒼穹劍士錄帶有 [已巡視]
+    # 追蹤系列縮減為 2 個（隔壁的天使 + 蒼穹劍士錄），且 v4.10.0 起 H 備註欄維持純個人筆記（不再塞入 [已巡視]）
     assert r_norm["tracked_count"] == 2 and r_norm["tracked_synced"] is True
-    assert any(x["series_name"] == "蒼穹劍士錄" and "[已巡視]" in x["note"] for x in gas_calls["synced_tracked"])
+    assert any(x["series_name"] == "蒼穹劍士錄" and x["is_reviewed"] is True and "[已巡視]" not in x["note"] for x in gas_calls["synced_tracked"])
 
     # 4. 驗證自動更新 Discord 新書通知 Bug 已修正（is_tracked + not already_in_sheet + VIP/追蹤並存 + 去重防洗版）
     notified_calls = []
@@ -1802,7 +1802,7 @@ def test_v304_normalize_duplicate_delete_and_single_row_safety(tmp_path, monkeyp
     assert 'id="nb-del-warning-box"' in html_src
     assert 'id="chk-nb-confirm-delete"' in html_src
     assert "toggleNbRowDelete" in html_src
-    assert app_mod.APP_VERSION == "4.9.0"
+    assert app_mod.APP_VERSION == "4.10.0"
 
 
 def test_v305_atomic_undo_reconcile_and_safe_rewrite(tmp_path, monkeypatch):
