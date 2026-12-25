@@ -131,10 +131,10 @@ from core.storage import LocalStorage
 from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible, is_gas_version_exact_match
 from core.tray import start_system_tray
 
-APP_VERSION = "4.12.0"
+APP_VERSION = "4.12.1"
 # 嚴格所需最新雲端 GAS 版號（獨立於 APP_VERSION：僅在 gas/Code.gs 實際有改動時才進版；
 # 兩端各自維持最新代號即可安全放行，不強迫未改 Code.gs 時也要同版號重貼！）
-REQUIRED_GAS_VERSION = "4.12.0"
+REQUIRED_GAS_VERSION = "4.12.1"
 
 # 背景長任務狀態（例如批量補齊舊書資訊）
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -10921,18 +10921,13 @@ def create_app() -> Flask:
         if _can_use_local_first(state, explicit=bool(data.get("local_first"))):
             state.setdefault(list_key, []).append(row_dict)
             _save_sheet_state_with_meta(state)
-            if target_sheet_code == "purchased":
-                sync_engine.enqueue({
-                    "op": "append_purchased",
-                    "books": [gas_payload_book],
-                    "orig_title": bi.title,
-                })
-            else:
-                sync_engine.enqueue({
-                    "op": "append_wishlist",
-                    "books": [gas_payload_book],
-                    "orig_title": bi.title,
-                })
+            sync_engine.enqueue({
+                "op": "upsert",
+                "sheet_type": target_sheet_code,
+                "target_sheet": target_sheet_code,
+                "books": [gas_payload_book],
+                "orig_title": bi.title,
+            })
             if img_url:
                 ckey = cover_key_for_book(isbn=bi.isbn, book_key=bi.book_key, title=bi.title, record_id=rec_id)
                 threading.Thread(target=lambda u=img_url, ck=ckey: save_cover_from_url(u, ck, overwrite=False), daemon=True).start()

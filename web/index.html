@@ -383,6 +383,12 @@
       pointer-events: none;
       user-select: none;
       z-index: 0;
+      color: var(--wm-dark, #94a3b8);
+      opacity: var(--wm-op-dark, 0.15);
+    }
+    html[data-theme="light"] .pub-watermark {
+      color: var(--wm-light, #334155) !important;
+      opacity: var(--wm-op-light, 0.24) !important;
     }
     /* v4.5.0 大字立體日曆磚 */
     .date-box {
@@ -3403,9 +3409,12 @@
     html[data-theme="light"] .kpi-card .k-val { color: var(--text); }
     html[data-theme="light"] .kpi-card .k-sub { color: var(--link); }
     html[data-theme="light"] .log-lvl.INFO { background: #dbeafe; color: #1d4ed8; border-color: #93c5fd; }
+    html[data-theme="light"] .log-lvl.SUCCESS { background: #dcfce7; color: #15803d; border-color: #86efac; }
     html[data-theme="light"] .log-lvl.WARN { background: #fef3c7; color: #b45309; border-color: #fcd34d; }
     html[data-theme="light"] .log-lvl.ERROR { background: #fee2e2; color: #b91c1c; border-color: #fca5a5; }
+    html[data-theme="light"] .log-ts { color: #475569; }
     html[data-theme="light"] .rule-chip.vip { background: #fef3c7; border-color: #d97706; color: #92400e; }
+    html[data-theme="light"] .rule-chip.bl { background: #fee2e2; border-color: #dc2626; color: #991b1b; }
     html[data-theme="light"] .eb-link { background: #f0fdfa; color: #0f766e; border-color: #5eead4; }
     html[data-theme="light"] .eb-link:hover { background: #0f766e; color: #ffffff; }
     html[data-theme="light"] .subtab-btn { background: var(--panel); color: var(--text-2); border-color: var(--border-strong); }
@@ -3532,8 +3541,41 @@
       color: #b91c1c;
     }
     html[data-theme="light"] .bv-ft-ok { color: #15803d; }
+    html[data-theme="light"] .bv-ft-no { background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; }
     html[data-theme="light"] tr.nb-row-del .nb-orig-title { color: #b91c1c; }
     html[data-theme="light"] .shelf-cat-tab.active[data-ccolor] { color: #ffffff !important; }
+    html[data-theme="light"] .pub-dropdown-btn.has-filter { background: #dbeafe; border-color: #2563eb; color: #1d4ed8; }
+    html[data-theme="light"] .cal-book.vip { background: #fef3c7; border-color: #d97706; color: #92400e; }
+    html[data-theme="light"] .cal-book.wl { background: #ccfbf1; border-color: #0d9488; color: #0f766e; }
+    html[data-theme="light"] .cal-book.trk { background: #ede9fe; border-color: #7c3aed; color: #5b21b6; }
+    html[data-theme="light"] tr.wl-sec-row.unrel td { background: #eef2ff; color: #3730a3; }
+    html[data-theme="light"] .pub-preset-chip.on-phys { background: #dbeafe; border-color: #2563eb; color: #1d4ed8; }
+    html[data-theme="light"] .pub-preset-chip.on-ebook { background: #ccfbf1; border-color: #0d9488; color: #0f766e; }
+    html[data-theme="light"] .pub-preset-chip.on-fav { background: #fef3c7; border-color: #d97706; color: #92400e; }
+    html[data-theme="light"] .genre-grp-lbl { color: #475569; }
+    html[data-theme="light"] .genre-chk-chip.checked { background: #fee2e2; border-color: #dc2626; color: #991b1b; }
+    html[data-theme="light"] .ms-subtab-btn.active { background: var(--primary); border-color: var(--primary); color: var(--primary-fg); }
+    html[data-theme="light"] .sync-pill { background: #f0fdf4; color: #15803d; border-color: #86efac; }
+    html[data-theme="light"] .sync-pill.st-pending { background: #fffbeb; color: #b45309; border-color: #f59e0b; }
+    html[data-theme="light"] .sync-pill.st-offline { background: #fef2f2; color: #b91c1c; border-color: #ef4444; }
+    html[data-theme="light"] .sync-pill.st-upgrade { background: #f3e8ff; color: #6d28d9; border-color: #9333ea; }
+    html[data-theme="light"] .btn-success:hover { background: #166534; color: #ffffff; border-color: transparent; }
+    html[data-theme="light"] .btn-warn:hover { background: #fef3c7; color: #92400e; border-color: #d97706; }
+    html[data-theme="light"] .btn-danger:hover { background: #b91c1c; color: #ffffff; border-color: transparent; }
+    .ssm-gap-banner {
+      grid-column: 1 / -1;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid #ef4444;
+      background: rgba(153, 27, 27, 0.28);
+      color: #fecaca;
+      font-size: 0.8rem;
+    }
+    html[data-theme="light"] .ssm-gap-banner {
+      background: #fef2f2;
+      border-color: #dc2626;
+      color: #991b1b;
+    }
   </style>
 </head>
 <body>
@@ -3542,7 +3584,7 @@
       <div class="header-top-row">
         <div class="brand" style="margin-bottom:0;">
           📚 BookTracker 追書小幫手
-          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v4.12.0</span>
+          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v4.12.1</span>
         </div>
         <div class="header-actions" style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
           <select id="sel-theme-style" class="theme-style-sel" onchange="setThemeStyle(this.value, true)" title="自由切換 4 套商業級網站視覺風格（自動記憶）">
@@ -5713,8 +5755,10 @@
         <button type="button" class="btn btn-sm" onclick="quickSeriesDrawerCategory('novel')">📖 整套轉輕小說</button>
         <button type="button" class="btn btn-sm" onclick="quickSeriesDrawerCategory('manga')">💬 整套轉漫畫</button>
         <button type="button" class="btn btn-sm" onclick="quickSeriesDrawerCategory('doujin')">🎨 整套轉同人本</button>
+        <span id="ssm-custom-cat-btns" style="display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center;"></span>
         <button type="button" class="btn btn-sm" onclick="quickSeriesDrawerCategory('auto')">🤖 恢復自動</button>
         <div class="spacer"></div>
+        <button type="button" id="btn-ssm-sort-dir" class="btn btn-sm" onclick="toggleShelfSeriesDrawerSort()" title="切換本系列各集數的排列方向（自動記憶偏好）">🔢 集數：升冪（1→N）</button>
         <button type="button" class="btn btn-sm btn-primary" onclick="openBatchEditFromSeriesDrawer()">🛠️ 整套批次修改屬性</button>
       </div>
       <div id="ssm-grid" class="shelf-wall sz-sm"></div>
@@ -6434,12 +6478,12 @@
     }
 
     const PUB_STYLE = {
-      "東立": { wm: "#60a5fa", grad: "linear-gradient(135deg,#1d4ed8,#0f172a)" },
-      "台灣角川": { wm: "#2dd4bf", grad: "linear-gradient(135deg,#0f766e,#1e1b4b)" },
-      "青文": { wm: "#34d399", grad: "linear-gradient(135deg,#059669,#1e293b)" },
-      "台灣東販": { wm: "#fbbf24", grad: "linear-gradient(135deg,#b45309,#1e293b)" },
-      "尖端": { wm: "#f472b6", grad: "linear-gradient(135deg,#be185d,#1e1b4b)" },
-      "長鴻": { wm: "#c084fc", grad: "linear-gradient(135deg,#7e22ce,#1e1b4b)" },
+      "東立": { wm: "#60a5fa", wmLight: "#1d4ed8", grad: "linear-gradient(135deg,#1d4ed8,#0f172a)" },
+      "台灣角川": { wm: "#2dd4bf", wmLight: "#0f766e", grad: "linear-gradient(135deg,#0f766e,#1e1b4b)" },
+      "青文": { wm: "#34d399", wmLight: "#047857", grad: "linear-gradient(135deg,#059669,#1e293b)" },
+      "台灣東販": { wm: "#fbbf24", wmLight: "#b45309", grad: "linear-gradient(135deg,#b45309,#1e293b)" },
+      "尖端": { wm: "#f472b6", wmLight: "#be185d", grad: "linear-gradient(135deg,#be185d,#1e1b4b)" },
+      "長鴻": { wm: "#c084fc", wmLight: "#6d28d9", grad: "linear-gradient(135deg,#7e22ce,#1e1b4b)" },
     };
 
     function getBookStatus(b) {
@@ -6850,7 +6894,7 @@
       const finalBadge = b.is_final_volume ? `<span class="badge" style="background:rgba(245,158,11,0.22);border:1px solid rgba(251,191,36,0.7);color:#fde68a;" title="此集為完結卷">🏁 完結卷</span>` : "";
       const savingsBadge = (b.price_savings && b.price_savings > 0) ? `<span class="badge badge-green" title="比其他已抓取通路便宜 $${b.price_savings}">🏷️ 省 $${b.price_savings}</span>` : "";
       const pubName = (b.publisher || "").trim();
-      const pubStyle = PUB_STYLE[pubName] || { wm: "#94a3b8", grad: "linear-gradient(135deg,#334155,#0f172a)" };
+      const pubStyle = PUB_STYLE[pubName] || { wm: "#94a3b8", wmLight: "#334155", grad: "linear-gradient(135deg,#334155,#0f172a)" };
       const wmText = pubName || "未標示";
       const altInfo = (b.alt_stores && b.alt_stores.length)
         ? `<div style="font-size:0.75rem;color:var(--muted);">另售：${b.alt_stores.map(a => a.url ? `<a href="${esc(a.url)}" target="_blank" style="color:var(--muted);">${esc(a.store)} $${a.sale_price ?? "?"}</a>` : `${esc(a.store)} $${a.sale_price ?? "?"}`).join(" / ")}</div>`
@@ -6863,7 +6907,7 @@
 
       return `
         <div class="${rowCls}">
-          <div class="pub-watermark" style="color:${pubStyle.wm};opacity:${pubName ? 0.14 : 0.08};">${esc(wmText)}</div>
+          <div class="pub-watermark" style="--wm-dark:${pubStyle.wm};--wm-light:${pubStyle.wmLight || "#334155"};--wm-op-dark:${pubName ? 0.16 : 0.09};--wm-op-light:${pubName ? 0.26 : 0.16};">${esc(wmText)}</div>
           <input type="checkbox" class="book-chk" data-key="${esc(b.book_key)}" ${checked} />
           ${buildDateBoxHtml(b.publish_date, isSpecialEditionBook(b.title, b.edition, b.is_special))}
           ${buildCoverHtml(b, pubStyle)}
@@ -7936,6 +7980,15 @@
         purPillsBox.innerHTML = customCats.map(c => {
           const active = state.purchasedCatFilter === c.name ? " active-all" : "";
           return `<button type="button" class="wl-rel-pill pur-cat-pill${active}" data-cat="${esc(c.name)}">${esc(c.icon)} ${esc(c.name)}</button>`;
+        }).join("");
+      }
+
+      // 6. 套書抽屜整套同步分類按鈕 (#ssm-custom-cat-btns)
+      const ssmCatBox = document.getElementById("ssm-custom-cat-btns");
+      if (ssmCatBox) {
+        ssmCatBox.innerHTML = customCats.map(c => {
+          const safeN = esc(c.name).replace(/'/g, "\\'");
+          return `<button type="button" class="btn btn-sm" onclick="quickSeriesDrawerCategory('${safeN}')">${esc(c.icon)} 整套轉${esc(c.name)}</button>`;
         }).join("");
       }
     }
@@ -14840,19 +14893,54 @@
       if (x) openEditBookModal("purchased", -1, x.r);
     };
 
-    window.openShelfSeriesDrawer = (groupIdx) => {
-      const g = (state._shelfGroups || [])[groupIdx];
+    function _parseShelfVolSortKey(r) {
+      const raw = String((r && r["集數"]) || "").normalize("NFKC").trim();
+      const t = String((r && r["書名"]) || "").normalize("NFKC").trim();
+      const subOff = (s) => (/上|前/.test(s) ? 0.1 : (/中/.test(s) ? 0.2 : (/下|後|后/.test(s) ? 0.3 : 0)));
+      let m = raw.match(/^0*(\d+(?:\.\d+)?)\s*([上中下前後后])?$/);
+      if (m) return parseFloat(m[1]) + subOff(m[2] || "");
+      m = t.match(/[（(\[]\s*0*(\d+(?:\.\d+)?)\s*([上中下前後后])?\s*[）)\]]/)
+        || t.match(/第\s*0*(\d+(?:\.\d+)?)\s*([上中下前後后])?\s*[集冊卷話]/)
+        || t.match(/(?:Vol\.?\s*|\s+)0*(\d+(?:\.\d+)?)\s*([上中下前後后])?(?:\s*(?:完|完結|END|特裝|限定|首刷|附錄|\(|（|\[|【|$))/i);
+      if (m) return parseFloat(m[1]) + subOff(m[2] || "");
+      if (/[（(\[【]\s*全\s*[）)\]】]|全[一1][冊册卷]/.test(t) || raw === "全") return 0.5;
+      return Infinity;
+    }
+
+    state.shelfDrawerSortDir = (localStorage.getItem("bt_shelf_drawer_sort") === "desc") ? "desc" : "asc";
+
+    window.toggleShelfSeriesDrawerSort = () => {
+      state.shelfDrawerSortDir = (state.shelfDrawerSortDir === "asc") ? "desc" : "asc";
+      try { localStorage.setItem("bt_shelf_drawer_sort", state.shelfDrawerSortDir); } catch (_) {}
+      renderShelfSeriesDrawerContent();
+    };
+
+    function renderShelfSeriesDrawerContent() {
+      const g = state._drawerGroupObj;
       if (!g) return;
-      state._drawerGroupName = g.name;
-      const statusTag = (g.isCompleted ? " 🏁完結" : "") + (g.volRange ? `｜${g.volRange}` : "");
-      document.getElementById("ssm-title").textContent = `📚 ${g.name}（共 ${g.items.length} 冊${statusTag}・點擊任一冊編輯）`;
-      state._drawerItems = g.items;
+      const sortBtn = document.getElementById("btn-ssm-sort-dir");
+      if (sortBtn) {
+        sortBtn.textContent = (state.shelfDrawerSortDir === "desc") ? "🔢 集數：降冪（N→1）" : "🔢 集數：升冪（1→N）";
+      }
+      const dir = (state.shelfDrawerSortDir === "desc") ? -1 : 1;
+      const sortedItems = (g.items || []).slice().sort((a, b) => {
+        const va = _parseShelfVolSortKey(a.r);
+        const vb = _parseShelfVolSortKey(b.r);
+        const aInf = !Number.isFinite(va);
+        const bInf = !Number.isFinite(vb);
+        if (aInf && bInf) return String(a.r["書名"] || "").localeCompare(String(b.r["書名"] || ""), "zh-Hant-TW", { numeric: true });
+        if (aInf) return 1;
+        if (bInf) return -1;
+        if (va !== vb) return (va - vb) * dir;
+        return String(a.r["書名"] || "").localeCompare(String(b.r["書名"] || ""), "zh-Hant-TW", { numeric: true });
+      });
+      state._drawerItems = sortedItems;
       const ssmGrid = document.getElementById("ssm-grid");
       ssmGrid.classList.toggle("safe-blur", Boolean(state.shelfSafeMode));
       const gapBanner = (g.missingVols && g.missingVols.length)
-        ? `<div style="grid-column:1/-1;padding:8px 10px;border-radius:8px;border:1px solid #ef4444;background:rgba(153,27,27,0.28);color:#fecaca;font-size:0.8rem;">⚠️ 偵測到本套書缺少中間集數：<strong>第 ${g.missingVols.slice(0, 20).join("、")} 集</strong>${g.missingVols.length > 20 ? ` 等共 ${g.missingVols.length} 集` : ""}（可於「📊 統計・斷集・月曆」一鍵搜尋補登或加入待購）</div>`
+        ? `<div class="ssm-gap-banner">⚠️ 偵測到本套書缺少中間集數：<strong>第 ${g.missingVols.slice(0, 20).join("、")} 集</strong>${g.missingVols.length > 20 ? ` 等共 ${g.missingVols.length} 集` : ""}（可於「📊 統計・斷集・月曆」一鍵搜尋補登或加入待購）</div>`
         : "";
-      ssmGrid.innerHTML = gapBanner + g.items.map((x, i) => {
+      ssmGrid.innerHTML = gapBanner + sortedItems.map((x, i) => {
         const pStyle = PUB_STYLE[x.r["出版社"]] || { grad: "linear-gradient(145deg,#1e3a8a,#0f172a)" };
         const img = x.r._cover_url
           ? `<img src="${esc(x.r._cover_url)}" loading="lazy" alt="" onload="this.parentElement.classList.add('has-cover')" onerror="this.style.display='none';this.parentElement.classList.remove('has-cover')" />`
@@ -14878,6 +14966,17 @@
           </div>
         `;
       }).join("");
+    }
+
+    window.openShelfSeriesDrawer = (groupIdx) => {
+      const g = (state._shelfGroups || [])[groupIdx];
+      if (!g) return;
+      state._drawerGroupObj = g;
+      state._drawerGroupName = g.name;
+      const statusTag = (g.isCompleted ? " 🏁完結" : "") + (g.volRange ? `｜${g.volRange}` : "");
+      document.getElementById("ssm-title").textContent = `📚 ${g.name}（共 ${g.items.length} 冊${statusTag}・點擊任一冊編輯）`;
+      syncCustomCategoriesUI();
+      renderShelfSeriesDrawerContent();
       document.getElementById("shelf-series-modal").classList.add("open");
     };
 

@@ -362,8 +362,30 @@ class LocalFirstSyncEngine:
         idx = 0
         n = len(ops)
 
+        def _normalize_op_compat(raw_op: Dict[str, Any]) -> Dict[str, Any]:
+            """v4.12.1 向下相容：將舊版 append_purchased / append_wishlist 自動轉為 GAS 標準 upsert，避免佇列卡死。"""
+            k_low = str(raw_op.get("op") or raw_op.get("type") or "").strip().lower()
+            if k_low not in ("append_purchased", "append_wishlist"):
+                return raw_op
+            fixed = dict(raw_op)
+            fixed["op"] = "upsert"
+            if k_low == "append_purchased":
+                fixed["sheet_type"] = "purchased"
+                fixed["target_sheet"] = "purchased"
+            else:
+                books = fixed.get("books") if isinstance(fixed.get("books"), list) else []
+                first_tgt = ""
+                if books and isinstance(books[0], dict):
+                    first_tgt = str(books[0].get("target_sheet") or "").strip().lower()
+                tgt = str(fixed.get("target_sheet") or fixed.get("sheet_type") or first_tgt or "auto").strip().lower()
+                if tgt not in ("physical", "ebook"):
+                    tgt = "auto"
+                fixed["sheet_type"] = tgt
+                fixed["target_sheet"] = tgt
+            return fixed
+
         while idx < n and len(send_ops) < max_ops:
-            op = ops[idx] or {}
+            op = _normalize_op_compat(ops[idx] or {})
             kind = str(op.get("op") or op.get("type") or "").lower()
             if kind in patch_kinds:
                 # 蒐集連續的 patch/batch_patch（上限 max_patch_items 本）
@@ -511,6 +533,7 @@ class LocalFirstSyncEngine:
             res = gas.apply_sync_batch(send_ops, source="desktop") or {}
             res_list = res.get("results") or []
             failed_ops = []
+            failed_errors: List[str] = []
             ok_ids = set()
             local_del_ids = set()
             for s_op, cov_ids, r_item in zip(send_ops, covered_id_groups, res_list):
@@ -527,8 +550,13 @@ class LocalFirstSyncEngine:
                             local_del_ids.add(s_op["book_key"])
                 else:
                     failed_ops.append(s_op)
+                    err_txt = str(r_item.get("error") or f"同步操作 {s_op.get('op') or 'unknown'} 失敗").strip()
+                    if err_txt and err_txt not in failed_errors:
+                        failed_errors.append(err_txt)
             if len(res_list) < len(send_ops):
                 failed_ops.extend(send_ops[len(res_list):])
+                if not failed_errors:
+                    failed_errors.append("雲端回傳結果筆數不足")
 
             # 檢查推送期間是否又有新 op 進來（先鎖定檢查，避免回讀舊雲端洗掉連刷剛進本機的新書！）
             with self._lock:
@@ -577,15 +605,42 @@ class LocalFirstSyncEngine:
                         latest_cur["revision"] = res["revision"]
                         self.storage.set_kv("sheet_state", latest_cur)
 
+            # v4.12.1：若本批「完全無成功」且存在雲端拒絕失敗，改採指數退避並達上限自動暫停，徹底杜絕 1.5s 無限空轉卡死！
+            if failed_ops and not ok_ids:
+                err_summary = "；".join(failed_errors[:3]) or "雲端拒絕寫入"
+                with self._lock:
+                    self._consecutive_failures = min(self._consecutive_failures + 1, 6)
+                    fails = self._consecutive_failures
+                    self._last_error = f"同步推送失敗（第 {fails} 次）：{err_summary}"
+                    self._state = "offline"
+                    still_rem = self.get_outbox()
+                    backoff_sec = min(120.0, 15.0 * (2 ** (fails - 1)))
+                    if still_rem and fails < 5:
+                        self._schedule_timer_locked(delay=backoff_sec)
+                if self.logger:
+                    retry_hint = f"{int(backoff_sec)}s 後自動重試" if fails < 5 else "已達重試上限並暫停自動推送，避免卡死"
+                    self.logger.error(
+                        "同步",
+                        "sync.flush.op_failed",
+                        f"批次推送被雲端拒絕（{len(failed_ops)} 筆失敗，{retry_hint}）：{err_summary}",
+                    )
+                return {
+                    "ok": False,
+                    "pushed": 0,
+                    "error": err_summary,
+                    "failed_count": len(failed_ops),
+                    "status": self.get_status(),
+                }
+
             with self._lock:
                 still_rem = self.get_outbox()
                 self._consecutive_failures = 0
                 self._last_sync_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                self._last_error = ""
+                self._last_error = ("部分項目失敗：" + "；".join(failed_errors[:2])) if failed_errors else ""
                 self._state = "pending" if still_rem else "synced"
                 if still_rem:
-                    # 仍有剩餘切塊佇列：短暫間隔 1.5 秒後續推下一批，不疊鎖
-                    self._schedule_timer_locked(delay=1.5)
+                    # 仍有剩餘切塊佇列：若部分失敗改拉長至 8 秒，否則 1.5 秒後續推下一批
+                    self._schedule_timer_locked(delay=(8.0 if failed_ops else 1.5))
 
             pushed = max(int(res.get("applied") or 0), len(ok_ids))
             if self.logger and pushed > 0:
