@@ -1376,7 +1376,7 @@ def test_v302_all_features(tmp_path, monkeypatch):
     monkeypatch.setattr(log_mod, "_GLOBAL_LOGGER", log_mod.ActionLogger(logs_dir=tmp_path / "logs"))
 
     # 1. 檢查版本一致與 GAS Code.gs 包含 v3.0.2+ 全部新功能
-    assert app_mod.APP_VERSION == "4.4.3"
+    assert app_mod.APP_VERSION == "4.4.4"
     gas_text = (Path(__file__).resolve().parents[1] / "gas" / "Code.gs").read_text(encoding="utf-8")
     for token in (
         f'const GAS_VERSION = "{app_mod.APP_VERSION}"',
@@ -1795,14 +1795,14 @@ def test_v304_normalize_duplicate_delete_and_single_row_safety(tmp_path, monkeyp
     root = Path(__file__).resolve().parents[1]
     gas_src = (root / "gas" / "Code.gs").read_text(encoding="utf-8")
     html_src = (root / "web" / "index.html").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "4.4.3";' in gas_src
+    assert 'const GAS_VERSION = "4.4.4";' in gas_src
     assert "function findSingleRowIndex_(" in gas_src
     assert "function batchDeleteBooks_(" in gas_src
     assert 'action === "batch_delete_books"' in gas_src
     assert 'id="nb-del-warning-box"' in html_src
     assert 'id="chk-nb-confirm-delete"' in html_src
     assert "toggleNbRowDelete" in html_src
-    assert app_mod.APP_VERSION == "4.4.3"
+    assert app_mod.APP_VERSION == "4.4.4"
 
 
 def test_v305_atomic_undo_reconcile_and_safe_rewrite(tmp_path, monkeypatch):

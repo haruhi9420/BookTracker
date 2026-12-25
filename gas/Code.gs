@@ -1,16 +1,17 @@
 /**
- * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v4.4.3）
+ * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v4.4.4）
  * ============================================================
- * v4.4.3 升級重點（獨立版號安全閘門・配合主程式社團反查補齊繪師與高速批次同步）：
- * 1. 搭配主程式解耦式安全閘門（APP_VERSION 與 REQUIRED_GAS_VERSION 獨立管理）：兩端皆須為各自最新代號方允許寫入，未來僅更新本機功能且未更動 Code.gs 時免強迫重貼！
- * 2. 完整保留 v4.4.2 單次整表高速批次同步（applySyncBatch_ → batchUpdateBooks_() 提速 100 倍防鎖死）、24 欄（A–X 獨立 X 系列名）、5 道 Local-First 防線與 5 分頁行動 App。
+ * v4.4.4 升級重點（同人前後綴同步隱藏・手機首次讀取自動快取＋自訂空間上限・R18/防盜連代理）：
+ * 1. 手機端（?page=mobile）自動從設定備份同步同人書名前／後綴非破壞性隱藏規則（支援 * 萬用字元與 ✍️ 簽名徽章）。
+ * 2. 手機端封面升級為「首次讀取自動快取至 IndexedDB（Read-Through）」＋使用者自由輸入空間上限（5～1024 MB）；代理抓圖支援哈密瓜 R18 無遮罩與跨店 Referer 防盜連，並支援每次 50 張接力預載。
+ * 3. 完整保留單次整表高速批次同步（100 倍提速防鎖死）、24 欄獨立 X 系列名與 5 分頁行動 App。
  *
  * 更新部署方式：
  * 1. 全選貼上覆蓋 Code.gs 並按 Ctrl+S 儲存。
  * 2. 右上角「部署」->「管理部署作業」-> 鉛筆編輯 -> 版本選「新版本」->「部署」（原 /exec 網址不變！）。
  */
 
-const GAS_VERSION = "4.4.3";
+const GAS_VERSION = "4.4.4";
 const API_TOKEN = "";
 // （選填）若需啟用 Google Custom Search API 作為最後一層搜尋備援，請填入 API Key 與搜尋引擎 ID（留空即不啟用）
 const GOOGLE_CSE_API_KEY = "";
@@ -2720,6 +2721,7 @@ function saveSettingsBackup_(snapshot) {
     [nowStr, GAS_VERSION, jsonStr]
   ]);
   try { sh.hideSheet(); } catch (_) {}
+  bumpSheetRevision_();
   return { saved: true, updated_at: nowStr, bytes: jsonStr.length };
 }
 
@@ -4549,6 +4551,18 @@ function mobileGetWishlists() {
   }
 
   const nbSnap = loadMobileNewbooksSnapshot_();
+  let djAffixRules = { enabled: true, prefixes: ["【サイン本】", "【当選者用】", "【サイン会応募用商品】", "【直筆サイン入り】"], suffixes: [] };
+  try {
+    const bk = loadSettingsBackup_();
+    const ds = bk && bk.found && bk.snapshot && bk.snapshot.doujin_settings;
+    if (ds && typeof ds === "object") {
+      djAffixRules = {
+        enabled: ds.hide_title_affixes_enabled !== false,
+        prefixes: Array.isArray(ds.hidden_title_prefixes) ? ds.hidden_title_prefixes : djAffixRules.prefixes,
+        suffixes: Array.isArray(ds.hidden_title_suffixes) ? ds.hidden_title_suffixes : []
+      };
+    }
+  } catch (_) {}
   let webAppUrl = "";
   try { webAppUrl = ScriptApp.getService().getUrl() || ""; } catch (_) {}
 
@@ -4564,7 +4578,8 @@ function mobileGetWishlists() {
     ebook: ebook,
     purchased: purchased,
     tracked: trackedList,
-    newbooks_snap: nbSnap
+    newbooks_snap: nbSnap,
+    doujin_affix_rules: djAffixRules
   };
 }
 
@@ -4595,21 +4610,44 @@ function mobileGetFullBootstrap(localRevision, forceFull) {
 
 
 /**
- * v4.0.0：手機端書架圖片快取代理（解決跨網域 CORS，限制單張 <= 450KB 並回傳 Data URL 存入 IndexedDB）
+ * v4.4.4：手機端書架圖片快取代理（自動去除哈密瓜 &c=1 遮罩、補帶 AUTH_ADULT=1 與防盜連 Referer，回傳 Data URL 存入 IndexedDB）
  */
 function mobileProxyCover(imgUrl) {
-  const url = String(imgUrl || "").trim();
+  let url = String(imgUrl || "").trim();
   if (!url || !/^https?:\/\//i.test(url)) return { ok: false, error: "無效的圖片網址" };
   try {
+    if (url.indexOf("melonbooks") >= 0 && url.indexOf("resize_image.php") >= 0) {
+      const mImg = url.match(/[?&]image=([^&]+)/i);
+      if (mImg) {
+        url = "https://melonbooks.akamaized.net/user_data/packages/resize_image.php?image=" + mImg[1];
+      }
+    }
+    const hdrs = {
+      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    };
+    const low = url.toLowerCase();
+    if (low.indexOf("melonbooks") >= 0) {
+      hdrs["Referer"] = "https://www.melonbooks.co.jp/";
+      hdrs["Cookie"] = "AUTH_ADULT=1";
+    } else if (low.indexOf("toranoana") >= 0) {
+      hdrs["Referer"] = "https://ec.toranoana.jp/";
+      hdrs["Cookie"] = "adflg=0";
+    } else if (low.indexOf("books.com.tw") >= 0 || low.indexOf("book.com.tw") >= 0) {
+      hdrs["Referer"] = "https://www.books.com.tw/";
+    } else if (low.indexOf("eslite") >= 0) {
+      hdrs["Referer"] = "https://www.eslite.com/";
+    } else if (low.indexOf("bookwalker") >= 0) {
+      hdrs["Referer"] = "https://www.bookwalker.com.tw/";
+    }
     const resp = UrlFetchApp.fetch(url, {
       muteHttpExceptions: true,
       followRedirects: true,
-      headers: { "User-Agent": "Mozilla/5.0 BookTracker/" + GAS_VERSION }
+      headers: hdrs
     });
     if (resp.getResponseCode() !== 200) return { ok: false, error: "HTTP " + resp.getResponseCode() };
     const blob = resp.getBlob();
     const bytes = blob.getBytes();
-    if (!bytes || bytes.length < 100 || bytes.length > 460000) {
+    if (!bytes || bytes.length < 100 || bytes.length > 560000) {
       return { ok: false, error: "圖片大小超出快取上限" };
     }
     const ctype = String(blob.getContentType() || "image/jpeg").split(";")[0].trim();
@@ -4999,20 +5037,24 @@ function buildMobileScannerHtml_() {
     "function isMobileJpyBook(x){const st=String((x&&x.store)||'').toLowerCase(); const u=String((x&&x.url)||'').toLowerCase(); return /(?:melonbooks|メロン|哈密瓜|toranoana|とらのあな|虎之穴|bookwalker\\.jp|booth|dlsite|同人)/i.test(st)||u.indexOf('melonbooks.co.jp')>=0||u.indexOf('toranoana.jp')>=0||u.indexOf('bookwalker.jp')>=0;}",
     "function fmtMobilePrice(x,val){const n=Number(val||0); if(!n)return ''; return (isMobileJpyBook(x)?'¥':'$')+n.toLocaleString();}",
     "function seriesNameOf(xOrTitle){if(xOrTitle&&typeof xOrTitle==='object'){const ex=String(xOrTitle.series_name||'').trim(); if(ex)return ex; xOrTitle=xOrTitle.title||'';} return String(xOrTitle||'').normalize('NFKC').replace(/[（(\\[【][^）)\\]】]*(?:限定|特裝|首刷|附錄|附書卡|完結|END|完|全|\\d+)[^）)\\]】]*[）)\\]】]/gi,' ').replace(/\\s*(?:首刷附錄版|首刷限定版|特裝版|限定版|附書卡|電子書|小說版|漫畫版)\\s*$/gi,' ').replace(/\\s*(?:第?\\s*0*\\d+(?:\\.\\d+)?\\s*[集冊卷話]?|Vol\\.?\\s*\\d+)\\s*$/gi,'').trim()||String(xOrTitle||'');}",
-    "const IDB_NAME='bt_mobile_covers_v1', IDB_STORE='covers'; let _idb=null; const _memCovUrl={};",
+    "let _djAffixRules={enabled:true,prefixes:['【サイン本】','【当選者用】','【サイン会応募用商品】','【直筆サイン入り】'],suffixes:[]};",
+    "function _compileMobAffix(rule,isPref){const s=String(rule||'').normalize('NFKC').trim(); if(!s)return null; const b=s.split('*').map(function(p){return p.replace(/[.*+?^${}()|[\\]\\\\]/g,'\\\\$&');}).join('[^】\\\\]\\n]{0,45}'); try{return new RegExp(isPref?('^\\\\s*'+b+'\\\\s*'):('\\\\s*'+b+'\\\\s*$'),'i');}catch(_){return null;}}",
+    "function formatMobileDoujinTitle(xOrTitle,forceDj){let raw='',isDj=!!forceDj; if(xOrTitle&&typeof xOrTitle==='object'){raw=String(xOrTitle.title||'').trim(); const cir=String(xOrTitle.circle||'').trim(),ed=String(xOrTitle.edition||''),st=String(xOrTitle.store||'').toLowerCase(),u=String(xOrTitle.url||'').toLowerCase(); if(cir||/同人/.test(ed)||u.indexOf('melonbooks')>=0||u.indexOf('toranoana')>=0||/melon|哈密瓜|tora|虎之穴|會場|comiket/.test(st))isDj=true;} else {raw=String(xOrTitle||'').trim();} const isSigned=/(?:サイン|直筆|簽名|親簽|当選者用)/i.test(raw); if(!raw||!isDj||!_djAffixRules||_djAffixRules.enabled===false)return {text:raw,isSigned:isSigned,changed:false}; const pRegs=(_djAffixRules.prefixes||[]).map(function(r){return _compileMobAffix(r,true);}).filter(Boolean); const sRegs=(_djAffixRules.suffixes||[]).map(function(r){return _compileMobAffix(r,false);}).filter(Boolean); if(!pRegs.length&&!sRegs.length)return {text:raw,isSigned:isSigned,changed:false}; let cur=raw; for(let stp=0;stp<8;stp++){let chg=false; const cn=cur.normalize('NFKC'); for(let i=0;i<pRegs.length;i++){const m=cn.match(pRegs[i]); if(m&&m[0].length>0&&m[0].length<cn.length){cur=cur.slice(m[0].length).trim(); chg=true; break;}} if(chg)continue; for(let i=0;i<sRegs.length;i++){const m=cn.match(sRegs[i]); if(m&&m.index>0){cur=cur.slice(0,m.index).trim(); chg=true; break;}} if(!chg)break;} const out=cur.trim()||raw; return {text:out,isSigned:isSigned,changed:out!==raw};}",
+    "const IDB_NAME='bt_mobile_covers_v1', IDB_STORE='covers'; let _idb=null; const _memCovUrl={}; const _covInflight={}; let _covRunId=0;",
     "function openCovDb(){return new Promise(function(res){if(_idb)return res(_idb); if(!('indexedDB' in window))return res(null); try{const r=indexedDB.open(IDB_NAME,1); r.onupgradeneeded=function(){const db=r.result; if(!db.objectStoreNames.contains(IDB_STORE))db.createObjectStore(IDB_STORE,{keyPath:'k'});}; r.onsuccess=function(){_idb=r.result;res(_idb);}; r.onerror=function(){res(null);};}catch(_){res(null);}});}",
     "async function idbGetCov(k){if(_memCovUrl[k])return _memCovUrl[k]; const db=await openCovDb(); if(!db)return ''; return new Promise(function(res){try{const tx=db.transaction(IDB_STORE,'readonly'); const rq=tx.objectStore(IDB_STORE).get(k); rq.onsuccess=function(){const v=rq.result&&rq.result.d||''; if(v)_memCovUrl[k]=v; res(v);}; rq.onerror=function(){res('');};}catch(_){res('');}});}",
     "async function idbPutCov(k,dataUrl){_memCovUrl[k]=dataUrl; const db=await openCovDb(); if(!db)return; try{const tx=db.transaction(IDB_STORE,'readwrite'); tx.objectStore(IDB_STORE).put({k:k,d:dataUrl,bytes:dataUrl.length,ts:Date.now()});}catch(_){}}",
     "async function idbStats(){const db=await openCovDb(); if(!db)return {count:0,bytes:0}; return new Promise(function(res){try{const tx=db.transaction(IDB_STORE,'readonly'); const rq=tx.objectStore(IDB_STORE).getAll(); rq.onsuccess=function(){const arr=rq.result||[]; let b=0; arr.forEach(function(x){b+=Number(x.bytes||0);}); res({count:arr.length,bytes:b});}; rq.onerror=function(){res({count:0,bytes:0});};}catch(_){res({count:0,bytes:0});}});}",
     "async function idbClearAll(){Object.keys(_memCovUrl).forEach(function(k){delete _memCovUrl[k];}); const db=await openCovDb(); if(!db)return; return new Promise(function(res){try{const tx=db.transaction(IDB_STORE,'readwrite'); tx.objectStore(IDB_STORE).clear(); tx.oncomplete=function(){res(true);};}catch(_){res(false);}});}",
-    "async function hydrateShelfCovers(){if(!_covPref.enabled)return; const imgs=document.querySelectorAll('img[data-cov-k]'); for(let i=0;i<imgs.length;i++){const img=imgs[i]; const k=img.getAttribute('data-cov-k'); const u=img.getAttribute('data-cov-u'); if(!k)continue; const hit=await idbGetCov(k); if(hit){img.src=hit; img.style.display='block';} else if(u&&navigator.onLine){img.src=u; img.style.display='block';}}}",
-    "async function preloadMobileCovers(){if(!_covPref.enabled){alert('請先開啟上方「啟用手機本機封面快取」開關');return;} const list=(_purData||[]).filter(function(x){return !!x.cover_url;}).slice(0,30); if(!list.length){alert('目前雲端精簡索引尚無封面網址，請先在電腦端執行一次每日補舊書或同步新書');return;} const btn=document.getElementById('btn-preload-cov'); if(btn){btn.disabled=true; btn.textContent='⏳ 快取中...';} const maxBytes=_covPref.maxMb*1024*1024; let st=await idbStats(); let okCnt=0;",
-    "  for(let i=0;i<list.length;i++){if(st.bytes>=maxBytes)break; const b=list[i]; const k=b.record_id||b.isbn||b.book_key||b.title; const ex=await idbGetCov(k); if(ex)continue; await new Promise(function(resolve){google.script.run.withSuccessHandler(async function(r){if(r&&r.ok&&r.data_url){await idbPutCov(k,r.data_url); st.bytes+=r.data_url.length; okCnt++;} resolve();}).withFailureHandler(function(){resolve();}).mobileProxyCover(b.cover_url);}); if(btn)btn.textContent='⏳ 已快取 '+okCnt+'/'+list.length;}",
-    "  if(btn){btn.disabled=false; btn.textContent='⬇️ 預載書架封面（最多 30 張）';} renderMobileStats(); alert('✅ 封面預載完成：新快取 '+okCnt+' 張！');",
+    "function _proxyFetchAndCache(k,u){if(_covInflight[k])return _covInflight[k]; _covInflight[k]=new Promise(function(resolve){google.script.run.withSuccessHandler(async function(r){delete _covInflight[k]; if(r&&r.ok&&r.data_url){await idbPutCov(k,r.data_url); resolve(r.data_url);} else resolve('');}).withFailureHandler(function(){delete _covInflight[k]; resolve('');}).mobileProxyCover(u);}); return _covInflight[k];}",
+    "async function hydrateShelfCovers(){if(!_covPref.enabled)return; const myRun=++_covRunId; const imgs=[].slice.call(document.querySelectorAll('img[data-cov-k]')); const maxBytes=Math.max(5,Number(_covPref.maxMb||50))*1024*1024; let st=await idbStats(); const misses=[]; for(let i=0;i<imgs.length;i++){const img=imgs[i]; const k=img.getAttribute('data-cov-k'); const u=img.getAttribute('data-cov-u'); if(!k)continue; const hit=await idbGetCov(k); if(hit){img.src=hit; img.style.display='block'; if(img.parentElement)img.parentElement.classList.add('has-cover');} else if(u&&navigator.onLine){misses.push({img:img,k:k,u:u});}} if(!misses.length)return; let ptr=0; async function worker(){while(ptr<misses.length&&myRun===_covRunId){const it=misses[ptr++]; if(st.bytes<maxBytes){const dataUrl=await _proxyFetchAndCache(it.k,it.u); if(myRun!==_covRunId)return; if(dataUrl){st.bytes+=dataUrl.length; it.img.src=dataUrl; it.img.style.display='block'; if(it.img.parentElement)it.img.parentElement.classList.add('has-cover'); continue;}} it.img.src=it.u; it.img.style.display='block';}} await Promise.all([worker(),worker(),worker()]);}",
+    "async function preloadMobileCovers(){if(!_covPref.enabled){alert('請先開啟上方「啟用手機本機封面快取」開關');return;} const allWithUrl=(_purData||[]).filter(function(x){return !!x.cover_url;}); if(!allWithUrl.length){alert('目前雲端精簡索引尚無封面網址，請先在電腦端「🖼️ 藏書書架牆」點一次「☁️ 補推封面網址至手機」再按手機同步！');return;} const pending=[]; for(let i=0;i<allWithUrl.length&&pending.length<50;i++){const b=allWithUrl[i]; const k=b.record_id||b.isbn||b.book_key||b.title; const ex=await idbGetCov(k); if(!ex)pending.push({b:b,k:k});} if(!pending.length){alert('✅ 所有具封面網址的書籍皆已快取於本機！');return;} const btn=document.getElementById('btn-preload-cov'); if(btn){btn.disabled=true; btn.textContent='⏳ 預載中...';} const maxBytes=Math.max(5,Number(_covPref.maxMb||50))*1024*1024; let st=await idbStats(); let okCnt=0; let hitCap=false;",
+    "  for(let i=0;i<pending.length;i++){if(st.bytes>=maxBytes){hitCap=true; break;} const p=pending[i]; const dataUrl=await _proxyFetchAndCache(p.k,p.b.cover_url); if(dataUrl){st.bytes+=dataUrl.length; okCnt++;} if(btn)btn.textContent='⏳ 已快取 '+okCnt+'/'+pending.length;}",
+    "  if(btn){btn.disabled=false; btn.textContent='⬇️ 接力預載下一批（50 張）';} renderMobileStats(); alert(hitCap?('⚠️ 已達自訂空間上限 '+_covPref.maxMb+' MB（本次新快取 '+okCnt+' 張），可調高上限或清除舊快取！'):('✅ 封面預載完成：本次新快取 '+okCnt+' 張！（可再點一次接力預載下一批）'));",
     "}",
-    "function applySnapToMem(snap){if(!snap)return; _wlData={physical:snap.physical||[],ebook:snap.ebook||[]}; _purData=snap.purchased||[]; _trackedData=snap.tracked||[]; _nbSnap=snap.newbooks_snap||{newbooks:[],budget:{},tracked_summary:[]};}",
+    "function applySnapToMem(snap){if(!snap)return; _wlData={physical:snap.physical||[],ebook:snap.ebook||[]}; _purData=snap.purchased||[]; _trackedData=snap.tracked||[]; _nbSnap=snap.newbooks_snap||{newbooks:[],budget:{},tracked_summary:[]}; if(snap.doujin_affix_rules)_djAffixRules=snap.doujin_affix_rules;}",
     "function updateOfflineBar(modeText){const el=document.getElementById('offlineStatus'); if(!el)return; if(modeText){el.textContent=modeText; return;} if(_offlineSnap){const pCnt=(_offlineSnap.purchased||[]).length; const wCnt=(_offlineSnap.physical||[]).length+(_offlineSnap.ebook||[]).length; const revTxt=_offlineSnap.revision?(' v#'+_offlineSnap.revision):''; const pre=navigator.onLine?'⚡ 零消耗快取':'✈️ 離線快查'; el.textContent=pre+revTxt+'｜已購 '+pCnt+'・待購 '+wCnt+'（'+(_offlineSnap.synced_at||'')+'）';}else{el.textContent=navigator.onLine?'☁️ 尚未建立表單快取，請按右上「🔄 同步」':'✈️ 離線模式（尚無快取）';}}",
-    "function saveOfflineSnap(r){if(!r||!r.ok)return; _offlineSnap={revision:Number(r.revision||1),synced_at:r.synced_at||_mTodayStr(),synced_ts:Date.now(),physical:r.physical||[],ebook:r.ebook||[],purchased:r.purchased||[],tracked:r.tracked||[],newbooks_snap:r.newbooks_snap||{newbooks:[],budget:{},tracked_summary:[]}}; applySnapToMem(_offlineSnap); try{localStorage.setItem(OFFLINE_KEY,JSON.stringify(_offlineSnap));}catch(_){} updateOfflineBar();}",
+    "function saveOfflineSnap(r){if(!r||!r.ok)return; _offlineSnap={revision:Number(r.revision||1),synced_at:r.synced_at||_mTodayStr(),synced_ts:Date.now(),physical:r.physical||[],ebook:r.ebook||[],purchased:r.purchased||[],tracked:r.tracked||[],newbooks_snap:r.newbooks_snap||{newbooks:[],budget:{},tracked_summary:[]},doujin_affix_rules:r.doujin_affix_rules||_djAffixRules}; applySnapToMem(_offlineSnap); try{localStorage.setItem(OFFLINE_KEY,JSON.stringify(_offlineSnap));}catch(_){} updateOfflineBar();}",
     "function persistMemSnap(newRev){if(!_offlineSnap)_offlineSnap={revision:1,synced_at:_mTodayStr(),synced_ts:Date.now()}; if(newRev)_offlineSnap.revision=Number(newRev); _offlineSnap.physical=_wlData.physical||[]; _offlineSnap.ebook=_wlData.ebook||[]; _offlineSnap.purchased=_purData||[]; _offlineSnap.tracked=_trackedData||[]; _offlineSnap.newbooks_snap=_nbSnap||{}; try{localStorage.setItem(OFFLINE_KEY,JSON.stringify(_offlineSnap));}catch(_){} updateOfflineBar();}",
     "function syncOfflineCache(showAlert, onDone, forceFull){",
     "  if(_isSyncing)return; _isSyncing=true;",
@@ -5121,10 +5163,12 @@ function buildMobileScannerHtml_() {
     "    let html=\"<div class='\"+gridCls+\"'>\";",
     "    slice.forEach(function(gk){",
     "      const g=groups[gk]; const first=g.items[0]; const covKey=first.record_id||first.isbn||first.book_key||first.title;",
-    "      const imgTag=g.cover?(\"<img data-cov-k='\"+esc(covKey)+\"' data-cov-u='\"+esc(g.cover)+\"' src='\"+esc(g.cover)+\"' loading='lazy' onload=\\\"this.parentElement.classList.add('has-cover')\\\" onerror=\\\"this.style.display='none';this.parentElement.classList.remove('has-cover')\\\"/>\"):'';",
+    "      const dG=g.cat==='doujin'?formatMobileDoujinTitle(g.name,true):{text:g.name,isSigned:false,changed:false};",
+    "      const sTagG=(dG.isSigned&&dG.changed)?'✍️ ':'';",
+    "      const imgTag=(g.cover&&_covPref.enabled)?(\"<img data-cov-k='\"+esc(covKey)+\"' data-cov-u='\"+esc(g.cover)+\"' style='display:none' onload=\\\"this.parentElement.classList.add('has-cover')\\\" onerror=\\\"this.style.display='none';this.parentElement.classList.remove('has-cover')\\\"/>\"):'';",
     "      const mCls=(g.media==='實體+電子'?'is-dual':(g.media==='電子書'?'is-eb':'is-ph'));",
     "      const mTxt=(g.media==='實體+電子'?'📦+📱 雙版':(g.media==='電子書'?'📱 電子':'📦 實體'));",
-    "      html+=\"<div class='bk-tile series-tile \"+(g.sens?'is-sens':'')+\"' onclick=\\\"openSeriesDrawer('\"+encodeURIComponent(g.name)+\"')\\\"><div class='bk-cov'>\"+imgTag+\"<div class='bk-safe-tag'>🙈 模糊保護</div><span class='bk-media-pill \"+mCls+\"'>\"+mTxt+\"</span><span class='bk-cnt-pill'>共 \"+g.items.length+\" 冊</span><div class='bk-cov-fb'>\"+esc(g.name.slice(0,22))+\"</div></div><div class='bk-info'><div class='bk-title'>\"+esc(g.name)+\"</div><div class='bk-sub'>\"+esc(g.cat==='doujin'?('🎨 '+(g.cir||g.pub||'社團')):g.pub||'未知社')+\"</div></div></div>\";",
+    "      html+=\"<div class='bk-tile series-tile \"+(g.sens?'is-sens':'')+\"' onclick=\\\"openSeriesDrawer('\"+encodeURIComponent(g.name)+\"')\\\"><div class='bk-cov'>\"+imgTag+\"<div class='bk-safe-tag'>🙈 模糊保護</div><span class='bk-media-pill \"+mCls+\"'>\"+mTxt+\"</span><span class='bk-cnt-pill'>共 \"+g.items.length+\" 冊</span><div class='bk-cov-fb'>\"+esc(dG.text.slice(0,22))+\"</div></div><div class='bk-info'><div class='bk-title'>\"+sTagG+esc(dG.text)+\"</div><div class='bk-sub'>\"+esc(g.cat==='doujin'?('🎨 '+(g.cir||g.pub||'社團')):g.pub||'未知社')+\"</div></div></div>\";",
     "    });",
     "    html+='</div>';",
     "    if(order.length>_purLimit)html+=\"<button type='button' class='btn btn-gray' style='width:100%;margin-top:8px;' onclick='_purLimit+=90;renderMobilePurchased()'>顯示更多套書（還有 \"+(order.length-_purLimit)+\" 套）</button>\";",
@@ -5136,12 +5180,13 @@ function buildMobileScannerHtml_() {
     "  let html=\"<div class='\"+gridCls+\"'>\";",
     "  slice.forEach(function(x){",
     "    const t=getBookAttrs(x); const cat=classifyMobileCat(x,t); const sens=isMobileSensitive(x,cat); const covKey=x.record_id||x.isbn||x.book_key||x.title;",
-    "    const imgTag=x.cover_url?(\"<img data-cov-k='\"+esc(covKey)+\"' data-cov-u='\"+esc(x.cover_url)+\"' src='\"+esc(x.cover_url)+\"' loading='lazy' onload=\\\"this.parentElement.classList.add('has-cover')\\\" onerror=\\\"this.style.display='none';this.parentElement.classList.remove('has-cover')\\\"/>\"):'';",
+    "    const dS=formatMobileDoujinTitle(x,cat==='doujin'); const sTagS=(dS.isSigned&&dS.changed)?'✍️ ':'';",
+    "    const imgTag=(x.cover_url&&_covPref.enabled)?(\"<img data-cov-k='\"+esc(covKey)+\"' data-cov-u='\"+esc(x.cover_url)+\"' style='display:none' onload=\\\"this.parentElement.classList.add('has-cover')\\\" onerror=\\\"this.style.display='none';this.parentElement.classList.remove('has-cover')\\\"/>\"):'';",
     "    const enc=encodeURIComponent(JSON.stringify(x));",
     "    const pill=t.loan?'🤝':(t.star?('★'+t.star):(t.read==='已讀'?'✅':''));",
     "    const mCls=(t.isDual?'is-dual':(t.isEbook?'is-eb':'is-ph'));",
     "    const mTxt=(t.isDual?'📦+📱 雙版':(t.isEbook?'📱 電子':'📦 實體'));",
-    "    html+=\"<div class='bk-tile \"+(t.loan?'lent ':'')+(sens?'is-sens':'')+\"' onclick=\\\"openEditBookModal('purchased','\"+enc+\"')\\\"><div class='bk-cov'>\"+imgTag+\"<div class='bk-safe-tag'>🙈 模糊保護</div><span class='bk-media-pill \"+mCls+\"'>\"+mTxt+\"</span>\"+(pill?\"<span class='bk-cnt-pill'>\"+pill+\"</span>\":\"\")+\"<div class='bk-cov-fb'>\"+esc(x.title.slice(0,22))+\"</div></div><div class='bk-info'><div class='bk-title'>\"+esc(x.title)+\"</div><div class='bk-sub'>\"+esc(cat==='doujin'?('🎨 '+(t.circle||x.publisher||'')):(x.publisher||''))+(x.date?('｜'+x.date.slice(0,10)):'')+\"</div></div></div>\";",
+    "    html+=\"<div class='bk-tile \"+(t.loan?'lent ':'')+(sens?'is-sens':'')+\"' onclick=\\\"openEditBookModal('purchased','\"+enc+\"')\\\"><div class='bk-cov'>\"+imgTag+\"<div class='bk-safe-tag'>🙈 模糊保護</div><span class='bk-media-pill \"+mCls+\"'>\"+mTxt+\"</span>\"+(pill?\"<span class='bk-cnt-pill'>\"+pill+\"</span>\":\"\")+\"<div class='bk-cov-fb'>\"+esc(dS.text.slice(0,22))+\"</div></div><div class='bk-info'><div class='bk-title'>\"+sTagS+esc(dS.text)+\"</div><div class='bk-sub'>\"+esc(cat==='doujin'?('🎨 '+(t.circle||x.publisher||'')):(x.publisher||''))+(x.date?('｜'+x.date.slice(0,10)):'')+\"</div></div></div>\";",
     "  });",
     "  html+='</div>';",
     "  if(sortedBooks.length>_purLimit)html+=\"<button type='button' class='btn btn-gray' style='width:100%;margin-top:8px;' onclick='_purLimit+=90;renderMobilePurchased()'>顯示更多藏書（還有 \"+(sortedBooks.length-_purLimit)+\" 本）</button>\";",
@@ -5155,7 +5200,8 @@ function buildMobileScannerHtml_() {
     "  list.forEach(function(x){",
     "    const t=getBookAttrs(x); const enc=encodeURIComponent(JSON.stringify(x));",
     "    const mLbl=t.isDual?'📦+📱 實體+電子':(t.isEbook?'📱 電子書':'📦 實體書');",
-    "    h+=\"<div class='item' style='cursor:pointer;' onclick=\\\"openEditBookModal('purchased','\"+enc+\"')\\\"><strong>\"+esc(x.title)+\"</strong><div class='meta'>\"+mLbl+(x.edition&&x.edition!=='普通版'?('｜'+esc(x.edition)):'')+(t.read?('｜'+esc(t.read)):'')+(t.star?('｜'+'★'.repeat(t.star)):'')+(t.loc?('｜🗄️'+esc(t.loc)):'')+(t.loan?('｜🤝借給'+esc(t.loan.who)):'')+(x.date?('｜'+esc(x.date)):'')+\"</div></div>\";",
+    "    const dDr=formatMobileDoujinTitle(x); const sTagDr=(dDr.isSigned&&dDr.changed)?'✍️ ':'';",
+    "    h+=\"<div class='item' style='cursor:pointer;' onclick=\\\"openEditBookModal('purchased','\"+enc+\"')\\\"><strong>\"+sTagDr+esc(dDr.text)+\"</strong><div class='meta'>\"+mLbl+(x.edition&&x.edition!=='普通版'?('｜'+esc(x.edition)):'')+(t.read?('｜'+esc(t.read)):'')+(t.star?('｜'+'★'.repeat(t.star)):'')+(t.loc?('｜🗄️'+esc(t.loc)):'')+(t.loan?('｜🤝借給'+esc(t.loan.who)):'')+(x.date?('｜'+esc(x.date)):'')+\"</div></div>\";",
     "  });",
     "  openMModal('📚 '+sn, h);",
     "}",
@@ -5379,10 +5425,12 @@ function buildMobileScannerHtml_() {
     "  h+='</div>';",
     "  h+=\"<div class='card'><strong>🖼️ 書架與封面離線快取設定</strong>\";",
     "  h+=\"<label class='flbl' style='margin-top:8px;'>書架預設視角</label><select onchange=\\\"setMobileShelfMode(this.value);renderMobileStats();\\\"><option value='series' \"+(_shelfMode==='series'?'selected':'')+\">📦 套書卡片（預設・不洗版）</option><option value='single' \"+(_shelfMode==='single'?'selected':'')+\">📖 單冊書架展開</option></select>\";",
-    "  h+=\"<label class='chk-lbl' style='color:#e2e8f0;'><input type='checkbox' \"+(_covPref.enabled?'checked':'')+\" onchange=\\\"_covPref.enabled=this.checked;saveCovPref();renderMobileStats();\\\"/> 啟用手機本機封面快取（IndexedDB・省流量且離線可見）</label>\";",
-    "  h+=\"<label class='flbl'>快取空間上限</label><select onchange=\\\"_covPref.maxMb=Number(this.value);saveCovPref();\\\"><option value='20' \"+(_covPref.maxMb===20?'selected':'')+\">20 MB（省空間）</option><option value='50' \"+(_covPref.maxMb===50?'selected':'')+\">50 MB（推薦）</option><option value='100' \"+(_covPref.maxMb===100?'selected':'')+\">100 MB（大收藏）</option></select>\";",
-    "  h+=\"<div style='font-size:.74rem;color:#93c5fd;margin-bottom:7px;'>目前本機已快取：<strong>\"+covSt.count+\" 張</strong>・約 <strong>\"+mb+\" MB</strong> / \"+_covPref.maxMb+\" MB</div>\";",
-    "  h+=\"<div class='row'><button type='button' id='btn-preload-cov' class='btn btn-sm btn-blue' style='flex:1' onclick='preloadMobileCovers()'>⬇️ 預載書架封面（最多 30 張）</button><button type='button' class='btn btn-sm btn-red' onclick=\\\"idbClearAll().then(function(){renderMobileStats();alert('🧹 已清除手機本機封面快取');})\\\">🧹 清除</button></div></div>\";",
+    "  const cloudCovCnt=pur.filter(function(x){return !!x.cover_url;}).length;",
+    "  h+=\"<label class='chk-lbl' style='color:#e2e8f0;'><input type='checkbox' \"+(_covPref.enabled?'checked':'')+\" onchange=\\\"_covPref.enabled=this.checked;saveCovPref();renderMobileStats();\\\"/> 啟用手機封面顯示與首次讀取自動快取（讀過一次即存本機，往後 0 流量秒開）</label>\";",
+    "  h+=\"<label class='flbl'>自訂本機快取空間上限（MB，可自行調控 5～1024）</label><div class='row' style='margin-bottom:6px;'><input type='number' id='m-cov-maxmb' min='5' max='1024' value='\"+(_covPref.maxMb||50)+\"' style='flex:1;margin-bottom:0;' /><button type='button' class='btn btn-sm btn-blue' onclick=\\\"const v=Math.max(5,Math.min(1024,parseInt(document.getElementById('m-cov-maxmb').value||'50',10)||50));_covPref.maxMb=v;saveCovPref();renderMobileStats();alert('✅ 已設定手機封面快取上限為 '+v+' MB');\\\">💾 套用</button></div>\";",
+    "  h+=\"<div class='row' style='margin-bottom:6px;'>\"+[30,50,100,200].map(function(n){return \"<button type='button' class='btn btn-sm \"+(_covPref.maxMb===n?'btn-purple':'btn-gray')+\"' style='flex:1;padding:4px 0;' onclick=\\\"_covPref.maxMb=\"+n+\";saveCovPref();renderMobileStats();\\\">\"+n+\" MB</button>\";}).join('')+\"</div>\";",
+    "  h+=\"<div style='font-size:.74rem;color:#93c5fd;margin-bottom:7px;'>目前本機已快取：<strong>\"+covSt.count+\" 張</strong>・約 <strong>\"+mb+\" MB</strong> / <strong>\"+_covPref.maxMb+\" MB</strong>（雲端索引具封面網址：\"+cloudCovCnt+\" 本）</div>\";",
+    "  h+=\"<div class='row'><button type='button' id='btn-preload-cov' class='btn btn-sm btn-blue' style='flex:1' onclick='preloadMobileCovers()'>⬇️ 接力預載下一批（50 張）</button><button type='button' class='btn btn-sm btn-red' onclick=\\\"idbClearAll().then(function(){renderMobileStats();alert('🧹 已清除手機本機封面快取，釋放手機空間');})\\\">🧹 清除快取</button></div></div>\";",
     "  h+=\"<div class='card'><strong>☁️ 雲端同步與追蹤系列（\"+_trackedData.length+\" 套）</strong><div class='row' style='margin:7px 0;'><button type='button' class='btn btn-sm btn-blue' style='flex:1' onclick='syncOfflineCache(true,null,false)'>🔄 版本戳輕量檢查</button><button type='button' class='btn btn-sm btn-amber' style='flex:1' onclick='syncOfflineCache(true,null,true)'>⚡ 強制全量重拉</button></div>\";",
     "  if(_trackedData.length){h+=\"<div style='max-height:180px;overflow-y:auto;font-size:.74rem;color:#cbd5e1;'>\"+_trackedData.slice(0,40).map(function(t){return \"<div style='padding:4px 0;border-top:1px solid #334155;'>\"+(t.enabled?'🟢 ':'⏸️ ')+esc(t.series_name)+\" <span style='color:#94a3b8;'>(最高 \"+esc(t.max_vol||'?')+\"｜已買 \"+t.bought_count+' / 待買 '+t.wishlist_count+\")</span></div>\";}).join('')+'</div>';}",
     "  h+='</div>';",

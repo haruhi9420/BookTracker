@@ -67,16 +67,20 @@ from core.doujin import (
     build_doujin_catalog,
     clean_circle_name,
     detect_circle_new_releases,
+    detect_doujin_title_affix_candidates,
     extract_product_id_from_url,
     filter_active_doujin_new_releases,
     is_commercial_imprint_name,
+    match_clean_title_to_circle_works,
     match_doujin_item,
     merge_doujin_circle_records,
     merge_doujin_works_cache,
     normalize_doujin_key,
     parse_melon_circle_profile_html,
+    parse_melon_circle_works_html,
     sanitize_circle_entry,
     split_author_names,
+    strip_doujin_title_affixes,
 )
 from core.gas_client import GasClient, GasClientError
 from core.logger import get_action_logger
@@ -121,10 +125,10 @@ from core.storage import LocalStorage
 from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible, is_gas_version_exact_match
 from core.tray import start_system_tray
 
-APP_VERSION = "4.4.3"
+APP_VERSION = "4.4.4"
 # 嚴格所需最新雲端 GAS 版號（獨立於 APP_VERSION：僅在 gas/Code.gs 實際有改動時才進版；
 # 兩端各自維持最新代號即可安全放行，不強迫未改 Code.gs 時也要同版號重貼！）
-REQUIRED_GAS_VERSION = "4.4.3"
+REQUIRED_GAS_VERSION = "4.4.4"
 
 # 背景長任務狀態（例如批量補齊舊書資訊）
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -7217,6 +7221,218 @@ def create_app() -> Flask:
             "resolved_image_url": resolved_img_url,
         })
 
+    cover_src_lock = threading.Lock()
+
+    def _record_and_push_cover_urls(entries: List[Dict[str, Any]], *, async_push: bool = True) -> int:
+        """
+        v4.4.4：記錄已成功抓到的封面來源網址至本機 kv_cache['cover_source_urls']，
+        並批次推送至雲端 `_BookTracker手機精簡索引` 的「封面網址」欄（不更動主表 24 欄！），
+        讓手機端首次讀取即自動快取零流量顯示。
+        """
+        clean_items: List[Dict[str, Any]] = []
+        seen_k: set = set()
+        for it in (entries or []):
+            if not isinstance(it, dict):
+                continue
+            cu = sanitize_melonbooks_cover_url(str(it.get("cover_url") or it.get("image_url") or "").strip())
+            if not cu or not cu.startswith(("http://", "https://")) or is_placeholder_cover(cu):
+                continue
+            rid = str(it.get("record_id") or "").strip()
+            bk = str(it.get("book_key") or "").strip()
+            isbn_v = normalize_isbn(str(it.get("isbn") or ""))
+            title_v = str(it.get("title") or "").strip()
+            ckey = str(it.get("cover_key") or "").strip() or cover_key_for_book(isbn=isbn_v, book_key=bk, title=title_v, record_id=rid)
+            sig = rid or ckey or bk or title_v
+            if not sig or sig in seen_k:
+                continue
+            seen_k.add(sig)
+            clean_items.append({
+                "cover_key": ckey,
+                "record_id": rid,
+                "book_key": bk,
+                "isbn": isbn_v,
+                "title": title_v,
+                "cover_url": cu,
+            })
+        if not clean_items:
+            return 0
+
+        with cover_src_lock:
+            src_map = dict(storage.get_kv("cover_source_urls") or {})
+            for it in clean_items:
+                if it["cover_key"]:
+                    src_map[it["cover_key"]] = it["cover_url"]
+                if it["record_id"]:
+                    src_map[it["record_id"]] = it["cover_url"]
+            storage.set_kv("cover_source_urls", src_map)
+            st_cur = storage.get_kv("sheet_state")
+            if isinstance(st_cur, dict):
+                c_map = dict(st_cur.get("cover_urls") or {})
+                for it in clean_items:
+                    for key_cand in (it["record_id"], it["isbn"], it["book_key"], it["title"]):
+                        if key_cand:
+                            c_map[key_cand] = it["cover_url"]
+                st_cur["cover_urls"] = c_map
+                storage.set_kv("sheet_state", st_cur)
+
+        def _do_push(batch_all=list(clean_items)):
+            g = get_gas()
+            if not g.is_configured():
+                return 0
+            st_now = storage.get_kv("sheet_state") or {}
+            cloud_v = str(st_now.get("version") or "").strip()
+            if cloud_v and not is_gas_version_exact_match(cloud_v, REQUIRED_GAS_VERSION):
+                return 0
+            total_upd = 0
+            for i in range(0, len(batch_all), 250):
+                sl = [
+                    {
+                        "record_id": x["record_id"],
+                        "book_key": x["book_key"],
+                        "isbn": x["isbn"],
+                        "title": x["title"],
+                        "cover_url": x["cover_url"],
+                    }
+                    for x in batch_all[i:i + 250]
+                ]
+                try:
+                    r = g.update_cover_urls(sl) or {}
+                    total_upd += int(r.get("updated") or 0)
+                except Exception as exc:
+                    logger.warn("封面", "cover.cloud_push.warn", f"☁️ 推送封面網址至手機索引部分失敗：{exc}")
+                    break
+            if total_upd > 0:
+                logger.info("封面", "cover.cloud_push.done", f"☁️ 已同步 {total_upd} 張封面網址至雲端手機精簡索引（共送出 {len(batch_all)} 筆）")
+            return total_upd
+
+        if async_push:
+            threading.Thread(target=_do_push, daemon=True).start()
+            return len(clean_items)
+        return _do_push()
+
+    @app.route("/api/covers/push_to_cloud", methods=["POST"])
+    def api_covers_push_to_cloud():
+        """
+        v4.4.4：一鍵彙整本機既有封面來源（cover_source_urls、enrich_cache、doujin_works_cache、latest_fetch、BW／博客來連結公式），
+        批次推送至雲端 `_BookTracker手機精簡索引` 供手機端首次讀取即自動快取顯示（不更動主表 24 欄）。
+        """
+        g = get_gas()
+        if not g.is_configured():
+            return jsonify({"ok": False, "error": "尚未設定 Google Apps Script 網址"}), 400
+        state = storage.get_kv("sheet_state") or {}
+        src_map = dict(storage.get_kv("cover_source_urls") or {})
+        existing_cloud = dict(state.get("cover_urls") or {})
+        works_cache = storage.get_kv("doujin_works_cache") or {}
+        latest_fetch = storage.get_kv("latest_fetch") or {}
+
+        # 從 enrich_cache / doujin_works_cache / latest_fetch 建索引
+        by_bk_img: Dict[str, str] = {}
+        by_isbn_img: Dict[str, str] = {}
+        by_title_img: Dict[str, str] = {}
+        by_pid_img: Dict[str, str] = {}
+
+        try:
+            with storage._connect() as con:
+                for bk_row, meta_j in con.execute("SELECT book_key, metadata_json FROM enrich_cache WHERE found=1").fetchall():
+                    try:
+                        m = json.loads(meta_j or "{}")
+                        im = sanitize_melonbooks_cover_url(str(m.get("image_url") or "").strip())
+                        if im and im.startswith("http") and not is_placeholder_cover(im):
+                            if bk_row:
+                                by_bk_img[str(bk_row)] = im
+                            mi = normalize_isbn(str(m.get("isbn") or ""))
+                            if mi:
+                                by_isbn_img[mi] = im
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+        for w in (works_cache.values() if isinstance(works_cache, dict) else []):
+            if not isinstance(w, dict):
+                continue
+            im = sanitize_melonbooks_cover_url(str(w.get("cover_url") or "").strip())
+            if not im or not im.startswith("http") or is_placeholder_cover(im):
+                continue
+            pid = str(w.get("product_id") or "").strip()
+            st_w = str(w.get("store") or "").strip().lower()
+            if pid and st_w:
+                by_pid_img[f"{st_w}::{pid}"] = im
+            tk = normalize_doujin_key(w.get("title") or "")
+            if tk:
+                by_title_img[tk] = im
+
+        for nb in (latest_fetch.get("books") or []):
+            if not isinstance(nb, dict):
+                continue
+            im = sanitize_melonbooks_cover_url(str(nb.get("image_url") or "").strip())
+            if not im or not im.startswith("http") or is_placeholder_cover(im):
+                continue
+            ni = normalize_isbn(str(nb.get("isbn") or ""))
+            if ni and ni not in by_isbn_img:
+                by_isbn_img[ni] = im
+            nbk = str(nb.get("book_key") or "").strip()
+            if nbk and nbk not in by_bk_img:
+                by_bk_img[nbk] = im
+            ntk = normalize_doujin_key(nb.get("title") or "")
+            if ntk and ntk not in by_title_img:
+                by_title_img[ntk] = im
+
+        to_push: List[Dict[str, Any]] = []
+        force_all = bool((request.get_json(silent=True) or {}).get("force_all", False))
+        for sec in ("purchased", "wishlist", "ebook_wishlist"):
+            for r in (state.get(sec) or []):
+                rid = str(r.get("系統ID") or "").strip()
+                bk = str(r.get("辨識鍵") or "").strip()
+                title = str(r.get("書名") or "").strip()
+                isbn_v = normalize_isbn(str(r.get("ISBN") or ""))
+                if not title:
+                    continue
+                if not force_all and any(existing_cloud.get(k) for k in (rid, isbn_v, bk, title) if k):
+                    continue
+                ckey = cover_key_for_book(isbn=isbn_v, book_key=bk, title=title, record_id=rid)
+                url = str(r.get("連結") or "").strip()
+                img = (
+                    src_map.get(rid)
+                    or src_map.get(ckey)
+                    or by_isbn_img.get(isbn_v)
+                    or by_bk_img.get(bk)
+                    or by_title_img.get(normalize_doujin_key(title))
+                    or ""
+                )
+                if not img and url:
+                    st_u, pid_u = extract_product_id_from_url(url)
+                    if st_u and pid_u:
+                        img = by_pid_img.get(f"{st_u}::{pid_u}", "")
+                if not img and url:
+                    # 決定性官方封面網址公式（BOOK☆WALKER 台灣 & 博客來）
+                    m_bw = re.search(r"bookwalker\.com\.tw/product/(\d+)", url, re.I)
+                    if m_bw:
+                        pid_bw = m_bw.group(1)
+                        img = f"https://taiwan-image.bookwalker.com.tw/product/{pid_bw}/{pid_bw}_1.jpg"
+                    else:
+                        m_bks = re.search(r"books\.com\.tw/products/(\d{10})", url, re.I)
+                        if m_bks:
+                            p10 = m_bks.group(1)
+                            img = f"https://www.books.com.tw/img/{p10[:3]}/{p10[3:6]}/{p10[6:8]}/{p10}.jpg"
+                if img:
+                    to_push.append({
+                        "cover_key": ckey,
+                        "record_id": rid,
+                        "book_key": bk,
+                        "isbn": isbn_v,
+                        "title": title,
+                        "cover_url": img,
+                    })
+
+        updated = _record_and_push_cover_urls(to_push, async_push=False)
+        return jsonify({
+            "ok": True,
+            "candidates": len(to_push),
+            "updated": updated,
+            "message": f"☁️ 已將 {updated} 張封面網址同步至雲端手機精簡索引（共彙整 {len(to_push)} 筆來源）！",
+        })
+
     @app.route("/api/covers/search", methods=["POST"])
     def api_cover_search():
         """
@@ -7228,14 +7444,17 @@ def create_app() -> Flask:
         title_q = str(data.get("query") or data.get("title") or "").strip()
         isbn = normalize_isbn(str(data.get("isbn") or ""))
         product_url = str(data.get("product_url") or data.get("url") or "").strip()
+        circle_q = clean_circle_name(data.get("circle") or "")
 
         if not (custom_q or title_q or isbn or product_url):
             return jsonify({"ok": False, "error": "請輸入搜圖關鍵字、書名、ISBN 或商品連結"}), 400
 
         cfg = load_config()
+        d_settings = cfg.get("doujin_settings") or {}
         url_cands: List[Dict[str, Any]] = []
         primary_cands: List[Dict[str, Any]] = []
         title_cands: List[Dict[str, Any]] = []
+        doujin_cands: List[Dict[str, Any]] = []
 
         def _fetch_product_url_cover() -> List[Dict[str, Any]]:
             if not product_url.startswith(("http://", "https://")):
@@ -7316,10 +7535,79 @@ def create_app() -> Flask:
                 })
             return out_t
 
-        with ThreadPoolExecutor(max_workers=3) as pool:
+        def _fetch_doujin_circle_covers() -> List[Dict[str, Any]]:
+            """v4.4.4：同人／簽名本剝除前後綴後，透過社團作品清單與哈密瓜純書名搜尋補找一般販售版封面！"""
+            if not circle_q and "melonbooks" not in product_url.lower() and "toranoana" not in product_url.lower():
+                return []
+            q_base = custom_q or title_q
+            if not q_base:
+                return []
+            prefs = list(d_settings.get("hidden_title_prefixes") or [])
+            suffs = list(d_settings.get("hidden_title_suffixes") or [])
+            core_t, _ = strip_doujin_title_affixes(q_base, prefixes=prefs, suffixes=suffs, strip_all_brackets=True)
+            out_d: List[Dict[str, Any]] = []
+            # 1. 先查社團主頁作品清單
+            cid = ""
+            if circle_q:
+                ck = normalize_doujin_key(circle_q)
+                for c_obj in (cfg.get("doujin_circles") or []):
+                    if normalize_doujin_key(c_obj.get("circle_name")) == ck and c_obj.get("melon_circle_id"):
+                        cid = str(c_obj["melon_circle_id"]).strip()
+                        break
+                if not cid:
+                    meta = _lookup_melon_circle_meta_py(circle_q, "")
+                    cid = str(meta.get("melon_circle_id") or "").strip()
+            hdrs = _build_cover_request_headers("https://www.melonbooks.co.jp/", "https://www.melonbooks.co.jp/")
+            hdrs["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+            if cid:
+                try:
+                    rc = requests.get(f"https://www.melonbooks.co.jp/circle/index.php?circle_id={cid}", headers=hdrs, timeout=10)
+                    if rc.status_code == 200 and rc.text:
+                        works = parse_melon_circle_works_html(rc.text)
+                        hit = match_clean_title_to_circle_works(q_base, works, prefixes=prefs, suffixes=suffs)
+                        if hit and hit.get("cover_url"):
+                            out_d.append({
+                                "title": hit["title"],
+                                "publisher": circle_q or "Melonbooks",
+                                "store": "🎨 社團作品清單一般版",
+                                "image_url": hit["cover_url"],
+                                "url": hit.get("url") or "",
+                                "isbn": "",
+                                "match_type": "doujin_circle",
+                            })
+                except Exception:
+                    pass
+            # 2. 補查哈密瓜純書名搜尋
+            if core_t and len(core_t) >= 2:
+                try:
+                    from urllib.parse import quote
+                    rs = requests.get(
+                        f"https://www.melonbooks.co.jp/search/search.php?mode=search&category_id=0&text_type=title&name={quote(core_t[:36])}",
+                        headers=hdrs,
+                        timeout=10,
+                    )
+                    if rs.status_code == 200 and rs.text:
+                        s_works = parse_melon_circle_works_html(rs.text)
+                        hit2 = match_clean_title_to_circle_works(q_base, s_works, prefixes=prefs, suffixes=suffs)
+                        if hit2 and hit2.get("cover_url"):
+                            out_d.append({
+                                "title": hit2["title"],
+                                "publisher": circle_q or "Melonbooks",
+                                "store": "🍈 哈密瓜一般版搜尋",
+                                "image_url": hit2["cover_url"],
+                                "url": hit2.get("url") or "",
+                                "isbn": "",
+                                "match_type": "doujin_search",
+                            })
+                except Exception:
+                    pass
+            return out_d
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
             f_url = pool.submit(_fetch_product_url_cover)
             f_pri = pool.submit(_fetch_primary)
             f_tit = pool.submit(_fetch_by_title)
+            f_dj = pool.submit(_fetch_doujin_circle_covers)
             try:
                 url_cands = f_url.result()
             except Exception:
@@ -7332,10 +7620,14 @@ def create_app() -> Flask:
                 title_cands = f_tit.result()
             except Exception:
                 title_cands = []
+            try:
+                doujin_cands = f_dj.result()
+            except Exception:
+                doujin_cands = []
 
         seen_img = set()
         out = []
-        for bucket in (url_cands, primary_cands, title_cands):
+        for bucket in (url_cands, doujin_cands, primary_cands, title_cands):
             for item in bucket:
                 im = item["image_url"]
                 if im in seen_img:
@@ -7383,6 +7675,8 @@ def create_app() -> Flask:
         return jsonify({
             "ok": True,
             **cat,
+            "doujin_settings": cfg.get("doujin_settings") or {},
+            "affix_candidates": detect_doujin_title_affix_candidates(state),
             "new_releases": active_releases,
             "store_auth": store_auth,
             "extension_dir": str(get_app_root() / "browser_extension"),
@@ -7436,8 +7730,33 @@ def create_app() -> Flask:
             cur["bg_crawl_interval_sec"] = max(30, min(600, int(data["bg_crawl_interval_sec"] or 90)))
         if "bg_crawl_idle_sec" in data:
             cur["bg_crawl_idle_sec"] = max(60, min(3600, int(data["bg_crawl_idle_sec"] or 300)))
+        if "hide_title_affixes_enabled" in data:
+            cur["hide_title_affixes_enabled"] = bool(data["hide_title_affixes_enabled"])
+        for list_k in ("hidden_title_prefixes", "hidden_title_suffixes"):
+            if list_k in data and isinstance(data[list_k], list):
+                cleaned_l: List[str] = []
+                seen_l: set = set()
+                for x in data[list_k]:
+                    s_x = str(x or "").strip()
+                    if s_x and s_x.lower() not in seen_l:
+                        seen_l.add(s_x.lower())
+                        cleaned_l.append(s_x)
+                cur[list_k] = cleaned_l[:80]
         saved = save_config({"doujin_settings": cur})
-        logger.success("同人", "doujin.settings.save", f"已更新同人設定（任一本提醒：{cur.get('notify_any_owned_circle_author')}・背景慢爬：{cur.get('bg_crawl_enabled')}）")
+        # 同步不含密鑰的個人規則快照至試算表隱藏設定備份，讓手機端自動同步最新前後綴隱藏規則！
+        def _sync_rules_for_mobile(snap_cfg=dict(saved)):
+            try:
+                g = get_gas()
+                if g.is_configured():
+                    g.save_settings_backup(export_portable_rules(snap_cfg))
+            except Exception:
+                pass
+        threading.Thread(target=_sync_rules_for_mobile, daemon=True).start()
+        logger.success(
+            "同人",
+            "doujin.settings.save",
+            f"已更新同人設定（任一本提醒：{cur.get('notify_any_owned_circle_author')}・前後綴隱藏：{cur.get('hide_title_affixes_enabled')} / {len(cur.get('hidden_title_prefixes') or [])}前+{len(cur.get('hidden_title_suffixes') or [])}後・背景慢爬：{cur.get('bg_crawl_enabled')}）",
+        )
         return jsonify({"ok": True, "doujin_settings": saved.get("doujin_settings") or cur})
 
     @app.route("/api/doujin/match", methods=["POST"])
@@ -7678,7 +7997,7 @@ def create_app() -> Flask:
                 except Exception:
                     pass
             elif ckey and cover_url:
-                bg_cover_jobs.append((cover_url, ckey, title))
+                bg_cover_jobs.append((cover_url, ckey, title, rec_id, d.get("book_key", ""), d.get("isbn", "")))
 
             if not is_bw_import and not is_commercial:
                 # 嚴格僅將真正的同人社團（非商業出版社）寫入同人社團↔作者表與同人作品快取
@@ -7708,13 +8027,28 @@ def create_app() -> Flask:
                 t_c = time.monotonic()
                 ok_c = 0
                 fail_c = 0
-                for cu, ck, _t in jobs_list:
-                    loc_u, _ = save_cover_from_url_or_page(cu, ck, overwrite=True)
+                cloud_push: List[Dict[str, Any]] = []
+                for job in jobs_list:
+                    cu, ck, t_j = job[0], job[1], job[2]
+                    rid_j = job[3] if len(job) > 3 else ""
+                    bk_j = job[4] if len(job) > 4 else ""
+                    isbn_j = job[5] if len(job) > 5 else ""
+                    loc_u, resolved_u = save_cover_from_url_or_page(cu, ck, overwrite=True)
                     if loc_u:
                         ok_c += 1
+                        cloud_push.append({
+                            "cover_key": ck,
+                            "record_id": rid_j,
+                            "book_key": bk_j,
+                            "isbn": isbn_j,
+                            "title": t_j,
+                            "cover_url": resolved_u or cu,
+                        })
                     else:
                         fail_c += 1
                     time.sleep(0.08)
+                if cloud_push:
+                    _record_and_push_cover_urls(cloud_push, async_push=False)
                 logger.info(
                     "封面",
                     "import.covers_bg.done",
@@ -8283,7 +8617,14 @@ def create_app() -> Flask:
                 except Exception:
                     pass
             elif ckey and cov_u:
-                cover_jobs.append((cov_u, ckey, str(matched_row.get("書名") or "")))
+                cover_jobs.append((
+                    cov_u,
+                    ckey,
+                    str(matched_row.get("書名") or ""),
+                    rid,
+                    str(matched_row.get("辨識鍵") or ""),
+                    normalize_isbn(str(matched_row.get("ISBN") or "")),
+                ))
 
         # 清理誤登的商業出版社、順手清掉所有社團裡殘留的職稱偽作者，並補齊同人社團繪師
         raw_circles = list(cfg.get("doujin_circles") or [])
@@ -8329,24 +8670,54 @@ def create_app() -> Flask:
         if cover_jobs:
             if sync_covers_inline:
                 ok_n = 0
-                for cu, ck, _t in cover_jobs:
-                    loc_u, _ = save_cover_from_url_or_page(cu, ck, overwrite=True)
+                cloud_covs: List[Dict[str, Any]] = []
+                for job in cover_jobs:
+                    cu, ck, t_j = job[0], job[1], job[2]
+                    rid_j = job[3] if len(job) > 3 else ""
+                    bk_j = job[4] if len(job) > 4 else ""
+                    isbn_j = job[5] if len(job) > 5 else ""
+                    loc_u, resolved_u = save_cover_from_url_or_page(cu, ck, overwrite=True)
                     if loc_u:
                         ok_n += 1
+                        cloud_covs.append({
+                            "cover_key": ck,
+                            "record_id": rid_j,
+                            "book_key": bk_j,
+                            "isbn": isbn_j,
+                            "title": t_j,
+                            "cover_url": resolved_u or cu,
+                        })
                     time.sleep(0.05)
+                if cloud_covs:
+                    _record_and_push_cover_urls(cloud_covs, async_push=True)
                 fixed_covers += ok_n
             else:
                 def _bg_audit_covers(jobs=list(cover_jobs)):
                     t0 = time.monotonic()
                     ok_n = 0
                     fail_n = 0
-                    for cu, ck, _t in jobs:
-                        loc_u, _ = save_cover_from_url_or_page(cu, ck, overwrite=True)
+                    cloud_covs: List[Dict[str, Any]] = []
+                    for job in jobs:
+                        cu, ck, t_j = job[0], job[1], job[2]
+                        rid_j = job[3] if len(job) > 3 else ""
+                        bk_j = job[4] if len(job) > 4 else ""
+                        isbn_j = job[5] if len(job) > 5 else ""
+                        loc_u, resolved_u = save_cover_from_url_or_page(cu, ck, overwrite=True)
                         if loc_u:
                             ok_n += 1
+                            cloud_covs.append({
+                                "cover_key": ck,
+                                "record_id": rid_j,
+                                "book_key": bk_j,
+                                "isbn": isbn_j,
+                                "title": t_j,
+                                "cover_url": resolved_u or cu,
+                            })
                         else:
                             fail_n += 1
                         time.sleep(0.06)
+                    if cloud_covs:
+                        _record_and_push_cover_urls(cloud_covs, async_push=False)
                     if ok_n > 0:
                         _bump_local_data_seq()
                     logger.info(
@@ -8478,10 +8849,11 @@ def create_app() -> Flask:
             if rc.status_code == 200 and rc.text:
                 parsed = parse_melon_circle_profile_html(rc.text, circle_id=cid)
                 parsed["circle_name"] = cname
+                parsed["works"] = parse_melon_circle_works_html(rc.text)
                 return parsed
         except Exception:
             pass
-        return {"melon_circle_id": cid, "circle_name": cname, "authors": []}
+        return {"melon_circle_id": cid, "circle_name": cname, "authors": [], "works": []}
 
     def _apply_resolved_circle_authors_batch(resolved_list: List[Dict[str, Any]], *, defer_sync: bool = True) -> Tuple[int, int]:
         """將階段 2 反查到的社團繪師／連結寫回 config.json，並順手回補同社團空白作者書籍。回傳 (circles_filled, books_filled)。"""
@@ -8625,8 +8997,24 @@ def create_app() -> Flask:
             commercial_overrides=cfg_now.get("commercial_imprint_overrides") or [],
         )
         has_blank_circles = any(not (c.get("authors") or []) for c in (cat_pre.get("circles") or []))
+        has_missing_dj_covers = False
+        for _lfield in ("purchased", "wishlist", "ebook_wishlist"):
+            for r in (state_cur.get(_lfield) or []):
+                if not str(r.get("社團") or "").strip():
+                    continue
+                ck_chk = cover_key_for_book(
+                    isbn=normalize_isbn(str(r.get("ISBN") or "")),
+                    book_key=str(r.get("辨識鍵") or ""),
+                    title=str(r.get("書名") or ""),
+                    record_id=str(r.get("系統ID") or ""),
+                )
+                if ck_chk and not resolve_local_cover_path(ck_chk):
+                    has_missing_dj_covers = True
+                    break
+            if has_missing_dj_covers:
+                break
 
-        if not targets and not has_blank_circles:
+        if not targets and not has_blank_circles and not has_missing_dj_covers:
             if sweep_res["updated"] and _can_use_local_first(state_cur):
                 threading.Thread(target=sync_engine.flush_now, daemon=True).start()
             msg_only = (
@@ -8725,6 +9113,7 @@ def create_app() -> Flask:
                 _flush_chunk()
 
                 # 階段 2（v4.4.3）：針對仍空白繪師的社團（舊書 404 或商品頁漏填作家名），走哈密瓜社團搜尋／社團主頁反查補完
+                fetched_circle_works: Dict[str, List[Dict[str, Any]]] = {}
                 with local_audit_lock:
                     should_run_p2 = not bool(local_audit_state["stop_requested"])
                 if should_run_p2:
@@ -8771,13 +9160,15 @@ def create_app() -> Flask:
                                 meta = _lookup_melon_circle_meta_py(c_obj["circle_name"], c_obj.get("melon_circle_id") or "")
                                 if meta and (meta.get("authors") or meta.get("melon_circle_id") or meta.get("pixiv_url") or meta.get("twitter_url")):
                                     resolved_chunk.append(meta)
+                                if meta and meta.get("works"):
+                                    fetched_circle_works[normalize_doujin_key(c_obj["circle_name"])] = list(meta["works"])
                             except Exception:
                                 pass
 
                             with local_audit_lock:
                                 local_audit_state["done"] = base_done + c_idx
                                 local_audit_state["last_message"] = (
-                                    f"階段 2/2 社團反查 ({c_idx}/{len(blank_circles)})："
+                                    f"階段 2/3 社團反查 ({c_idx}/{len(blank_circles)})："
                                     f"已補齊 {local_audit_state.get('fixed_circles_authors', 0)} 個社團繪師・"
                                     f"回補 {local_audit_state['fixed_authors']} 本書作者"
                                 )
@@ -8790,6 +9181,200 @@ def create_app() -> Flask:
                             "同人",
                             "doujin.circle_backfill.done",
                             f"🎨 階段 2 社團主頁反查完成：掃描 {len(blank_circles)} 個空白社團，補齊 {local_audit_state.get('fixed_circles_authors', 0)} 個社團繪師與連結！",
+                        )
+
+                # 階段 3（v4.4.4）：簽名書／期間限定 404 同人本缺封面 → 依「社團作品清單（第 1～3 頁）＋純書名搜尋」三層反查一般版封面！
+                with local_audit_lock:
+                    should_run_p3 = not bool(local_audit_state["stop_requested"])
+                if should_run_p3:
+                    from urllib.parse import quote
+                    cfg_p3 = load_config()
+                    d_set3 = cfg_p3.get("doujin_settings") or {}
+                    p3_prefs = list(d_set3.get("hidden_title_prefixes") or [])
+                    p3_suffs = list(d_set3.get("hidden_title_suffixes") or [])
+                    st_p3 = storage.get_kv("sheet_state") or {}
+                    w_cache3 = dict(storage.get_kv("doujin_works_cache") or {})
+                    c_id_by_ck: Dict[str, str] = {}
+                    for c_cfg in (cfg_p3.get("doujin_circles") or []):
+                        ck0 = normalize_doujin_key(c_cfg.get("circle_name") or "")
+                        if ck0 and c_cfg.get("melon_circle_id"):
+                            c_id_by_ck[ck0] = str(c_cfg["melon_circle_id"]).strip()
+
+                    missing_by_circle: Dict[str, List[Dict[str, Any]]] = {}
+                    for _lf in ("purchased", "wishlist", "ebook_wishlist"):
+                        for r in (st_p3.get(_lf) or []):
+                            cir_raw = clean_circle_name(r.get("社團") or "")
+                            if not cir_raw:
+                                continue
+                            rid3 = str(r.get("系統ID") or "").strip()
+                            bk3 = str(r.get("辨識鍵") or "").strip()
+                            t3 = str(r.get("書名") or "").strip()
+                            isbn3 = normalize_isbn(str(r.get("ISBN") or ""))
+                            ckey3 = cover_key_for_book(isbn=isbn3, book_key=bk3, title=t3, record_id=rid3)
+                            if not ckey3 or resolve_local_cover_path(ckey3):
+                                continue
+                            ck_grp = normalize_doujin_key(cir_raw)
+                            missing_by_circle.setdefault(ck_grp, []).append({
+                                "circle_name": cir_raw,
+                                "ck": ck_grp,
+                                "cover_key": ckey3,
+                                "record_id": rid3,
+                                "book_key": bk3,
+                                "isbn": isbn3,
+                                "title": t3,
+                            })
+
+                    total_missing_books = sum(len(v) for v in missing_by_circle.values())
+                    if total_missing_books > 0:
+                        base_done3 = int(local_audit_state.get("done") or 0)
+                        with local_audit_lock:
+                            local_audit_state["total"] = base_done3 + total_missing_books
+                            local_audit_state["last_message"] = (
+                                f"階段 3/3 簽名書／缺封面同人本反查啟動：共 {len(missing_by_circle)} 個社團・{total_missing_books} 本待補封面..."
+                            )
+                        logger.info("封面", "doujin.circle_covers.start", f"🖼️ 開始階段 3 社團作品清單反查一般版封面：共 {len(missing_by_circle)} 個社團・{total_missing_books} 本缺封面")
+
+                        # 先索引本機 doujin_works_cache 依社團分組
+                        local_w_by_ck: Dict[str, List[Dict[str, Any]]] = {}
+                        for wv in w_cache3.values():
+                            if isinstance(wv, dict) and wv.get("cover_url"):
+                                wck = normalize_doujin_key(wv.get("circle_name") or "")
+                                if wck:
+                                    local_w_by_ck.setdefault(wck, []).append(wv)
+
+                        hdrs3 = _build_cover_request_headers("https://www.melonbooks.co.jp/", "https://www.melonbooks.co.jp/")
+                        hdrs3["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+                        p3_processed = 0
+                        p3_recovered = 0
+                        p3_cloud_covs: List[Dict[str, Any]] = []
+                        p3_new_works: List[Dict[str, Any]] = []
+
+                        for ck_grp, books_in_c in missing_by_circle.items():
+                            with local_audit_lock:
+                                if local_audit_state["stop_requested"]:
+                                    break
+                            cname_g = books_in_c[0]["circle_name"]
+                            cid_g = c_id_by_ck.get(ck_grp, "")
+
+                            # 第 1 層：先用本機 works_cache + 階段 2 已抓的社團作品比對
+                            pool_works: List[Dict[str, Any]] = list(local_w_by_ck.get(ck_grp) or []) + list(fetched_circle_works.get(ck_grp) or [])
+                            still_unmatched: List[Dict[str, Any]] = []
+                            for b_m in books_in_c:
+                                hit = match_clean_title_to_circle_works(b_m["title"], pool_works, prefixes=p3_prefs, suffixes=p3_suffs)
+                                if hit and hit.get("cover_url"):
+                                    loc_u, res_u = save_cover_from_url_or_page(hit["cover_url"], b_m["cover_key"], overwrite=True)
+                                    if loc_u:
+                                        p3_recovered += 1
+                                        p3_cloud_covs.append({**b_m, "cover_url": res_u or hit["cover_url"]})
+                                        p3_processed += 1
+                                        continue
+                                still_unmatched.append(b_m)
+
+                            # 第 2 層：若仍有缺封面，抓該社團哈密瓜作品清單（第 1～3 頁，1 次抓取服務該社團全部書）
+                            if still_unmatched:
+                                if not cid_g:
+                                    meta_c = _lookup_melon_circle_meta_py(cname_g, "")
+                                    cid_g = str(meta_c.get("melon_circle_id") or "").strip()
+                                    if cid_g:
+                                        c_id_by_ck[ck_grp] = cid_g
+                                    if meta_c.get("works"):
+                                        pool_works.extend(meta_c["works"])
+                                        p3_new_works.extend([{**w, "circle_name": cname_g, "melon_circle_id": cid_g} for w in meta_c["works"]])
+
+                                if cid_g:
+                                    start_pg = 2 if fetched_circle_works.get(ck_grp) else 1
+                                    for pg in range(start_pg, 4):
+                                        if not still_unmatched:
+                                            break
+                                        with local_audit_lock:
+                                            if local_audit_state["stop_requested"]:
+                                                break
+                                            local_audit_state["current_title"] = f"[階段3 社團作品封面] {cname_g} (P.{pg})"
+                                        try:
+                                            rc_p = requests.get(
+                                                f"https://www.melonbooks.co.jp/circle/index.php?circle_id={cid_g}&pageno={pg}",
+                                                headers=hdrs3,
+                                                timeout=12,
+                                            )
+                                            if rc_p.status_code != 200 or not rc_p.text:
+                                                break
+                                            pg_works = parse_melon_circle_works_html(rc_p.text)
+                                            if not pg_works:
+                                                break
+                                            pool_works.extend(pg_works)
+                                            p3_new_works.extend([{**w, "circle_name": cname_g, "melon_circle_id": cid_g} for w in pg_works])
+                                            nxt_unmatched: List[Dict[str, Any]] = []
+                                            for b_m in still_unmatched:
+                                                hit = match_clean_title_to_circle_works(b_m["title"], pg_works, prefixes=p3_prefs, suffixes=p3_suffs)
+                                                if hit and hit.get("cover_url"):
+                                                    loc_u, res_u = save_cover_from_url_or_page(hit["cover_url"], b_m["cover_key"], overwrite=True)
+                                                    if loc_u:
+                                                        p3_recovered += 1
+                                                        p3_cloud_covs.append({**b_m, "cover_url": res_u or hit["cover_url"]})
+                                                        p3_processed += 1
+                                                        continue
+                                                nxt_unmatched.append(b_m)
+                                            still_unmatched = nxt_unmatched
+                                        except Exception:
+                                            break
+                                        time.sleep(0.16)
+
+                            # 第 3 層：少數超過 3 頁太舊的書，以去前後綴純書名搜哈密瓜一般版
+                            for b_m in still_unmatched:
+                                with local_audit_lock:
+                                    if local_audit_state["stop_requested"]:
+                                        break
+                                    local_audit_state["current_title"] = f"[階段3 純書名搜封面] {b_m['title']}"
+                                core_q, _ = strip_doujin_title_affixes(b_m["title"], prefixes=p3_prefs, suffixes=p3_suffs, strip_all_brackets=True)
+                                if core_q and len(core_q) >= 3:
+                                    try:
+                                        rs_t = requests.get(
+                                            f"https://www.melonbooks.co.jp/search/search.php?mode=search&category_id=0&text_type=title&name={quote(core_q[:32])}",
+                                            headers=hdrs3,
+                                            timeout=12,
+                                        )
+                                        if rs_t.status_code == 200 and rs_t.text:
+                                            s_works = parse_melon_circle_works_html(rs_t.text)
+                                            hit_s = match_clean_title_to_circle_works(b_m["title"], s_works, prefixes=p3_prefs, suffixes=p3_suffs)
+                                            if hit_s and hit_s.get("cover_url"):
+                                                loc_u, res_u = save_cover_from_url_or_page(hit_s["cover_url"], b_m["cover_key"], overwrite=True)
+                                                if loc_u:
+                                                    p3_recovered += 1
+                                                    p3_cloud_covs.append({**b_m, "cover_url": res_u or hit_s["cover_url"]})
+                                    except Exception:
+                                        pass
+                                    time.sleep(0.16)
+                                p3_processed += 1
+
+                            with local_audit_lock:
+                                local_audit_state["done"] = base_done3 + p3_processed
+                                local_audit_state["fixed_covers"] = int(local_audit_state.get("fixed_covers") or 0) + 0
+                                local_audit_state["circle_covers_recovered"] = p3_recovered
+                                local_audit_state["last_message"] = (
+                                    f"階段 3/3 社團作品反查封面 ({p3_processed}/{total_missing_books})："
+                                    f"已救回 {p3_recovered} 張簽名／缺圖同人書一般版封面！"
+                                )
+                            if p3_recovered > 0 and len(p3_cloud_covs) >= 10:
+                                _record_and_push_cover_urls(list(p3_cloud_covs), async_push=True)
+                                p3_cloud_covs.clear()
+                                _bump_local_data_seq()
+
+                        if p3_cloud_covs:
+                            _record_and_push_cover_urls(list(p3_cloud_covs), async_push=True)
+                        if p3_new_works:
+                            try:
+                                next_wc, _ = merge_doujin_works_cache(storage.get_kv("doujin_works_cache") or {}, p3_new_works)
+                                storage.set_kv("doujin_works_cache", next_wc)
+                            except Exception:
+                                pass
+                        with local_audit_lock:
+                            local_audit_state["fixed_covers"] = int(local_audit_state.get("fixed_covers") or 0) + p3_recovered
+                        if p3_recovered > 0:
+                            _bump_local_data_seq()
+                        logger.success(
+                            "封面",
+                            "doujin.circle_covers.done",
+                            f"🖼️ 階段 3 社團作品清單反查封面完成：掃描 {total_missing_books} 本缺圖同人書，成功救回 {p3_recovered} 張一般版無遮罩封面並同步至手機索引！",
                         )
             finally:
                 stopped = False
@@ -8814,7 +9399,7 @@ def create_app() -> Flask:
         threading.Thread(target=_audit_worker, daemon=True).start()
         with local_audit_lock:
             snap = dict(local_audit_state)
-        return jsonify({"ok": True, "started": True, "audit": snap})
+        return jsonify({"ok": True, "started": True, "sweep": sweep_res, "audit": snap})
 
     @app.route("/api/doujin/purge_cancelled", methods=["POST"])
     def api_doujin_purge_cancelled():

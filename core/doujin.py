@@ -210,6 +210,280 @@ def parse_melon_circle_profile_html(html: str, circle_id: str = "") -> Dict[str,
     }
 
 
+_DOUJIN_PREFIX_BRACKET_RE = re.compile(
+    r"^\s*(【[^】]{1,50}】|\[[^\]]{1,50}\]|《[^》]{1,50}》|〈[^〉]{1,50}〉|★[^★]{1,35}★)"
+)
+_DOUJIN_SUFFIX_BRACKET_RE = re.compile(
+    r"(【[^】]{1,50}】|\[[^\]]{1,50}\]|（[^）]{1,40}）|\([^)]{1,40}\))\s*$"
+)
+_SIGNED_TAG_RE = re.compile(r"(?:サイン|直筆|簽名|親簽|当選者用)", re.IGNORECASE)
+
+DEFAULT_DOUJIN_PREFIX_PRESETS: List[str] = [
+    "【サイン本】",
+    "【*サイン*】",
+    "【当選者用】",
+    "【サイン会応募用商品】",
+    "【直筆サイン入り】",
+    "【2次】",
+    "【C*】",
+]
+
+DEFAULT_DOUJIN_SUFFIX_PRESETS: List[str] = [
+    "【C*】",
+    "【コミティア*】",
+    "【20*GW】",
+    "【特典付】",
+    "【受注予約】",
+    "【第二版】",
+]
+
+
+def _compile_affix_pattern(rule: str, is_prefix: bool) -> Optional[re.Pattern]:
+    """將單條前綴／後綴規則（支援萬用字元 *）編譯為不區分大小寫的正則。"""
+    s = unicodedata.normalize("NFKC", str(rule or "")).strip()
+    if not s:
+        return None
+    parts = [re.escape(p) for p in s.split("*")]
+    body = r"[^】\]\n]{0,45}".join(parts)
+    if is_prefix:
+        return re.compile(r"^\s*" + body + r"\s*", re.IGNORECASE)
+    return re.compile(r"\s*" + body + r"\s*$", re.IGNORECASE)
+
+
+def strip_doujin_title_affixes(
+    title: Any,
+    prefixes: Optional[Iterable[str]] = None,
+    suffixes: Optional[Iterable[str]] = None,
+    *,
+    strip_all_brackets: bool = False,
+) -> Tuple[str, Dict[str, Any]]:
+    """
+    v4.4.4：非破壞性隱藏／剝除同人書名前綴與後綴（支援精準字串與 * 萬用字元）。
+    回傳 (display_title, {"is_signed": bool, "stripped_prefixes": [...], "stripped_suffixes": [...]}).
+    """
+    raw = str(title or "").strip()
+    if not raw:
+        return "", {"is_signed": False, "stripped_prefixes": [], "stripped_suffixes": []}
+
+    is_signed = bool(_SIGNED_TAG_RE.search(raw))
+    cur = raw
+    stripped_p: List[str] = []
+    stripped_s: List[str] = []
+
+    p_regs = [r for r in (_compile_affix_pattern(x, True) for x in (prefixes or [])) if r is not None]
+    s_regs = [r for r in (_compile_affix_pattern(x, False) for x in (suffixes or [])) if r is not None]
+
+    for _ in range(8):
+        changed = False
+        cur_nfkc = unicodedata.normalize("NFKC", cur)
+        for rx in p_regs:
+            m = rx.match(cur_nfkc)
+            if m and m.end() > 0 and m.end() < len(cur_nfkc):
+                stripped_p.append(cur[:m.end()].strip())
+                cur = cur[m.end():].strip()
+                cur_nfkc = unicodedata.normalize("NFKC", cur)
+                changed = True
+                break
+        if changed:
+            continue
+        for rx in s_regs:
+            m = rx.search(cur_nfkc)
+            if m and m.start() > 0:
+                stripped_s.append(cur[m.start():].strip())
+                cur = cur[:m.start()].strip()
+                cur_nfkc = unicodedata.normalize("NFKC", cur)
+                changed = True
+                break
+        if not changed:
+            break
+
+    if strip_all_brackets:
+        for _ in range(6):
+            m = _DOUJIN_PREFIX_BRACKET_RE.match(cur)
+            if m and m.end() < len(cur):
+                stripped_p.append(m.group(1))
+                cur = cur[m.end():].strip()
+            else:
+                break
+        for _ in range(6):
+            m2 = _DOUJIN_SUFFIX_BRACKET_RE.search(cur)
+            if m2 and m2.start() > 0:
+                stripped_s.append(m2.group(1))
+                cur = cur[:m2.start()].strip()
+            else:
+                break
+
+    final_title = cur.strip() or raw
+    return final_title, {
+        "is_signed": is_signed,
+        "stripped_prefixes": stripped_p,
+        "stripped_suffixes": stripped_s,
+    }
+
+
+def detect_doujin_title_affix_candidates(sheet_state: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """
+    v4.4.4：自動掃描書庫內同人／哈密瓜／虎之穴書籍，偵測高頻出現的前綴與後綴標籤供一鍵勾選組合。
+    """
+    st = sheet_state or {}
+    pref_cnt: Counter = Counter()
+    suff_cnt: Counter = Counter()
+
+    for sec in ("purchased", "wishlist", "ebook_wishlist"):
+        for r in (st.get(sec) or []):
+            if not isinstance(r, dict):
+                continue
+            cir = str(r.get("社團") or "").strip()
+            u = str(r.get("連結") or "").lower()
+            if not cir and "melonbooks" not in u and "toranoana" not in u and not is_row_doujin_book(r):
+                continue
+            t = str(r.get("書名") or "").strip()
+            if not t:
+                continue
+            rem = t
+            for _ in range(5):
+                m = _DOUJIN_PREFIX_BRACKET_RE.match(rem)
+                if not m or m.end() >= len(rem):
+                    break
+                pref_cnt[m.group(1).strip()] += 1
+                rem = rem[m.end():].strip()
+            rem2 = t
+            for _ in range(5):
+                m2 = _DOUJIN_SUFFIX_BRACKET_RE.search(rem2)
+                if not m2 or m2.start() <= 0:
+                    break
+                suff_cnt[m2.group(1).strip()] += 1
+                rem2 = rem2[:m2.start()].strip()
+
+    # 若偵測到多筆同類型活動標籤，自動組合萬用建議（例如 【*サイン*】、【C*】、【コミティア*】）
+    smart_pref: List[Dict[str, Any]] = []
+    sign_p_total = sum(cnt for tag, cnt in pref_cnt.items() if _SIGNED_TAG_RE.search(tag))
+    if sign_p_total >= 2:
+        smart_pref.append({"tag": "【*サイン*】", "count": sign_p_total, "is_wildcard": True, "label": "所有含「サイン」前綴"})
+    c_p_total = sum(cnt for tag, cnt in pref_cnt.items() if re.match(r"^【C\d+", tag, re.I))
+    if c_p_total >= 2:
+        smart_pref.append({"tag": "【C*】", "count": c_p_total, "is_wildcard": True, "label": "所有 Comiket (C10x) 前綴"})
+
+    smart_suff: List[Dict[str, Any]] = []
+    c_s_total = sum(cnt for tag, cnt in suff_cnt.items() if re.match(r"^【C\d+", tag, re.I))
+    if c_s_total >= 2:
+        smart_suff.append({"tag": "【C*】", "count": c_s_total, "is_wildcard": True, "label": "所有 Comiket (C10x) 後綴"})
+    ct_s_total = sum(cnt for tag, cnt in suff_cnt.items() if "コミティア" in tag)
+    if ct_s_total >= 2:
+        smart_suff.append({"tag": "【コミティア*】", "count": ct_s_total, "is_wildcard": True, "label": "所有 COMITIA 後綴"})
+    gw_s_total = sum(cnt for tag, cnt in suff_cnt.items() if re.match(r"^【20\d{2}GW", tag, re.I))
+    if gw_s_total >= 2:
+        smart_suff.append({"tag": "【20*GW】", "count": gw_s_total, "is_wildcard": True, "label": "所有黃金週 (20xxGW) 後綴"})
+
+    return {
+        "prefixes": smart_pref + [{"tag": tag, "count": cnt, "is_wildcard": False} for tag, cnt in pref_cnt.most_common(30)],
+        "suffixes": smart_suff + [{"tag": tag, "count": cnt, "is_wildcard": False} for tag, cnt in suff_cnt.most_common(30)],
+        "preset_prefixes": list(DEFAULT_DOUJIN_PREFIX_PRESETS),
+        "preset_suffixes": list(DEFAULT_DOUJIN_SUFFIX_PRESETS),
+    }
+
+
+def parse_melon_circle_works_html(html: str) -> List[Dict[str, Any]]:
+    """
+    v4.4.4：從哈密瓜社團主頁或搜尋結果頁 HTML 解析全部作品標題、商品網址與無遮罩封面原圖網址。
+    """
+    from bs4 import BeautifulSoup
+    from core.cover_vault import sanitize_melonbooks_cover_url
+
+    soup = BeautifulSoup(html or "", "html.parser")
+    works: List[Dict[str, Any]] = []
+    seen_pid: Set[str] = set()
+    for li in soup.select("li"):
+        a = li.select_one('a[href*="product_id="]')
+        if not a:
+            continue
+        href = str(a.get("href") or "")
+        pm = re.search(r"product_id=(\d+)", href, re.I)
+        if not pm:
+            continue
+        pid = pm.group(1)
+        if pid in seen_pid:
+            continue
+        title_el = li.select_one(".item-name, .product_title, p.title")
+        title = (title_el or a).get_text(" ", strip=True)
+        if not title:
+            continue
+        img = li.select_one("img")
+        raw_src = str((img.get("data-src") or img.get("src") or "") if img else "").strip()
+        cover_url = sanitize_melonbooks_cover_url(raw_src)
+        seen_pid.add(pid)
+        works.append({
+            "store": "melonbooks",
+            "product_id": pid,
+            "title": title,
+            "url": f"https://www.melonbooks.co.jp/detail/detail.php?product_id={pid}",
+            "cover_url": cover_url,
+        })
+    return works
+
+
+def _bigram_dice(a: str, b: str) -> float:
+    if not a or not b:
+        return 0.0
+    if a == b:
+        return 1.0
+    if len(a) < 2 or len(b) < 2:
+        return 0.0
+    ga = {a[i:i + 2] for i in range(len(a) - 1)}
+    gb = {b[i:i + 2] for i in range(len(b) - 1)}
+    return (2.0 * len(ga & gb)) / (len(ga) + len(gb))
+
+
+def match_clean_title_to_circle_works(
+    book_title: str,
+    works: Iterable[Dict[str, Any]],
+    *,
+    prefixes: Optional[Iterable[str]] = None,
+    suffixes: Optional[Iterable[str]] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    v4.4.4：將簽名本／期間限定本剝除前後綴後的純書名，與社團作品清單比對出同一本書的一般版（含有效封面網址）。
+    """
+    core_title, _ = strip_doujin_title_affixes(book_title, prefixes=prefixes, suffixes=suffixes, strip_all_brackets=True)
+    want_k = normalize_doujin_key(core_title)
+    if not want_k or len(want_k) < 2:
+        return None
+
+    best_work: Optional[Dict[str, Any]] = None
+    best_score = 0.0
+    for w in (works or []):
+        if not isinstance(w, dict):
+            continue
+        cov = str(w.get("cover_url") or "").strip()
+        if not cov:
+            continue
+        w_title = str(w.get("title") or "").strip()
+        if not w_title:
+            continue
+        w_core, _ = strip_doujin_title_affixes(w_title, prefixes=prefixes, suffixes=suffixes, strip_all_brackets=True)
+        wk = normalize_doujin_key(w_core)
+        if not wk:
+            continue
+        score = 0.0
+        if want_k == wk:
+            score = 100.0
+        elif len(want_k) >= 4 and (want_k in wk or wk in want_k):
+            ratio = min(len(want_k), len(wk)) / max(len(want_k), len(wk))
+            if ratio >= 0.45:
+                score = 80.0 + ratio * 15.0
+        else:
+            sim = _bigram_dice(want_k, wk)
+            if sim >= 0.72:
+                score = sim * 85.0
+        # 優先選擇非簽名的一般販售版封面（商品標題不含 サイン）
+        if score > 0 and not _SIGNED_TAG_RE.search(w_title):
+            score += 2.0
+        if score > best_score:
+            best_score = score
+            best_work = w
+    return best_work if best_score >= 60.0 else None
+
+
 def split_author_names(raw: Any) -> List[str]:
     """將作者／筆名欄位拆分為乾淨名單（支援逗號、頓號、斜線與換行，自動剝除與過濾原作／作画／イラスト等職稱詞與假名讀音括號）。"""
     if isinstance(raw, list):

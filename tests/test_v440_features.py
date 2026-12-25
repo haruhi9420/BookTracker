@@ -31,18 +31,18 @@ from core.sync_engine import LocalFirstSyncEngine
 
 
 def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
-    assert app_mod.APP_VERSION == "4.4.3"
-    assert app_mod.REQUIRED_GAS_VERSION == "4.4.3"
+    assert app_mod.APP_VERSION == "4.4.4"
+    assert app_mod.REQUIRED_GAS_VERSION == "4.4.4"
     gas_text = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "4.4.3";' in gas_text
+    assert 'const GAS_VERSION = "4.4.4";' in gas_text
     assert "const COL_SERIES = 23;" in gas_text
     assert "function extractSeriesNameGas_" in gas_text
 
     manifest = json.loads((ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "4.4.3"
+    assert manifest["version"] == "4.4.4"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert "v4.4.3" in html
+    assert "v4.4.4" in html
     assert "bt_gas_version_unlocked" in html
 
     # 測試 set_cloud_gas_version 單一真相源可立刻清除舊版鎖定狀態
@@ -598,7 +598,12 @@ def test_v442_offline_sweep_and_promote_commercial_api(tmp_path, monkeypatch):
         },
     )
 
-    # 啟動背景校正（無連結時直接完成第 0 步離線大掃除）
+    # 啟動背景校正（無連結時直接完成第 0 步離線大掃除；封鎖測試期外網請求）
+    class _Dummy404:
+        status_code = 404
+        text = ""
+
+    monkeypatch.setattr("requests.get", lambda *a, **kw: _Dummy404())
     r_sw = client.post("/api/doujin/start_local_audit")
     assert r_sw.status_code == 200
     sw_d = r_sw.get_json()
@@ -607,6 +612,7 @@ def test_v442_offline_sweep_and_promote_commercial_api(tmp_path, monkeypatch):
     assert sw_d["sweep"]["cleaned_suffix"] == 1
     assert sw_d["sweep"]["removed_circles"] == 2
     assert sw_d["sweep"]["merged_circles"] == 1
+    client.post("/api/doujin/stop_local_audit")
 
     st1 = storage.get_kv("sheet_state", {})
     row_ga = next(r for r in st1["purchased"] if r["系統ID"] == "bt_ga_01")
@@ -789,6 +795,146 @@ def test_v443_melon_circle_profile_parser_and_furigana_strip():
     """
     p2 = parse_melon_circle_profile_html(html_no_pen, circle_id="110063")
     assert p2["authors"] == ["主力繪師"]
+
+
+def test_v444_doujin_affix_hiding_wildcards_and_auto_detect():
+    """v4.4.4：同人前後綴非破壞性隱藏（支援精準字串＋* 萬用字元）與高頻候選自動偵測。"""
+    from core.doujin import detect_doujin_title_affix_candidates, strip_doujin_title_affixes
+
+    disp, meta = strip_doujin_title_affixes(
+        "【第6回秋葉原超同人祭+サイン本】星之畫集 2【C107】【特典付】",
+        prefixes=["【*サイン*】"],
+        suffixes=["【C*】", "【特典付】"],
+    )
+    assert disp == "星之畫集 2"
+    assert meta["is_signed"] is True
+
+    # 保護：絕不把整個書名刪成空白
+    disp2, _ = strip_doujin_title_affixes("【サイン本】", prefixes=["【サイン本】"])
+    assert disp2 == "【サイン本】"
+
+    cands = detect_doujin_title_affix_candidates({
+        "purchased": [
+            {"書名": "【サイン本】作品A【C107】", "社團": "社團1"},
+            {"書名": "【サイン本】作品B【C108】", "社團": "社團1"},
+            {"書名": "【当選者用】作品C【コミティア156】", "社團": "社團2"},
+            {"書名": "【当選者用】作品D【コミティア153】", "社團": "社團2"},
+        ],
+        "wishlist": [],
+        "ebook_wishlist": [],
+    })
+    pref_tags = [x["tag"] for x in cands["prefixes"]]
+    suff_tags = [x["tag"] for x in cands["suffixes"]]
+    assert "【*サイン*】" in pref_tags
+    assert "【サイン本】" in pref_tags
+    assert "【C*】" in suff_tags
+    assert "【コミティア*】" in suff_tags
+
+
+def test_v444_melon_circle_works_parser_and_signed_book_cover_matching():
+    """v4.4.4：解析哈密瓜社團作品清單 HTML 並將簽名本精準配對至一般版無遮罩封面。"""
+    from core.doujin import match_clean_title_to_circle_works, parse_melon_circle_works_html
+
+    circle_html = """
+    <ul class="item-list">
+      <li>
+        <a href="/detail/detail.php?product_id=111111">
+          <img data-src="https://melonbooks.akamaized.net/user_data/packages/resize_image.php?image=212001111111.jpg&amp;c=1&amp;width=320" />
+          <p class="title">銀河畫集總集篇</p>
+        </a>
+      </li>
+      <li>
+        <a href="/detail/detail.php?product_id=222222">
+          <img src="https://melonbooks.akamaized.net/user_data/packages/resize_image.php?image=212002222222.jpg" />
+          <p class="title">完全無關之他作</p>
+        </a>
+      </li>
+    </ul>
+    """
+    works = parse_melon_circle_works_html(circle_html)
+    assert len(works) == 2
+    assert "&c=1" not in works[0]["cover_url"]
+    assert "212001111111.jpg" in works[0]["cover_url"]
+
+    hit = match_clean_title_to_circle_works(
+        "【サイン本】銀河畫集總集篇【C107】",
+        works,
+        prefixes=["【サイン本】"],
+        suffixes=["【C*】"],
+    )
+    assert hit is not None
+    assert hit["product_id"] == "111111"
+    assert "212001111111.jpg" in hit["cover_url"]
+
+
+def test_v444_mobile_gas_read_through_cache_and_cloud_cover_push_api(tmp_path, monkeypatch):
+    """v4.4.4：驗證 /api/covers/push_to_cloud 彙整推送封面網址與 GAS 手機端自動快取＋自訂 MB 上限＋同步隱藏。"""
+    import app as app_mod_local
+
+    monkeypatch.setattr("core.paths.get_app_root", lambda: tmp_path)
+    monkeypatch.setattr("core.paths.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("core.paths.get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr("core.paths.get_logs_dir", lambda: tmp_path / "logs")
+    monkeypatch.setattr("core.config.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr(app_mod_local, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(app_mod_local, "get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr(app_mod_local, "get_logs_dir", lambda: tmp_path / "logs")
+
+    (tmp_path / "data").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "config.json").write_text(
+        json.dumps({"gas_url": "https://script.google.com/macros/s/test/exec"}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    st = LocalStorage(tmp_path / "data" / "booktracker.db")
+    st.set_kv("sheet_state", {
+        "version": app_mod_local.REQUIRED_GAS_VERSION,
+        "revision": 2,
+        "purchased": [
+            {
+                "書名": "測試電子書 (01)",
+                "系統ID": "bt_bw_1",
+                "辨識鍵": "bw::1",
+                "ISBN": "",
+                "連結": "https://www.bookwalker.com.tw/product/123456",
+            },
+            {
+                "書名": "測試博客來實體書 (01)",
+                "系統ID": "bt_bks_1",
+                "辨識鍵": "bks::1",
+                "ISBN": "9786260000001",
+                "連結": "https://www.books.com.tw/products/0010750956",
+            },
+        ],
+        "wishlist": [],
+        "ebook_wishlist": [],
+    })
+
+    pushed_payloads = []
+
+    class FakeGas:
+        def is_configured(self):
+            return True
+
+        def update_cover_urls(self, items):
+            pushed_payloads.extend(items)
+            return {"updated": len(items)}
+
+    monkeypatch.setattr(app_mod_local, "GasClient", lambda *a, **k: FakeGas())
+    flask_app = app_mod_local.create_app()
+    client = flask_app.test_client()
+    r = client.post("/api/covers/push_to_cloud", json={})
+    assert r.status_code == 200
+    d = r.get_json()
+    assert d["ok"] is True
+    assert d["updated"] == 2
+    urls_pushed = {x["record_id"]: x["cover_url"] for x in pushed_payloads}
+    assert urls_pushed["bt_bw_1"] == "https://taiwan-image.bookwalker.com.tw/product/123456/123456_1.jpg"
+    assert urls_pushed["bt_bks_1"] == "https://www.books.com.tw/img/001/075/09/0010750956.jpg"
+
+    gs_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
+    for marker in ("formatMobileDoujinTitle", "_proxyFetchAndCache", "m-cov-maxmb", "doujin_affix_rules", "AUTH_ADULT=1"):
+        assert marker in gs_src
+
 
 
 
