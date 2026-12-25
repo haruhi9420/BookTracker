@@ -1,6 +1,6 @@
 # 📚 BookTracker 追書小幫手
 
-![Version](https://img.shields.io/badge/version-v4.5.0-blue?style=flat-square)
+![Version](https://img.shields.io/badge/version-v4.5.1-blue?style=flat-square)
 ![GAS](https://img.shields.io/badge/Google%20Apps%20Script-v4.5.0-16a34a?style=flat-square)
 ![Extension](https://img.shields.io/badge/Browser%20Extension-v4.5.0-f59e0b?style=flat-square)
 ![CI](https://github.com/haruhi9420/BookTracker/actions/workflows/ci.yml/badge.svg)
@@ -30,7 +30,7 @@
 ## 🚀 5 分鐘快速開始（全新使用者）
 
 ### 步驟 1：下載並解壓縮程式
-前往右側 **[Releases](../../releases)** 下載最新版 `BookTracker_v4.5.0_Windows.zip`，解壓縮至任一資料夾（例如 `D:\BookTracker\`），免安裝 Python。
+前往右側 **[Releases](../../releases)** 下載最新版 `BookTracker_v4.5.1_Windows.zip`，解壓縮至任一資料夾（例如 `D:\BookTracker\`），免安裝 Python。
 
 ### 步驟 2：建立空白 Google 試算表並部署 Apps Script（一次設定）
 1. 在你的 Google 雲端硬碟新建一份 **全新空白 Google 試算表**（免手動建立任何分頁，系統會自動建立標準 24 欄工作表）。
@@ -167,6 +167,7 @@ BookTracker/
 <details>
 <summary>📜 展開檢視版本更新紀錄（Changelog）</summary>
 
+- **v4.5.1（2026-12-25，免重貼 GAS／免重載擴充套件）**：全面鎖死手動上傳／手動替換封面（`custom_cover_keys`）於背景校正、擴充套件校正與訂單匯入絕不覆蓋；書架升級 **「⚡ 高速補商業書封面」**（4 執行緒並發、無 20/100 本上限、優先直抓既有商品連結、自動排除同人本、每 10 張即時刷新書架並支援隨時暫停），與同人背景補圖互斥防呆不互搶。
 - **v4.5.0（2026-12-25）**：商業級深色／淺色雙主題一鍵切換（電腦＋手機）、每日新書大字立體日曆磚與眉標列排版、全站 10 頁操作流程簡化（動態批次列、追蹤開關自動儲存、分區快跳導覽、書源健康摺疊摘要）、同人書架封面右下角香檳鎏金 `✍️ 簽名` 收藏徽章、手機端新增輕量「🗄️ 書櫃分層檢視」／套書缺集與完結徽章／待購 `🎁 特裝` 快篩與前後綴隱藏／編輯視窗補齊其餘書目欄位與安全刪除、修復手機端入庫補齊第 24 欄 `X 系列名` 與雙幣／雙版本統計，並以全新使用者視角全面重寫 README 與說明書。
 - **v4.4.x（2026-12-25）**：24 欄獨立 `X 系列名` 全站動態連動、台幣／日圓雙幣統計與台灣銀行即時匯率、哈密瓜 R18 無遮罩封面與四階段背景校正（含社團作品清單反查簽名書封面）、同人前後綴非破壞性同步隱藏與自動儲存、單次整表高速批次同步、手機端首次讀取自動快取封面（自訂 `5–1024 MB`）、獨立 GAS 最新版號閘門、瀏覽器套件一鍵覆蓋更新與嚴格雙重版號驗證。
 - **v4.3.x**：BOOK☆WALKER（台／日）伴侶擴充支援、`實體+電子` 雙版本、書架第 3 視角「實體書櫃地圖」、Beta 拍照辨識工作台、全面 Local-First 3 秒批次推送與三道跨端防呆。

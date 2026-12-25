@@ -127,7 +127,7 @@ from core.storage import LocalStorage
 from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible, is_gas_version_exact_match
 from core.tray import start_system_tray
 
-APP_VERSION = "4.5.0"
+APP_VERSION = "4.5.1"
 # 嚴格所需最新雲端 GAS 版號（獨立於 APP_VERSION：僅在 gas/Code.gs 實際有改動時才進版；
 # 兩端各自維持最新代號即可安全放行，不強迫未改 Code.gs 時也要同版號重貼！）
 REQUIRED_GAS_VERSION = "4.5.0"
@@ -263,10 +263,14 @@ def create_app() -> Flask:
     drip_lock = threading.Lock()
     drip_status: Dict[str, Any] = {
         "running": False,
+        "stop_requested": False,
+        "mode": "drip",
         "processed": 0,
         "total": 0,
         "covers_saved": 0,
         "meta_updated": 0,
+        "skipped_doujin": 0,
+        "skipped_custom": 0,
         "current_title": "",
         "last_run_date": str(storage.get_kv("drip_last_run_date") or ""),
         "last_result": storage.get_kv("drip_last_result") or {},
@@ -436,12 +440,35 @@ def create_app() -> Flask:
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def run_daily_drip_backfill(force: bool = False, max_override: int = 0) -> Dict[str, Any]:
+    _DOUJIN_STORE_HINT_RE = re.compile(r"(?:melonbooks|toranoana|メロンブックス|とらのあな|哈密瓜|虎之穴|會場|comiket|\bff\d+|\bcwt\d+)", re.IGNORECASE)
+
+    def _is_doujin_row_for_cover(r: Dict[str, Any]) -> bool:
+        """判斷此列是否為同人誌／哈密瓜／虎之穴來源，供商業書補封面精準排除不互搶。"""
+        if clean_circle_name(r.get("社團") or ""):
+            return True
+        if "同人" in str(r.get("版本") or ""):
+            return True
+        u_low = str(r.get("連結") or "").lower()
+        if "melonbooks.co.jp" in u_low or "toranoana.jp" in u_low:
+            return True
+        st_s = str(r.get("書店來源") or "")
+        if _DOUJIN_STORE_HINT_RE.search(st_s):
+            return True
+        return False
+
+    def run_daily_drip_backfill(
+        force: bool = False,
+        max_override: int = 0,
+        unlimited: bool = False,
+        mode: str = "drip",
+        ignore_cooldown: bool = False,
+    ) -> Dict[str, Any]:
         """
-        v4.0.0：舊書缺漏資料與封面「每日自動分段滴灌補齊」
-        - 預設每日上限 20 本（可於設定自由更改）
-        - 已查無結果之書籍進入 30 天冷卻期（drip_cooldown），絕不重複打擾書店網站
-        - 成功查得之封面同步壓縮存為本機永久 WebP，並推送封面網址與缺漏欄位至雲端
+        v4.5.1：商業書 4 執行緒並發高速補封面與缺漏資料引擎（方案 A）
+        - 嚴格排除同人本（改由同人社團清單反查專職負責），避免浪費配額或 AniList 抓錯封面污染同人書架。
+        - 100% 尊重並跳過手動上傳／手動替換鎖定之封面（custom_cover_keys）。
+        - 支援每日滴灌（預設 20 本）與「⚡ 高速補商業書封面（無上限・4 執行緒並發・快車道直抓連結優先・可隨時暫停・每 10 張即時存檔推雲端）」。
+        - 與同人背景校正互斥防呆，不並發搶寫封面庫。
         """
         cfg = load_config()
         dcfg = cfg.get("drip_backfill") or {}
@@ -452,19 +479,32 @@ def create_app() -> Flask:
         if not force and str(storage.get_kv("drip_last_run_date") or "") == today_str:
             return {"ok": True, "skipped": True, "reason": "already_ran_today"}
 
+        if local_audit_state.get("running"):
+            return {
+                "ok": False,
+                "busy": True,
+                "error": "同人背景校正／反查封面正在執行中，請稍候完成或先暫停再啟動商業書補封面",
+            }
+
         with drip_lock:
             if drip_status["running"]:
                 return {"ok": True, "busy": True, "status": dict(drip_status)}
             drip_status["running"] = True
+            drip_status["stop_requested"] = False
+            drip_status["mode"] = "fast_covers" if mode == "fast_covers" else ("unlimited" if unlimited else "drip")
 
+        t_all = time.monotonic()
         try:
-            daily_limit = max(1, min(int(max_override or dcfg.get("daily_limit") or 20), 100))
+            covers_only_fast = (mode == "fast_covers")
+            daily_limit = max(1, min(int(max_override or dcfg.get("daily_limit") or 20), 200))
             cooldown_days = max(1, int(dcfg.get("cooldown_days") or 30))
             cooldown_map: Dict[str, str] = dict(storage.get_kv("drip_cooldown") or {})
             custom_cover_keys = set(storage.get_kv("custom_cover_keys") or [])
             today_ord = datetime.now().toordinal()
 
             def _in_cooldown(key: str) -> bool:
+                if ignore_cooldown:
+                    return False
                 ds = cooldown_map.get(key)
                 if not ds:
                     return False
@@ -477,47 +517,76 @@ def create_app() -> Flask:
             phys_pubs = cfg.get("physical_publishers") or ["東立"]
             scrapers = load_external_scrapers(cfg.get("enabled_scrapers"))
             candidates: List[tuple] = []
+            skipped_doujin = 0
+            skipped_custom = 0
             for stype, field in (("purchased", "purchased"), ("physical", "wishlist"), ("ebook", "ebook_wishlist")):
                 for r in (state.get(field) or []):
                     title = str(r.get("書名") or "").strip()
                     if not title:
                         continue
+                    # 嚴格排除同人本（交給同人反查專職處理）
+                    if _is_doujin_row_for_cover(r):
+                        skipped_doujin += 1
+                        continue
                     rec_id = str(r.get("系統ID") or "").strip()
                     bk = str(r.get("辨識鍵") or title).strip()
                     isbn = normalize_isbn(str(r.get("ISBN") or ""))
                     ckey = cover_key_for_book(isbn=isbn, book_key=bk, record_id=rec_id, title=title)
-                    has_local_cov = bool(resolve_local_cover_path(ckey)) or (ckey in custom_cover_keys)
+                    is_custom = ckey in custom_cover_keys
+                    if is_custom:
+                        skipped_custom += 1
+                    has_local_cov = bool(resolve_local_cover_path(ckey)) or is_custom
                     missing_meta = not (r.get("ISBN") and r.get("作者") and r.get("出版社") and r.get("出版日"))
-                    if not has_local_cov or missing_meta:
-                        if not _in_cooldown(ckey):
-                            candidates.append((stype, r, ckey, has_local_cov, missing_meta))
+                    need_this = (not has_local_cov) if covers_only_fast else ((not has_local_cov) or missing_meta)
+                    if need_this and not _in_cooldown(ckey):
+                        candidates.append((stype, r, ckey, has_local_cov, missing_meta))
 
-            batch = candidates[:daily_limit]
+            batch = candidates if unlimited else candidates[:daily_limit]
             drip_status["total"] = len(batch)
             drip_status["processed"] = 0
             drip_status["covers_saved"] = 0
             drip_status["meta_updated"] = 0
+            drip_status["skipped_doujin"] = skipped_doujin
+            drip_status["skipped_custom"] = skipped_custom
             drip_status["current_title"] = ""
             if not batch:
-                storage.set_kv("drip_last_run_date", today_str)
-                res_empty = {"ok": True, "processed": 0, "covers_saved": 0, "meta_updated": 0, "remaining": 0, "ran_at": datetime.now().strftime("%Y-%m-%d %H:%M")}
+                if not unlimited:
+                    storage.set_kv("drip_last_run_date", today_str)
+                res_empty = {
+                    "ok": True,
+                    "mode": drip_status["mode"],
+                    "processed": 0,
+                    "covers_saved": 0,
+                    "meta_updated": 0,
+                    "skipped_doujin": skipped_doujin,
+                    "skipped_custom": skipped_custom,
+                    "remaining": 0,
+                    "stopped": False,
+                    "ran_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                }
                 storage.set_kv("drip_last_result", res_empty)
                 drip_status["last_run_date"] = today_str
                 drip_status["last_result"] = res_empty
                 return res_empty
 
-            covers_saved = 0
-            meta_updated = 0
+            progress_lock = threading.Lock()
+            counters = {"processed": 0, "covers_saved": 0, "meta_updated": 0}
             cover_url_updates: List[Dict[str, Any]] = []
             sheet_meta_updates: List[Dict[str, Any]] = []
+            pending_cloud_covs: List[Dict[str, Any]] = []
 
-            for b_idx, (stype, r, ckey, has_local_cov, missing_meta) in enumerate(batch, start=1):
+            def _process_one(entry: tuple) -> None:
+                if drip_status.get("stop_requested"):
+                    return
+                stype, r, ckey, has_local_cov, missing_meta = entry
                 title = str(r.get("書名") or "").strip()
-                drip_status["processed"] = b_idx
-                drip_status["current_title"] = title
                 rec_id = str(r.get("系統ID") or "").strip()
                 bk = str(r.get("辨識鍵") or title).strip()
                 isbn = normalize_isbn(str(r.get("ISBN") or ""))
+                prod_url = str(r.get("連結") or "").strip()
+
+                with progress_lock:
+                    drip_status["current_title"] = title
 
                 item = BookItem.from_raw(
                     {
@@ -528,48 +597,60 @@ def create_app() -> Flask:
                         "list_price": r.get("定價", ""),
                         "sale_price": r.get("優惠價", ""),
                         "store": r.get("書店來源", ""),
-                        "url": r.get("連結", ""),
+                        "url": prod_url,
                         "isbn": isbn,
                     },
                     physical_publishers=phys_pubs,
                 )
                 hit_any = False
+                updated = False
                 try:
                     t0 = time.monotonic()
-                    _, updated = enrich_single_book(
-                        item,
-                        scrapers,
-                        storage,
-                        use_cache=True,
-                        physical_publishers=phys_pubs,
-                        require_isbn=True,
-                        weights=cfg.get("enrich_weights"),
-                        config=cfg,
-                    )
-                    if not item.image_url:
+                    # 快車道 1（0.3s）：若已有商品連結且缺封面，優先直抓商品頁主圖，免跑全書店搜尋！
+                    if not has_local_cov and ckey not in custom_cover_keys and prod_url.startswith(("http://", "https://")):
                         try:
-                            resolve_missing_covers([item], scrapers, config=cfg)
-                        except Exception:
-                            pass
-                    if not item.image_url and str(r.get("連結") or "").strip().startswith(("http://", "https://")):
-                        try:
-                            page_img = extract_cover_url_from_page(str(r.get("連結") or "").strip(), timeout=8)
+                            page_img = extract_cover_url_from_page(prod_url, timeout=8)
                             if page_img:
                                 item.image_url = page_img
                         except Exception:
                             pass
+
+                    # 快車道 2：仍缺封面，或（非純補圖模式且缺中繼欄位）時，執行精準書目查詢
+                    need_enrich = (not item.image_url and not has_local_cov) or (not covers_only_fast and missing_meta)
+                    if need_enrich and not drip_status.get("stop_requested"):
+                        _, updated = enrich_single_book(
+                            item,
+                            scrapers,
+                            storage,
+                            use_cache=True,
+                            physical_publishers=phys_pubs,
+                            require_isbn=True,
+                            weights=cfg.get("enrich_weights"),
+                            config=cfg,
+                        )
+
+                    # 快車道 3：仍缺封面時再走跨店／AniList／openBD 補圖
+                    if not item.image_url and not has_local_cov and not drip_status.get("stop_requested"):
+                        try:
+                            resolve_missing_covers([item], scrapers, config=cfg)
+                        except Exception:
+                            pass
+
+                    # 雙重防線：絕對不覆蓋手動鎖定封面 custom_cover_keys
+                    saved_cov_entry = None
                     if item.image_url and not has_local_cov and ckey not in custom_cover_keys:
-                        if save_cover_from_url(item.image_url, ckey):
-                            covers_saved += 1
-                            drip_status["covers_saved"] = covers_saved
+                        if save_cover_from_url(item.image_url, ckey, overwrite=False):
                             hit_any = True
-                            cover_url_updates.append({
+                            saved_cov_entry = {
+                                "cover_key": ckey,
                                 "record_id": rec_id,
                                 "book_key": bk,
                                 "isbn": item.isbn or isbn,
                                 "title": title,
                                 "cover_url": item.image_url,
-                            })
+                            }
+
+                    meta_entry = None
                     if updated and missing_meta:
                         upd_fields: Dict[str, Any] = {}
                         if not r.get("作者") and item.author:
@@ -591,63 +672,114 @@ def create_app() -> Flask:
                             upd_fields["sale_price"] = item.sale_price
                             r["優惠價"] = item.sale_price
                         if upd_fields:
-                            meta_updated += 1
-                            drip_status["meta_updated"] = meta_updated
                             hit_any = True
-                            sheet_meta_updates.append({
+                            meta_entry = {
                                 "sheet_type": stype,
                                 "record_id": rec_id,
                                 "book_key": bk,
                                 "orig_title": title,
                                 "orig_isbn": isbn,
                                 "updates": upd_fields,
-                            })
-                    if not hit_any:
-                        cooldown_map[ckey] = today_str
-                    # 溫和節流：僅在實際有發網路請求時稍停 1.2 秒，避免觸發書店防護
-                    if (time.monotonic() - t0) > 0.15:
-                        time.sleep(1.2)
+                            }
+
+                    flush_chunk: List[Dict[str, Any]] = []
+                    with progress_lock:
+                        counters["processed"] += 1
+                        drip_status["processed"] = counters["processed"]
+                        if saved_cov_entry:
+                            counters["covers_saved"] += 1
+                            drip_status["covers_saved"] = counters["covers_saved"]
+                            cover_url_updates.append(saved_cov_entry)
+                            pending_cloud_covs.append(saved_cov_entry)
+                            if len(pending_cloud_covs) >= 10:
+                                flush_chunk = list(pending_cloud_covs)
+                                pending_cloud_covs.clear()
+                        if meta_entry:
+                            counters["meta_updated"] += 1
+                            drip_status["meta_updated"] = counters["meta_updated"]
+                            sheet_meta_updates.append(meta_entry)
+                        if not hit_any:
+                            cooldown_map[ckey] = today_str
+                    if flush_chunk:
+                        try:
+                            _record_and_push_cover_urls(flush_chunk, async_push=True)
+                            _bump_local_data_seq()
+                        except Exception:
+                            pass
+                    # 輕量友善節流（4 執行緒並發下兼顧速度與不觸發書店風控）
+                    if (time.monotonic() - t0) > 0.12:
+                        time.sleep(0.22)
                 except Exception:
-                    cooldown_map[ckey] = today_str
+                    with progress_lock:
+                        counters["processed"] += 1
+                        drip_status["processed"] = counters["processed"]
+                        cooldown_map[ckey] = today_str
+
+            max_workers = 4 if len(batch) >= 4 else max(1, len(batch))
+            with ThreadPoolExecutor(max_workers=max_workers) as ex:
+                futs = [ex.submit(_process_one, ent) for ent in batch]
+                for fu in as_completed(futs):
+                    try:
+                        fu.result()
+                    except Exception:
+                        pass
+
+            covers_saved = counters["covers_saved"]
+            meta_updated = counters["meta_updated"]
+            processed_cnt = counters["processed"]
+            stopped = bool(drip_status.get("stop_requested"))
 
             storage.set_kv("drip_cooldown", cooldown_map)
-            storage.set_kv("drip_last_run_date", today_str)
+            if not unlimited and not stopped:
+                storage.set_kv("drip_last_run_date", today_str)
             if meta_updated > 0:
                 _save_sheet_state_with_meta(state)
 
+            if pending_cloud_covs:
+                try:
+                    _record_and_push_cover_urls(list(pending_cloud_covs), async_push=True)
+                    pending_cloud_covs.clear()
+                except Exception:
+                    pass
+            if covers_saved > 0 or meta_updated > 0:
+                _bump_local_data_seq()
+
             gas = get_gas()
-            if gas.is_configured():
-                if cover_url_updates:
-                    try:
-                        gas.update_cover_urls(cover_url_updates)
-                    except Exception:
-                        pass
-                if sheet_meta_updates:
-                    try:
-                        gas.batch_update_books(sheet_meta_updates)
-                    except Exception:
-                        pass
+            if gas.is_configured() and sheet_meta_updates:
+                try:
+                    gas.batch_update_books(sheet_meta_updates)
+                except Exception:
+                    pass
 
             res = {
                 "ok": True,
-                "processed": len(batch),
+                "mode": drip_status["mode"],
+                "processed": processed_cnt,
                 "covers_saved": covers_saved,
                 "meta_updated": meta_updated,
-                "remaining": max(0, len(candidates) - len(batch)),
+                "skipped_doujin": skipped_doujin,
+                "skipped_custom": skipped_custom,
+                "remaining": max(0, len(candidates) - processed_cnt),
+                "stopped": stopped,
+                "elapsed_sec": round(time.monotonic() - t_all, 1),
                 "ran_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
             }
             storage.set_kv("drip_last_result", res)
             drip_status["last_run_date"] = today_str
             drip_status["last_result"] = res
+            mode_lbl = "⚡ 高速補商業書封面" if (unlimited or covers_only_fast) else "🐢 每日滴灌補商業書"
             logger.success(
                 "補齊",
                 "drip_backfill.done",
-                f"🐢 每日滴灌補舊書完成：處理 {len(batch)} 本（新存永久封面 {covers_saved} 張・補齊欄位 {meta_updated} 本・尚餘 {res['remaining']} 本）",
+                f"{mode_lbl}{'（已手動暫停）' if stopped else '完成'}（{res['elapsed_sec']}s）："
+                f"處理 {processed_cnt} 本（新存永久封面 {covers_saved} 張・補齊欄位 {meta_updated} 本・"
+                f"已自動跳過同人本 {skipped_doujin} 本／手動鎖定封面 {skipped_custom} 本・尚餘 {res['remaining']} 本）",
             )
             return res
         finally:
             with drip_lock:
                 drip_status["running"] = False
+                drip_status["stop_requested"] = False
 
     last_rev_check_ts = [0.0]
     rev_check_lock = threading.Lock()
@@ -8299,12 +8431,18 @@ def create_app() -> Flask:
                 t_c = time.monotonic()
                 ok_c = 0
                 fail_c = 0
+                skipped_custom_c = 0
+                custom_keys_imp = set(storage.get_kv("custom_cover_keys") or [])
                 cloud_push: List[Dict[str, Any]] = []
                 for job in jobs_list:
                     cu, ck, t_j = job[0], job[1], job[2]
                     rid_j = job[3] if len(job) > 3 else ""
                     bk_j = job[4] if len(job) > 4 else ""
                     isbn_j = job[5] if len(job) > 5 else ""
+                    # v4.5.1：嚴格保護使用者手動上傳／手動替換的鎖定封面，絕不覆蓋！
+                    if ck in custom_keys_imp:
+                        skipped_custom_c += 1
+                        continue
                     loc_u, resolved_u = save_cover_from_url_or_page(cu, ck, overwrite=True)
                     if loc_u:
                         ok_c += 1
@@ -8324,7 +8462,7 @@ def create_app() -> Flask:
                 logger.info(
                     "封面",
                     "import.covers_bg.done",
-                    f"🖼️ 擴充套件匯入背景封面下載完成（{time.monotonic() - t_c:.1f}s）：成功 {ok_c} 張、失敗 {fail_c} 張",
+                    f"🖼️ 擴充套件匯入背景封面下載完成（{time.monotonic() - t_c:.1f}s）：成功 {ok_c} 張、略過手動鎖定 {skipped_custom_c} 張、失敗 {fail_c} 張",
                 )
             threading.Thread(target=_run_import_covers, daemon=True).start()
 
@@ -8879,9 +9017,13 @@ def create_app() -> Flask:
                 title=str(matched_row.get("書名") or ""),
                 record_id=rid,
             )
+            custom_keys_aud = set(storage.get_kv("custom_cover_keys") or [])
             cov_b64 = str(it.get("cover_base64") or "").strip()
             cov_u = sanitize_melonbooks_cover_url(str(it.get("cover_url") or "").strip())
-            if ckey and cov_b64:
+            # v4.5.1：嚴格保護使用者手動上傳／手動替換的鎖定封面，校正絕不覆蓋！
+            if ckey and ckey in custom_keys_aud:
+                pass
+            elif ckey and cov_b64:
                 try:
                     raw_b = base64.b64decode(cov_b64.split(",", 1)[1] if "," in cov_b64 else cov_b64)
                     if save_cover_bytes(raw_b, ckey, max_width=360, quality=84, overwrite=True):
@@ -9231,6 +9373,12 @@ def create_app() -> Flask:
         with local_audit_lock:
             if local_audit_state["running"]:
                 return jsonify({"ok": True, "already_running": True, "audit": dict(local_audit_state)})
+        if drip_status.get("running"):
+            return jsonify({
+                "ok": False,
+                "busy": True,
+                "error": "商業書高速補封面正在執行中，請稍候完成或先按「⏹️ 暫停補圖」再啟動同人校正／反查",
+            }), 409
 
         req_data = request.get_json(silent=True) or {}
         audit_mode = str(req_data.get("mode") or "full").strip().lower()
@@ -9287,6 +9435,7 @@ def create_app() -> Flask:
             )
             has_blank_circles = any(not (c.get("authors") or []) for c in (cat_pre.get("circles") or []))
 
+        custom_keys_dj_pre = set(storage.get_kv("custom_cover_keys") or [])
         missing_dj_cover_cnt = 0
         for _lfield in ("purchased", "wishlist", "ebook_wishlist"):
             for r in (state_cur.get(_lfield) or []):
@@ -9300,7 +9449,7 @@ def create_app() -> Flask:
                     title=str(r.get("書名") or ""),
                     record_id=str(r.get("系統ID") or ""),
                 )
-                if ck_chk and not resolve_local_cover_path(ck_chk):
+                if ck_chk and ck_chk not in custom_keys_dj_pre and not resolve_local_cover_path(ck_chk):
                     missing_dj_cover_cnt += 1
         has_missing_dj_covers = missing_dj_cover_cnt > 0
 
@@ -9503,6 +9652,7 @@ def create_app() -> Flask:
                         if ck0 and c_cfg.get("melon_circle_id"):
                             c_id_by_ck[ck0] = str(c_cfg["melon_circle_id"]).strip()
 
+                    custom_keys_p3 = set(storage.get_kv("custom_cover_keys") or [])
                     missing_by_circle: Dict[str, List[Dict[str, Any]]] = {}
                     for _lf in ("purchased", "wishlist", "ebook_wishlist"):
                         for r in (st_p3.get(_lf) or []):
@@ -9515,7 +9665,7 @@ def create_app() -> Flask:
                             t3 = str(r.get("書名") or "").strip()
                             isbn3 = normalize_isbn(str(r.get("ISBN") or ""))
                             ckey3 = cover_key_for_book(isbn=isbn3, book_key=bk3, title=t3, record_id=rid3)
-                            if not ckey3 or resolve_local_cover_path(ckey3):
+                            if not ckey3 or ckey3 in custom_keys_p3 or resolve_local_cover_path(ckey3):
                                 continue
                             ck_grp = normalize_doujin_key(cir_raw) if cir_raw else "__nocircle__"
                             missing_by_circle.setdefault(ck_grp, []).append({
@@ -10571,10 +10721,41 @@ loadQ();
     def api_drip_run_now():
         data = request.get_json(silent=True) or {}
         max_n = int(data.get("max_books") or 0)
+        unlimited = bool(data.get("unlimited", False))
+        mode = str(data.get("mode") or ("fast_covers" if unlimited else "drip")).strip().lower()
+        ignore_cd = bool(data.get("ignore_cooldown", False))
+        if local_audit_state.get("running"):
+            return jsonify({
+                "ok": False,
+                "busy": True,
+                "error": "同人背景校正／反查封面正在執行中，請稍候完成或先暫停再啟動商業書補封面",
+            }), 409
         if drip_status.get("running"):
-            return jsonify({"ok": False, "busy": True, "error": "每日滴灌補舊書正在背景執行中，請稍候完成"}), 409
-        threading.Thread(target=lambda: run_daily_drip_backfill(force=True, max_override=max_n), daemon=True).start()
-        return jsonify({"ok": True, "started": True, "message": "已於背景啟動本輪滴灌補舊書（不影響網頁操作）"})
+            return jsonify({"ok": False, "busy": True, "error": "商業書補封面正在背景執行中，請稍候完成或先按暫停"}), 409
+        threading.Thread(
+            target=lambda: run_daily_drip_backfill(
+                force=True,
+                max_override=max_n,
+                unlimited=unlimited,
+                mode=mode,
+                ignore_cooldown=ignore_cd,
+            ),
+            daemon=True,
+        ).start()
+        msg = (
+            "⚡ 已啟動 4 執行緒高速商業書補封面（無上限・自動略過同人本與手動鎖定封面・每 10 張即時刷新書架）"
+            if unlimited
+            else "🐢 已於背景啟動本輪商業書滴灌補舊書（4 執行緒並發・自動略過同人本與手動鎖定封面）"
+        )
+        return jsonify({"ok": True, "started": True, "unlimited": unlimited, "mode": mode, "message": msg})
+
+    @app.route("/api/drip/stop", methods=["POST"])
+    def api_drip_stop():
+        with drip_lock:
+            if not drip_status.get("running"):
+                return jsonify({"ok": True, "running": False, "message": "目前沒有執行中的商業書補封面作業"})
+            drip_status["stop_requested"] = True
+        return jsonify({"ok": True, "stopping": True, "message": "⏹️ 已送出暫停請求，目前處理中的書完成後將自動存檔並停止"})
 
     @app.route("/api/gas_code", methods=["GET"])
     def api_gas_code():

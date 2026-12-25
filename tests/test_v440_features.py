@@ -31,7 +31,7 @@ from core.sync_engine import LocalFirstSyncEngine
 
 
 def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
-    assert app_mod.APP_VERSION == "4.5.0"
+    assert app_mod.APP_VERSION == "4.5.1"
     assert app_mod.REQUIRED_GAS_VERSION == "4.5.0"
     gas_text = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     assert 'const GAS_VERSION = "4.5.0";' in gas_text
@@ -42,7 +42,7 @@ def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
     assert manifest["version"] == "4.5.0"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert "v4.5.0" in html
+    assert "v4.5.1" in html
     assert "bt_gas_version_unlocked" in html
 
     # 測試 set_cloud_gas_version 單一真相源可立刻清除舊版鎖定狀態
@@ -941,7 +941,7 @@ def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, mo
     import app as app_mod_local
     import time as _time
 
-    assert app_mod_local.APP_VERSION == "4.5.0"
+    assert app_mod_local.APP_VERSION == "4.5.1"
     assert app_mod_local.REQUIRED_GAS_VERSION == "4.5.0"
     gs_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     assert 'const GAS_VERSION = "4.5.0";' in gs_src
@@ -1173,6 +1173,105 @@ def test_v450_commercial_theme_calendar_mobile_parity_and_signed_badge():
         assert marker in gas_src, f"gas/Code.gs 缺少 v4.5.0 標記：{marker}"
     # 確認 mobileQuickAddBook 寫入完整 24 欄（含 seriesName）
     assert "mediaType, \"\", \"\", \"\", \"\", \"\", circle, cleanIsbn, t, recId, seriesName" in gas_src
+
+
+def test_v451_custom_cover_protection_and_fast_commercial_backfill(tmp_path, monkeypatch):
+    """v4.5.1（方案 A）：驗證商業高速並發補圖排除同人本、100% 鎖定手動上傳封面（含校正與訂單匯入）、以及 /api/drip/stop。"""
+    import app as app_mod_local
+    from core.cover_vault import cover_key_for_book
+
+    (tmp_path / "data").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "logs").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "config.json").write_text("{}", encoding="utf-8")
+
+    monkeypatch.setattr("core.paths.get_app_root", lambda: tmp_path)
+    monkeypatch.setattr("core.paths.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("core.paths.get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr("core.paths.get_logs_dir", lambda: tmp_path / "logs")
+    monkeypatch.setattr("core.config.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("core.cover_vault.get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr(app_mod_local, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(app_mod_local, "get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr(app_mod_local, "get_logs_dir", lambda: tmp_path / "logs")
+
+    st = LocalStorage(tmp_path / "data" / "booktracker.db")
+    manual_ckey = cover_key_for_book(isbn="9786261000001", book_key="manual::1", title="手動封面書 (01)", record_id="bt_m1")
+    comm_ckey = cover_key_for_book(isbn="9786261000002", book_key="comm::2", title="一般商業書 (02)", record_id="bt_c2")
+    dj_ckey = cover_key_for_book(isbn="", book_key="dj::3", title="測試同人本", record_id="bt_d3")
+    st.set_kv("custom_cover_keys", [manual_ckey])
+    st.set_kv("sheet_state", {
+        "version": "4.5.0",
+        "revision": 10,
+        "purchased": [
+            {
+                "書名": "手動封面書 (01)", "出版社": "東立", "作者": "作者A", "出版日": "2026-01-01",
+                "ISBN": "9786261000001", "辨識鍵": "manual::1", "系統ID": "bt_m1",
+                "連結": "https://www.books.com.tw/products/0010000001",
+            },
+            {
+                "書名": "一般商業書 (02)", "出版社": "台灣角川", "作者": "作者B", "出版日": "2026-01-02",
+                "ISBN": "9786261000002", "辨識鍵": "comm::2", "系統ID": "bt_c2",
+                "連結": "https://www.books.com.tw/products/0010000002",
+            },
+            {
+                "書名": "測試同人本", "社團": "星光社團", "版本": "同人誌", "書店來源": "哈密瓜書店",
+                "ISBN": "", "辨識鍵": "dj::3", "系統ID": "bt_d3",
+                "連結": "https://www.melonbooks.co.jp/detail/detail.php?product_id=12345",
+            },
+        ],
+        "wishlist": [],
+        "ebook_wishlist": [],
+    })
+
+    extracted_urls = []
+    saved_covers = []
+    monkeypatch.setattr(app_mod_local, "load_external_scrapers", lambda *a, **kw: [])
+    monkeypatch.setattr(app_mod_local, "extract_cover_url_from_page", lambda u, timeout=8: (extracted_urls.append(u) or "https://img.example/fast.jpg"))
+    monkeypatch.setattr(app_mod_local, "save_cover_from_url", lambda url, ckey, overwrite=False: (saved_covers.append((url, ckey, overwrite)) or f"/api/covers/{ckey}.webp"))
+    monkeypatch.setattr(app_mod_local, "resolve_missing_covers", lambda *a, **kw: None)
+
+    flask_app = app_mod_local.create_app()
+    res = flask_app.run_daily_drip_backfill(force=True, unlimited=True, mode="fast_covers", ignore_cooldown=True)
+    assert res["ok"] is True
+    # 必須排除同人本（skipped_doujin == 1）且略過手動鎖定封面（skipped_custom == 1），只處理「一般商業書 (02)」！
+    assert res["skipped_doujin"] == 1
+    assert res["skipped_custom"] == 1
+    assert res["processed"] == 1
+    assert res["covers_saved"] == 1
+    assert len(saved_covers) == 1
+    assert saved_covers[0][1] == comm_ckey
+    assert saved_covers[0][2] is False
+    # 確認快車道直接透過連結抓封面，完全沒碰同人本與手動封面書
+    assert extracted_urls == ["https://www.books.com.tw/products/0010000002"]
+
+    # 驗證 /api/doujin/apply_store_audit 亦絕對不覆蓋手動鎖定封面（custom_cover_keys）
+    audit_overwrite_calls = []
+    monkeypatch.setattr(
+        app_mod_local,
+        "save_cover_from_url_or_page",
+        lambda url, ckey, overwrite=True: (audit_overwrite_calls.append((url, ckey)) or (f"/api/covers/{ckey}.webp", url)),
+    )
+    client = flask_app.test_client()
+    r_aud = client.post("/api/doujin/apply_store_audit", json={
+        "items": [{
+            "sheet_type": "purchased",
+            "record_id": "bt_m1",
+            "book_key": "manual::1",
+            "orig_title": "手動封面書 (01)",
+            "orig_isbn": "9786261000001",
+            "cover_url": "https://melonbooks.akamaized.net/user_data/packages/resize_image.php?image=999.jpg",
+        }]
+    })
+    assert r_aud.status_code == 200
+    assert audit_overwrite_calls == [], "背景校正不得覆蓋手動鎖定封面！"
+
+    # 驗證 /api/drip/stop 端點與前端 UI 標記存在
+    r_stop = client.post("/api/drip/stop")
+    assert r_stop.status_code == 200 and r_stop.get_json()["ok"] is True
+    html_src = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    for m in ("triggerFastCommercialCoversNow", "stopDripBackfillNow", "btn-shelf-drip-stop", "shelf-drip-fill"):
+        assert m in html_src
+
 
 
 
