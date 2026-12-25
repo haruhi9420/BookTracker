@@ -127,7 +127,7 @@ from core.storage import LocalStorage
 from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible, is_gas_version_exact_match
 from core.tray import start_system_tray
 
-APP_VERSION = "4.7.0"
+APP_VERSION = "4.8.0"
 # 嚴格所需最新雲端 GAS 版號（獨立於 APP_VERSION：僅在 gas/Code.gs 實際有改動時才進版；
 # 兩端各自維持最新代號即可安全放行，不強迫未改 Code.gs 時也要同版號重貼！）
 REQUIRED_GAS_VERSION = "4.7.0"
@@ -195,6 +195,7 @@ def create_app() -> Flask:
         "/api/doujin/purge_cancelled",
         "/api/doujin/apply_store_audit",
         "/api/doujin/start_local_audit",
+        "/api/books/ext_quick_add",
         "/api/beta/photo/confirm",
         "/api/config/cloud_backup",
     }
@@ -285,6 +286,9 @@ def create_app() -> Flask:
         "https://www.bookwalker.com.tw",
         "https://member.bookwalker.com.tw",
         "https://bookwalker.jp",
+        "https://www.books.com.tw",
+        "https://www.eslite.com",
+        "https://www.kingstone.com.tw",
     )
 
     _last_ext_seen_cache: Dict[str, Any] = dict(storage.get_kv("last_seen_extension") or {})
@@ -326,6 +330,8 @@ def create_app() -> Flask:
                 request.path.startswith("/api/doujin/")
                 or request.path.startswith("/api/covers/")
                 or request.path.startswith("/api/books/ingest_ebook")
+                or request.path.startswith("/api/books/ingest_store")
+                or request.path.startswith("/api/books/ext_")
                 or request.path.startswith("/api/extension/")
                 or request.path == "/api/config"
             ):
@@ -335,6 +341,9 @@ def create_app() -> Flask:
         return resp
 
     @app.route("/api/books/ingest_ebook_newbooks", methods=["OPTIONS"])
+    @app.route("/api/books/ingest_store_newbooks", methods=["OPTIONS"])
+    @app.route("/api/books/ext_match", methods=["OPTIONS"])
+    @app.route("/api/books/ext_quick_add", methods=["OPTIONS"])
     def _bw_cors_preflight():
         return Response(status=204)
 
@@ -4381,7 +4390,7 @@ def create_app() -> Flask:
                 ser_cand = (
                     str(updates.get("series_name") or "").strip()
                     or str(it.get("series_name") or "").strip()
-                    or (get_row_series_name(matched_row) if matched_row else "")
+                    or (get_row_series_name(matched_row)[0] if matched_row else "")
                     or parse_book_title(ot).series_name
                 )
                 if ser_cand:
@@ -8180,13 +8189,15 @@ def create_app() -> Flask:
     @app.route("/api/doujin/ping", methods=["GET"])
     def api_doujin_ping():
         cfg = load_config()
+        ext_st = _build_extension_status_dict()
         return jsonify({
             "ok": True,
             "app_version": APP_VERSION,
             "required_gas_version": REQUIRED_GAS_VERSION,
+            "required_extension_version": ext_st.get("bundled_version") or "",
             "doujin_settings": cfg.get("doujin_settings") or {},
             "circles_count": len(cfg.get("doujin_circles") or []),
-            "extension_status": _build_extension_status_dict(),
+            "extension_status": ext_st,
         })
 
     @app.route("/api/doujin/overview", methods=["GET"])
@@ -10321,6 +10332,406 @@ def create_app() -> Flask:
             "matched_existing": matched_existing,
             "total_books": len(reannotated),
         })
+
+    @app.route("/api/books/ingest_store_newbooks", methods=["POST"])
+    def api_ingest_store_newbooks():
+        """
+        v4.8.0：接收瀏覽器伴侶擴充套件從博客來（或其他台灣書店）頁面讀取的新書清單，
+        直接合併進「🆕 每日新書勾選」並自動執行去重、跨店比價、特別關注／追蹤置頂與已購防重！
+        """
+        data = request.get_json(force=True) or {}
+        store_name = str(data.get("store") or "博客來").strip() or "博客來"
+        store_id = str(data.get("store_id") or ("books" if "博客來" in store_name else "store_ext")).strip()
+        raw_items = data.get("items") if isinstance(data.get("items"), list) else []
+        if not raw_items:
+            return jsonify({"ok": False, "error": "沒有可匯入的新書項目"}), 400
+
+        cfg = load_config()
+        phys_pubs, ebook_pubs, def_target = _routing_cfg(cfg)
+        new_items: List[BookItem] = []
+        for raw in raw_items[:400]:
+            if not isinstance(raw, dict):
+                continue
+            title = str(raw.get("title") or "").strip()
+            if not title or len(title) < 2:
+                continue
+            if raw.get("is_ebook") and not data.get("include_ebooks"):
+                continue
+            bi = BookItem.from_raw(
+                {
+                    "title": title,
+                    "author": str(raw.get("author") or "").strip(),
+                    "publisher": normalize_publisher(str(raw.get("publisher") or "").strip()),
+                    "publish_date": str(raw.get("publish_date") or "").strip().replace("/", "-")[:10],
+                    "list_price": raw.get("list_price"),
+                    "sale_price": raw.get("sale_price"),
+                    "store": str(raw.get("store") or store_name).strip(),
+                    "url": str(raw.get("url") or "").strip().split("?")[0],
+                    "image_url": str(raw.get("image_url") or "").strip(),
+                    "isbn": normalize_isbn(str(raw.get("isbn") or "")),
+                    "category": str(raw.get("category") or "輕小說").strip(),
+                    "is_ebook": bool(raw.get("is_ebook")),
+                },
+                default_store=store_name,
+                physical_publishers=phys_pubs,
+            )
+            bi.target_sheet = classify_purchase_target(bi.publisher, phys_pubs, ebook_pubs, def_target)
+            new_items.append(bi)
+
+        if not new_items:
+            return jsonify({"ok": False, "error": "篩選後無有效新書資料"}), 400
+
+        latest = dict(storage.get_kv("latest_fetch") or {"fetched_at": "", "books": [], "reports": [], "raw_count": 0})
+        existing_items = [BookItem.from_raw(b, physical_publishers=phys_pubs) for b in (latest.get("books") or []) if isinstance(b, dict)]
+        before_cnt = len(existing_items)
+        merged = deduplicate_books(
+            existing_items + new_items,
+            store_priority=cfg.get("store_priority"),
+            physical_publishers=phys_pubs,
+            dedup_priority=cfg.get("dedup_priority"),
+        )
+        state = storage.get_kv("sheet_state", {}) or {}
+        index = _build_index_for_cfg(cfg, state, storage.get_kv("legacy_data"))
+        annotated = annotate_new_books(merged, index)
+        book_dicts = [b.to_dict() for b in annotated]
+        vip_cfg = cfg.get("vip_watch") or {}
+        bl_cfg = cfg.get("blacklist") or {}
+        series_history_targets = build_series_history_targets(state)
+        for r in book_dicts:
+            if not isinstance(r, dict):
+                continue
+            tgt, tgt_src = _resolve_book_target(
+                cfg,
+                r.get("publisher", ""),
+                title=r.get("title", ""),
+                series_name=r.get("series_name", ""),
+                series_key=r.get("series_key", ""),
+                history_targets=series_history_targets,
+            )
+            if r.get("store") != "BOOK☆WALKER":
+                r["target_sheet"] = tgt
+                r["target_source"] = tgt_src
+            is_vip, vip_reasons = match_vip_watch(r, vip_cfg)
+            is_bl, bl_reasons = match_blacklist(
+                r,
+                bl_cfg,
+                exempt_genre=bool(is_vip or r.get("is_tracked")),
+            )
+            r["is_vip"] = is_vip
+            r["vip_reasons"] = vip_reasons
+            r["is_blacklisted"] = is_bl
+            r["blacklist_reasons"] = bl_reasons
+        reannotated = book_dicts
+
+        reps = [r for r in (latest.get("reports") or []) if isinstance(r, dict) and r.get("store_id") != store_id]
+        reps.append({
+            "store_id": store_id,
+            "store_name": store_name,
+            "status": "ok",
+            "count": len(new_items),
+            "warning": f"透過瀏覽器套件同步（{datetime.now().strftime('%H:%M')}）",
+        })
+        latest["books"] = reannotated
+        latest["reports"] = reps
+        latest["deduped_count"] = len(reannotated)
+        latest["raw_count"] = max(int(latest.get("raw_count") or 0), before_cnt + len(new_items))
+        latest["fetched_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        storage.set_kv("latest_fetch", latest)
+        _cache_newbook_covers_async(reannotated)
+
+        added_net = max(0, len(reannotated) - before_cnt)
+        logger.success(
+            "抓書",
+            "books.ingest_store_ext",
+            f"🧩 瀏覽器套件已同步「{store_name}」新書 {len(new_items)} 筆（淨新增 {added_net} 本，去重總計 {len(reannotated)} 本）",
+        )
+        return jsonify({
+            "ok": True,
+            "store": store_name,
+            "received": len(new_items),
+            "added": added_net,
+            "total_books": len(reannotated),
+        })
+
+    @app.route("/api/books/ext_match", methods=["POST"])
+    def api_books_ext_match():
+        """
+        v4.8.0：供瀏覽器套件於博客來／誠品線上／金石堂商品頁即時查重：
+        以 13 碼 ISBN、辨識鍵與正規化書名＋集數精準比對「已購買／待購買／同系列已收藏集數與書櫃位置」。
+        """
+        data = request.get_json(force=True) or {}
+        raw_title = str(data.get("title") or "").strip()
+        raw_isbn = normalize_isbn(str(data.get("isbn") or ""))
+        raw_url = str(data.get("url") or "").strip().split("?")[0]
+        parsed = parse_book_title(raw_title) if raw_title else None
+        q_bk = parsed.book_key if parsed else ""
+        q_ser_key = parsed.series_key if parsed else ""
+        q_vol_num = parsed.volume_num if parsed else None
+        q_norm_title = re.sub(r"[\s　()（）\[\]【】「」『』:：\-－~～·・!！?？,，.。/／]+", "", unicodedata.normalize("NFKC", raw_title).lower())
+
+        state = storage.get_kv("sheet_state") or {}
+        cfg = load_config()
+        aliases = cfg.get("series_aliases") or {}
+        q_ser_canonical = resolve_series_alias(parsed.series_name if parsed else "", aliases) if parsed else ""
+        q_ser_can_key = parse_book_title(q_ser_canonical).series_key if q_ser_canonical else q_ser_key
+
+        def _row_matches_exact(r: Dict[str, Any]) -> bool:
+            r_isbn = normalize_isbn(str(r.get("ISBN") or ""))
+            if raw_isbn and r_isbn and raw_isbn == r_isbn:
+                return True
+            r_url = str(r.get("連結") or "").strip().split("?")[0]
+            if raw_url and r_url and raw_url == r_url:
+                return True
+            r_title = str(r.get("書名") or "").strip()
+            r_bk = str(r.get("辨識鍵") or "").strip()
+            if q_bk and r_bk and q_bk == r_bk:
+                return True
+            rp = parse_book_title(r_title) if r_title else None
+            if q_bk and rp and rp.book_key == q_bk:
+                return True
+            r_nt = re.sub(r"[\s　()（）\[\]【】「」『』:：\-－~～·・!！?？,，.。/／]+", "", unicodedata.normalize("NFKC", r_title).lower())
+            if q_norm_title and r_nt and q_norm_title == r_nt:
+                return True
+            return False
+
+        def _row_same_series(r: Dict[str, Any]) -> bool:
+            if not q_ser_can_key:
+                return False
+            _, r_sk = get_row_series_name(r, aliases)
+            return bool(r_sk and r_sk == q_ser_can_key)
+
+        matched_purchased: List[Dict[str, Any]] = []
+        matched_wishlist: List[Dict[str, Any]] = []
+        series_owned_vols: List[int] = []
+        series_owned_cnt = 0
+        series_wl_cnt = 0
+
+        for r in (state.get("purchased") or []):
+            if not isinstance(r, dict):
+                continue
+            attrs = extract_row_structured_fields(r)
+            if _row_matches_exact(r):
+                matched_purchased.append({
+                    "title": str(r.get("書名") or ""),
+                    "volume": str(r.get("集數") or ""),
+                    "edition": str(r.get("版本") or "普通版"),
+                    "location": attrs.get("location") or "",
+                    "media_type": attrs.get("media_type") or "實體書",
+                    "purchased_date": str(r.get("購買日期") or ""),
+                    "read_status": attrs.get("read_status") or "",
+                })
+            if _row_same_series(r):
+                series_owned_cnt += 1
+                rp = parse_book_title(str(r.get("書名") or ""))
+                if rp.volume_num is not None:
+                    series_owned_vols.append(int(rp.volume_num))
+
+        for field_key, sheet_lbl, tgt_code in (
+            ("wishlist", "待購買清單（實體）", "physical"),
+            ("ebook_wishlist", "電子書待購買清單", "ebook"),
+        ):
+            for r in (state.get(field_key) or []):
+                if not isinstance(r, dict):
+                    continue
+                if _row_matches_exact(r):
+                    matched_wishlist.append({
+                        "title": str(r.get("書名") or ""),
+                        "volume": str(r.get("集數") or ""),
+                        "edition": str(r.get("版本") or "普通版"),
+                        "sheet": sheet_lbl,
+                        "target_sheet": tgt_code,
+                    })
+                if _row_same_series(r):
+                    series_wl_cnt += 1
+
+        vol_range = ""
+        if series_owned_vols:
+            uniq_v = sorted(set(series_owned_vols))
+            vol_range = f"第 {uniq_v[0]} 集" if len(uniq_v) == 1 else f"第 {uniq_v[0]}–{uniq_v[-1]} 集"
+
+        status = "purchased" if matched_purchased else ("wishlist" if matched_wishlist else "none")
+        return jsonify({
+            "ok": True,
+            "status": status,
+            "matched_purchased": matched_purchased[:5],
+            "matched_wishlist": matched_wishlist[:5],
+            "series_summary": {
+                "series_name": q_ser_canonical or (parsed.series_name if parsed else ""),
+                "owned_count": series_owned_cnt,
+                "wishlist_count": series_wl_cnt,
+                "vol_range": vol_range,
+                "volume_num": q_vol_num,
+            },
+        })
+
+    @app.route("/api/books/ext_quick_add", methods=["POST"])
+    def api_books_ext_quick_add():
+        """
+        v4.8.0：供瀏覽器套件於博客來／誠品線上／金石堂商品頁一鍵加入待購買或標記已購買（Local-First 毫秒寫入＋永久封面入庫）。
+        """
+        data = request.get_json(force=True) or {}
+        dest = str(data.get("destination") or "wishlist_auto").strip().lower()
+        title = str(data.get("title") or "").strip()
+        if not title:
+            return jsonify({"ok": False, "error": "缺少書名"}), 400
+
+        cfg = load_config()
+        phys_pubs, ebook_pubs, def_target = _routing_cfg(cfg)
+        is_ebook = bool(data.get("is_ebook"))
+        pub = normalize_publisher(str(data.get("publisher") or "").strip())
+        isbn = normalize_isbn(str(data.get("isbn") or ""))
+        img_url = str(data.get("image_url") or "").strip()
+        url = str(data.get("url") or "").strip().split("?")[0]
+        store = str(data.get("store") or "網路書店").strip()
+        today_str = datetime.now().strftime("%Y-%m-%d")
+
+        bi = BookItem.from_raw(
+            {
+                "title": title,
+                "author": str(data.get("author") or "").strip(),
+                "publisher": pub,
+                "publish_date": str(data.get("publish_date") or "").strip().replace("/", "-")[:10],
+                "list_price": data.get("list_price"),
+                "sale_price": data.get("sale_price"),
+                "store": store,
+                "url": url,
+                "image_url": img_url,
+                "isbn": isbn,
+                "category": str(data.get("category") or "").strip(),
+                "is_ebook": is_ebook,
+                "edition": str(data.get("edition") or "").strip() or None,
+            },
+            default_store=store,
+            physical_publishers=phys_pubs,
+        )
+        rec_id = generate_record_id()
+        cat_code = "novel" if bi.category == "輕小說" else ("manga" if bi.category == "漫畫" else "")
+        note_str = update_book_note_tags("", book_category=cat_code) if cat_code else ""
+        if dest == "purchased":
+            media_type = "電子書" if is_ebook else "實體書"
+            target_sheet_code = "purchased"
+            list_key = "purchased"
+            dest_label = f"已購買清單(新)（{media_type}）"
+        else:
+            if dest == "wishlist_ebook" or (dest == "wishlist_auto" and is_ebook):
+                target_sheet_code = "ebook"
+                media_type = "電子書"
+                list_key = "ebook_wishlist"
+                dest_label = "電子書待購買清單"
+            elif dest == "wishlist_physical":
+                target_sheet_code = "physical"
+                media_type = "實體書"
+                list_key = "wishlist"
+                dest_label = "待購買清單（實體）"
+            else:
+                routed = classify_purchase_target(pub, phys_pubs, ebook_pubs, def_target)
+                target_sheet_code = "ebook" if routed == "ebook" else "physical"
+                media_type = "電子書" if target_sheet_code == "ebook" else "實體書"
+                list_key = "ebook_wishlist" if target_sheet_code == "ebook" else "wishlist"
+                dest_label = "電子書待購買清單" if target_sheet_code == "ebook" else "待購買清單（實體）"
+
+        row_dict = {
+            "已購買": False,
+            "購買日期": today_str if target_sheet_code == "purchased" else "",
+            "書名": bi.title,
+            "集數": bi.volume_label or "",
+            "版本": bi.edition or "普通版",
+            "作者": bi.author or "",
+            "出版社": bi.publisher or "",
+            "出版日": bi.publish_date or "",
+            "定價": bi.list_price if bi.list_price is not None else "",
+            "優惠價": bi.sale_price if bi.sale_price is not None else "",
+            "書店來源": bi.store or store,
+            "連結": bi.url or url,
+            "加入日期": today_str,
+            "備註": note_str,
+            "載體類型": media_type,
+            "閱讀進度": "未看" if target_sheet_code == "purchased" else "",
+            "個人評分": "",
+            "書櫃位置": "",
+            "書況": "",
+            "借閱狀態": "",
+            "社團": "",
+            "ISBN": bi.isbn or "",
+            "辨識鍵": bi.book_key,
+            "系統ID": rec_id,
+            "系列名": bi.series_name or "",
+        }
+        gas_payload_book = {
+            "title": bi.title,
+            "volume_label": bi.volume_label or "",
+            "edition": bi.edition or "普通版",
+            "author": bi.author or "",
+            "publisher": bi.publisher or "",
+            "publish_date": bi.publish_date or "",
+            "list_price": bi.list_price if bi.list_price is not None else "",
+            "sale_price": bi.sale_price if bi.sale_price is not None else "",
+            "store": bi.store or store,
+            "url": bi.url or url,
+            "note": note_str,
+            "media_type": media_type,
+            "read_status": "未看" if target_sheet_code == "purchased" else "",
+            "isbn": bi.isbn or "",
+            "book_key": bi.book_key,
+            "record_id": rec_id,
+            "series_name": bi.series_name or "",
+            "target_sheet": target_sheet_code,
+            "purchased_date": today_str if target_sheet_code == "purchased" else "",
+        }
+
+        state = storage.get_kv("sheet_state") or {}
+        if _can_use_local_first(state, explicit=bool(data.get("local_first"))):
+            state.setdefault(list_key, []).append(row_dict)
+            _save_sheet_state_with_meta(state)
+            if target_sheet_code == "purchased":
+                sync_engine.enqueue({
+                    "op": "append_purchased",
+                    "books": [gas_payload_book],
+                    "orig_title": bi.title,
+                })
+            else:
+                sync_engine.enqueue({
+                    "op": "append_wishlist",
+                    "books": [gas_payload_book],
+                    "orig_title": bi.title,
+                })
+            if img_url:
+                ckey = cover_key_for_book(isbn=bi.isbn, book_key=bi.book_key, title=bi.title, record_id=rec_id)
+                threading.Thread(target=lambda u=img_url, ck=ckey: save_cover_from_url(u, ck, overwrite=False), daemon=True).start()
+            logger.success("試算表", "books.ext_quick_add.local", f"🧩 套件一鍵入庫（{dest_label}）：《{bi.title}》")
+            return jsonify({
+                "ok": True,
+                "local_first": True,
+                "destination": dest_label,
+                "target_sheet": target_sheet_code,
+                "record_id": rec_id,
+                "title": bi.title,
+                "sync_status": sync_engine.get_status(),
+            })
+
+        try:
+            gas = get_gas()
+            if target_sheet_code == "purchased":
+                res = gas.append_purchased([gas_payload_book])
+            else:
+                res = gas.append_books([gas_payload_book])
+            state.setdefault(list_key, []).append(row_dict)
+            if isinstance(res, dict) and res.get("revision"):
+                state["revision"] = res["revision"]
+            _save_sheet_state_with_meta(state)
+            if img_url:
+                ckey = cover_key_for_book(isbn=bi.isbn, book_key=bi.book_key, title=bi.title, record_id=rec_id)
+                threading.Thread(target=lambda u=img_url, ck=ckey: save_cover_from_url(u, ck, overwrite=False), daemon=True).start()
+            logger.success("試算表", "books.ext_quick_add", f"🧩 套件一鍵入庫（{dest_label}）：《{bi.title}》")
+            return jsonify({
+                "ok": True,
+                "destination": dest_label,
+                "target_sheet": target_sheet_code,
+                "record_id": rec_id,
+                "title": bi.title,
+            })
+        except GasClientError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
 
     @app.route("/api/sheet/reset_purchased_media", methods=["POST"])
     def api_reset_purchased_media():

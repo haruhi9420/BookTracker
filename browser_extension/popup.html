@@ -47,7 +47,7 @@
   </style>
 </head>
 <body>
-  <h1>🎨 BookTracker 同人追書伴侶</h1>
+  <h1>📚 BookTracker 追書伴侶</h1>
   <div class="card">
     <div id="conn-status">⏳ 正在連線本機 BookTracker...</div>
     <div id="crawl-status" class="muted" style="margin-top:5px;"></div>
@@ -64,6 +64,15 @@
     <button type="button" class="sec" id="btn-audit-stop" style="display:none;">⏹️ 暫停校正（已存進度保留）</button>
   </div>
   <div class="card">
+    <div style="font-weight:700;margin-bottom:5px;color:#fcd34d;">🇹🇼 博客來新書背景同步 ＋ 三大書店商品頁輔助</div>
+    <div id="books-sync-status" class="muted">利用目前瀏覽器讀取博客來輕小說＋漫畫近期新書並去重併入每日新書（博客來／誠品／金石堂商品頁均自動顯示已購與位置）。</div>
+    <button type="button" style="background:#a66e22;border-color:#d9a441;" id="btn-sync-books-nb">📚 背景同步博客來近期新書（小說＋漫畫）</button>
+    <div style="display:flex;gap:6px;margin-top:6px;">
+      <button type="button" class="sec" style="margin-top:0;font-size:11.5px;padding:5px 6px;" id="btn-open-books-ln">📖 博客來輕小說 ↗</button>
+      <button type="button" class="sec" style="margin-top:0;font-size:11.5px;padding:5px 6px;" id="btn-open-books-mg">💬 博客來漫畫 ↗</button>
+    </div>
+  </div>
+  <div class="card">
     <div style="font-weight:700;margin-bottom:5px;color:#5eead4;">📘 BOOK☆WALKER 電子新書一鍵同步</div>
     <div id="bw-sync-status" class="muted">透過真實瀏覽器 Session 同步最新輕小說＋漫畫＋預購電子新書至 BookTracker。</div>
     <button type="button" style="background:#0d9488;border-color:#14b8a6;" id="btn-sync-bw-nb">📘 一鍵同步 BW 最新電子新書</button>
@@ -75,7 +84,7 @@
     <button type="button" class="sec" id="btn-open-ui">🌐 開啟 BookTracker 同人社團分頁 ↗</button>
   </div>
   <div class="muted">
-    支援站點：Melonbooks（哈密瓜）與 Toranoana（虎之穴，含 R18 站點）。請確認站內 R18 開關已開啟以取得完整書目。
+    支援站點：博客來、誠品線上、金石堂、BOOK☆WALKER（台／日）、Melonbooks（哈密瓜）與 Toranoana（虎之穴）。
   </div>
   <script src="popup.js"></script>
 </body>

@@ -31,7 +31,7 @@ from core.sync_engine import LocalFirstSyncEngine
 
 
 def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
-    assert app_mod.APP_VERSION == "4.7.0"
+    assert app_mod.APP_VERSION == "4.8.0"
     assert app_mod.REQUIRED_GAS_VERSION == "4.7.0"
     gas_text = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     assert 'const GAS_VERSION = "4.7.0";' in gas_text
@@ -39,10 +39,10 @@ def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
     assert "function extractSeriesNameGas_" in gas_text
 
     manifest = json.loads((ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "4.5.0"
+    assert manifest["version"] == "4.8.0"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert "v4.7.0" in html
+    assert "v4.8.0" in html
     assert "bt_gas_version_unlocked" in html
 
     # 測試 set_cloud_gas_version 單一真相源可立刻清除舊版鎖定狀態
@@ -941,7 +941,7 @@ def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, mo
     import app as app_mod_local
     import time as _time
 
-    assert app_mod_local.APP_VERSION == "4.7.0"
+    assert app_mod_local.APP_VERSION == "4.8.0"
     assert app_mod_local.REQUIRED_GAS_VERSION == "4.7.0"
     gs_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     assert 'const GAS_VERSION = "4.7.0";' in gs_src
@@ -1096,7 +1096,7 @@ def test_v446_extension_deploy_guardrails_and_version_alerts(tmp_path, monkeypat
     d_ok = r_ok.get_json()
     assert d_ok["ok"] is True and d_ok["copied"] >= 6
     assert d_ok["status"]["needs_copy_update"] is False
-    assert d_ok["status"]["target_manifest_version"] == "4.5.0"
+    assert d_ok["status"]["target_manifest_version"] == "4.8.0"
     assert d_ok["status"]["browser_verified"] is False
     assert d_ok["status"]["alert_level"] == "unverified"
     assert (custom_ext / "background.js").exists()
@@ -1116,8 +1116,8 @@ def test_v446_extension_deploy_guardrails_and_version_alerts(tmp_path, monkeypat
     assert st2["alert_level"] == "reload"
     assert st2["running_version"] == "4.4.7"
 
-    # 5. 模擬瀏覽器按 ↻ 重載後 onInstalled 自動報到 4.5.0 → 全面綠燈 alert_level='ok'
-    client.get("/api/doujin/ping", headers={"X-BookTracker-Ext-Version": "4.5.0"})
+    # 5. 模擬瀏覽器按 ↻ 重載後 onInstalled 自動報到 4.8.0 → 全面綠燈 alert_level='ok'
+    client.get("/api/doujin/ping", headers={"X-BookTracker-Ext-Version": "4.8.0"})
     st3 = client.get("/api/extension/status").get_json()
     assert st3["browser_verified"] is True
     assert st3["needs_browser_reload"] is False
@@ -1457,6 +1457,134 @@ def test_v470_unified_category_sync_and_multi_field_batch_edit(tmp_path, monkeyp
         "id='ed-cat'",
     ):
         assert marker in gas_src, f"gas/Code.gs 缺少 v4.7.0 手機同步標記：{marker}"
+
+
+def test_v480_tw_bookstores_extension_and_version_decoupling(tmp_path, monkeypatch):
+    """v4.8.0：驗證插件版本獨立解綁（popup.js 不再比對 app_version）、博客來新書攝取、三大書店商品頁查重與一鍵入庫。"""
+    import app as app_mod_local
+    from scrapers.books import parse_local_html as parse_books_html
+
+    (tmp_path / "data").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "logs").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "config.json").write_text("{}", encoding="utf-8")
+
+    monkeypatch.setattr("core.paths.get_app_root", lambda: tmp_path)
+    monkeypatch.setattr("core.paths.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("core.paths.get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr("core.paths.get_logs_dir", lambda: tmp_path / "logs")
+    monkeypatch.setattr("core.config.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("core.cover_vault.get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr(app_mod_local, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(app_mod_local, "get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr(app_mod_local, "get_logs_dir", lambda: tmp_path / "logs")
+
+    st = LocalStorage(tmp_path / "data" / "booktracker.db")
+    st.set_kv("sheet_state", {
+        "version": "4.7.0",
+        "revision": 30,
+        "purchased": [
+            {
+                "書名": "蒼藍之翼編年史 (01)", "系列名": "蒼藍之翼編年史", "集數": "1", "版本": "普通版",
+                "出版社": "東立", "載體類型": "實體書", "書櫃位置": "A櫃-2層", "購買日期": "2026-11-01",
+                "ISBN": "9786261111111", "辨識鍵": "bluewing::1", "系統ID": "bt_bw1",
+            },
+        ],
+        "wishlist": [
+            {
+                "書名": "蒼藍之翼編年史 (02)", "系列名": "蒼藍之翼編年史", "集數": "2", "版本": "首刷限定版",
+                "出版社": "東立", "載體類型": "實體書",
+                "ISBN": "9786261111112", "辨識鍵": "bluewing::2", "系統ID": "bt_bw2",
+            },
+        ],
+        "ebook_wishlist": [],
+    })
+
+    flask_app = app_mod_local.create_app()
+    client = flask_app.test_client()
+
+    # 1. /api/doujin/ping 明確回傳獨立 required_extension_version，且 popup.js 不再比對 app_version
+    rp = client.get("/api/doujin/ping", headers={"X-BookTracker-Ext-Version": "4.8.0"}).get_json()
+    assert rp["ok"] is True and rp["required_extension_version"] == "4.8.0"
+    popup_js = (ROOT / "browser_extension" / "popup.js").read_text(encoding="utf-8")
+    assert "required_extension_version" in popup_js
+    assert "extVer === r.app_version" not in popup_js
+
+    # 2. /api/books/ext_match 精準比對已購（含書櫃位置）、待購、與未收錄（附同系列已收範圍）
+    m_pur = client.post("/api/books/ext_match", json={"title": "蒼藍之翼編年史 (01)", "isbn": "9786261111111", "store": "博客來"}).get_json()
+    assert m_pur["ok"] is True and m_pur["status"] == "purchased"
+    assert m_pur["matched_purchased"][0]["location"] == "A櫃-2層"
+    assert m_pur["series_summary"]["owned_count"] == 1
+
+    m_wl = client.post("/api/books/ext_match", json={"title": "蒼藍之翼編年史 (02)", "isbn": "9786261111112", "store": "誠品線上"}).get_json()
+    assert m_wl["ok"] is True and m_wl["status"] == "wishlist"
+
+    m_new = client.post("/api/books/ext_match", json={"title": "蒼藍之翼編年史 (03)", "isbn": "9786261111113", "store": "金石堂"}).get_json()
+    assert m_new["ok"] is True and m_new["status"] == "none"
+    assert m_new["series_summary"]["owned_count"] == 1 and "第 1 集" in m_new["series_summary"]["vol_range"]
+
+    # 3. /api/books/ext_quick_add 一鍵入庫至待購買（依出版社自動分流）與已購買
+    qa_wl = client.post("/api/books/ext_quick_add", json={
+        "destination": "wishlist_auto",
+        "local_first": True,
+        "store": "誠品線上",
+        "title": "蒼藍之翼編年史 (03)",
+        "publisher": "東立",
+        "author": "霧島蓮",
+        "isbn": "9786261111113",
+        "list_price": 150,
+        "sale_price": 135,
+        "category": "漫畫",
+    }).get_json()
+    assert qa_wl["ok"] is True and qa_wl["target_sheet"] == "physical"
+    assert len(st.get_kv("sheet_state")["wishlist"]) == 2
+
+    # 4. /api/books/ingest_store_newbooks 接收博客來新書清單並併入 latest_fetch
+    ing = client.post("/api/books/ingest_store_newbooks", json={
+        "store": "博客來",
+        "store_id": "books",
+        "items": [
+            {
+                "title": "星穹旅人的魔導書 (08)",
+                "author": "白川悠",
+                "publisher": "台灣角川",
+                "publish_date": "2026-12-28",
+                "list_price": 260,
+                "sale_price": 234,
+                "url": "https://www.books.com.tw/products/0019999999",
+                "category": "輕小說",
+            }
+        ],
+    }).get_json()
+    assert ing["ok"] is True and ing["received"] == 1 and ing["total_books"] >= 1
+    lf = st.get_kv("latest_fetch") or {}
+    assert any(b.get("title") == "星穹旅人的魔導書 (08)" for b in (lf.get("books") or []))
+
+    # 5. 驗證 scrapers/books.py 對齊 2026-12 實測博客來 li.info DOM 結構
+    sample_html = '''
+      <div class="item">
+        <a href="https://www.books.com.tw/products/0018888888?loc=P_0005_001" class="special_border_a">
+          <img class="cover" data-original="https://im2.book.com.tw/image/getImage?i=https://www.books.com.tw/img/001/888/88/0018888888.jpg&w=170&h=170" />
+        </a>
+        <div class="msg">
+          <h4><a href="https://www.books.com.tw/products/0018888888?loc=P_0005_001">異界測試誌 (05)</a></h4>
+          <ul class="list clearfix">
+            <li class="info"><a href="//search.books.com.tw/adv_author/1/">森野楓</a><span>，<a href="https://www.books.com.tw/web/sys_puballb/books/?pubid=kdw">台灣角川</a>，出版日期：2026-12-26</span></li>
+          </ul>
+        </div>
+        <div class="price_box"><ul class="price"><li class="set2">優惠價：<strong>9</strong>折 <strong>216</strong>元</li></ul></div>
+      </div>
+    '''
+    parsed = parse_books_html(sample_html, category_label="輕小說")
+    assert len(parsed) == 1
+    assert parsed[0]["author"] == "森野楓" and parsed[0]["publisher"] == "台灣角川"
+    assert parsed[0]["publish_date"] == "2026-12-26" and parsed[0]["sale_price"] == 216
+
+    # 6. 驗證擴充套件三大書店腳本與背景同步標記完整
+    tw_js = (ROOT / "browser_extension" / "content_tw_bookstores.js").read_text(encoding="utf-8")
+    for m in ("parseBooksProductPage", "parseBooksListPage", "parseEsliteProductPage", "parseKingstoneProductPage", "/api/books/ext_match", "/api/books/ext_quick_add", "/api/books/ingest_store_newbooks"):
+        assert m in tw_js
+    bg_js = (ROOT / "browser_extension" / "background.js").read_text(encoding="utf-8")
+    assert "syncBooksComNewbooksFromBrowser" in bg_js and "sync_books_newbooks" in bg_js
 
 
 

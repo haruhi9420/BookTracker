@@ -660,6 +660,143 @@ async function startAuditStoreBooksBg() {
   return { ok: true, started: true, state: initSt };
 }
 
+function _stripHtmlTagsBg(s) {
+  return String(s || "")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&nbsp;/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function parseBooksComListHtmlBg(html, categoryLabel) {
+  const items = [];
+  const seen = new Set();
+  // 依實測 DOM 切分 div.item（近期新書主要列表）
+  const parts = String(html || "").split(/<div\s+class="item(?:\s+last)?">/i);
+  for (let i = 1; i < parts.length; i++) {
+    const block = parts[i].slice(0, 3200);
+    const titleM = block.match(/<h4[^>]*>\s*<a[^>]*href="([^"]*\/products\/[^"]+)"[^>]*>([\s\S]*?)<\/a>/i);
+    if (!titleM) continue;
+    let url = titleM[1].trim();
+    if (url.startsWith("//")) url = "https:" + url;
+    else if (url.startsWith("/")) url = "https://www.books.com.tw" + url;
+    url = url.split("?")[0];
+    if (seen.has(url)) continue;
+    const title = _stripHtmlTagsBg(titleM[2]);
+    if (!title || title.length < 2) continue;
+    const isEbook = /\/products\/E05/i.test(url) || title.includes("電子書");
+    if (isEbook) continue;
+
+    let author = "";
+    let publisher = "";
+    let publishDate = "";
+    const infoM = block.match(/<li\s+class="info"[^>]*>([\s\S]*?)<\/li>/i);
+    if (infoM) {
+      const infoHtml = infoM[1];
+      const aAuth = infoHtml.match(/<a[^>]*adv_author[^>]*>([\s\S]*?)<\/a>/i) || infoHtml.match(/<a[^>]*>([\s\S]*?)<\/a>/i);
+      if (aAuth) author = _stripHtmlTagsBg(aAuth[1]);
+      const spanM = infoHtml.match(/<span[^>]*>([\s\S]*?)<\/span>/i);
+      if (spanM) {
+        const pubA = spanM[1].match(/<a[^>]*>([\s\S]*?)<\/a>/i);
+        if (pubA) publisher = _stripHtmlTagsBg(pubA[1]);
+        const dM = _stripHtmlTagsBg(spanM[1]).match(/(20\d{2})[-/年](\d{1,2})[-/月](\d{1,2})/);
+        if (dM) publishDate = `${dM[1]}-${String(dM[2]).padStart(2, "0")}-${String(dM[3]).padStart(2, "0")}`;
+      }
+    }
+    const priceM = block.match(/<li\s+class="set2"[^>]*>([\s\S]*?)<\/li>/i);
+    let salePrice = null;
+    let listPrice = null;
+    if (priceM) {
+      const pt = _stripHtmlTagsBg(priceM[1]).replace(/\s+/g, "");
+      const sm = pt.match(/(?:折|特價|優惠價)[^\d元]{0,6}(\d{2,5})元/) || pt.match(/(\d{2,5})元/);
+      if (sm) salePrice = parseInt(sm[1], 10);
+      const dm = pt.match(/(\d{2})折/);
+      if (salePrice && dm) {
+        const d = parseInt(dm[1], 10);
+        if (d >= 50 && d <= 99) listPrice = Math.round(salePrice / (d / 100));
+      }
+    }
+    let imageUrl = "";
+    const imgM = block.match(/data-original="([^"]+)"/i) || block.match(/<img[^>]*class="cover"[^>]*src="(https?:\/\/[^"]+)"/i);
+    if (imgM) {
+      const rawImg = imgM[1].replace(/&amp;/g, "&");
+      const inner = rawImg.match(/i=(https?:\/\/[^&]+)/);
+      imageUrl = inner ? `https://im2.book.com.tw/image/getImage?i=${inner[1]}` : rawImg.split("?")[0];
+    }
+    seen.add(url);
+    items.push({
+      store: "博客來",
+      title,
+      author,
+      publisher,
+      publish_date: publishDate,
+      list_price: listPrice,
+      sale_price: salePrice,
+      image_url: imageUrl,
+      url,
+      category: categoryLabel,
+      is_ebook: false,
+    });
+  }
+  return items;
+}
+
+async function syncBooksComNewbooksFromBrowser() {
+  const targets = [
+    { cat: "輕小說", url: "https://www.books.com.tw/web/books_nbtopm_15/?o=1&v=1&page=1" },
+    { cat: "輕小說", url: "https://www.books.com.tw/web/books_nbtopm_15/?o=1&v=1&page=2" },
+    { cat: "漫畫", url: "https://www.books.com.tw/web/books_nbtopm_16/?o=1&v=1&page=1" },
+    { cat: "漫畫", url: "https://www.books.com.tw/web/books_nbtopm_16/?o=1&v=1&page=2" },
+  ];
+  const allItems = [];
+  const seenUrl = new Set();
+  let cfBlocked = false;
+
+  for (const t of targets) {
+    try {
+      const resp = await fetch(t.url, { credentials: "include" });
+      if (resp.status === 403 || resp.headers.get("cf-mitigated")) {
+        cfBlocked = true;
+        break;
+      }
+      if (!resp.ok) continue;
+      const html = await resp.text();
+      if (/Just a moment|cf-browser-verification|challenge-platform/i.test(html.slice(0, 4000))) {
+        cfBlocked = true;
+        break;
+      }
+      const parsed = parseBooksComListHtmlBg(html, t.cat);
+      for (const it of parsed) {
+        if (it.url && !seenUrl.has(it.url)) {
+          seenUrl.add(it.url);
+          allItems.push(it);
+        }
+      }
+    } catch (_) {}
+  }
+
+  if (!allItems.length) {
+    return {
+      ok: false,
+      blocked: cfBlocked,
+      error: cfBlocked
+        ? "博客來目前需先於瀏覽器分頁正常載入一次（請點下方快捷連結開啟新書頁，確認畫面顯示後點「📥 送入每日新書」或再按一次同步）"
+        : "未讀取到博客來新書資料，請先開啟任一博客來新書分頁後重試",
+    };
+  }
+
+  return await callLocalApi("/api/books/ingest_store_newbooks", "POST", {
+    store: "博客來",
+    store_id: "books",
+    items: allItems,
+  });
+}
+
 chrome.runtime.onInstalled.addListener(() => {
   chrome.alarms.create("bt_doujin_idle_crawl", { periodInMinutes: 2 });
   // v4.4.7：每次安裝或按「↻ 重新載入」時立刻主動向本機 BookTracker 報到版本號，免開書店頁即可自動轉綠燈驗證！
@@ -667,11 +804,14 @@ chrome.runtime.onInstalled.addListener(() => {
 });
 
 chrome.runtime.onStartup.addListener(() => {
+  chrome.alarms.create("bt_doujin_idle_crawl", { periodInMinutes: 2 });
   callLocalApi("/api/doujin/ping", "GET").catch(() => null);
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === "bt_doujin_idle_crawl") {
+    // v4.8.0：每次例行喚醒順便輕量報到版本號（即使瀏覽器比 BookTracker.exe 早開也能自動轉綠燈，不再誤跳黃條）
+    callLocalApi("/api/doujin/ping", "GET").catch(() => null);
     runOneIdleCrawlStep();
   } else if (alarm.name === "bt_audit_keepalive") {
     runAuditBackgroundLoop();
@@ -697,6 +837,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   if (msg.type === "sync_bw_newbooks") {
     syncBookwalkerNewbooksFromBrowser()
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: String(err) }));
+    return true;
+  }
+  if (msg.type === "sync_books_newbooks") {
+    syncBooksComNewbooksFromBrowser()
       .then((res) => sendResponse(res))
       .catch((err) => sendResponse({ ok: false, error: String(err) }));
     return true;

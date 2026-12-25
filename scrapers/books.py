@@ -21,8 +21,8 @@ from bs4 import BeautifulSoup
 
 STORE_ID = "books"
 STORE_NAME = "博客來"
-VERSION = "1.1.0"
-DESCRIPTION = "抓取博客來新書；遇 Cloudflare 時優雅提示，並支援匯入本機博客來 HTML 網頁或 CSV 書單自動解析與去重。"
+VERSION = "1.2.0"
+DESCRIPTION = "抓取博客來新書（對齊 2026-12 實測 DOM 結構）；遇 Cloudflare 時優雅提示，並支援瀏覽器套件一鍵同步與本機 HTML / CSV 匯入去重。"
 
 CATEGORY_URLS = {
     "輕小說": "https://www.books.com.tw/web/books_nbtopm_15/",
@@ -82,7 +82,15 @@ def parse_local_html(html_text: str, category_label: str = "") -> List[Dict[str,
 
     cards = soup.select(".item, div.table-td")
     for card in cards:
-        a_title = card.select_one("h4 a[href*='/products/'], h3 a[href*='/products/'], a[href*='/products/']")
+        a_title = (
+            card.select_one("div.msg h4 a[href*='/products/']")
+            or card.select_one("h4 a[href*='/products/']")
+            or card.select_one("h3 a[href*='/products/']")
+            or next(
+                (a for a in card.select("a[href*='/products/']") if (a.get("title") or a.get_text(" ", strip=True)).strip()),
+                None,
+            )
+        )
         if not a_title:
             continue
         title = (a_title.get("title") or a_title.get_text(" ", strip=True)).strip()
@@ -100,19 +108,30 @@ def parse_local_html(html_text: str, category_label: str = "") -> List[Dict[str,
 
         is_ebook = ("電子書" in title) or ("/products/E05" in href)
 
-        # 解析 li.info（博客來新書頁標準格式：「作者：...，出版社：...，出版日期：...」）
+        # 解析 li.info（依實測 DOM：<li class="info"><a>作者</a><span>，<a>出版社</a>，出版日期：YYYY-MM-DD</span></li>）
         author = ""
         publisher = ""
         publish_date = ""
         info_li = card.select_one("li.info")
         if info_li:
-            parts = [p.strip() for p in info_li.get_text(" ", strip=True).split("，")]
-            if len(parts) >= 1 and ("作者" in parts[0] or len(parts) >= 2):
-                author = re.sub(r"^作者[：:\s]*", "", parts[0]).strip()
-            if len(parts) >= 2:
-                publisher = re.sub(r"^出版社[：:\s]*", "", parts[1]).strip()
-            if len(parts) >= 3:
-                publish_date = _normalize_date(parts[-1])
+            auth_a = info_li.select_one("a[href*='adv_author']") or info_li.select_one(":scope > a")
+            if auth_a:
+                author = auth_a.get_text(" ", strip=True)
+            info_span = info_li.select_one("span")
+            if info_span:
+                pub_a = info_span.select_one("a")
+                if pub_a:
+                    publisher = pub_a.get_text(" ", strip=True)
+                span_txt = info_span.get_text(" ", strip=True)
+                publish_date = _normalize_date(span_txt)
+            if not (author and publisher):
+                parts = [p.strip() for p in info_li.get_text(" ", strip=True).split("，")]
+                if not author and len(parts) >= 1 and ("作者" in parts[0] or len(parts) >= 2):
+                    author = re.sub(r"^作者[：:\s]*", "", parts[0]).strip()
+                if not publisher and len(parts) >= 2:
+                    publisher = re.sub(r"^出版社[：:\s]*", "", parts[1]).strip()
+                if not publish_date and len(parts) >= 3:
+                    publish_date = _normalize_date(parts[-1])
 
         if not (author or publisher or publish_date):
             for li in card.select("ul.msg li, li"):

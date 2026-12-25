@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "BookTracker 追書伴侶（Melonbooks・Toranoana・BOOK☆WALKER）",
-  "version": "4.5.0",
-  "description": "搭配本機 BookTracker v4.5.0：支援哈密瓜、虎之穴（含 R18 無遮罩封面・嚴格區分社團與商業出版社・詳情自動補齊作家名・背景校正）與 BOOK☆WALKER 台灣／日版！",
+  "name": "BookTracker 追書伴侶（博客來・誠品・金石堂・BW・哈密瓜・虎之穴）",
+  "version": "4.8.0",
+  "description": "搭配本機 BookTracker：支援博客來／誠品線上／金石堂商品頁即時查重與一鍵入庫、博客來新書背景／前景同步，以及 BOOK☆WALKER、哈密瓜、虎之穴完整連動！",
   "permissions": [
     "storage",
     "alarms",
@@ -16,7 +16,10 @@
     "https://ecs.toranoana.jp/*",
     "https://www.bookwalker.com.tw/*",
     "https://member.bookwalker.com.tw/*",
-    "https://bookwalker.jp/*"
+    "https://bookwalker.jp/*",
+    "https://www.books.com.tw/*",
+    "https://www.eslite.com/*",
+    "https://www.kingstone.com.tw/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -59,6 +62,20 @@
       ],
       "js": [
         "content_bookwalker.js"
+      ],
+      "css": [
+        "content_style.css"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://www.books.com.tw/*",
+        "https://www.eslite.com/*",
+        "https://www.kingstone.com.tw/*"
+      ],
+      "js": [
+        "content_tw_bookstores.js"
       ],
       "css": [
         "content_style.css"

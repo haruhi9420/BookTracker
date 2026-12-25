@@ -34,9 +34,15 @@ async function checkConn() {
     const extVer = (chrome.runtime.getManifest && chrome.runtime.getManifest().version) || "";
     if (r && r.ok) {
       const ds = r.doujin_settings || {};
-      const verMatch = !extVer || !r.app_version || extVer === r.app_version;
-      const extTag = extVer ? ` ｜ 套件 v${extVer}${verMatch ? "" : " ⚠️請重載"}` : "";
-      st.innerHTML = `<strong style="color:${verMatch ? "#86efac" : "#fde68a"};">🟢 已連線 BookTracker v${r.app_version || "4.4.7"}${extTag}</strong><br/><span class="muted">已登錄社團：${r.circles_count || 0} 個｜任一本提醒：${ds.notify_any_owned_circle_author !== false ? "開啟" : "關閉"}</span>`;
+      // v4.8.0：嚴格比對獨立套件版本（required_extension_version），不再錯誤與主程式 app_version 綁定！
+      const targetExtVer = String(
+        r.required_extension_version
+        || (r.extension_status && r.extension_status.bundled_version)
+        || ""
+      ).trim();
+      const verMatch = !extVer || !targetExtVer || extVer === targetExtVer;
+      const extTag = extVer ? ` ｜ 套件 v${extVer}${verMatch ? " ✅" : ` ⚠️請更新至 v${targetExtVer}`}` : "";
+      st.innerHTML = `<strong style="color:${verMatch ? "#86efac" : "#fde68a"};">🟢 已連線 BookTracker v${r.app_version || "4.8.0"}${extTag}</strong><br/><span class="muted">已登錄社團：${r.circles_count || 0} 個｜任一本提醒：${ds.notify_any_owned_circle_author !== false ? "開啟" : "關閉"}</span>`;
     } else {
       st.innerHTML = `<strong style="color:#fca5a5;">🔴 尚未連線本機 BookTracker${extVer ? `（套件 v${extVer}）` : ""}</strong><br/><span class="muted">請先啟動 BookTracker.exe 再重試</span>`;
     }
@@ -113,6 +119,28 @@ document.getElementById("btn-audit-stop")?.addEventListener("click", () => {
 });
 
 pollAuditState();
+
+document.getElementById("btn-sync-books-nb")?.addEventListener("click", () => {
+  const st = document.getElementById("books-sync-status");
+  const btn = document.getElementById("btn-sync-books-nb");
+  if (btn) btn.disabled = true;
+  if (st) st.textContent = "⏳ 正在透過瀏覽器讀取博客來輕小說＋漫畫近期新書...";
+  chrome.runtime.sendMessage({ type: "sync_books_newbooks" }, (r) => {
+    if (btn) btn.disabled = false;
+    if (r && r.ok) {
+      st.innerHTML = `<span style="color:#86efac;">✅ 同步完成！共讀取 ${r.received || 0} 本博客來新書（淨新增 ${r.added || 0} 本，每日新書總計 ${r.total_books || 0} 本）！</span>`;
+    } else {
+      st.innerHTML = `<span style="color:#fca5a5;">⚠️ ${(r && r.error) || "讀取失敗，請先點下方捷徑開啟博客來新書頁再試"}</span>`;
+    }
+  });
+});
+
+document.getElementById("btn-open-books-ln")?.addEventListener("click", () => {
+  chrome.tabs.create({ url: "https://www.books.com.tw/web/books_nbtopm_15/" });
+});
+document.getElementById("btn-open-books-mg")?.addEventListener("click", () => {
+  chrome.tabs.create({ url: "https://www.books.com.tw/web/books_nbtopm_16/" });
+});
 
 document.getElementById("btn-sync-bw-nb")?.addEventListener("click", () => {
   const st = document.getElementById("bw-sync-status");
