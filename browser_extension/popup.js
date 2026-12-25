@@ -31,11 +31,14 @@ async function checkConn() {
   const cs = document.getElementById("crawl-status");
   st.textContent = "⏳ 測試連線中...";
   chrome.runtime.sendMessage({ type: "api_call", path: "/api/doujin/ping", method: "GET" }, (r) => {
+    const extVer = (chrome.runtime.getManifest && chrome.runtime.getManifest().version) || "";
     if (r && r.ok) {
       const ds = r.doujin_settings || {};
-      st.innerHTML = `<strong style="color:#86efac;">🟢 已連線 BookTracker v${r.app_version || "4.2.0"}</strong><br/><span class="muted">已登錄社團：${r.circles_count || 0} 個｜任一本提醒：${ds.notify_any_owned_circle_author !== false ? "開啟" : "關閉"}</span>`;
+      const verMatch = !extVer || !r.app_version || extVer === r.app_version;
+      const extTag = extVer ? ` ｜ 套件 v${extVer}${verMatch ? "" : " ⚠️請重載"}` : "";
+      st.innerHTML = `<strong style="color:${verMatch ? "#86efac" : "#fde68a"};">🟢 已連線 BookTracker v${r.app_version || "4.4.7"}${extTag}</strong><br/><span class="muted">已登錄社團：${r.circles_count || 0} 個｜任一本提醒：${ds.notify_any_owned_circle_author !== false ? "開啟" : "關閉"}</span>`;
     } else {
-      st.innerHTML = `<strong style="color:#fca5a5;">🔴 尚未連線本機 BookTracker</strong><br/><span class="muted">請先啟動 BookTracker.exe 再重試</span>`;
+      st.innerHTML = `<strong style="color:#fca5a5;">🔴 尚未連線本機 BookTracker${extVer ? `（套件 v${extVer}）` : ""}</strong><br/><span class="muted">請先啟動 BookTracker.exe 再重試</span>`;
     }
   });
   chrome.runtime.sendMessage({ type: "get_crawl_status" }, (r) => {

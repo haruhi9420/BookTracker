@@ -662,6 +662,12 @@ async function startAuditStoreBooksBg() {
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.alarms.create("bt_doujin_idle_crawl", { periodInMinutes: 2 });
+  // v4.4.7：每次安裝或按「↻ 重新載入」時立刻主動向本機 BookTracker 報到版本號，免開書店頁即可自動轉綠燈驗證！
+  callLocalApi("/api/doujin/ping", "GET").catch(() => null);
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  callLocalApi("/api/doujin/ping", "GET").catch(() => null);
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {

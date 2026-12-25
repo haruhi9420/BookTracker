@@ -31,7 +31,7 @@ from core.sync_engine import LocalFirstSyncEngine
 
 
 def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
-    assert app_mod.APP_VERSION == "4.4.6"
+    assert app_mod.APP_VERSION == "4.4.7"
     assert app_mod.REQUIRED_GAS_VERSION == "4.4.4"
     gas_text = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     assert 'const GAS_VERSION = "4.4.4";' in gas_text
@@ -39,10 +39,10 @@ def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
     assert "function extractSeriesNameGas_" in gas_text
 
     manifest = json.loads((ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "4.4.6"
+    assert manifest["version"] == "4.4.7"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert "v4.4.6" in html
+    assert "v4.4.7" in html
     assert "bt_gas_version_unlocked" in html
 
     # 測試 set_cloud_gas_version 單一真相源可立刻清除舊版鎖定狀態
@@ -941,7 +941,7 @@ def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, mo
     import app as app_mod_local
     import time as _time
 
-    assert app_mod_local.APP_VERSION == "4.4.6"
+    assert app_mod_local.APP_VERSION == "4.4.7"
     assert app_mod_local.REQUIRED_GAS_VERSION == "4.4.4"
     gs_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     assert 'const GAS_VERSION = "4.4.4";' in gs_src
@@ -1089,34 +1089,47 @@ def test_v446_extension_deploy_guardrails_and_version_alerts(tmp_path, monkeypat
     assert st1["alert_level"] == "copy"
     assert st1["target_manifest_version"] == "4.4.3"
 
-    # 3. 一鍵複製覆蓋更新 → 成功覆蓋全部檔案並轉為最新 4.4.6
+    # 3. 一鍵複製覆蓋更新 → 成功覆蓋全部檔案為 4.4.7，但尚未收到瀏覽器報到前必須呈現 unverified（不可誤報綠燈 ok！）
     r_ok = client.post("/api/extension/deploy", json={"target_dir": str(custom_ext)})
     assert r_ok.status_code == 200
     d_ok = r_ok.get_json()
     assert d_ok["ok"] is True and d_ok["copied"] >= 6
     assert d_ok["status"]["needs_copy_update"] is False
-    assert d_ok["status"]["target_manifest_version"] == "4.4.6"
+    assert d_ok["status"]["target_manifest_version"] == "4.4.7"
+    assert d_ok["status"]["browser_verified"] is False
+    assert d_ok["status"]["alert_level"] == "unverified"
     assert (custom_ext / "background.js").exists()
 
-    # 4. 模擬瀏覽器仍執行舊版 4.4.5（忘記按 ↻ 重新載入）→ 亮 alert_level='reload'
-    client.get("/api/doujin/ping", headers={"X-BookTracker-Ext-Version": "4.4.5"})
+    # 4a. 模擬舊版套件（≤ v4.4.5，無 X-BookTracker-Ext-Version 標頭）連線 → 立刻揪出 legacy 舊版亮 alert_level='reload'
+    client.get("/api/doujin/ping", headers={"Origin": "chrome-extension://testoldext"})
+    st_leg = client.get("/api/extension/status").get_json()
+    assert st_leg["is_legacy_running"] is True
+    assert st_leg["needs_browser_reload"] is True
+    assert st_leg["alert_level"] == "reload"
+
+    # 4b. 模擬瀏覽器仍執行舊版 4.4.6 → 亮 alert_level='reload'
+    client.get("/api/doujin/ping", headers={"X-BookTracker-Ext-Version": "4.4.6"})
     st2 = client.get("/api/extension/status").get_json()
+    assert st2["is_legacy_running"] is False
     assert st2["needs_browser_reload"] is True
     assert st2["alert_level"] == "reload"
-    assert st2["running_version"] == "4.4.5"
+    assert st2["running_version"] == "4.4.6"
 
-    # 5. 模擬瀏覽器重載後回報 4.4.6 → 全面綠燈 alert_level='ok'
-    client.get("/api/doujin/ping", headers={"X-BookTracker-Ext-Version": "4.4.6"})
+    # 5. 模擬瀏覽器按 ↻ 重載後 onInstalled 自動報到 4.4.7 → 全面綠燈 alert_level='ok'
+    client.get("/api/doujin/ping", headers={"X-BookTracker-Ext-Version": "4.4.7"})
     st3 = client.get("/api/extension/status").get_json()
+    assert st3["browser_verified"] is True
     assert st3["needs_browser_reload"] is False
     assert st3["alert_level"] == "ok"
 
-    # 6. 靜態確認前端與擴充套件標頭標記皆就位
+    # 6. 靜態確認前端與擴充套件自動報到標記皆就位
     html_src = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    for m in ("ext-update-banner", "cfg-ext-install-dir", "deployExtensionNow", "browseExtensionInstallDir", "loadExtensionStatus"):
+    for m in ("ext-update-banner", "cfg-ext-install-dir", "deployExtensionNow", "browseExtensionInstallDir", "loadExtensionStatus", "is_legacy_running"):
         assert m in html_src
     ext_bg_src = (ROOT / "browser_extension" / "background.js").read_text(encoding="utf-8")
     assert "X-BookTracker-Ext-Version" in ext_bg_src
+    assert "onStartup" in ext_bg_src
+    assert 'callLocalApi("/api/doujin/ping", "GET")' in ext_bg_src
 
 
 

@@ -127,7 +127,7 @@ from core.storage import LocalStorage
 from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible, is_gas_version_exact_match
 from core.tray import start_system_tray
 
-APP_VERSION = "4.4.6"
+APP_VERSION = "4.4.7"
 # 嚴格所需最新雲端 GAS 版號（獨立於 APP_VERSION：僅在 gas/Code.gs 實際有改動時才進版；
 # 兩端各自維持最新代號即可安全放行，不強迫未改 Code.gs 時也要同版號重貼！）
 REQUIRED_GAS_VERSION = "4.4.4"
@@ -288,17 +288,28 @@ def create_app() -> Flask:
 
     @app.before_request
     def _record_extension_version_header():
+        if request.method == "OPTIONS":
+            return None
         ext_ver = str(request.headers.get("X-BookTracker-Ext-Version") or "").strip()
+        origin = str(request.headers.get("Origin") or "").strip()
+        is_ext_origin = origin.startswith("chrome-extension://") or origin.startswith("moz-extension://")
+        detected_ver = ""
         if ext_ver and re.match(r"^\d+\.\d+(?:\.\d+)*$", ext_ver):
+            detected_ver = ext_ver
+        elif is_ext_origin or (request.path == "/api/doujin/ping" and request.headers.get("Sec-Fetch-Site") != "same-origin"):
+            # 瀏覽器擴充套件已連線，但未夾帶 X-BookTracker-Ext-Version 標頭 → 必為 v4.4.5（含）以下舊版！
+            detected_ver = "legacy_4.4.5"
+
+        if detected_ver:
             now_mono = time.monotonic()
             prev_ver = str(_last_ext_seen_cache.get("version") or "")
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            _last_ext_seen_cache["version"] = ext_ver
+            _last_ext_seen_cache["version"] = detected_ver
             _last_ext_seen_cache["seen_at"] = now_str
-            if ext_ver != prev_ver or (now_mono - _last_ext_write_ts[0]) >= 60.0:
+            if detected_ver != prev_ver or (now_mono - _last_ext_write_ts[0]) >= 60.0:
                 _last_ext_write_ts[0] = now_mono
                 try:
-                    storage.set_kv("last_seen_extension", {"version": ext_ver, "seen_at": now_str})
+                    storage.set_kv("last_seen_extension", {"version": detected_ver, "seen_at": now_str})
                 except Exception:
                     pass
         return None
@@ -7701,6 +7712,7 @@ def create_app() -> Flask:
         target_ver, target_name = _read_ext_manifest_info(target_dir) if target_exists else ("", "")
         running_ver = str(_last_ext_seen_cache.get("version") or "").strip()
         running_seen_at = str(_last_ext_seen_cache.get("seen_at") or "").strip()
+        is_legacy_running = (running_ver == "legacy_4.4.5")
 
         needs_copy_update = False
         if is_custom_dir:
@@ -7709,27 +7721,33 @@ def create_app() -> Flask:
             elif _parse_semver_tuple(target_ver) < _parse_semver_tuple(bundled_ver):
                 needs_copy_update = True
 
-        needs_browser_reload = bool(running_ver) and (_parse_semver_tuple(running_ver) < _parse_semver_tuple(bundled_ver))
+        needs_browser_reload = is_legacy_running or (
+            bool(running_ver) and (_parse_semver_tuple(running_ver) < _parse_semver_tuple(bundled_ver))
+        )
+        browser_verified = bool(running_ver) and (not is_legacy_running) and (not needs_browser_reload)
 
         if needs_copy_update:
             alert_level = "copy"
             alert_msg = (
-                f"⚠️ 您設定的瀏覽器套件資料夾目前為 {('v' + target_ver) if target_ver else '尚未安裝'}（主程式最新隨附 v{bundled_ver}），"
-                f"請點「📥 一鍵覆蓋更新套件檔案」後再至瀏覽器點 ↻ 重新載入！"
+                f"⚠️ 目標資料夾磁碟檔案為 {('v' + target_ver) if target_ver else '尚未安裝'}（主程式最新隨附 v{bundled_ver}），"
+                f"請先點「📥 一鍵覆蓋更新套件檔案」，再到瀏覽器按 ↻ 重新載入！"
             )
         elif needs_browser_reload:
             alert_level = "reload"
+            old_lbl = "舊版（≤ v4.4.5）" if is_legacy_running else f"舊版 v{running_ver}"
             alert_msg = (
-                f"🔔 套件資料夾檔案已為最新 v{bundled_ver}，但瀏覽器最近執行的仍是舊版 v{running_ver} —— "
-                f"請至 chrome://extensions/ 或 edge://extensions/ 對 BookTracker 套件點一下「↻ 重新載入」即可生效！"
+                f"⛔ 磁碟檔案已為最新 v{bundled_ver}，但偵測到瀏覽器目前仍在執行{old_lbl} —— "
+                f"請至 chrome://extensions/ 或 edge://extensions/ 對 BookTracker 套件點「↻ 重新載入」（重載後會自動報到並轉綠燈）！"
+            )
+        elif not browser_verified:
+            alert_level = "unverified"
+            alert_msg = (
+                f"🟡 磁碟資料夾檔案已為最新 v{bundled_ver}，但「尚未收到瀏覽器回報實際執行版號」—— "
+                f"請到瀏覽器擴充功能頁對 BookTracker 套件按一下「↻ 重新載入」，瀏覽器會立刻自動報到確認！"
             )
         else:
             alert_level = "ok"
-            alert_msg = (
-                f"✅ 瀏覽器套件檔案與執行版本皆已為最新 v{bundled_ver}"
-                if running_ver
-                else f"✅ 套件資料夾檔案已為最新 v{bundled_ver}（開啟哈密瓜／虎之穴／BW 任一頁即會自動偵測瀏覽器執行版號）"
-            )
+            alert_msg = f"✅ 磁碟檔案與瀏覽器實際執行版本皆已確認為最新 v{bundled_ver}（最近報到：{running_seen_at}）"
 
         return {
             "bundled_dir": str(bundled_dir),
@@ -7742,6 +7760,8 @@ def create_app() -> Flask:
             "target_manifest_name": target_name,
             "running_version": running_ver,
             "running_seen_at": running_seen_at,
+            "is_legacy_running": is_legacy_running,
+            "browser_verified": browser_verified,
             "needs_copy_update": needs_copy_update,
             "needs_browser_reload": needs_browser_reload,
             "alert_level": alert_level,
@@ -7834,6 +7854,12 @@ def create_app() -> Flask:
             copied_files += 1
 
         save_config({"extension_install_dir": str(target_dir)})
+        # 剛覆蓋完磁碟檔案，清空先前的瀏覽器報到快取，強制等待瀏覽器按 ↻ 重新載入報到確認！
+        _last_ext_seen_cache.clear()
+        try:
+            storage.set_kv("last_seen_extension", {})
+        except Exception:
+            pass
         st_now = _build_extension_status_dict()
         msg = f"✅ 已安全覆蓋更新 {copied_files} 個套件檔案（v{bundled_ver}）至 {target_dir}！請到瀏覽器擴充功能頁點 ↻ 重新載入即可。"
         logger.success("擴充套件", "extension.deploy.done", msg)

@@ -2056,7 +2056,7 @@
       <div class="header-top-row">
         <div class="brand" style="margin-bottom:0;">
           📚 BookTracker 追書小幫手
-          <span id="header-version-badge" class="badge badge-blue" style="font-size:0.74rem;vertical-align:middle;">v4.4.6</span>
+          <span id="header-version-badge" class="badge badge-blue" style="font-size:0.74rem;vertical-align:middle;">v4.4.7</span>
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <button type="button" id="btn-sync-pill" class="sync-pill" onclick="handleSyncPillClick()" title="Local-First 雲端同步狀態（有待上傳變更時點擊立即推送）">🟢 已同步雲端</button>
@@ -7169,7 +7169,7 @@
     async function loadConfigAndScrapers() {
       const [cfgRes, scRes] = await Promise.all([api("/api/config"), api("/api/scrapers")]);
       state.config = cfgRes.config;
-      state.appVersion = cfgRes.app_version || "4.4.6";
+      state.appVersion = cfgRes.app_version || "4.4.7";
       state.requiredGasVersion = cfgRes.required_gas_version || "4.4.4";
       const hvb = document.getElementById("header-version-badge");
       if (hvb) hvb.textContent = "v" + state.appVersion;
@@ -11039,6 +11039,10 @@
         const res = await api("/api/sync/status");
         if (res && res.sync) updateSyncStatusUI(res.sync);
       } catch (_) {}
+      // v4.4.7：若瀏覽器套件尚未驗證或偵測到舊版，定期輕量檢查直到瀏覽器按 ↻ 重新載入自動報到轉綠燈！
+      if (state._extStatus && state._extStatus.alert_level && state._extStatus.alert_level !== "ok") {
+        loadExtensionStatus(false);
+      }
     }
 
     window.handleSyncPillClick = async () => {
@@ -12820,39 +12824,54 @@
       } catch (e) { showToast("匯出失敗：" + e.message, true); }
     };
 
-    // ==================== v4.4.6 瀏覽器伴侶擴充套件位置管理、一鍵安全覆蓋與防呆版本提醒 ====================
+    // ==================== v4.4.6 / v4.4.7 瀏覽器伴侶擴充套件位置管理、一鍵安全覆蓋與嚴格雙重驗證防呆 ====================
     function renderExtensionStatusUI(st) {
       if (!st) return;
+      const prevLevel = state._extStatus ? state._extStatus.alert_level : "";
       state._extStatus = st;
       const pills = document.getElementById("cfg-ext-status-pills");
       if (pills) {
-        const bVer = st.bundled_version || state.appVersion || "4.4.6";
+        const bVer = st.bundled_version || state.appVersion || "4.4.7";
         const tVer = st.target_manifest_version
-          ? `<span class="badge ${st.needs_copy_update ? "badge-amber" : "badge-green"}">目標資料夾：v${esc(st.target_manifest_version)}</span>`
-          : `<span class="badge badge-red">目標資料夾：尚未安裝</span>`;
-        const rVer = st.running_version
-          ? `<span class="badge ${st.needs_browser_reload ? "badge-amber" : "badge-green"}" title="最近連線：${esc(st.running_seen_at || "")}">瀏覽器目前執行：v${esc(st.running_version)}</span>`
-          : `<span class="badge badge-gray">瀏覽器執行版號：尚未回報（開啟哈密瓜／虎之穴／BW 頁即自動偵測）</span>`;
+          ? `<span class="badge ${st.needs_copy_update ? "badge-amber" : "badge-green"}">磁碟資料夾檔案：v${esc(st.target_manifest_version)}</span>`
+          : `<span class="badge badge-red">磁碟資料夾檔案：尚未安裝</span>`;
+        let rVer = "";
+        if (st.is_legacy_running) {
+          rVer = `<span class="badge badge-red" title="最近連線：${esc(st.running_seen_at || "")}">瀏覽器實際執行：⛔ 舊版（≤ v4.4.5，需按 ↻ 重載）</span>`;
+        } else if (st.needs_browser_reload && st.running_version) {
+          rVer = `<span class="badge badge-red" title="最近連線：${esc(st.running_seen_at || "")}">瀏覽器實際執行：⚠️ 舊版 v${esc(st.running_version)}（需按 ↻ 重載）</span>`;
+        } else if (st.browser_verified && st.running_version) {
+          rVer = `<span class="badge badge-green" title="最近報到：${esc(st.running_seen_at || "")}">瀏覽器實際執行：🟢 已確認 v${esc(st.running_version)}</span>`;
+        } else {
+          rVer = `<span class="badge badge-amber">瀏覽器實際執行：🟡 尚未收到瀏覽器報到（請按 ↻ 重新載入）</span>`;
+        }
         pills.innerHTML = `<span class="badge badge-blue">隨附最新套件：v${esc(bVer)}</span>${tVer}${rVer}`;
       }
       const msgBox = document.getElementById("cfg-ext-deploy-msg");
       if (msgBox && st.alert_message) {
-        msgBox.style.color = st.alert_level === "ok" ? "#86efac" : "#fde68a";
+        msgBox.style.color = st.alert_level === "ok" ? "#86efac" : (st.alert_level === "reload" ? "#fca5a5" : "#fde68a");
         msgBox.textContent = st.alert_message;
       }
       const banner = document.getElementById("ext-update-banner");
       const bTxt = document.getElementById("ext-update-banner-text");
       const bBtn = document.getElementById("btn-ext-banner-deploy");
       if (banner && bTxt) {
-        if (st.alert_level === "copy" || st.alert_level === "reload") {
+        if (st.alert_level === "copy" || st.alert_level === "reload" || st.alert_level === "unverified") {
+          // 若狀態從 unverified 升級為更嚴重的 reload/copy，重新浮出提醒不被舊的暫時關閉吞掉
+          if (st.alert_level === "reload" && prevLevel !== "reload") state._extBannerDismissed = false;
           if (!state._extBannerDismissed) {
             banner.style.display = "flex";
           }
+          banner.style.borderColor = st.alert_level === "reload" ? "#ef4444" : "#f59e0b";
+          banner.style.background = st.alert_level === "reload" ? "rgba(127,29,29,0.42)" : "rgba(120,53,15,0.34)";
           bTxt.textContent = st.alert_message || "🔔 瀏覽器伴侶擴充套件需要更新或重新載入！";
           if (bBtn) bBtn.style.display = st.needs_copy_update ? "inline-flex" : "none";
         } else {
           banner.style.display = "none";
           state._extBannerDismissed = false;
+          if (prevLevel && prevLevel !== "ok") {
+            showToast(`✅ 已收到瀏覽器回報！伴侶擴充套件已確認執行最新 v${st.running_version || st.bundled_version}！`);
+          }
         }
       }
     }
