@@ -2056,7 +2056,7 @@
       <div class="header-top-row">
         <div class="brand" style="margin-bottom:0;">
           📚 BookTracker 追書小幫手
-          <span id="header-version-badge" class="badge badge-blue" style="font-size:0.74rem;vertical-align:middle;">v4.4.5</span>
+          <span id="header-version-badge" class="badge badge-blue" style="font-size:0.74rem;vertical-align:middle;">v4.4.6</span>
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <button type="button" id="btn-sync-pill" class="sync-pill" onclick="handleSyncPillClick()" title="Local-First 雲端同步狀態（有待上傳變更時點擊立即推送）">🟢 已同步雲端</button>
@@ -2099,6 +2099,17 @@
     <div id="missing-rows-banner" style="display:none;padding:11px 15px;border-radius:12px;border:2px solid #ef4444;background:rgba(127,29,29,0.38);margin-bottom:12px;font-size:0.85rem;color:#fecaca;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
       <span id="missing-rows-text">⚠️ 偵測到雲端試算表有書籍列未經變更紀錄異常消失！</span>
       <button type="button" class="btn btn-sm btn-danger" onclick="openMissingRowsModal()">🛡️ 立即檢視並決定刪除或一鍵補回</button>
+    </div>
+    <!-- v4.4.6 瀏覽器伴侶擴充套件版本落後／尚未重新載入防呆提醒橫幅 -->
+    <div id="ext-update-banner" style="display:none;padding:10px 14px;border-radius:12px;border:1.5px solid #f59e0b;background:rgba(120,53,15,0.34);margin-bottom:12px;font-size:0.84rem;color:#fef3c7;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+      <span id="ext-update-banner-text" style="flex:1;min-width:240px;">🔔 瀏覽器伴侶擴充套件有新版本可更新！</span>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+        <button type="button" id="btn-ext-banner-deploy" class="btn btn-sm btn-warn" style="display:none;" onclick="deployExtensionNow(false)">📥 一鍵覆蓋更新套件檔案</button>
+        <button type="button" class="btn btn-sm" onclick="copyExtPageUrl('chrome://extensions/')">📋 複製 Chrome 擴充頁</button>
+        <button type="button" class="btn btn-sm" onclick="copyExtPageUrl('edge://extensions/')">📋 複製 Edge 擴充頁</button>
+        <button type="button" class="btn btn-sm btn-primary" onclick="document.querySelector('.tab-btn[data-tab=settings]')?.click();setTimeout(()=>document.getElementById('cfg-ext-card')?.scrollIntoView({behavior:'smooth',block:'center'}),80);">⚙️ 套件位置設定</button>
+        <button type="button" class="btn btn-sm" onclick="state._extBannerDismissed=true;document.getElementById('ext-update-banner').style.display='none';">✕ 稍後</button>
+      </div>
     </div>
     <!-- ==================== TAB 1: 每日新書勾選 ==================== -->
     <section id="tab-newbooks" class="tab-panel active">
@@ -3367,6 +3378,29 @@
         <pre id="gas-code-preview" class="code-box" style="display:none;"></pre>
       </div>
 
+      <div class="card" id="cfg-ext-card" style="border-color:rgba(245,158,11,0.42);">
+        <h2>🧩 瀏覽器伴侶擴充套件位置設定與一鍵覆蓋更新（Chrome / Edge）</h2>
+        <p style="margin:0 0 10px 0;font-size:0.85rem;color:var(--muted);">
+          若您把瀏覽器「載入未封裝項目（Load unpacked）」的套件資料夾放在其他路徑，可在此指定該資料夾並按<strong>「📥 一鍵複製覆蓋更新套件檔案」</strong>；覆蓋完成後只需至瀏覽器擴充功能頁按 <strong>↻ 重新載入（Reload）</strong> 即可！內建安全防呆：若目標資料夾內含其他個人檔案且無 BookTracker <code>manifest.json</code>，系統會自動攔截絕不誤蓋。
+        </p>
+        <div id="cfg-ext-status-pills" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px;font-size:0.8rem;">
+          <span class="badge badge-blue">檢查套件版本狀態中...</span>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:8px;">
+          <input type="text" id="cfg-ext-install-dir" placeholder="留空表示直接使用程式隨附的 browser_extension/；或貼上／選取您瀏覽器載入的套件資料夾路徑" style="flex:1;min-width:260px;" />
+          <button type="button" class="btn btn-sm" onclick="browseExtensionInstallDir()">📂 選擇資料夾</button>
+          <button type="button" class="btn btn-sm" onclick="useBundledExtensionDir()">📍 帶入程式內建路徑</button>
+          <button type="button" class="btn btn-sm" onclick="openExtensionInstallDir()">🗂️ 開啟資料夾</button>
+        </div>
+        <div class="toolbar" style="gap:7px;">
+          <button type="button" id="btn-cfg-ext-deploy" class="btn btn-sm btn-warn" onclick="deployExtensionNow(true)">📥 一鍵複製覆蓋更新套件檔案</button>
+          <button type="button" class="btn btn-sm btn-primary" onclick="loadExtensionStatus(true)">🔍 重新檢測版號</button>
+          <button type="button" class="btn btn-sm" onclick="copyExtPageUrl('chrome://extensions/')">📋 複製 chrome://extensions/</button>
+          <button type="button" class="btn btn-sm" onclick="copyExtPageUrl('edge://extensions/')">📋 複製 edge://extensions/</button>
+        </div>
+        <div id="cfg-ext-deploy-msg" style="margin-top:8px;font-size:0.82rem;color:#cbd5e1;"></div>
+      </div>
+
       <div class="card">
         <h2>🧩 外附書店爬蟲模組（<code>scrapers/</code>）</h2>
         <p style="margin:0 0 10px 0;font-size:0.86rem;color:var(--muted);">
@@ -4277,7 +4311,7 @@
         document.getElementById("tab-" + tab).classList.add("active");
         document.getElementById("newbooks-action-bar").style.display = (tab === "newbooks") ? "flex" : "none";
         if (tab === "logs") loadLogs();
-        if (tab === "settings") { loadSchedulerStatus(true); loadBarcodeStatus(); loadAnalyticsOverview(); renderExtraSheetsRolesUI(); }
+        if (tab === "settings") { loadSchedulerStatus(true); loadBarcodeStatus(); loadAnalyticsOverview(); renderExtraSheetsRolesUI(); loadExtensionStatus(false); }
         if (tab === "sheet") { loadBarcodeStatus(); syncSheetIfChangedSilent(); }
         if (tab === "wishlist") {
           const hasWl = (state.sheetState.wishlist && state.sheetState.wishlist.length) || (state.sheetState.ebook_wishlist && state.sheetState.ebook_wishlist.length);
@@ -7135,7 +7169,7 @@
     async function loadConfigAndScrapers() {
       const [cfgRes, scRes] = await Promise.all([api("/api/config"), api("/api/scrapers")]);
       state.config = cfgRes.config;
-      state.appVersion = cfgRes.app_version || "4.4.5";
+      state.appVersion = cfgRes.app_version || "4.4.6";
       state.requiredGasVersion = cfgRes.required_gas_version || "4.4.4";
       const hvb = document.getElementById("header-version-badge");
       if (hvb) hvb.textContent = "v" + state.appVersion;
@@ -7288,6 +7322,8 @@
       const cseCxEl = document.getElementById("cfg-google-cse-cx");
       if (cseKeyEl) cseKeyEl.value = state.config.google_cse_api_key || "";
       if (cseCxEl) cseCxEl.value = state.config.google_cse_cx || "";
+      const extDirInp = document.getElementById("cfg-ext-install-dir");
+      if (extDirInp) extDirInp.value = state.config.extension_install_dir || "";
 
       document.getElementById("scrapers-dir-text").textContent = scRes.scrapers_dir;
       document.getElementById("scrapers-body").innerHTML = state.scrapers.map(s => {
@@ -7350,6 +7386,7 @@
         google_books_api_key: document.getElementById("cfg-google-books-key").value.trim(),
         google_cse_api_key: (document.getElementById("cfg-google-cse-key")?.value || "").trim(),
         google_cse_cx: (document.getElementById("cfg-google-cse-cx")?.value || "").trim(),
+        extension_install_dir: (document.getElementById("cfg-ext-install-dir")?.value || "").trim(),
         auto_refresh: {
           on_startup_enabled: document.getElementById("cfg-ar-startup").checked,
           on_startup_stale_hours: parseInt(document.getElementById("cfg-ar-stale").value || "12", 10),
@@ -10837,6 +10874,7 @@
       await loadLogs();
       await pollSyncStatus();
       await loadCoverVaultStats();
+      loadExtensionStatus(false);
       const planRes = await api("/api/sheet/migrate/plan").catch(() => null);
       if (planRes && planRes.plan) renderMigrationPlan(planRes.plan);
       if (state.config.gas_url && qs.get("demo") !== "1") refreshSheetState();
@@ -12340,6 +12378,7 @@
         if (inpIdle) inpIdle.value = sm.bg_crawl_idle_sec || 300;
         const dirEl = document.getElementById("dj-ext-dir-path");
         if (dirEl && res.extension_dir) dirEl.textContent = res.extension_dir;
+        if (res.extension_status) renderExtensionStatusUI(res.extension_status);
 
         // v4.2.0 顯示哈密瓜／虎之穴登入與 R18 保活狀態
         const authBar = document.getElementById("dj-auth-status-bar");
@@ -12779,6 +12818,130 @@
         document.getElementById("cal-ics-modal").classList.remove("open");
         showToast(`📅 已匯出 ${picked.length} 本新書的 .ics 行事曆檔！`);
       } catch (e) { showToast("匯出失敗：" + e.message, true); }
+    };
+
+    // ==================== v4.4.6 瀏覽器伴侶擴充套件位置管理、一鍵安全覆蓋與防呆版本提醒 ====================
+    function renderExtensionStatusUI(st) {
+      if (!st) return;
+      state._extStatus = st;
+      const pills = document.getElementById("cfg-ext-status-pills");
+      if (pills) {
+        const bVer = st.bundled_version || state.appVersion || "4.4.6";
+        const tVer = st.target_manifest_version
+          ? `<span class="badge ${st.needs_copy_update ? "badge-amber" : "badge-green"}">目標資料夾：v${esc(st.target_manifest_version)}</span>`
+          : `<span class="badge badge-red">目標資料夾：尚未安裝</span>`;
+        const rVer = st.running_version
+          ? `<span class="badge ${st.needs_browser_reload ? "badge-amber" : "badge-green"}" title="最近連線：${esc(st.running_seen_at || "")}">瀏覽器目前執行：v${esc(st.running_version)}</span>`
+          : `<span class="badge badge-gray">瀏覽器執行版號：尚未回報（開啟哈密瓜／虎之穴／BW 頁即自動偵測）</span>`;
+        pills.innerHTML = `<span class="badge badge-blue">隨附最新套件：v${esc(bVer)}</span>${tVer}${rVer}`;
+      }
+      const msgBox = document.getElementById("cfg-ext-deploy-msg");
+      if (msgBox && st.alert_message) {
+        msgBox.style.color = st.alert_level === "ok" ? "#86efac" : "#fde68a";
+        msgBox.textContent = st.alert_message;
+      }
+      const banner = document.getElementById("ext-update-banner");
+      const bTxt = document.getElementById("ext-update-banner-text");
+      const bBtn = document.getElementById("btn-ext-banner-deploy");
+      if (banner && bTxt) {
+        if (st.alert_level === "copy" || st.alert_level === "reload") {
+          if (!state._extBannerDismissed) {
+            banner.style.display = "flex";
+          }
+          bTxt.textContent = st.alert_message || "🔔 瀏覽器伴侶擴充套件需要更新或重新載入！";
+          if (bBtn) bBtn.style.display = st.needs_copy_update ? "inline-flex" : "none";
+        } else {
+          banner.style.display = "none";
+          state._extBannerDismissed = false;
+        }
+      }
+    }
+
+    window.loadExtensionStatus = async (showNotice = false) => {
+      try {
+        const res = await api("/api/extension/status");
+        if (res && res.ok) {
+          renderExtensionStatusUI(res);
+          if (showNotice) showToast(res.alert_message || "已完成套件版本檢測");
+        }
+      } catch (e) {
+        if (showNotice) showToast("檢測套件狀態失敗：" + e.message, true);
+      }
+    };
+
+    window.copyExtPageUrl = async (url) => {
+      try {
+        await navigator.clipboard.writeText(url);
+        showToast(`📋 已複製 ${url}，請貼到瀏覽器網址列開啟並對 BookTracker 套件按 ↻ 重新載入！`);
+      } catch (_) {
+        showToast(`請在瀏覽器網址列手動輸入：${url}`);
+      }
+    };
+
+    window.useBundledExtensionDir = () => {
+      const inp = document.getElementById("cfg-ext-install-dir");
+      const bundled = (state._extStatus && state._extStatus.bundled_dir) || "";
+      if (inp) inp.value = bundled;
+      showToast(bundled ? `📍 已帶入程式隨附套件路徑：${bundled}` : "已重設為使用程式隨附套件路徑");
+    };
+
+    window.browseExtensionInstallDir = async () => {
+      try {
+        showToast("📂 已開啟 Windows 選取資料夾視窗（若未浮出請查看工作列）...");
+        const res = await api("/api/extension/browse_dir", { method: "POST" });
+        if (res && !res.canceled && res.path) {
+          const inp = document.getElementById("cfg-ext-install-dir");
+          if (inp) inp.value = res.path;
+          showToast(`📂 已選取資料夾：${res.path}（可點「📥 一鍵複製覆蓋更新套件檔案」立即更新）`);
+        }
+      } catch (e) {
+        showToast("開啟選取視窗失敗：" + e.message, true);
+      }
+    };
+
+    window.openExtensionInstallDir = async () => {
+      const raw = (document.getElementById("cfg-ext-install-dir")?.value || "").trim();
+      try {
+        await api("/api/extension/open_dir", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ target_dir: raw }),
+        });
+      } catch (e) {
+        showToast(e.message, true);
+      }
+    };
+
+    window.deployExtensionNow = async (fromSettings = true) => {
+      const inp = document.getElementById("cfg-ext-install-dir");
+      const targetDir = fromSettings && inp ? inp.value.trim() : ((state._extStatus && state._extStatus.configured_dir) || (inp ? inp.value.trim() : ""));
+      if (targetDir && !confirm(`確定將最新版 BookTracker 伴侶擴充套件（v${state.appVersion || "4.4.6"}）覆蓋更新至以下資料夾嗎？\n\n${targetDir}\n\n（若該資料夾含其他個人檔案且非 BookTracker 套件，系統會自動攔截絕不覆蓋）`)) {
+        return;
+      }
+      const btn1 = document.getElementById("btn-cfg-ext-deploy");
+      const btn2 = document.getElementById("btn-ext-banner-deploy");
+      if (btn1) btn1.disabled = true;
+      if (btn2) btn2.disabled = true;
+      try {
+        const res = await api("/api/extension/deploy", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ target_dir: targetDir }),
+        });
+        if (state.config) state.config.extension_install_dir = targetDir;
+        if (res.status) {
+          state._extBannerDismissed = false;
+          renderExtensionStatusUI(res.status);
+        }
+        showToast(res.message || "✅ 已更新套件檔案，請到瀏覽器按 ↻ 重新載入！");
+      } catch (e) {
+        const msgBox = document.getElementById("cfg-ext-deploy-msg");
+        if (msgBox) { msgBox.style.color = "#fca5a5"; msgBox.textContent = e.message; }
+        showToast(e.message, true);
+      } finally {
+        if (btn1) btn1.disabled = false;
+        if (btn2) btn2.disabled = false;
+      }
     };
 
     // bookshelf tab rendering is handled cleanly by the unified .tab-btn switcher above

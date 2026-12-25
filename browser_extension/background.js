@@ -23,9 +23,19 @@ async function getApiBase() {
   }
 }
 
+function getExtVersionBg() {
+  try {
+    return String((chrome.runtime.getManifest && chrome.runtime.getManifest().version) || "");
+  } catch (_) {
+    return "";
+  }
+}
+
 async function callLocalApi(path, method = "GET", body = null) {
   const base = await getApiBase();
   const opts = { method, headers: {} };
+  const extVer = getExtVersionBg();
+  if (extVer) opts.headers["X-BookTracker-Ext-Version"] = extVer;
   if (body !== null) {
     opts.headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(body);

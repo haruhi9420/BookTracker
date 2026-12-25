@@ -139,6 +139,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "release_discord_webhook_url": "",
     },
     "github_repo": "haruhi9420/BookTracker",
+    "extension_install_dir": "",
     "barcode_scanner": {
         "enabled": True,
         "auto_detect_cino": True,

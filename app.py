@@ -14,6 +14,8 @@ import difflib
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -125,7 +127,7 @@ from core.storage import LocalStorage
 from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible, is_gas_version_exact_match
 from core.tray import start_system_tray
 
-APP_VERSION = "4.4.5"
+APP_VERSION = "4.4.6"
 # 嚴格所需最新雲端 GAS 版號（獨立於 APP_VERSION：僅在 gas/Code.gs 實際有改動時才進版；
 # 兩端各自維持最新代號即可安全放行，不強迫未改 Code.gs 時也要同版號重貼！）
 REQUIRED_GAS_VERSION = "4.4.4"
@@ -281,6 +283,26 @@ def create_app() -> Flask:
         "https://bookwalker.jp",
     )
 
+    _last_ext_seen_cache: Dict[str, Any] = dict(storage.get_kv("last_seen_extension") or {})
+    _last_ext_write_ts = [0.0]
+
+    @app.before_request
+    def _record_extension_version_header():
+        ext_ver = str(request.headers.get("X-BookTracker-Ext-Version") or "").strip()
+        if ext_ver and re.match(r"^\d+\.\d+(?:\.\d+)*$", ext_ver):
+            now_mono = time.monotonic()
+            prev_ver = str(_last_ext_seen_cache.get("version") or "")
+            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            _last_ext_seen_cache["version"] = ext_ver
+            _last_ext_seen_cache["seen_at"] = now_str
+            if ext_ver != prev_ver or (now_mono - _last_ext_write_ts[0]) >= 60.0:
+                _last_ext_write_ts[0] = now_mono
+                try:
+                    storage.set_kv("last_seen_extension", {"version": ext_ver, "seen_at": now_str})
+                except Exception:
+                    pass
+        return None
+
     @app.after_request
     def _add_extension_cors(resp: Response) -> Response:
         origin = str(request.headers.get("Origin") or "").strip()
@@ -289,11 +311,12 @@ def create_app() -> Flask:
                 request.path.startswith("/api/doujin/")
                 or request.path.startswith("/api/covers/")
                 or request.path.startswith("/api/books/ingest_ebook")
+                or request.path.startswith("/api/extension/")
                 or request.path == "/api/config"
             ):
                 resp.headers["Access-Control-Allow-Origin"] = origin
                 resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
-                resp.headers["Access-Control-Allow-Headers"] = "Content-Type"
+                resp.headers["Access-Control-Allow-Headers"] = "Content-Type, X-BookTracker-Ext-Version"
         return resp
 
     @app.route("/api/books/ingest_ebook_newbooks", methods=["OPTIONS"])
@@ -7644,6 +7667,227 @@ def create_app() -> Flask:
             "used_isbn": bool(isbn and not custom_q),
         })
 
+    # ==================== v4.4.6 瀏覽器伴侶擴充套件位置管理・一鍵安全覆蓋・防呆版本提醒 ====================
+    def _get_bundled_extension_dir() -> Path:
+        for base in (get_app_root(), get_bundle_root()):
+            cand = base / "browser_extension"
+            if (cand / "manifest.json").exists():
+                return cand
+        return get_app_root() / "browser_extension"
+
+    def _read_ext_manifest_info(ext_dir: Path) -> Tuple[str, str]:
+        m_path = ext_dir / "manifest.json"
+        if not m_path.exists():
+            return "", ""
+        try:
+            obj = json.loads(m_path.read_text(encoding="utf-8"))
+            return str(obj.get("version") or "").strip(), str(obj.get("name") or "").strip()
+        except Exception:
+            return "", ""
+
+    def _build_extension_status_dict() -> Dict[str, Any]:
+        cfg = load_config()
+        bundled_dir = _get_bundled_extension_dir()
+        bundled_ver, _ = _read_ext_manifest_info(bundled_dir)
+        bundled_ver = bundled_ver or APP_VERSION
+        configured_raw = str(cfg.get("extension_install_dir") or "").strip()
+        target_dir = Path(configured_raw) if configured_raw else bundled_dir
+        try:
+            is_custom_dir = bool(configured_raw) and (target_dir.resolve() != bundled_dir.resolve())
+        except Exception:
+            is_custom_dir = bool(configured_raw) and (str(target_dir).lower() != str(bundled_dir).lower())
+
+        target_exists = target_dir.exists() and target_dir.is_dir()
+        target_ver, target_name = _read_ext_manifest_info(target_dir) if target_exists else ("", "")
+        running_ver = str(_last_ext_seen_cache.get("version") or "").strip()
+        running_seen_at = str(_last_ext_seen_cache.get("seen_at") or "").strip()
+
+        needs_copy_update = False
+        if is_custom_dir:
+            if not target_ver:
+                needs_copy_update = True
+            elif _parse_semver_tuple(target_ver) < _parse_semver_tuple(bundled_ver):
+                needs_copy_update = True
+
+        needs_browser_reload = bool(running_ver) and (_parse_semver_tuple(running_ver) < _parse_semver_tuple(bundled_ver))
+
+        if needs_copy_update:
+            alert_level = "copy"
+            alert_msg = (
+                f"⚠️ 您設定的瀏覽器套件資料夾目前為 {('v' + target_ver) if target_ver else '尚未安裝'}（主程式最新隨附 v{bundled_ver}），"
+                f"請點「📥 一鍵覆蓋更新套件檔案」後再至瀏覽器點 ↻ 重新載入！"
+            )
+        elif needs_browser_reload:
+            alert_level = "reload"
+            alert_msg = (
+                f"🔔 套件資料夾檔案已為最新 v{bundled_ver}，但瀏覽器最近執行的仍是舊版 v{running_ver} —— "
+                f"請至 chrome://extensions/ 或 edge://extensions/ 對 BookTracker 套件點一下「↻ 重新載入」即可生效！"
+            )
+        else:
+            alert_level = "ok"
+            alert_msg = (
+                f"✅ 瀏覽器套件檔案與執行版本皆已為最新 v{bundled_ver}"
+                if running_ver
+                else f"✅ 套件資料夾檔案已為最新 v{bundled_ver}（開啟哈密瓜／虎之穴／BW 任一頁即會自動偵測瀏覽器執行版號）"
+            )
+
+        return {
+            "bundled_dir": str(bundled_dir),
+            "bundled_version": bundled_ver,
+            "configured_dir": configured_raw,
+            "target_dir": str(target_dir),
+            "is_custom_dir": is_custom_dir,
+            "target_exists": target_exists,
+            "target_manifest_version": target_ver,
+            "target_manifest_name": target_name,
+            "running_version": running_ver,
+            "running_seen_at": running_seen_at,
+            "needs_copy_update": needs_copy_update,
+            "needs_browser_reload": needs_browser_reload,
+            "alert_level": alert_level,
+            "alert_message": alert_msg,
+        }
+
+    @app.route("/api/extension/status", methods=["GET"])
+    def api_extension_status():
+        return jsonify({"ok": True, **_build_extension_status_dict()})
+
+    @app.route("/api/extension/deploy", methods=["POST"])
+    def api_extension_deploy():
+        """v4.4.6：一鍵將隨附新版 browser_extension/ 安全複製覆蓋至使用者指定的瀏覽器套件資料夾（具嚴格防呆驗證）。"""
+        data = request.get_json(silent=True) or {}
+        raw_target = str(data.get("target_dir") if "target_dir" in data else (load_config().get("extension_install_dir") or "")).strip()
+        bundled_dir = _get_bundled_extension_dir()
+        bundled_ver, _ = _read_ext_manifest_info(bundled_dir)
+        bundled_ver = bundled_ver or APP_VERSION
+        if not (bundled_dir / "manifest.json").exists():
+            return jsonify({"ok": False, "error": f"找不到主程式隨附的套件來源資料夾：{bundled_dir}"}), 404
+
+        if not raw_target:
+            save_config({"extension_install_dir": ""})
+            st_now = _build_extension_status_dict()
+            return jsonify({
+                "ok": True,
+                "already_bundled": True,
+                "copied": 0,
+                "version": bundled_ver,
+                "message": f"✅ 目前直接使用程式內建目錄（{bundled_dir}），檔案已是最新 v{bundled_ver}，直接到瀏覽器擴充功能頁點 ↻ 重新載入即可！",
+                "status": st_now,
+            })
+
+        target_dir = Path(raw_target).expanduser()
+        try:
+            if target_dir.resolve() == bundled_dir.resolve():
+                save_config({"extension_install_dir": str(target_dir)})
+                st_now = _build_extension_status_dict()
+                return jsonify({
+                    "ok": True,
+                    "already_bundled": True,
+                    "copied": 0,
+                    "version": bundled_ver,
+                    "message": f"✅ 指定路徑與程式內建目錄相同，檔案已是最新 v{bundled_ver}，直接到瀏覽器擴充功能頁點 ↻ 重新載入即可！",
+                    "status": st_now,
+                })
+        except Exception:
+            pass
+
+        # 安全防呆 1：禁止指定磁碟根目錄或系統核心目錄
+        norm_low = str(target_dir).replace("/", "\\").rstrip("\\").lower()
+        if len(norm_low) <= 3 or any(
+            norm_low == bad or norm_low.endswith(bad)
+            for bad in ("c:", "d:", "e:", "c:\\windows", "c:\\program files", "c:\\program files (x86)", "c:\\users")
+        ):
+            return jsonify({
+                "ok": False,
+                "error": "🛡️ 安全防呆攔截：請勿選擇磁碟根目錄或系統目錄，請指定專屬的套件資料夾（例如 D:\\BookTracker_Ext）。",
+            }), 400
+
+        # 安全防呆 2：若目標目錄已存在且非空，必須是原本就含有 BookTracker manifest.json 的套件目錄，嚴防誤蓋桌面或個人檔案！
+        if target_dir.exists():
+            if not target_dir.is_dir():
+                return jsonify({"ok": False, "error": "指定的路徑是一個檔案而非資料夾，請選擇資料夾路徑。"}), 400
+            existing_items = [p for p in target_dir.iterdir() if p.name not in ("desktop.ini", "Thumbs.db", ".DS_Store")]
+            if existing_items:
+                t_ver, t_name = _read_ext_manifest_info(target_dir)
+                if not t_ver or "booktracker" not in t_name.lower():
+                    return jsonify({
+                        "ok": False,
+                        "error": (
+                            "🛡️ 安全防呆攔截：目標資料夾內已有其他檔案，且未偵測到 BookTracker 擴充套件的 manifest.json！"
+                            "為避免誤覆蓋您的個人資料，已取消操作。請改選原本載入的 BookTracker 套件資料夾，或新建一個專屬空資料夾。"
+                        ),
+                    }), 400
+
+        # 執行安全複製（僅複製套件檔案，排除 __pycache__ / .pyc）
+        target_dir.mkdir(parents=True, exist_ok=True)
+        allowed_exts = {".json", ".js", ".html", ".css", ".md", ".png", ".svg", ".ico", ".txt"}
+        copied_files = 0
+        for src_p in bundled_dir.rglob("*"):
+            if src_p.is_dir():
+                continue
+            rel = src_p.relative_to(bundled_dir)
+            if "__pycache__" in rel.parts or src_p.suffix.lower() not in allowed_exts:
+                continue
+            dst_p = target_dir / rel
+            dst_p.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_p, dst_p)
+            copied_files += 1
+
+        save_config({"extension_install_dir": str(target_dir)})
+        st_now = _build_extension_status_dict()
+        msg = f"✅ 已安全覆蓋更新 {copied_files} 個套件檔案（v{bundled_ver}）至 {target_dir}！請到瀏覽器擴充功能頁點 ↻ 重新載入即可。"
+        logger.success("擴充套件", "extension.deploy.done", msg)
+        return jsonify({
+            "ok": True,
+            "already_bundled": False,
+            "copied": copied_files,
+            "version": bundled_ver,
+            "target_dir": str(target_dir),
+            "message": msg,
+            "status": st_now,
+        })
+
+    @app.route("/api/extension/browse_dir", methods=["POST"])
+    def api_extension_browse_dir():
+        """開啟 Windows 原生選取資料夾對話框，讓使用者免手動貼路徑。"""
+        if sys.platform != "win32":
+            return jsonify({"ok": False, "error": "原生資料夾選取僅支援 Windows，請直接貼上路徑"}), 400
+        try:
+            ps_script = (
+                "Add-Type -AssemblyName System.Windows.Forms; "
+                "$f = New-Object System.Windows.Forms.FolderBrowserDialog; "
+                "$f.Description = '請選擇 Chrome / Edge 載入的 BookTracker 伴侶擴充套件資料夾（或新建空資料夾）'; "
+                "$f.ShowNewFolderButton = $true; "
+                "if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $f.SelectedPath }"
+            )
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-STA", "-Command", ps_script],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            chosen = (res.stdout or "").strip().splitlines()
+            path_out = chosen[-1].strip() if chosen else ""
+            if not path_out:
+                return jsonify({"ok": True, "canceled": True, "path": ""})
+            return jsonify({"ok": True, "canceled": False, "path": path_out})
+        except Exception as exc:
+            return jsonify({"ok": False, "error": f"無法開啟選取資料夾視窗（請改用手動貼上路徑）：{exc}"}), 500
+
+    @app.route("/api/extension/open_dir", methods=["POST"])
+    def api_extension_open_dir():
+        data = request.get_json(silent=True) or {}
+        raw_t = str(data.get("target_dir") or (load_config().get("extension_install_dir") or "")).strip()
+        target_dir = Path(raw_t) if raw_t else _get_bundled_extension_dir()
+        if not target_dir.exists():
+            return jsonify({"ok": False, "error": f"資料夾尚不存在：{target_dir}"}), 404
+        try:
+            if sys.platform == "win32":
+                os.startfile(str(target_dir))  # type: ignore[attr-defined]
+            return jsonify({"ok": True, "path": str(target_dir)})
+        except Exception as exc:
+            return jsonify({"ok": False, "error": f"無法開啟資料夾：{exc}"}), 500
+
     # ==================== v4.1.0 同人社團 ↔ 作者管理・簽名本提醒・Chrome/Edge 擴充套件 API ====================
     @app.route("/api/doujin/ping", methods=["GET"])
     def api_doujin_ping():
@@ -7654,6 +7898,7 @@ def create_app() -> Flask:
             "required_gas_version": REQUIRED_GAS_VERSION,
             "doujin_settings": cfg.get("doujin_settings") or {},
             "circles_count": len(cfg.get("doujin_circles") or []),
+            "extension_status": _build_extension_status_dict(),
         })
 
     @app.route("/api/doujin/overview", methods=["GET"])
@@ -7678,6 +7923,7 @@ def create_app() -> Flask:
             "doujin_settings": cfg.get("doujin_settings") or {},
             "affix_candidates": detect_doujin_title_affix_candidates(state),
             "new_releases": active_releases,
+            "extension_status": _build_extension_status_dict(),
             "store_auth": store_auth,
             "extension_dir": str(get_app_root() / "browser_extension"),
         })

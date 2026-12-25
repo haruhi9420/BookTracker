@@ -31,7 +31,7 @@ from core.sync_engine import LocalFirstSyncEngine
 
 
 def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
-    assert app_mod.APP_VERSION == "4.4.5"
+    assert app_mod.APP_VERSION == "4.4.6"
     assert app_mod.REQUIRED_GAS_VERSION == "4.4.4"
     gas_text = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     assert 'const GAS_VERSION = "4.4.4";' in gas_text
@@ -39,10 +39,10 @@ def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
     assert "function extractSeriesNameGas_" in gas_text
 
     manifest = json.loads((ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "4.4.5"
+    assert manifest["version"] == "4.4.6"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert "v4.4.5" in html
+    assert "v4.4.6" in html
     assert "bt_gas_version_unlocked" in html
 
     # 測試 set_cloud_gas_version 單一真相源可立刻清除舊版鎖定狀態
@@ -941,7 +941,7 @@ def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, mo
     import app as app_mod_local
     import time as _time
 
-    assert app_mod_local.APP_VERSION == "4.4.5"
+    assert app_mod_local.APP_VERSION == "4.4.6"
     assert app_mod_local.REQUIRED_GAS_VERSION == "4.4.4"
     gs_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     assert 'const GAS_VERSION = "4.4.4";' in gs_src
@@ -1040,6 +1040,84 @@ def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, mo
 
     ext_bg = (ROOT / "browser_extension" / "background.js").read_text(encoding="utf-8")
     assert 'mode: "post_audit"' in ext_bg
+
+
+def test_v446_extension_deploy_guardrails_and_version_alerts(tmp_path, monkeypatch):
+    """v4.4.6：驗證瀏覽器套件路徑防呆攔截、一鍵複製覆蓋更新與三方版本防呆提醒（copy / reload / ok）。"""
+    import shutil as _shutil
+    import app as app_mod_local
+
+    # 準備隔離環境並複製專案 browser_extension 作為隨附來源
+    (tmp_path / "data").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "logs").mkdir(parents=True, exist_ok=True)
+    _shutil.copytree(ROOT / "browser_extension", tmp_path / "browser_extension")
+    (tmp_path / "config.json").write_text("{}", encoding="utf-8")
+
+    monkeypatch.setattr("core.paths.get_app_root", lambda: tmp_path)
+    monkeypatch.setattr("core.paths.get_bundle_root", lambda: tmp_path)
+    monkeypatch.setattr("core.paths.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("core.paths.get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr("core.paths.get_logs_dir", lambda: tmp_path / "logs")
+    monkeypatch.setattr("core.config.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr(app_mod_local, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(app_mod_local, "get_bundle_root", lambda: tmp_path)
+    monkeypatch.setattr(app_mod_local, "get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr(app_mod_local, "get_logs_dir", lambda: tmp_path / "logs")
+
+    flask_app = app_mod_local.create_app()
+    client = flask_app.test_client()
+
+    # 1. 安全防呆：拒絕覆蓋內含其他個人檔案的非空資料夾
+    unsafe_dir = tmp_path / "my_personal_docs"
+    unsafe_dir.mkdir()
+    (unsafe_dir / "notes.txt").write_text("important", encoding="utf-8")
+    r_bad = client.post("/api/extension/deploy", json={"target_dir": str(unsafe_dir)})
+    assert r_bad.status_code == 400
+    assert "安全防呆攔截" in r_bad.get_json()["error"]
+    assert not (unsafe_dir / "manifest.json").exists()
+
+    # 2. 既有舊版 BookTracker 套件資料夾 → 狀態應亮 alert_level='copy'
+    custom_ext = tmp_path / "chrome_ext_copy"
+    custom_ext.mkdir()
+    (custom_ext / "manifest.json").write_text(
+        json.dumps({"manifest_version": 3, "name": "BookTracker 追書伴侶", "version": "4.4.3"}),
+        encoding="utf-8",
+    )
+    (tmp_path / "config.json").write_text(json.dumps({"extension_install_dir": str(custom_ext)}), encoding="utf-8")
+    st1 = client.get("/api/extension/status").get_json()
+    assert st1["needs_copy_update"] is True
+    assert st1["alert_level"] == "copy"
+    assert st1["target_manifest_version"] == "4.4.3"
+
+    # 3. 一鍵複製覆蓋更新 → 成功覆蓋全部檔案並轉為最新 4.4.6
+    r_ok = client.post("/api/extension/deploy", json={"target_dir": str(custom_ext)})
+    assert r_ok.status_code == 200
+    d_ok = r_ok.get_json()
+    assert d_ok["ok"] is True and d_ok["copied"] >= 6
+    assert d_ok["status"]["needs_copy_update"] is False
+    assert d_ok["status"]["target_manifest_version"] == "4.4.6"
+    assert (custom_ext / "background.js").exists()
+
+    # 4. 模擬瀏覽器仍執行舊版 4.4.5（忘記按 ↻ 重新載入）→ 亮 alert_level='reload'
+    client.get("/api/doujin/ping", headers={"X-BookTracker-Ext-Version": "4.4.5"})
+    st2 = client.get("/api/extension/status").get_json()
+    assert st2["needs_browser_reload"] is True
+    assert st2["alert_level"] == "reload"
+    assert st2["running_version"] == "4.4.5"
+
+    # 5. 模擬瀏覽器重載後回報 4.4.6 → 全面綠燈 alert_level='ok'
+    client.get("/api/doujin/ping", headers={"X-BookTracker-Ext-Version": "4.4.6"})
+    st3 = client.get("/api/extension/status").get_json()
+    assert st3["needs_browser_reload"] is False
+    assert st3["alert_level"] == "ok"
+
+    # 6. 靜態確認前端與擴充套件標頭標記皆就位
+    html_src = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    for m in ("ext-update-banner", "cfg-ext-install-dir", "deployExtensionNow", "browseExtensionInstallDir", "loadExtensionStatus"):
+        assert m in html_src
+    ext_bg_src = (ROOT / "browser_extension" / "background.js").read_text(encoding="utf-8")
+    assert "X-BookTracker-Ext-Version" in ext_bg_src
+
 
 
 
