@@ -1,8 +1,8 @@
 # 📚 BookTracker 追書小幫手
 
-![Version](https://img.shields.io/badge/version-v4.4.2-blue?style=flat-square)
-![GAS](https://img.shields.io/badge/Google%20Apps%20Script-v4.4.2-16a34a?style=flat-square)
-![Extension](https://img.shields.io/badge/Browser%20Extension-v4.4.2-f59e0b?style=flat-square)
+![Version](https://img.shields.io/badge/version-v4.4.3-blue?style=flat-square)
+![GAS](https://img.shields.io/badge/Google%20Apps%20Script-v4.4.3-16a34a?style=flat-square)
+![Extension](https://img.shields.io/badge/Browser%20Extension-v4.4.3-f59e0b?style=flat-square)
 ![CI](https://github.com/haruhi9420/BookTracker/actions/workflows/ci.yml/badge.svg)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square)
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0ea5e9?style=flat-square)
@@ -12,27 +12,27 @@
 
 > 📖 **完整圖文使用說明書**：[docs/使用說明書.md](docs/使用說明書.md) ｜ **Google Apps Script 部署教學**：[gas/SETUP.md](gas/SETUP.md) ｜ **瀏覽器伴侶擴充套件說明**：[browser_extension/README.md](browser_extension/README.md)
 
-![BookTracker v4.4.2 每日新書勾選主介面](docs/images/tab1_newbooks.png)
+![BookTracker v4.4.3 每日新書勾選主介面](docs/images/tab1_newbooks.png)
 
 ---
 
-## 🏗️ 系統運作架構（v4.4.2）
+## 🏗️ 系統運作架構（v4.4.3）
 
 ```mermaid
 flowchart LR
     subgraph Sources["📚 9 大書源・硬體・3 站點伴侶擴充套件"]
         S1["誠品・金石堂・東立(含小說行事曆)<br/>角川・青文・尖端・長鴻・台灣東販<br/>(5 執行緒並發・可熱修 scrapers/)"]
         S2["Discord 官方唯讀 Bot<br/>(博客來新書速報 Embed)"]
-        S3["USB-COM / HID 條碼槍<br/>＋ Chrome / Edge 伴侶套件 v4.4.2<br/>(哈密瓜・虎之穴・BOOK☆WALKER)"]
+        S3["USB-COM / HID 條碼槍<br/>＋ Chrome / Edge 伴侶套件 v4.4.3<br/>(哈密瓜・虎之穴・BOOK☆WALKER)"]
     end
 
-    subgraph Core["⚡ BookTracker.exe v4.4.2（全面 Local-First・系統匣常駐）"]
+    subgraph Core["⚡ BookTracker.exe v4.4.3（全面 Local-First・系統匣常駐）"]
         C1["SQLite 本機主庫 (<50ms 秒寫)<br/>智慧折疊切塊推送＋指數退避防疊鎖"]
         C2["24 欄獨立系列名 (A–X) 引擎<br/>書架／追蹤／斷集 100% 動態連動"]
-        C3["永久 WebP 圖庫 (R18 無遮罩＋48h 孤兒清理)<br/>台幣/日圓雙幣＋台銀即時匯率・背景分段校正"]
+        C3["永久 WebP 圖庫 (R18 無遮罩＋48h 孤兒清理)<br/>台幣/日圓雙幣＋台銀即時匯率・三階段校正"]
     end
 
-    subgraph Cloud["☁️ Google 試算表（GAS v4.4.2・嚴格版號閘門）"]
+    subgraph Cloud["☁️ Google 試算表（GAS v4.4.3・獨立最新版號閘門）"]
         G1["4 張標準 24 欄分頁 (A–X)<br/>＋ 3 張隱藏保護系統分頁＋雙邊 🔒 保護鎖"]
         G2["📱 行動 5 分頁全功能 App (?page=mobile)<br/>書架／0 消耗查書／待購新書／月曆斷集／統計"]
     end
@@ -47,7 +47,7 @@ flowchart LR
 
 ---
 
-## ✨ 完整功能總覽（v4.4.2 — 10 大核心模組）
+## ✨ 完整功能總覽（v4.4.3 — 10 大核心模組）
 
 | 功能模組 | 核心能力一覽 |
 | :--- | :--- |
@@ -56,7 +56,7 @@ flowchart LR
 | **⚡ 全面 Local-First 毫秒寫入 ＋ 5 道防線 ＋ 嚴格版號閘門** | 條碼連刷、新書寫入、待購轉已購、誤刷退回、搬移、刪除、批次編輯與擴充套件匯入全面 **`<50ms` 秒存本機 SQLite**，停手 **3 秒** 自動打包推送雲端；內建 **先推再拉（Push-Before-Pull）硬鎖、關頁／系統匣退出自動沖刷、重量級操作前置沖刷** 三道跨端防呆、**3 張隱藏保護系統分頁**、雙邊 **🔒 分頁保護鎖**、異常消失列補回、**♻️ 操作還原中心（本機 15 筆＋雲端回滾庫）**，以及 **嚴格 GAS 版號一致閘門（一鍵複製＋跨分頁永久解鎖）**。 |
 | **🖼️ 三視角四大分類藏書書架牆 ＋ 永久 WebP 圖庫** | 提供 **📦 套書卡片（含集數範圍 `1–12 集`、`⚠️ 缺 N 集`、`🏁 完結`）⇄ 📖 單冊書架 ⇄ 🗄️ 實體書櫃地圖（依 `Q 書櫃位置` 分櫃分層）** 三視角；內建 **`📚 全部`｜`📖 輕小說`｜`💬 漫畫`｜`🎨 同人本`** 四大分區（商業單行本自動歸位實體書架）、**🏢 商業社 vs 🎨 社團分離快搜**、**`🖼️ 僅顯示缺封面`**、**`🙈 安全模式（模糊限制級／同人封面）`**、四合一單本封面修正、哈密瓜 R18 無遮罩原圖擷取、每日滴灌補舊書與 **48 小時孤兒封面自動清理排程**。 |
 | **🧩 Chrome / Edge 伴侶擴充套件（哈密瓜・虎之穴・BOOK☆WALKER）** | 隨附 `browser_extension/`（Manifest V3，僅連本機 `127.0.0.1`、絕不存帳密）：支援 **Melonbooks（哈密瓜）** 與 **Toranoana（虎之穴，含 R18）** 即時顯示已購／待購／**✍️ 簽名本模式**、商業出版社（`出版社／レーベル`）與同人社團（`サークル名`）嚴格分離、取消單排除與安全剔除、登入／R18 保活偵測、**🆕 已收社團新刊提醒**，以及 **每 10 本分段背景校正（關掉小視窗照樣跑完）**；全面支援 **📘 BOOK☆WALKER（台灣／日本）** 書櫃（單本／系列）、訂單明細、願望清單、商品頁與電子新書同步，自動升級重疊書為 **`實體+電子` 雙版本**！ |
-| **🎨 同人社團管理 ＋ 本機背景分段校正** | 「🎨 同人社團／作者」分頁維護社團↔多筆名對應與入手率，自動剝除 `(作品数:N)` 動態計數、自動濾除 `原作／作画／イラスト／キャラクター原案` 等職稱偽作者，嚴格排除一般商業書不混算同人待購；內建 **`🧹 背景校正哈密瓜／虎之穴書單`**（第 0 步先離線清理 404 商業書系如 `GA文庫`、`○○コミックス`、`メロンブックス` 與重複社團，再逐頁補繪師與無遮罩封面）與每列 **`🏢 改歸商業社`** 一鍵永久白名單按鈕。 |
+| **🎨 同人社團管理 ＋ 三階段背景校正（含社團主頁反查）** | 「🎨 同人社團／作者」分頁維護社團↔多筆名對應與入手率，自動剝除 `(作品数:N)` 動態計數與筆名假名讀音括號、自動濾除 `原作／作画／イラスト／キャラクター原案` 等職稱偽作者，嚴格排除一般商業書不混算同人待購；內建 **`🧹 背景校正哈密瓜／虎之穴書單`**（第 0 步離線清理 404 商業書系與重複社團 → 階段 1 逐頁補繪師與無遮罩封面 → 階段 2 反查哈密瓜社團主頁補齊空白繪師、`melon_circle_id`、Pixiv／X／官網與 404 空白書籍作者）與每列 **`🏢 改歸商業社`** 一鍵永久白名單按鈕。 |
 | **🔫 條碼槍三模式入庫 ＋ 跨 7 大書庫反查 ＋ 會場錄入** | 支援 **USB-COM（自動偵測 Cino F680）與 HID 雙模條碼槍**，提供 **`🟡 手動確認`／`🟢 自動入庫（附 ↩️ 誤刷復原）`／`🧪 測試純查`** 三模式；跨 **誠品・金石堂・博客來・國圖 ISBN 庫・三民・讀冊 TAAZE・Google Books（含 Google CSE 預留）** 並行反查與完整度比對，支援 8 大會場膠囊與連續錄入。 |
 | **🧹 書名一致化整理 ＋ 🧩 系列合併精靈 ＋ 巡視管理** | **🧹 書名／集數一致化整理精靈** 支援自動分群與關鍵字聚集、同步更新 `X 系列名`、**⚠️ 疑似重複偵測與三道防呆單列指紋刪除**，以及「✅ 標記已整理（未來忽略）」與回溯；**🧩 疑似同名系列合併精靈** 支援自動掃描＋手動關鍵字跨搜、自訂最終顯示名稱與 `🚫 非同系列` 排除回溯。 |
 | **📈 台幣／日圓雙幣統計 ＋ 🏦 台灣銀行即時匯率 ＋ 📆 行事曆** | 全站依來源自動區分 **`NT$`** 與 **`¥`** 顯示；統計儀表板與年度回顧清楚分幣加總，內建 **自訂日幣換算參考匯率 ＋ 自動導入台灣銀行（BOT）當日日圓即期／現金賣出匯率一鍵套用**；整合每月預算警戒、積書率與 180 天未看提醒、30 天久借警示、斷集點擊補登、**完整 24 欄 Excel 匯出**，以及 **4 色發售月曆＋單本／縮小範圍 `.ics`（iOS Apple / Android Google 行事曆）**。 |
@@ -65,6 +65,10 @@ flowchart LR
 ---
 
 ## 📜 版本更新紀錄（Changelog）
+
+### 🔹 v4.4.3（2026-12-25）— 空白繪師社團反查補完（404 舊書也補齊）・主程式與雲端 GAS 獨立最新版號安全閘門
+- **🔎 背景校正階段 2「空白繪師社團反查補完」**：針對舊商品頁 404 下架或單本商品頁漏填 `作家名` 導致社團繪師仍為空白的情況，背景校正於商品頁掃描後自動執行階段 2：向哈密瓜社團搜尋（`text_type=circle`）與社團主頁（`/circle/index.php?circle_id=...`）反查補齊 **主力繪師（自動剝除尾端假名讀音括號如 `(ギョウザヌコ)`）、`melon_circle_id`、Pixiv、X (Twitter) 與社團官網**，並一併回補該社團底下空白 `E 作者` 欄之書籍（走單次整表高速批次上雲＋留存還原點）！
+- **🔐 解耦式「獨立最新版號安全閘門」**：主程式新增獨立常數 `REQUIRED_GAS_VERSION` 與 `APP_VERSION` 分離——維持「兩端皆須為各自所需最新代號才允許寫入」的嚴格防護，但未來若僅更新本機端功能而未更動 `gas/Code.gs`，就不再強迫兩邊版號文字綁死或無意義重貼部署。
 
 ### 🔹 v4.4.2（2026-12-25）— GAS 批次同步提速 100 倍防鎖死・社團名去作品數雜訊・404 商業書系離線歸位與一鍵改歸商業社
 - **⚡ 根治大量批次同步鎖死風暴（提速 100 倍）**：`gas/Code.gs` `applySyncBatch_` 將 `batch_patch` 與連續多筆 `patch` 自動合併改走單次整表讀寫 `batchUpdateBooks_()`（130 本書從「反覆讀寫整表 130 次 > 5 分鐘逾時互鎖」降至「單次讀寫整表約 2～4 秒」）；`core/sync_engine.py` 新增 Outbox 智慧折疊合併＋單批安全切塊上限＋指數退避自動續推（10s→20s→40s→60s），`GasClient` 寫入逾時不再立即重試疊鎖。
@@ -140,8 +144,8 @@ flowchart LR
 ## 🚀 快速開始
 
 ### 方式一：一般使用者（免安裝 Python，下載打包版）
-1. 前往右側 **[Releases](../../releases)** 下載最新版 `BookTracker_v4.4.2_Windows.zip` 並解壓縮（舊版升級請先從系統匣退出舊版，覆蓋檔案即可保留 `config.json`、`data/` 與 `logs/`）。
-2. 依 [gas/SETUP.md](gas/SETUP.md) 將 `gas/Code.gs`（**v4.4.2**，須與主程式版號一致）貼入 Google 試算表「擴充功能 → Apps Script」部署為網頁應用程式（舊版選「管理部署作業 → 編輯 → 新版本 → 部署」，原 `/exec` 網址不變）。
+1. 前往右側 **[Releases](../../releases)** 下載最新版 `BookTracker_v4.4.3_Windows.zip` 並解壓縮（舊版升級請先從系統匣退出舊版，覆蓋檔案即可保留 `config.json`、`data/` 與 `logs/`）。
+2. 依 [gas/SETUP.md](gas/SETUP.md) 將 `gas/Code.gs`（所需最新 GAS 版號 **v4.4.3**）貼入 Google 試算表「擴充功能 → Apps Script」部署為網頁應用程式（舊版選「管理部署作業 → 編輯 → 新版本 → 部署」，原 `/exec` 網址不變）。
 3. 雙擊 `BookTracker.exe`（自動開啟 `http://127.0.0.1:8765` 並常駐右下角系統匣），於 **⚙️ 外附模組與系統設定** 貼上 `/exec` 網址儲存並測試連線即可啟用！
 4. （選用伴侶擴充套件）在 Chrome（`chrome://extensions/`）或 Edge（`edge://extensions/`）開啟「開發人員模式」→「載入未封裝項目」，選擇 `browser_extension/` 資料夾即可啟用哈密瓜／虎之穴／BOOK☆WALKER 伴侶擴充套件（舊版點 ↻ 重新載入）。
 
@@ -155,7 +159,7 @@ pip install -r requirements.txt
 # 2. 啟動本機網頁伺服器
 python app.py
 
-# 3. 執行完整自動化測試（82 項）
+# 3. 執行完整自動化測試（84 項）
 pytest -c pytest.ini tests -q
 
 # 4. 打包獨立 Windows 執行檔（產出至 dist/BookTracker/）
@@ -168,19 +172,19 @@ python build_exe.py
 
 ```text
 BookTracker/
-├── app.py                   # Flask / Waitress 本機伺服器（v4.4.2：全面 Local-First、嚴格 GAS 版號閘門、台銀匯率、背景分段校正＋離線商業歸位、BW 新書、Beta 拍照、48h 孤兒清理）
+├── app.py                   # Flask / Waitress 本機伺服器（v4.4.3：全面 Local-First、獨立最新版號閘門、三階段背景校正＋社團主頁反查、台銀匯率、BW 新書、Beta 拍照、48h 孤兒清理）
 ├── build_exe.py             # PyInstaller 打包腳本（--onedir --noconsole，一併封裝 scrapers/、gas/、browser_extension/）
 ├── core/                    # 核心引擎（sync_engine、doujin、cover_vault、analytics、normalizer、organizer、photo_recognizer、calendar_ics、scheduler、barcode_scanner）
-├── browser_extension/       # ★ Chrome / Edge Manifest V3 伴侶擴充套件 v4.4.2（哈密瓜・虎之穴含 R18/去作品數/背景分段校正/新刊保活 ＋ BOOK☆WALKER 書櫃/訂單/願望/電子新書）
+├── browser_extension/       # ★ Chrome / Edge Manifest V3 伴侶擴充套件 v4.4.3（哈密瓜・虎之穴含 R18/去作品數/背景分段校正/新刊保活 ＋ BOOK☆WALKER 書櫃/訂單/願望/電子新書）
 ├── scrapers/                # ★ 9 大外部可熱修爬蟲模組（誠品、金石堂、博客來、東立、角川、青文、尖端、長鴻、台灣東販官網）
 ├── web/                     # 單頁式前端介面（index.html：10 大分頁、24 欄編輯、三視角四大分類書架牆、台幣/日圓雙幣與台銀匯率儀表板、IME 極速優化）
 ├── gas/
-│   ├── Code.gs              # Google Apps Script v4.4.2（24 欄 A–X 自動遷移＋高速單次整表批次同步＋3 隱藏系統分頁＋保護鎖＋.ics 端點＋5 分頁行動 App）
-│   └── SETUP.md             # Apps Script v4.4.2 部署、升級與行動 5 分頁 App 教學
+│   ├── Code.gs              # Google Apps Script v4.4.3（24 欄 A–X 自動遷移＋高速單次整表批次同步＋3 隱藏系統分頁＋保護鎖＋.ics 端點＋5 分頁行動 App）
+│   └── SETUP.md             # Apps Script v4.4.3 部署、升級與行動 5 分頁 App 教學
 ├── docs/
-│   ├── 使用說明書.md          # 完整圖文操作指南（v4.4.2）
+│   ├── 使用說明書.md          # 完整圖文操作指南（v4.4.3）
 │   └── images/              # 100% 去識別化功能截圖
-├── tests/                   # 自動化單元與整合測試套件（82 項）
+├── tests/                   # 自動化單元與整合測試套件（84 項）
 ├── requirements.txt         # Python 相依套件清單
 └── LICENSE                  # MIT License
 ```

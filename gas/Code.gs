@@ -1,16 +1,16 @@
 /**
- * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v4.4.2）
+ * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v4.4.3）
  * ============================================================
- * v4.4.2 升級重點（批次同步提速 100 倍防鎖死・社團去作品數・商業書系離線歸位）：
- * 1. applySyncBatch_ 收到 batch_patch 或連續多筆 patch 時，自動合併改走高效 batchUpdateBooks_()（單次讀寫整表＋單次排序），130+ 本書批次同步從 5 分鐘逾時鎖死降為 2～4 秒完成！
- * 2. 預先載入 _BookTracker同步日誌 op_id 集合，避免批次檢核反覆讀表；完整保留 24 欄（A–X 獨立 X 系列名）、5 道 Local-First 防線與 5 分頁行動 App。
+ * v4.4.3 升級重點（獨立版號安全閘門・配合主程式社團反查補齊繪師與高速批次同步）：
+ * 1. 搭配主程式解耦式安全閘門（APP_VERSION 與 REQUIRED_GAS_VERSION 獨立管理）：兩端皆須為各自最新代號方允許寫入，未來僅更新本機功能且未更動 Code.gs 時免強迫重貼！
+ * 2. 完整保留 v4.4.2 單次整表高速批次同步（applySyncBatch_ → batchUpdateBooks_() 提速 100 倍防鎖死）、24 欄（A–X 獨立 X 系列名）、5 道 Local-First 防線與 5 分頁行動 App。
  *
  * 更新部署方式：
  * 1. 全選貼上覆蓋 Code.gs 並按 Ctrl+S 儲存。
  * 2. 右上角「部署」->「管理部署作業」-> 鉛筆編輯 -> 版本選「新版本」->「部署」（原 /exec 網址不變！）。
  */
 
-const GAS_VERSION = "4.4.2";
+const GAS_VERSION = "4.4.3";
 const API_TOKEN = "";
 // （選填）若需啟用 Google Custom Search API 作為最後一層搜尋備援，請填入 API Key 與搜尋引擎 ID（留空即不啟用）
 const GOOGLE_CSE_API_KEY = "";

@@ -10,7 +10,7 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime
 import re
 import unicodedata
@@ -115,8 +115,103 @@ def is_author_role_noise(name: str) -> bool:
     return s_clean in _AUTHOR_ROLE_LABELS or s in _AUTHOR_ROLE_LABELS
 
 
+_JP_FURIGANA_PAREN_RE = re.compile(
+    r"^(.+?)\s*[(（]\s*[ァ-ヶー・\u3040-\u309f\s]+\s*[)）]\s*$"
+)
+
+
+def strip_jp_furigana_paren(name: Any) -> str:
+    """移除日本社團頁筆名尾端的純假名讀音括號（例：「餃子ぬこ (ギョウザヌコ)」→「餃子ぬこ」），保留非純假名別名。"""
+    s = str(name or "").replace("\xa0", " ").replace("\u3000", " ")
+    s = re.sub(r"\s+", " ", s).strip()
+    if not s:
+        return ""
+    m = _JP_FURIGANA_PAREN_RE.match(s)
+    if m and m.group(1).strip():
+        return m.group(1).strip()
+    return s
+
+
+def parse_melon_circle_profile_html(html: str, circle_id: str = "") -> Dict[str, Any]:
+    """
+    v4.4.3：解析哈密瓜社團主頁 HTML（/circle/index.php?circle_id=...）：
+    - 優先擷取個人資訊表的 ペンネーム（自動去假名讀音括號）、Pixiv / X / 官網連結；
+    - 若 ペンネーム 為空，改從社團主頁作品卡片的 text_type=author 連結依出現頻率選出主力繪師（最多 3 位，防合誌客座灌水）。
+    """
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(html or "", "html.parser")
+    profile_authors: List[str] = []
+    pixiv_url = ""
+    twitter_url = ""
+    site_url = ""
+
+    for tr in soup.select("table tr"):
+        th = tr.find("th")
+        td = tr.find("td")
+        if not th or not td:
+            continue
+        th_t = th.get_text(" ", strip=True)
+        td_t = td.get_text(" ", strip=True)
+        if any(k in th_t for k in ("ペンネーム", "作家")):
+            if td_t and td_t != "-":
+                for seg in re.split(r"[,，、/\n;；|｜]+", td_t):
+                    cleaned = strip_jp_furigana_paren(seg)
+                    profile_authors.extend(split_author_names(cleaned))
+        for a in td.find_all("a", href=True):
+            href = str(a.get("href") or "").strip()
+            if not href.startswith("http"):
+                continue
+            hl = href.lower()
+            if ("pixiv.net" in hl or "pixiv.me" in hl) and not pixiv_url:
+                pixiv_url = href
+            elif ("twitter.com" in hl or "x.com" in hl) and not twitter_url:
+                twitter_url = href
+            elif "ホームページ" in th_t and not site_url:
+                site_url = href
+        # 部分社團頁將 Pixiv / X / 官網以純文字印在 <td> 內（無 <a>）
+        if not pixiv_url and ("pixiv.net" in td_t.lower() or "pixiv.me" in td_t.lower()):
+            mp = re.search(r"https?://[^\s<>\"']+", td_t)
+            if mp:
+                pixiv_url = mp.group(0)
+        if not twitter_url and ("twitter.com" in td_t.lower() or "x.com" in td_t.lower()):
+            mt = re.search(r"https?://[^\s<>\"']+", td_t)
+            if mt:
+                twitter_url = mt.group(0)
+        if not site_url and "ホームページ" in th_t and td_t.startswith("http"):
+            ms = re.search(r"https?://[^\s<>\"']+", td_t)
+            if ms:
+                site_url = ms.group(0)
+
+    final_authors = split_author_names(profile_authors)
+    if not final_authors:
+        # 表格無 ペンネーム：統計作品卡片上的作家連結頻率，挑出主力繪師（去重合併全半形空白異寫）
+        freq: Counter = Counter()
+        display_by_key: Dict[str, str] = {}
+        for a in soup.select('a[href*="text_type=author"]'):
+            for nm in split_author_names(strip_jp_furigana_paren(a.get_text(" ", strip=True))):
+                ak = normalize_doujin_key(nm)
+                if not ak:
+                    continue
+                freq[ak] += 1
+                if ak not in display_by_key:
+                    display_by_key[ak] = nm
+        if freq:
+            ranked = freq.most_common(6)
+            multi = [display_by_key[k] for k, cnt in ranked if cnt >= 2][:3]
+            final_authors = multi if multi else [display_by_key[k] for k, _ in ranked[:2]]
+
+    return {
+        "melon_circle_id": re.sub(r"[^\d]", "", str(circle_id or "")),
+        "authors": final_authors,
+        "pixiv_url": pixiv_url,
+        "twitter_url": twitter_url,
+        "site_url": site_url,
+    }
+
+
 def split_author_names(raw: Any) -> List[str]:
-    """將作者／筆名欄位拆分為乾淨名單（支援逗號、頓號、斜線與換行，自動剝除與過濾原作／作画／イラスト等職稱詞）。"""
+    """將作者／筆名欄位拆分為乾淨名單（支援逗號、頓號、斜線與換行，自動剝除與過濾原作／作画／イラスト等職稱詞與假名讀音括號）。"""
     if isinstance(raw, list):
         raw_pieces = [str(x or "").strip() for x in raw]
     else:
@@ -128,7 +223,7 @@ def split_author_names(raw: Any) -> List[str]:
     out: List[str] = []
     seen: Set[str] = set()
     for p in pieces:
-        cleaned = re.sub(r"\s+", " ", p).strip()
+        cleaned = strip_jp_furigana_paren(p)
         # 反覆剝除前綴職稱（例：「原作：XXX」「作画：YYY」）
         for _ in range(3):
             nxt = _AUTHOR_ROLE_PREFIX_RE.sub("", cleaned).strip()

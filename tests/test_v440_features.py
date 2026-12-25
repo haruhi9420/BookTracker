@@ -31,17 +31,18 @@ from core.sync_engine import LocalFirstSyncEngine
 
 
 def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
-    assert app_mod.APP_VERSION == "4.4.2"
+    assert app_mod.APP_VERSION == "4.4.3"
+    assert app_mod.REQUIRED_GAS_VERSION == "4.4.3"
     gas_text = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "4.4.2";' in gas_text
+    assert 'const GAS_VERSION = "4.4.3";' in gas_text
     assert "const COL_SERIES = 23;" in gas_text
     assert "function extractSeriesNameGas_" in gas_text
 
     manifest = json.loads((ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "4.4.2"
+    assert manifest["version"] == "4.4.3"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert "v4.4.2" in html
+    assert "v4.4.3" in html
     assert "bt_gas_version_unlocked" in html
 
     # 測試 set_cloud_gas_version 單一真相源可立刻清除舊版鎖定狀態
@@ -50,18 +51,18 @@ def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
         storage,
         gas_factory=lambda: None,
         cfg_loader=lambda: {},
-        expected_gas_version="4.4.2",
+        expected_gas_version=app_mod.REQUIRED_GAS_VERSION,
     )
     engine.set_cloud_gas_version("4.3.2")
     st_old = engine.get_status()
     assert st_old["gas_version_locked"] is True
     assert st_old["sheet_version"] == "4.3.2"
 
-    engine.set_cloud_gas_version("4.4.2")
+    engine.set_cloud_gas_version(app_mod.REQUIRED_GAS_VERSION)
     st_new = engine.get_status()
     assert st_new["gas_version_locked"] is False
     assert st_new["state"] != "upgrade_required"
-    assert st_new["sheet_version"] == "4.4.2"
+    assert st_new["sheet_version"] == app_mod.REQUIRED_GAS_VERSION
 
 
 def test_v440_independent_series_column_24cols(tmp_path):
@@ -698,10 +699,96 @@ def test_v442_sync_engine_coalesces_14_batch_patches_into_safe_chunks(tmp_path):
     assert len(sent_batches[0][0]["items"]) <= 120
     assert len(sent_batches[0][0]["items"]) + len(sent_batches[1][0]["items"]) == 129
 
-    # 同步驗證 gas/Code.gs 已經合併改走 batchUpdateBooks_ 並升版 4.4.2
+    # 同步驗證 gas/Code.gs 已經合併改走 batchUpdateBooks_ 並對齊 REQUIRED_GAS_VERSION
     gs_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "4.4.2";' in gs_src
+    assert f'const GAS_VERSION = "{app_mod.REQUIRED_GAS_VERSION}";' in gs_src
     assert "getProcessedOpIdSet_" in gs_src
     assert "batchUpdateBooks_(flatItems)" in gs_src
+
+
+def test_v443_decoupled_app_and_required_gas_version_gate(tmp_path, monkeypatch):
+    """v4.4.3：主程式 APP_VERSION 與所需最新雲端 REQUIRED_GAS_VERSION 解耦：主程式單獨進版不逼重貼 GAS，但舊版 GAS 仍嚴格鎖定。"""
+    import app as app_mod_local
+
+    # 模擬未來主程式升到 4.4.9 但 Code.gs 未更動（REQUIRED_GAS_VERSION 維持 4.4.3）
+    monkeypatch.setattr(app_mod_local, "APP_VERSION", "4.4.9")
+    monkeypatch.setattr(app_mod_local, "REQUIRED_GAS_VERSION", "4.4.3")
+    monkeypatch.setattr("core.paths.get_app_root", lambda: tmp_path)
+    monkeypatch.setattr("core.paths.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("core.paths.get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr("core.paths.get_logs_dir", lambda: tmp_path / "logs")
+    monkeypatch.setattr("core.config.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr(app_mod_local, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(app_mod_local, "get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr(app_mod_local, "get_logs_dir", lambda: tmp_path / "logs")
+
+    (tmp_path / "data").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "config.json").write_text(
+        json.dumps({"gas_url": "https://script.google.com/macros/s/test/exec"}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    st = LocalStorage(tmp_path / "data" / "booktracker.db")
+    st.set_kv("sheet_state", {"version": "4.4.3", "revision": 1, "purchased": [], "wishlist": [], "ebook_wishlist": []})
+
+    flask_app = app_mod_local.create_app()
+    client = flask_app.test_client()
+    cfg_r = client.get("/api/config").get_json()
+    assert cfg_r["app_version"] == "4.4.9"
+    assert cfg_r["required_gas_version"] == "4.4.3"
+
+    # 雲端 4.4.3 == REQUIRED_GAS_VERSION 4.4.3 → 放行解鎖（即使 APP_VERSION 是 4.4.9！）
+    sync_r = client.get("/api/sync/status").get_json()
+    assert sync_r["sync"]["gas_version_locked"] is False
+    assert sync_r["sync"]["required_gas_version"] == "4.4.3"
+
+    # 雲端若是舊版 4.4.2 != REQUIRED_GAS_VERSION 4.4.3 → 仍嚴格鎖定！
+    st.set_kv("sheet_state", {"version": "4.4.2", "revision": 1, "purchased": [], "wishlist": [], "ebook_wishlist": []})
+    flask_app2 = app_mod_local.create_app()
+    client2 = flask_app2.test_client()
+    sync_r2 = client2.get("/api/sync/status").get_json()
+    assert sync_r2["sync"]["gas_version_locked"] is True
+    assert sync_r2["sync"]["state"] == "upgrade_required"
+
+
+def test_v443_melon_circle_profile_parser_and_furigana_strip():
+    """v4.4.3：社團主頁解析器支援去假名讀音括號、Pixiv／X／官網與無 ペンネーム 時依作品卡片頻率選主力繪師。"""
+    from core.doujin import parse_melon_circle_profile_html, strip_jp_furigana_paren
+
+    assert strip_jp_furigana_paren("測試畫師 (テストガシ)") == "測試畫師"
+    assert strip_jp_furigana_paren("ArtistRow (ロー)") == "ArtistRow"
+    assert strip_jp_furigana_paren("畫師A\u3000子 (ガシエーコ)") == "畫師A 子"
+    assert strip_jp_furigana_paren("畫師B (別名XYZ)") == "畫師B (別名XYZ)"
+
+    html_with_pen = """
+    <table>
+      <tr><th>サークル名</th><td>範例社團 (ハンレイ)</td></tr>
+      <tr><th>ペンネーム</th><td>測試畫師 (テストガシ)</td></tr>
+      <tr><th>PixivID</th><td><a href="https://www.pixiv.net/users/12345">pixiv</a></td></tr>
+      <tr><th>X(Twitter) URL</th><td>https://x.com/test_artist</td></tr>
+      <tr><th>サークル ホームページ</th><td>https://example.invalid/circle</td></tr>
+    </table>
+    <a href="/search/search.php?text_type=author&name=客座1">客座1</a>
+    """
+    p1 = parse_melon_circle_profile_html(html_with_pen, circle_id="32937")
+    assert p1["melon_circle_id"] == "32937"
+    assert p1["authors"] == ["測試畫師"]
+    assert p1["pixiv_url"] == "https://www.pixiv.net/users/12345"
+    assert p1["twitter_url"] == "https://x.com/test_artist"
+    assert p1["site_url"] == "https://example.invalid/circle"
+
+    html_no_pen = """
+    <table>
+      <tr><th>サークル名</th><td>無筆名社團</td></tr>
+      <tr><th>ペンネーム</th><td></td></tr>
+    </table>
+    <a href="/search/search.php?text_type=author&name=A">主力繪師</a>
+    <a href="/search/search.php?text_type=author&name=A">主力繪師</a>
+    <a href="/search/search.php?text_type=author&name=A">主力 繪師</a>
+    <a href="/search/search.php?text_type=author&name=B">他</a>
+    <a href="/search/search.php?text_type=author&name=C">單次客座</a>
+    """
+    p2 = parse_melon_circle_profile_html(html_no_pen, circle_id="110063")
+    assert p2["authors"] == ["主力繪師"]
+
 
 

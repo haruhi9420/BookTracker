@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "BookTracker 追書伴侶（Melonbooks・Toranoana・BOOK☆WALKER）",
-  "version": "4.4.2",
+  "version": "4.4.3",
   "description": "搭配本機 BookTracker v4.4.0：支援哈密瓜、虎之穴（含 R18 無遮罩封面・嚴格區分社團與商業出版社・詳情自動補齊作家名・舊表一鍵校正）與 BOOK☆WALKER 台灣／日版！",
   "permissions": [
     "storage",

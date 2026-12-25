@@ -2037,7 +2037,7 @@
       <div class="header-top-row">
         <div class="brand" style="margin-bottom:0;">
           📚 BookTracker 追書小幫手
-          <span id="header-version-badge" class="badge badge-blue" style="font-size:0.74rem;vertical-align:middle;">v4.4.2</span>
+          <span id="header-version-badge" class="badge badge-blue" style="font-size:0.74rem;vertical-align:middle;">v4.4.3</span>
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <button type="button" id="btn-sync-pill" class="sync-pill" onclick="handleSyncPillClick()" title="Local-First 雲端同步狀態（有待上傳變更時點擊立即推送）">🟢 已同步雲端</button>
@@ -4177,7 +4177,7 @@
       const data = await resp.json();
       if (!resp.ok || data.ok === false) {
         if (data && data.gas_version_mismatch) {
-          showGasVersionMismatchBanner(data.cloud_gas_version || "舊版", data.expected_gas_version || state.appVersion || "4.4.2");
+          showGasVersionMismatchBanner(data.cloud_gas_version || "舊版", data.required_gas_version || data.expected_gas_version || state.requiredGasVersion || "4.4.3");
         }
         const err = new Error(data.error || `HTTP ${resp.status}`);
         err.payload = data;
@@ -7072,7 +7072,8 @@
     async function loadConfigAndScrapers() {
       const [cfgRes, scRes] = await Promise.all([api("/api/config"), api("/api/scrapers")]);
       state.config = cfgRes.config;
-      state.appVersion = cfgRes.app_version || "3.0.0";
+      state.appVersion = cfgRes.app_version || "4.4.3";
+      state.requiredGasVersion = cfgRes.required_gas_version || state.appVersion || "4.4.3";
       const hvb = document.getElementById("header-version-badge");
       if (hvb) hvb.textContent = "v" + state.appVersion;
       const ucr = document.getElementById("update-check-result");
@@ -10770,12 +10771,12 @@
       upgBanner.style.display = "flex";
       const tEl = document.getElementById("gas-upgrade-banner-title");
       if (tEl) {
-        tEl.textContent = `⛔ Google Apps Script 版本不符（雲端 v${cloudVer || "未知"} ≠ 主程式 v${expectedVer || state.appVersion || "4.4.2"}）— 已全面鎖定試算表改動！`;
+        tEl.textContent = `⛔ Google Apps Script 版本非最新（雲端 v${cloudVer || "未知"} ≠ 所需最新 GAS v${expectedVer || state.requiredGasVersion || "4.4.3"}）— 已全面鎖定試算表改動！`;
       }
       const pill = document.getElementById("btn-sync-pill");
       if (pill) {
         pill.className = "sync-pill st-upgrade";
-        pill.textContent = `⛔ GAS v${cloudVer || "?"} ≠ v${expectedVer || state.appVersion}（已鎖定寫入）`;
+        pill.textContent = `⛔ GAS v${cloudVer || "?"} ≠ 最新 v${expectedVer || state.requiredGasVersion}（已鎖定寫入）`;
       }
     }
 
@@ -10789,7 +10790,7 @@
         }
         if (!code) return showToast("找不到 Code.gs 原始碼", true);
         await navigator.clipboard.writeText(code);
-        showToast(`📋 已複製最新版 Code.gs（v${state.appVersion || "4.4.2"}）！請貼入 Apps Script 並以「新版本」部署。`);
+        showToast(`📋 已複製最新版 Code.gs（v${state.requiredGasVersion || state.appVersion || "4.4.3"}）！請貼入 Apps Script 並以「新版本」部署。`);
       } catch (e) {
         showToast("複製失敗：" + e.message, true);
       }
@@ -10804,14 +10805,14 @@
         if (res.matched) {
           try {
             localStorage.setItem("bt_gas_version_unlocked", JSON.stringify({
-              version: res.cloud_gas_version || state.appVersion || "4.4.2",
+              version: res.cloud_gas_version || state.requiredGasVersion || "4.4.3",
               ts: Date.now(),
             }));
           } catch (_) {}
-          showToast(`✅ 驗證通過！雲端 GAS v${res.cloud_gas_version} 與主程式完全一致，已全站永久解鎖試算表寫入！`);
+          showToast(`✅ 驗證通過！雲端 GAS v${res.cloud_gas_version} 已為所需最新版本，已全站永久解鎖試算表寫入！`);
           await refreshSheetState();
         } else {
-          showToast(`⛔ 雲端目前仍為 v${res.cloud_gas_version || "未知"}（主程式需要 v${res.expected_gas_version}），請確認 GAS 部署時版本有選「新版本」！`, true);
+          showToast(`⛔ 雲端目前仍為 v${res.cloud_gas_version || "未知"}（需最新 GAS v${res.required_gas_version || res.expected_gas_version}），請確認 GAS 部署時版本有選「新版本」！`, true);
         }
       } catch (e) {
         showToast("驗證失敗：" + e.message, true);
@@ -10838,7 +10839,7 @@
         }
       }
       const cloudVer = String(syncObj.sheet_version || syncObj.cloud_gas_version || "").trim();
-      const expVer = String(syncObj.expected_gas_version || state.appVersion || "").trim();
+      const expVer = String(syncObj.required_gas_version || syncObj.expected_gas_version || state.requiredGasVersion || "").trim();
       const isLocked = Boolean(syncObj.gas_version_locked) || (Boolean(cloudVer) && Boolean(expVer) && cloudVer !== expVer);
 
       const pill = document.getElementById("btn-sync-pill");
@@ -12238,7 +12239,7 @@
     };
 
     window.startLocalDoujinAudit = async () => {
-      if (!confirm("確定啟動「🧹 本機背景分段校正哈密瓜／虎之穴書單」嗎？\n\n系統將先執行第 0 步離線大掃除，再背景每 10 本分段校正：\n• 自動剝除社團名尾端「(作品数:N)」雜訊並合併重複社團\n• 商業書系與 404 下架商業單行本（GA文庫、○○コミックス、メロンブックス 等）→ 清空社團、歸位一般實體書架\n• 同人本 → 過濾職稱偽作者並補齊繪師、覆蓋無遮罩 R18 封面並留存還原點\n\n啟動後可自由切換分頁，畫面將自動即時刷新！")) return;
+      if (!confirm("確定啟動「🧹 本機背景分段校正哈密瓜／虎之穴書單」嗎？\n\n系統將依序執行 3 步驟並即時存檔：\n• 第 0 步（離線大掃除）：剝除社團名「(作品数:N)」並合併重複社團，將 404 下架商業書系（GA文庫、○○コミックス、メロンブックス 等）歸位一般實體書架\n• 階段 1（商品頁校正）：逐頁過濾職稱偽作者、補齊繪師並覆蓋無遮罩 R18 封面\n• 階段 2（社團主頁反查）：針對仍空白繪師的社團（含舊書 404），自動向哈密瓜社團搜尋／社團主頁補齊繪師、社團 ID、Pixiv／X 連結與空白書籍作者！\n\n啟動後可自由切換分頁，畫面將自動即時刷新！")) return;
       try {
         const res = await api("/api/doujin/start_local_audit", { method: "POST" });
         if (res.audit) {

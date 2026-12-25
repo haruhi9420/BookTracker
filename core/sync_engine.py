@@ -254,6 +254,7 @@ class LocalFirstSyncEngine:
             "cloud_gas_version": cloud_ver,
             "sheet_version": cloud_ver,
             "expected_gas_version": exp_ver,
+            "required_gas_version": exp_ver,
             "gas_version_matched": matched,
             "gas_version_locked": bool(cloud_ver) and (not matched),
             "v4_compatible": is_gas_v4_compatible(cloud_ver) if cloud_ver else True,
@@ -477,7 +478,7 @@ class LocalFirstSyncEngine:
             )
             if ver_mismatch:
                 req_ver = self.expected_gas_version or "4.0.0"
-                msg = f"⛔ 雲端 Apps Script 版本（v{ver}）與主程式（v{req_ver}）不符，已鎖定雲端寫入改動（本機 {len(ops)} 筆修改已安全暫存，請先更新部署新版 Code.gs）"
+                msg = f"⛔ 雲端 Apps Script 版本（v{ver}）並非所需最新 GAS（v{req_ver}），已鎖定雲端寫入改動（本機 {len(ops)} 筆修改已安全暫存，請先更新部署新版 Code.gs）"
                 with self._lock:
                     self._state = "upgrade_required"
                     self._last_error = msg
