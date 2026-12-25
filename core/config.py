@@ -45,6 +45,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "reviewed_series": [],
     "normalized_ignored_groups": [],
     "book_category_overrides": {},
+    "series_category_overrides": {},
     "beta_photo": {
         "enabled": False,
         "lan_enabled": False,
@@ -436,6 +437,7 @@ PORTABLE_RULE_KEYS = (
     "reviewed_series",
     "normalized_ignored_groups",
     "book_category_overrides",
+    "series_category_overrides",
     "doujin_settings",
     "doujin_circles",
     "commercial_imprint_overrides",

@@ -127,10 +127,10 @@ from core.storage import LocalStorage
 from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible, is_gas_version_exact_match
 from core.tray import start_system_tray
 
-APP_VERSION = "4.6.0"
+APP_VERSION = "4.7.0"
 # 嚴格所需最新雲端 GAS 版號（獨立於 APP_VERSION：僅在 gas/Code.gs 實際有改動時才進版；
 # 兩端各自維持最新代號即可安全放行，不強迫未改 Code.gs 時也要同版號重貼！）
-REQUIRED_GAS_VERSION = "4.6.0"
+REQUIRED_GAS_VERSION = "4.7.0"
 
 # 背景長任務狀態（例如批量補齊舊書資訊）
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -3865,6 +3865,10 @@ def create_app() -> Flask:
 
         orig_url_snap = str((orig_row_snap or {}).get("連結") or "").strip()
         orig_isbn_snap = normalize_isbn(str((orig_row_snap or {}).get("ISBN") or orig_isbn))
+        if "book_category" in updates:
+            bc_val = str(updates.pop("book_category") or "").strip().lower()
+            base_note = str(updates.get("note") if "note" in updates else ((orig_row_snap or {}).get("備註") or ""))
+            updates["note"] = update_book_note_tags(base_note, book_category=("" if bc_val in ("", "auto") else bc_val))
         new_url_val = str(updates.get("url") if "url" in updates else orig_url_snap).strip()
         new_isbn_val = normalize_isbn(str(updates.get("isbn") if "isbn" in updates else orig_isbn_snap))
         new_title_val = str(updates.get("title") or orig_title or "").strip()
@@ -4260,7 +4264,7 @@ def create_app() -> Flask:
 
     @app.route("/api/sheet/batch_update_books", methods=["POST"])
     def api_sheet_batch_update_books():
-        """v3.0.0：單次請求批次更新多筆書籍的閱讀狀態／評分／書櫃位置／書況或任意欄位。"""
+        """v4.7.0：單次請求批次更新多筆書籍的分類／載體／閱讀進度／評分／書櫃／書況／出版社／作者／社團／系列名／版本等任意欄位。"""
         data = request.get_json(force=True) or {}
         sheet_type = str(data.get("sheet_type") or "purchased").strip().lower()
         items = data.get("items") or []
@@ -4268,8 +4272,21 @@ def create_app() -> Flask:
         rating = data.get("rating")
         location = data.get("location")
         condition = data.get("condition")
+        media_type = data.get("media_type")
+        book_category = data.get("book_category")
+        apply_series_category = bool(data.get("apply_series_category"))
+        publisher = data.get("publisher")
+        author = data.get("author")
+        circle = data.get("circle")
+        series_name = data.get("series_name")
+        edition = data.get("edition")
         if not items or not isinstance(items, list):
             return jsonify({"ok": False, "error": "請先勾選至少一本書籍"}), 400
+        if book_category is not None:
+            bc_norm = str(book_category).strip().lower()
+            if bc_norm not in ("", "auto", "novel", "manga", "doujin"):
+                return jsonify({"ok": False, "error": f"無效的書籍分類：{book_category}"}), 400
+            book_category = bc_norm
 
         state = storage.get_kv("sheet_state") or {}
         pre_rev = int(state.get("revision") or 0)
@@ -4277,21 +4294,38 @@ def create_app() -> Flask:
         rows = state.get(list_key) or []
         gas_items: List[Dict[str, Any]] = []
         revert_updates: List[Dict[str, Any]] = []
+        touched_book_ov_keys: List[str] = []
+        touched_series_names: List[str] = []
+
+        batch_col_map = (
+            ("note", "備註"),
+            ("read_status", "閱讀進度"),
+            ("rating", "個人評分"),
+            ("location", "書櫃位置"),
+            ("condition", "書況"),
+            ("media_type", "載體類型"),
+            ("circle", "社團"),
+            ("publisher", "出版社"),
+            ("author", "作者"),
+            ("series_name", "系列名"),
+            ("edition", "版本"),
+        )
 
         for it in items:
             if not isinstance(it, dict):
                 continue
+            rid_req = str(it.get("record_id") or "").strip()
             bk = str(it.get("book_key") or "").strip()
             ot = str(it.get("orig_title") or it.get("title") or "").strip()
             oi = normalize_isbn(str(it.get("orig_isbn") or it.get("isbn") or ""))
             cur_note = str(it.get("current_note") or "")
-            # 若前端未傳 current_note，從快取找到原本備註以確保保留 [電子書] 與 [借出:...]
             matched_row = None
             for r in rows:
+                rrid = str(r.get("系統ID") or "").strip()
                 rk = str(r.get("辨識鍵") or r.get("書名") or "").strip()
                 ri = normalize_isbn(str(r.get("ISBN") or ""))
                 rt = str(r.get("書名") or "").strip()
-                if (bk and rk == bk) or (oi and ri == oi) or (ot and rt == ot):
+                if (rid_req and rrid == rid_req) or (bk and rk == bk) or (oi and ri == oi) or (ot and rt == ot):
                     matched_row = r
                     if not cur_note:
                         cur_note = str(r.get("備註") or "")
@@ -4311,19 +4345,53 @@ def create_app() -> Flask:
                     if condition is not None:
                         updates["condition"] = str(condition).strip()
                 else:
-                    new_note = update_book_note_tags(
+                    cur_note = update_book_note_tags(
                         cur_note,
                         read_status=read_status,
                         rating=rating,
                         location=location,
                         condition=condition,
                     )
-                    updates["note"] = new_note
+                    updates["note"] = cur_note
+            if media_type is not None:
+                mt_val = str(media_type).strip()
+                if mt_val in ("實體書", "電子書", "實體+電子"):
+                    updates["media_type"] = mt_val
+            if publisher is not None:
+                updates["publisher"] = normalize_publisher(str(publisher).strip())
+            if author is not None:
+                updates["author"] = str(author).strip()
+            if circle is not None:
+                updates["circle"] = str(circle).strip()
+            if series_name is not None:
+                updates["series_name"] = str(series_name).strip()
+            if edition is not None:
+                ed_val = str(edition).strip()
+                if ed_val:
+                    updates["edition"] = ed_val
+            if book_category is not None:
+                base_note_for_cat = str(updates.get("note") if "note" in updates else cur_note)
+                updates["note"] = update_book_note_tags(
+                    base_note_for_cat,
+                    book_category=("" if book_category in ("", "auto") else book_category),
+                )
+                ov_key = rid_req or (str(matched_row.get("系統ID") or "").strip() if matched_row else "") or bk or ot
+                if ov_key:
+                    touched_book_ov_keys.append(ov_key)
+                ser_cand = (
+                    str(updates.get("series_name") or "").strip()
+                    or str(it.get("series_name") or "").strip()
+                    or (get_row_series_name(matched_row) if matched_row else "")
+                    or parse_book_title(ot).series_name
+                )
+                if ser_cand:
+                    touched_series_names.append(ser_cand)
             if not updates:
                 continue
+            final_rid = rid_req or (str(matched_row.get("系統ID") or "").strip() if matched_row else "")
             gas_items.append({
                 "sheet_type": sheet_type,
-                "record_id": str(it.get("record_id") or (matched_row.get("系統ID") if matched_row else "") or ""),
+                "record_id": final_rid,
                 "book_key": bk,
                 "orig_title": ot,
                 "orig_isbn": oi,
@@ -4331,14 +4399,14 @@ def create_app() -> Flask:
             })
             if matched_row is not None:
                 rev_u: Dict[str, Any] = {}
-                for uk, cname in (("note", "備註"), ("read_status", "閱讀進度"), ("rating", "個人評分"), ("location", "書櫃位置"), ("condition", "書況"), ("media_type", "載體類型"), ("circle", "社團")):
+                for uk, cname in batch_col_map:
                     if uk in updates:
                         rev_u[uk] = matched_row.get(cname, "")
                         matched_row[cname] = updates[uk]
                 if rev_u:
                     revert_updates.append({
                         "sheet_type": sheet_type,
-                        "record_id": str(matched_row.get("系統ID") or ""),
+                        "record_id": final_rid,
                         "book_key": bk,
                         "orig_title": ot,
                         "orig_isbn": oi,
@@ -4347,13 +4415,47 @@ def create_app() -> Flask:
 
         if not gas_items:
             return jsonify({"ok": False, "error": "沒有可更新的欄位"}), 400
+
+        # 同步更新本機與雲端分類偏好（單本覆寫＋可選系列預設分類，讓所有入口與手機端立即一致）
+        updated_cfg_ov: Dict[str, Any] = {}
+        if book_category is not None:
+            cfg_now = load_config()
+            b_ov = dict(cfg_now.get("book_category_overrides") or {})
+            s_ov = dict(cfg_now.get("series_category_overrides") or {})
+            for k in touched_book_ov_keys:
+                if book_category in ("", "auto"):
+                    b_ov.pop(k, None)
+                else:
+                    b_ov[k] = book_category
+            if apply_series_category:
+                for sn in set(touched_series_names):
+                    if book_category in ("", "auto"):
+                        s_ov.pop(sn, None)
+                    else:
+                        s_ov[sn] = book_category
+            saved_cfg = save_config({
+                "book_category_overrides": b_ov,
+                "series_category_overrides": s_ov,
+            })
+            updated_cfg_ov = {
+                "book_category_overrides": saved_cfg.get("book_category_overrides") or {},
+                "series_category_overrides": saved_cfg.get("series_category_overrides") or {},
+            }
+            if apply_series_category and get_gas().is_configured():
+                def _push_cat_rules_bg(snap_cfg=saved_cfg):
+                    try:
+                        get_gas().save_settings_backup(export_portable_rules(snap_cfg))
+                    except Exception:
+                        pass
+                threading.Thread(target=_push_cat_rules_bg, daemon=True).start()
+
         if _can_use_local_first(state, explicit=bool(data.get("local_first"))):
             _save_sheet_state_with_meta(state)
             if revert_updates:
                 sample_names = "、".join(x["orig_title"] for x in revert_updates[:3] if x.get("orig_title"))
                 _push_undo_snapshot(
                     op_type="batch_update",
-                    label=f"☑️ 批次更新 {len(revert_updates)} 本書籍標籤",
+                    label=f"🛠️ 批次修改 {len(revert_updates)} 本書籍屬性",
                     summary=sample_names + ("…" if len(revert_updates) > 3 else ""),
                     revert_updates=revert_updates,
                 )
@@ -4361,9 +4463,9 @@ def create_app() -> Flask:
                 "op": "batch_patch",
                 "sheet_type": sheet_type,
                 "items": gas_items,
-                "orig_title": f"批次更新 {len(gas_items)} 本",
+                "orig_title": f"批次修改 {len(gas_items)} 本",
             })
-            logger.success("試算表", "sheet.batch_update.local", f"⚡ 本機秒批次更新 {len(gas_items)} 本書籍（排隊同步雲端）")
+            logger.success("試算表", "sheet.batch_update.local", f"⚡ 本機秒批次更新 {len(gas_items)} 本書籍屬性（排隊同步雲端）")
             return jsonify({
                 "ok": True,
                 "local_first": True,
@@ -4371,6 +4473,7 @@ def create_app() -> Flask:
                 "result": {"updated": len(gas_items)},
                 "updated": len(gas_items),
                 "sync_status": sync_engine.get_status(),
+                **updated_cfg_ov,
             })
 
         try:
@@ -4382,13 +4485,13 @@ def create_app() -> Flask:
                 sample_names = "、".join(x["orig_title"] for x in revert_updates[:3] if x.get("orig_title"))
                 _push_undo_snapshot(
                     op_type="batch_update",
-                    label=f"☑️ 批次更新 {len(revert_updates)} 本書籍標籤",
+                    label=f"🛠️ 批次修改 {len(revert_updates)} 本書籍屬性",
                     summary=sample_names + ("…" if len(revert_updates) > 3 else ""),
                     revert_updates=revert_updates,
                 )
             threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
             logger.success("試算表", "sheet.batch_update", f"批次更新完成：{res.get('updated', len(gas_items))} 本書籍")
-            return jsonify({"ok": True, "result": res, "updated": res.get("updated", len(gas_items))})
+            return jsonify({"ok": True, "result": res, "updated": res.get("updated", len(gas_items)), **updated_cfg_ov})
         except GasClientError as exc:
             reconcile = _reconcile_after_write_error(get_gas(), pre_rev, f"批次更新 {len(gas_items)} 本書籍")
             logger.error("試算表", "sheet.batch_update_fail", f"批次更新失敗：{exc}", reconcile.get("message", ""))
@@ -7267,22 +7370,49 @@ def create_app() -> Flask:
 
     @app.route("/api/books/category_override", methods=["POST"])
     def api_book_category_override():
-        """v4.2.0：為單筆書籍手動指定藏書書架類別（novel / manga / doujin，或空字串恢復自動判定）。"""
+        """v4.7.0：為單筆、多筆或整個系列手動指定藏書類別（novel / manga / doujin，或空字串/auto恢復自動判定），並同步背景備份至雲端。"""
         data = request.get_json(force=True) or {}
-        key = str(data.get("key") or data.get("record_id") or data.get("book_key") or "").strip()
+        keys = data.get("keys")
+        single_key = str(data.get("key") or data.get("record_id") or data.get("book_key") or "").strip()
+        series_names = data.get("series_names")
+        single_series = str(data.get("series_name") or "").strip()
         cat = str(data.get("category") or "").strip().lower()
-        if not key:
-            return jsonify({"ok": False, "error": "缺少書籍識別鍵"}), 400
+        key_list = [str(k).strip() for k in (keys if isinstance(keys, list) else []) if str(k).strip()]
+        if single_key and single_key not in key_list:
+            key_list.append(single_key)
+        ser_list = [str(s).strip() for s in (series_names if isinstance(series_names, list) else []) if str(s).strip()]
+        if single_series and single_series not in ser_list:
+            ser_list.append(single_series)
+        if not key_list and not ser_list:
+            return jsonify({"ok": False, "error": "缺少書籍識別鍵或系列名稱"}), 400
         if cat not in ("", "auto", "novel", "manga", "doujin"):
             return jsonify({"ok": False, "error": f"無效的藏書類別：{cat}"}), 400
         cfg = load_config()
         ov = dict(cfg.get("book_category_overrides") or {})
-        if cat in ("", "auto"):
-            ov.pop(key, None)
-        else:
-            ov[key] = cat
-        saved = save_config({"book_category_overrides": ov})
-        return jsonify({"ok": True, "book_category_overrides": saved.get("book_category_overrides") or {}})
+        sov = dict(cfg.get("series_category_overrides") or {})
+        for k in key_list:
+            if cat in ("", "auto"):
+                ov.pop(k, None)
+            else:
+                ov[k] = cat
+        for s in ser_list:
+            if cat in ("", "auto"):
+                sov.pop(s, None)
+            else:
+                sov[s] = cat
+        saved = save_config({"book_category_overrides": ov, "series_category_overrides": sov})
+        if get_gas().is_configured():
+            def _bg_sync_ov(sc=saved):
+                try:
+                    get_gas().save_settings_backup(export_portable_rules(sc))
+                except Exception:
+                    pass
+            threading.Thread(target=_bg_sync_ov, daemon=True).start()
+        return jsonify({
+            "ok": True,
+            "book_category_overrides": saved.get("book_category_overrides") or {},
+            "series_category_overrides": saved.get("series_category_overrides") or {},
+        })
 
     @app.route("/api/covers/override", methods=["POST"])
     def api_cover_override():

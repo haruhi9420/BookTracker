@@ -3161,6 +3161,86 @@
       border: 1px solid rgba(128, 128, 128, 0.4);
       display: inline-block;
     }
+
+    /* ── v4.7.0 書架多選模式與統一批次修改屬性視窗 ── */
+    .shelf-card.is-selected {
+      border-color: var(--primary) !important;
+      box-shadow: 0 0 0 2.5px var(--primary), 0 10px 24px rgba(0, 0, 0, 0.35) !important;
+      transform: translateY(-2px);
+    }
+    .shelf-sel-mark {
+      position: absolute;
+      top: 6px;
+      left: 6px;
+      z-index: 6;
+      width: 22px;
+      height: 22px;
+      border-radius: 999px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.78rem;
+      font-weight: 900;
+      border: 2px solid rgba(255, 255, 255, 0.85);
+      background: rgba(15, 23, 42, 0.72);
+      color: transparent;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+      pointer-events: none;
+    }
+    .shelf-card.is-selected .shelf-sel-mark {
+      background: var(--primary);
+      border-color: var(--primary-fg);
+      color: var(--primary-fg);
+    }
+    .shelf-batch-bar {
+      display: none;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 7px;
+      margin-bottom: 10px;
+      padding: 9px 12px;
+      border-radius: 12px;
+      border: 1.5px solid var(--primary);
+      background: var(--primary-soft);
+    }
+    .be-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px 14px;
+    }
+    @media (max-width: 640px) {
+      .be-grid { grid-template-columns: 1fr; }
+    }
+    .be-field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 8px 10px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface-inset);
+    }
+    .be-field.full { grid-column: 1 / -1; }
+    .be-field-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 0.78rem;
+      font-weight: 800;
+      color: var(--text-2);
+    }
+    .be-opt-chk {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      color: var(--primary);
+      cursor: pointer;
+    }
+    .be-field input[type="text"],
+    .be-field select { width: 100%; }
   </style>
 </head>
 <body>
@@ -3169,7 +3249,7 @@
       <div class="header-top-row">
         <div class="brand" style="margin-bottom:0;">
           📚 BookTracker 追書小幫手
-          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v4.6.0</span>
+          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v4.7.0</span>
         </div>
         <div class="header-actions" style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
           <select id="sel-theme-style" class="theme-style-sel" onchange="setThemeStyle(this.value, true)" title="自由切換 4 套商業級網站視覺風格（自動記憶）">
@@ -3526,9 +3606,10 @@
           <button type="button" class="btn btn-sm" onclick="openUndoHistoryModal()" title="檢視本機最近 15 筆快照與試算表雲端回滾庫，一鍵救回誤刪書籍">♻️ 還原最近操作</button>
           <button type="button" class="btn btn-warn btn-sm" onclick="openManualBookModal()">✍️ 手動錄入（會場／同人）</button>
         </div>
-        <div id="wl-batch-bar" class="toolbar" style="display:none;margin-bottom:8px;gap:8px;padding:8px 12px;border-radius:10px;border:1.5px solid rgba(59,130,246,0.55);background:rgba(37,99,235,0.12);">
+        <div id="wl-batch-bar" class="toolbar" style="display:none;margin-bottom:8px;gap:8px;padding:8px 12px;border-radius:10px;border:1.5px solid var(--primary);background:var(--primary-soft);">
           <span id="wl-sel-count" style="font-size:0.83rem;color:var(--link);font-weight:800;">已勾選 0 本</span>
           <button id="btn-transfer-selected" class="btn btn-success btn-sm">📦 轉移至「已購買清單(新)」</button>
+          <button type="button" id="btn-wl-batch-edit" class="btn btn-sm btn-primary" onclick="openBatchEditFromWishlist()" title="一次批次修改勾選待購書的分類／出版社／作者／社團／系列名／版本等屬性">🛠️ 批次修改屬性</button>
           <button type="button" id="btn-wl-batch-move" class="btn btn-sm" title="一次將勾選的待購書轉至實體／電子書分頁">⇄ 批次互轉</button>
           <button type="button" id="btn-wl-batch-del" class="btn btn-sm btn-danger" title="一次移除勾選的待購書籍">🗑️ 批次移除</button>
         </div>
@@ -3603,7 +3684,13 @@
           <button type="button" class="btn btn-warn btn-sm" onclick="openManualBookModal()">✍️ 手動錄入</button>
         </div>
         <div class="toolbar" style="margin-bottom:8px;gap:6px;padding:7px 10px;border-radius:10px;border:1px solid var(--border);background:var(--surface-inset);">
-          <span style="font-size:0.78rem;color:var(--muted);font-weight:700;">📖 閱讀狀態快篩：</span>
+          <span style="font-size:0.78rem;color:var(--muted);font-weight:700;">🏷️ 分類：</span>
+          <button type="button" class="wl-rel-pill active-all pur-cat-pill" data-cat="all">全部</button>
+          <button type="button" class="wl-rel-pill pur-cat-pill" data-cat="novel">📖 小說</button>
+          <button type="button" class="wl-rel-pill pur-cat-pill" data-cat="manga">💬 漫畫</button>
+          <button type="button" class="wl-rel-pill pur-cat-pill" data-cat="doujin">🎨 同人</button>
+          <span style="color:var(--border-strong);">｜</span>
+          <span style="font-size:0.78rem;color:var(--muted);font-weight:700;">📖 閱讀：</span>
           <button type="button" class="wl-rel-pill active-all pur-read-pill" data-read="all">全部</button>
           <button type="button" class="wl-rel-pill pur-read-pill" data-read="unread">📕 未看</button>
           <button type="button" class="wl-rel-pill pur-read-pill" data-read="reading">📖 閱讀中</button>
@@ -3611,9 +3698,10 @@
           <div class="spacer"></div>
           <span id="pur-batch-actions" style="display:none;align-items:center;gap:6px;flex-wrap:wrap;">
             <span id="pur-sel-count" style="font-size:0.79rem;color:var(--link);font-weight:800;">已勾選 0 本</span>
+            <button type="button" id="btn-pur-batch-edit" class="btn btn-sm btn-primary" onclick="openBatchEditFromPurchased()" title="一次批次修改勾選書籍的分類／載體／閱讀／書櫃／書況／評分／系列名／出版社／作者／社團／版本">🛠️ 批次修改屬性</button>
             <button type="button" class="btn btn-sm btn-success" onclick="batchSetPurchasedRead('read')">✅ 批次已讀</button>
             <button type="button" class="btn btn-sm" onclick="batchSetPurchasedRead('unread')">📕 批次未看</button>
-            <button type="button" class="btn btn-sm btn-primary" onclick="batchSetPurchasedLocation()">🗄️ 批次設書櫃</button>
+            <button type="button" class="btn btn-sm" onclick="batchSetPurchasedLocation()">🗄️ 批次設書櫃</button>
           </span>
         </div>
         <div id="purchased-count-label" style="font-size:0.82rem;color:var(--muted);margin-bottom:8px;"></div>
@@ -3670,8 +3758,20 @@
           <button type="button" class="shelf-cat-tab" data-cat="manga" onclick="setBookshelfCategory('manga')">💬 漫畫 <span class="cat-cnt" id="shelf-cnt-manga">0</span></button>
           <button type="button" class="shelf-cat-tab" data-cat="doujin" onclick="setBookshelfCategory('doujin')">🎨 同人本 <span class="cat-cnt" id="shelf-cnt-doujin">0</span></button>
           <div class="spacer"></div>
+          <button type="button" id="btn-shelf-select-mode" class="btn btn-sm" onclick="toggleShelfSelectMode()" title="開啟書架批次多選：直接看封面點選多本或整套書，一次批次修改分類、書櫃、閱讀、出版社等屬性">☑️ 批次多選</button>
           <button type="button" id="btn-shelf-missing-cover" class="btn btn-sm" onclick="toggleShelfMissingCoverOnly()" title="一鍵篩選出目前還沒有封面圖的書籍，方便逐本點開補圖">🖼️ 僅顯示缺封面</button>
           <button type="button" id="btn-shelf-safe-mode" class="btn btn-sm" onclick="toggleShelfSafeMode()" title="安全瀏覽模式：自動模糊限制級 (限) 與同人本封面防社死">🙈 安全模式：關</button>
+        </div>
+        <div id="shelf-batch-bar" class="shelf-batch-bar">
+          <strong id="shelf-sel-summary" style="font-size:0.83rem;color:var(--primary);">☑️ 批次多選中：已選 0 本（點擊書封或套書卡即可勾選）</strong>
+          <div class="spacer"></div>
+          <button type="button" class="btn btn-sm" onclick="selectAllShelfFiltered()">✅ 全選目前篩選</button>
+          <button type="button" class="btn btn-sm" onclick="clearShelfSelection()">🧹 清空選取</button>
+          <button type="button" class="btn btn-sm" onclick="quickBatchShelfCategory('novel')" title="將選取書籍與對應系列一鍵歸類為輕小說（全入口與手機同步）">📖 轉輕小說</button>
+          <button type="button" class="btn btn-sm" onclick="quickBatchShelfCategory('manga')" title="將選取書籍與對應系列一鍵歸類為漫畫（全入口與手機同步）">💬 轉漫畫</button>
+          <button type="button" class="btn btn-sm" onclick="quickBatchShelfCategory('doujin')" title="將選取書籍與對應系列一鍵歸類為同人本（全入口與手機同步）">🎨 轉同人</button>
+          <button type="button" id="btn-shelf-batch-edit" class="btn btn-sm btn-primary" onclick="openBatchEditFromBookshelf()">🛠️ 批次修改屬性</button>
+          <button type="button" class="btn btn-sm" onclick="toggleShelfSelectMode(false)">✕ 結束多選</button>
         </div>
 
         <div class="toolbar" style="margin-bottom:6px;gap:8px;">
@@ -5281,10 +5381,158 @@
   <div id="shelf-series-modal" class="modal-backdrop">
     <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:860px;width:95%;max-height:90vh;overflow-y:auto;padding:18px 22px;">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">
-        <h3 id="ssm-title" style="margin:0;color:#93c5fd;">📚 套書收藏明細</h3>
+        <h3 id="ssm-title" style="margin:0;color:var(--primary);">📚 套書收藏明細</h3>
         <button type="button" class="btn btn-sm" onclick="document.getElementById('shelf-series-modal').classList.remove('open')">關閉</button>
       </div>
+      <div id="ssm-batch-bar" class="toolbar" style="margin-bottom:10px;padding:8px 10px;border-radius:10px;border:1px solid var(--border);background:var(--surface-inset);gap:6px;">
+        <span style="font-size:0.78rem;color:var(--muted);font-weight:700;">🏷️ 整套同步分類：</span>
+        <button type="button" class="btn btn-sm" onclick="quickSeriesDrawerCategory('novel')">📖 整套轉輕小說</button>
+        <button type="button" class="btn btn-sm" onclick="quickSeriesDrawerCategory('manga')">💬 整套轉漫畫</button>
+        <button type="button" class="btn btn-sm" onclick="quickSeriesDrawerCategory('doujin')">🎨 整套轉同人本</button>
+        <button type="button" class="btn btn-sm" onclick="quickSeriesDrawerCategory('auto')">🤖 恢復自動</button>
+        <div class="spacer"></div>
+        <button type="button" class="btn btn-sm btn-primary" onclick="openBatchEditFromSeriesDrawer()">🛠️ 整套批次修改屬性</button>
+      </div>
       <div id="ssm-grid" class="shelf-wall sz-sm"></div>
+    </div>
+  </div>
+
+  <!-- v4.7.0 統一多選批次修改屬性視窗（適用書架／已購買／待購買／套書彈窗） -->
+  <div id="batch-edit-modal" class="modal-backdrop">
+    <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:760px;width:95%;max-height:92vh;overflow-y:auto;padding:18px 22px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+        <h3 style="margin:0;color:var(--primary);">🛠️ 批次修改書籍屬性（全入口與手機同步）</h3>
+        <button type="button" class="btn btn-sm" onclick="document.getElementById('batch-edit-modal').classList.remove('open')">關閉</button>
+      </div>
+      <div id="be-target-summary" style="font-size:0.83rem;color:var(--text-2);margin-bottom:10px;padding:8px 11px;border-radius:9px;border:1px solid var(--border);background:var(--surface-inset);">
+        已選取 0 本書籍
+      </div>
+      <div style="font-size:0.77rem;color:var(--muted);margin-bottom:10px;">
+        💡 僅會變更下方您明確選擇或勾選「套用變更」的欄位；未選擇者將 <strong>100% 維持原樣</strong>，送出後自動留存 1 筆還原點可隨時復原。
+      </div>
+      <div class="be-grid">
+        <div class="be-field full">
+          <div class="be-field-head">
+            <span>🏷️ 書籍分類（書架／已購／待購／手機端同步生效）</span>
+          </div>
+          <select id="be-category">
+            <option value="">— 維持原樣不變更 —</option>
+            <option value="novel">📖 輕小說</option>
+            <option value="manga">💬 漫畫</option>
+            <option value="doujin">🎨 同人本</option>
+            <option value="auto">🤖 清除指定（恢復自動判定）</option>
+          </select>
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:0.78rem;color:var(--text-2);margin-top:4px;cursor:pointer;">
+            <input type="checkbox" id="be-cat-series" checked />
+            <span>同時記住這些系列的預設分類（未來新購入同系列續集也會自動歸類並同步至手機）</span>
+          </label>
+        </div>
+
+        <div class="be-field">
+          <div class="be-field-head"><span>📦 載體類型</span></div>
+          <select id="be-media-type">
+            <option value="">— 維持原樣不變更 —</option>
+            <option value="實體書">📦 實體書</option>
+            <option value="電子書">📱 電子書</option>
+            <option value="實體+電子">📦+📱 實體+電子（雙版本）</option>
+          </select>
+        </div>
+
+        <div class="be-field" id="be-read-wrap">
+          <div class="be-field-head"><span>📖 閱讀進度</span></div>
+          <select id="be-read-status">
+            <option value="">— 維持原樣不變更 —</option>
+            <option value="unread">📕 未看</option>
+            <option value="reading">📖 閱讀中</option>
+            <option value="read">✅ 已讀</option>
+          </select>
+        </div>
+
+        <div class="be-field" id="be-rating-wrap">
+          <div class="be-field-head"><span>⭐ 星等評分</span></div>
+          <select id="be-rating">
+            <option value="">— 維持原樣不變更 —</option>
+            <option value="5">★★★★★ (5 星)</option>
+            <option value="4">★★★★ (4 星)</option>
+            <option value="3">★★★ (3 星)</option>
+            <option value="2">★★ (2 星)</option>
+            <option value="1">★ (1 星)</option>
+            <option value="0">清除評分</option>
+          </select>
+        </div>
+
+        <div class="be-field" id="be-loc-wrap">
+          <div class="be-field-head">
+            <span>🗄️ 書櫃收納位置</span>
+            <label class="be-opt-chk"><input type="checkbox" id="be-chk-loc" /> 套用變更</label>
+          </div>
+          <input type="text" id="be-location" placeholder="例：A櫃-3層（勾選並留空＝清空）" oninput="document.getElementById('be-chk-loc').checked=true" />
+        </div>
+
+        <div class="be-field" id="be-cond-wrap">
+          <div class="be-field-head">
+            <span>✨ 書況標籤</span>
+            <label class="be-opt-chk"><input type="checkbox" id="be-chk-cond" /> 套用變更</label>
+          </div>
+          <input type="text" id="be-condition" placeholder="例：全新未拆／近全新（留空＝清空）" oninput="document.getElementById('be-chk-cond').checked=true" />
+          <div class="bv-chips">
+            <button type="button" class="bv-chip" onclick="document.getElementById('be-condition').value='全新未拆';document.getElementById('be-chk-cond').checked=true;">全新未拆</button>
+            <button type="button" class="bv-chip" onclick="document.getElementById('be-condition').value='近全新';document.getElementById('be-chk-cond').checked=true;">近全新</button>
+            <button type="button" class="bv-chip" onclick="document.getElementById('be-condition').value='良好';document.getElementById('be-chk-cond').checked=true;">良好</button>
+          </div>
+        </div>
+
+        <div class="be-field">
+          <div class="be-field-head">
+            <span>📂 獨立系列名（X 欄）</span>
+            <label class="be-opt-chk"><input type="checkbox" id="be-chk-series" /> 套用變更</label>
+          </div>
+          <input type="text" id="be-series" placeholder="批次歸併至同一系列名（書架即時合併）" oninput="document.getElementById('be-chk-series').checked=true" />
+        </div>
+
+        <div class="be-field">
+          <div class="be-field-head">
+            <span>🏢 出版社</span>
+            <label class="be-opt-chk"><input type="checkbox" id="be-chk-pub" /> 套用變更</label>
+          </div>
+          <input type="text" id="be-publisher" placeholder="例：東立／台灣角川／青文" oninput="document.getElementById('be-chk-pub').checked=true" />
+        </div>
+
+        <div class="be-field">
+          <div class="be-field-head">
+            <span>✍️ 作者</span>
+            <label class="be-opt-chk"><input type="checkbox" id="be-chk-author" /> 套用變更</label>
+          </div>
+          <input type="text" id="be-author" placeholder="批次統一作者名稱" oninput="document.getElementById('be-chk-author').checked=true" />
+        </div>
+
+        <div class="be-field">
+          <div class="be-field-head">
+            <span>🎨 同人社團</span>
+            <label class="be-opt-chk"><input type="checkbox" id="be-chk-circle" /> 套用變更</label>
+          </div>
+          <input type="text" id="be-circle" placeholder="批次填入或清空社團名稱" oninput="document.getElementById('be-chk-circle').checked=true" />
+        </div>
+
+        <div class="be-field">
+          <div class="be-field-head">
+            <span>🏷️ 版本標籤</span>
+            <label class="be-opt-chk"><input type="checkbox" id="be-chk-edition" /> 套用變更</label>
+          </div>
+          <input type="text" id="be-edition" placeholder="例：普通版／首刷限定版／同人誌" oninput="document.getElementById('be-chk-edition').checked=true" />
+          <div class="bv-chips">
+            <button type="button" class="bv-chip" onclick="document.getElementById('be-edition').value='普通版';document.getElementById('be-chk-edition').checked=true;">普通版</button>
+            <button type="button" class="bv-chip" onclick="document.getElementById('be-edition').value='首刷限定版';document.getElementById('be-chk-edition').checked=true;">首刷限定版</button>
+            <button type="button" class="bv-chip" onclick="document.getElementById('be-edition').value='特裝版';document.getElementById('be-chk-edition').checked=true;">特裝版</button>
+            <button type="button" class="bv-chip" onclick="document.getElementById('be-edition').value='同人誌';document.getElementById('be-chk-edition').checked=true;">同人誌</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="toolbar" style="margin-top:14px;justify-content:flex-end;">
+        <button type="button" class="btn" onclick="document.getElementById('batch-edit-modal').classList.remove('open')">取消</button>
+        <button type="button" id="btn-be-submit" class="btn btn-primary" onclick="submitUnifiedBatchEdit()">💾 套用批次變更</button>
+      </div>
     </div>
   </div>
 
@@ -6848,8 +7096,12 @@
           ? ` <span class="badge ${rm.daysLeft <= 7 || isSpec ? "badge-countdown-hot" : "badge-purple"}" title="尚未到發售日（${esc(rm.dateStr)}）">⏰ 剩 ${rm.daysLeft} 天發售</span>`
           : (rm.isToday ? ` <span class="badge badge-danger-solid">🔥 今日新發售</span>` : "");
         const dispW = formatDoujinDisplayTitleJs(r);
+        const wCat = classifyBookShelfCategory(r, r._tags || extractRowAttrsJs(r));
+        const wCatChip = wCat === "novel"
+          ? `<span class="shelf-cat-chip novel">小說</span>`
+          : (wCat === "doujin" ? `<span class="shelf-cat-chip doujin">同人</span>` : `<span class="shelf-cat-chip manga">漫畫</span>`);
         const signPillW = (dispW.isSigned && dispW.changed) ? `<span class="badge badge-amber" style="font-size:0.66rem;padding:1px 5px;margin-right:3px;" title="${esc(r["書名"])}">✍️ 簽名</span>` : "";
-        const titleCell = mediaPill + signPillW + (r["連結"] ? `<a href="${esc(r["連結"])}" target="_blank" title="${esc(r["書名"])}">${esc(dispW.text)}</a>` : `<span title="${esc(r["書名"])}">${esc(dispW.text)}</span>`)
+        const titleCell = mediaPill + wCatChip + signPillW + (r["連結"] ? `<a href="${esc(r["連結"])}" target="_blank" title="${esc(r["書名"])}">${esc(dispW.text)}</a>` : `<span title="${esc(r["書名"])}">${esc(dispW.text)}</span>`)
           + relBadge
           + (isEbookTab ? buildEbookStoreLinksHtml(r["書名"]) : "");
         return `
@@ -7062,11 +7314,14 @@
       const mRate = raw.match(/\[★([1-5])\]/);
       const mLoc = raw.match(/\[櫃:([^\]]+)\]/);
       const mCond = raw.match(/\[書況:([^\]]+)\]/);
+      const mCat = raw.match(/\[分類:(輕小說|小說|漫畫|同人本|同人)\]/);
+      const catMap = { "輕小說": "novel", "小說": "novel", "漫畫": "manga", "同人本": "doujin", "同人": "doujin" };
       return {
         read_status: mRead ? (readMap[mRead[1]] || "") : "",
         rating: mRate ? parseInt(mRate[1], 10) : 0,
         location: mLoc ? mLoc[1].trim() : "",
         condition: mCond ? mCond[1].trim() : "",
+        book_category: mCat ? (catMap[mCat[1]] || "") : "",
       };
     }
 
@@ -7092,6 +7347,11 @@
         s = s.replace(/\[書況:[^\]]+\]/g, "");
         const cond = String(patch.condition || "").replace(/[\[\]]/g, "").trim();
         if (cond) s = `${s} [書況:${cond}]`.trim();
+      }
+      if (patch.book_category !== undefined) {
+        s = s.replace(/\[分類:(?:輕小說|小說|漫畫|同人本|同人)\]/g, "");
+        const catCn = { novel: "輕小說", manga: "漫畫", doujin: "同人本" }[String(patch.book_category || "").trim().toLowerCase()] || "";
+        if (catCn) s = `${s} [分類:${catCn}]`.trim();
       }
       return s.replace(/\s+/g, " ").trim();
     }
@@ -7142,7 +7402,7 @@
       } else if (lendOld) {
         loan = lendOld;
       }
-      return { mediaType, read_status: readStatus, rating, location, condition, circle, loan };
+      return { mediaType, read_status: readStatus, rating, location, condition, circle, loan, book_category: nt.book_category || "" };
     }
 
     window.openEditBookModal = (sheetType, idx, directRowObj) => {
@@ -7201,7 +7461,7 @@
       if (catEl) {
         const ovMap = (state.config && state.config.book_category_overrides) || {};
         const ovKey = String(r["系統ID"] || r["辨識鍵"] || r["書名"] || "");
-        catEl.value = ovMap[ovKey] || "auto";
+        catEl.value = attrs.book_category || ovMap[ovKey] || "auto";
         state._editCtx.orig_cat_override = catEl.value;
       }
       document.getElementById("eb-read-status").value = attrs.read_status || "";
@@ -7215,7 +7475,7 @@
       document.getElementById("eb-store").value = r["書店來源"] || "";
       document.getElementById("eb-isbn").value = r["ISBN"] || "";
       document.getElementById("eb-url").value = r["連結"] || "";
-      document.getElementById("eb-note").value = r["備註"] || "";
+      document.getElementById("eb-note").value = String(r["備註"] || "").replace(/\[分類:(?:輕小說|小說|漫畫|同人本|同人)\]/g, "").trim();
       document.getElementById("edit-book-modal").classList.add("open");
     };
 
@@ -7245,6 +7505,11 @@
           condition: condVal,
         });
       }
+      const catElSave = document.getElementById("eb-category");
+      const nextCatVal = catElSave ? (catElSave.value || "auto") : "auto";
+      finalNote = updateBookNoteTagsJs(finalNote, {
+        book_category: nextCatVal === "auto" ? "" : nextCatVal,
+      });
       const updates = {
         title,
         series_name: (document.getElementById("eb-series")?.value || "").trim(),
@@ -7915,6 +8180,10 @@
           return rs === readFilter;
         });
       }
+      const catFilter = state.purchasedCatFilter || "all";
+      if (catFilter !== "all") {
+        source = source.filter(r => classifyBookShelfCategory(r, r._tags || extractRowAttrsJs(r)) === catFilter);
+      }
 
       const kw = (document.getElementById("purchased-search").value || "").trim().toLowerCase();
       let rows = kw ? source.filter(r => (r._searchHay || "").includes(kw)) : source.slice();
@@ -7958,8 +8227,12 @@
         const cirBadge = r._tags.circle ? `<span class="badge" style="background:rgba(236,72,153,0.18);color:#fbcfe8;border:1px solid rgba(236,72,153,0.4);">🎨 ${esc(r._tags.circle)}</span>` : "";
         const metaRow = `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;align-items:center;">${rsBadge}${starBadge}${locBadge}${condBadge}${cirBadge}${lendBadge}</div>`;
         const dispP = formatDoujinDisplayTitleJs(r);
+        const pCat = classifyBookShelfCategory(r, r._tags || extractRowAttrsJs(r));
+        const pCatChip = pCat === "novel"
+          ? `<span class="shelf-cat-chip novel">小說</span>`
+          : (pCat === "doujin" ? `<span class="shelf-cat-chip doujin">同人</span>` : `<span class="shelf-cat-chip manga">漫畫</span>`);
         const signPillP = (dispP.isSigned && dispP.changed) ? `<span class="badge badge-amber" style="font-size:0.66rem;padding:1px 5px;margin-right:3px;" title="${esc(r["書名"])}">✍️ 簽名</span>` : "";
-        const titleCell = signPillP + (r["連結"] ? `<a href="${esc(r["連結"])}" target="_blank" title="${esc(r["書名"])}">${esc(dispP.text)}</a>` : `<span title="${esc(r["書名"])}">${esc(dispP.text)}</span>`) + metaRow;
+        const titleCell = pCatChip + signPillP + (r["連結"] ? `<a href="${esc(r["連結"])}" target="_blank" title="${esc(r["書名"])}">${esc(dispP.text)}</a>` : `<span title="${esc(r["書名"])}">${esc(dispP.text)}</span>`) + metaRow;
         const vipBtn = `<button type="button" class="qa-btn qa-vip ${vipInfo.isVip ? "on" : ""}" onclick="openPurchasedVipPicker(${i})" title="將此已購書的系列或作者加入特別關注">${vipInfo.isVip ? "👑 已關注" : "👑 特別關注"}</button>`;
         const lendBtn = r._lend
           ? `<button type="button" class="row-act-btn act-lend on" onclick="toggleLendPurchasedRow(${i})" title="標記已歸還">📥 歸還</button>`
@@ -8026,14 +8299,222 @@
       } catch (e) { showToast("更新閱讀狀態失敗：" + e.message, true); }
     };
 
+    function _rowToBatchItem(r) {
+      return {
+        record_id: String(r["系統ID"] || ""),
+        book_key: String(r["辨識鍵"] || r["書名"] || ""),
+        orig_title: String(r["書名"] || ""),
+        orig_isbn: String(r["ISBN"] || ""),
+        current_note: String(r["備註"] || ""),
+        series_name: getRowSeriesNameJs(r),
+      };
+    }
+
     function _getCheckedPurchasedItems() {
       const out = [];
       document.querySelectorAll(".pur-row-chk:checked").forEach(chk => {
         const r = (state._purchasedRendered || [])[parseInt(chk.dataset.idx, 10)];
-        if (r) out.push({ book_key: String(r["辨識鍵"] || r["書名"] || ""), orig_title: String(r["書名"] || ""), orig_isbn: String(r["ISBN"] || ""), current_note: String(r["備註"] || "") });
+        if (r) out.push(_rowToBatchItem(r));
       });
       return out;
     }
+
+    function _getCheckedWishlistItems() {
+      const out = [];
+      document.querySelectorAll(".wl-buy-chk:checked").forEach(chk => {
+        const r = (state._wishlistRendered || [])[parseInt(chk.dataset.idx, 10)];
+        if (r) out.push(_rowToBatchItem(r));
+      });
+      return out;
+    }
+
+    window.openUnifiedBatchEditModal = (sheetType, items, titleHint) => {
+      if (!items || !items.length) return showToast("請先選取至少一本書籍", true);
+      state._batchEditCtx = { sheetType, items };
+      const sheetLbls = { purchased: "📚 已購買清單／書架", physical: "📦 實體待購買清單", ebook: "📱 電子書待購買清單" };
+      const previewTitles = items.slice(0, 3).map(x => `《${x.orig_title}》`).join("、") + (items.length > 3 ? ` 等共 ${items.length} 本` : "");
+      const sumEl = document.getElementById("be-target-summary");
+      if (sumEl) {
+        sumEl.innerHTML = `<strong>${esc(titleHint || sheetLbls[sheetType] || sheetType)}</strong> ｜ 共選取 <strong>${items.length}</strong> 本：${esc(previewTitles)}`;
+      }
+      const isPur = (sheetType === "purchased");
+      ["be-read-wrap", "be-rating-wrap", "be-loc-wrap", "be-cond-wrap"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.style.display = isPur ? "flex" : "none";
+      });
+      ["be-category", "be-media-type", "be-read-status", "be-rating"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.value = "";
+      });
+      const catSerChk = document.getElementById("be-cat-series");
+      if (catSerChk) catSerChk.checked = true;
+      [
+        ["be-chk-loc", "be-location"],
+        ["be-chk-cond", "be-condition"],
+        ["be-chk-series", "be-series"],
+        ["be-chk-pub", "be-publisher"],
+        ["be-chk-author", "be-author"],
+        ["be-chk-circle", "be-circle"],
+        ["be-chk-edition", "be-edition"],
+      ].forEach(([cid, iid]) => {
+        const c = document.getElementById(cid);
+        const inp = document.getElementById(iid);
+        if (c) c.checked = false;
+        if (inp) inp.value = "";
+      });
+      document.getElementById("batch-edit-modal").classList.add("open");
+    };
+
+    window.openBatchEditFromPurchased = () => {
+      const items = _getCheckedPurchasedItems();
+      openUnifiedBatchEditModal("purchased", items, "📚 已購買清單勾選批次修改");
+    };
+    window.openBatchEditFromWishlist = () => {
+      const items = _getCheckedWishlistItems();
+      const st = state.activeWishlistTab === "ebook" ? "ebook" : "physical";
+      openUnifiedBatchEditModal(st, items, st === "ebook" ? "📱 電子書待購買批次修改" : "📦 實體待購買批次修改");
+    };
+    window.openBatchEditFromSeriesDrawer = () => {
+      const items = (state._drawerItems || []).map(x => _rowToBatchItem(x.r));
+      const gName = state._drawerGroupName || "整套系列";
+      document.getElementById("shelf-series-modal")?.classList.remove("open");
+      openUnifiedBatchEditModal("purchased", items, `📚 整套系列批次修改：${gName}`);
+    };
+
+    window.submitUnifiedBatchEdit = async () => {
+      const ctx = state._batchEditCtx;
+      if (!ctx || !ctx.items || !ctx.items.length) return;
+      const payload = { sheet_type: ctx.sheetType, items: ctx.items };
+      let changedCount = 0;
+
+      const catVal = document.getElementById("be-category")?.value || "";
+      if (catVal) {
+        payload.book_category = catVal;
+        payload.apply_series_category = Boolean(document.getElementById("be-cat-series")?.checked);
+        changedCount++;
+      }
+      const mediaVal = document.getElementById("be-media-type")?.value || "";
+      if (mediaVal) { payload.media_type = mediaVal; changedCount++; }
+      if (ctx.sheetType === "purchased") {
+        const rsVal = document.getElementById("be-read-status")?.value || "";
+        if (rsVal) { payload.read_status = rsVal; changedCount++; }
+        const rtVal = document.getElementById("be-rating")?.value;
+        if (rtVal !== "" && rtVal !== undefined && rtVal !== null) {
+          payload.rating = rtVal === "0" ? "" : parseInt(rtVal, 10);
+          changedCount++;
+        }
+        if (document.getElementById("be-chk-loc")?.checked) {
+          payload.location = (document.getElementById("be-location")?.value || "").trim();
+          changedCount++;
+        }
+        if (document.getElementById("be-chk-cond")?.checked) {
+          payload.condition = (document.getElementById("be-condition")?.value || "").trim();
+          changedCount++;
+        }
+      }
+      if (document.getElementById("be-chk-series")?.checked) {
+        payload.series_name = (document.getElementById("be-series")?.value || "").trim();
+        changedCount++;
+      }
+      if (document.getElementById("be-chk-pub")?.checked) {
+        payload.publisher = (document.getElementById("be-publisher")?.value || "").trim();
+        changedCount++;
+      }
+      if (document.getElementById("be-chk-author")?.checked) {
+        payload.author = (document.getElementById("be-author")?.value || "").trim();
+        changedCount++;
+      }
+      if (document.getElementById("be-chk-circle")?.checked) {
+        payload.circle = (document.getElementById("be-circle")?.value || "").trim();
+        changedCount++;
+      }
+      if (document.getElementById("be-chk-edition")?.checked) {
+        const edV = (document.getElementById("be-edition")?.value || "").trim();
+        if (edV) { payload.edition = edV; changedCount++; }
+      }
+      if (!changedCount) {
+        return showToast("請至少選擇或勾選一個要修改的屬性欄位", true);
+      }
+
+      const btn = document.getElementById("btn-be-submit");
+      if (btn) { btn.disabled = true; btn.textContent = "⏳ 套用中..."; }
+      const savedScrollY = window.scrollY;
+      try {
+        const res = await api("/api/sheet/batch_update_books", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (res.book_category_overrides) {
+          state.config = state.config || {};
+          state.config.book_category_overrides = res.book_category_overrides;
+        }
+        if (res.series_category_overrides) {
+          state.config = state.config || {};
+          state.config.series_category_overrides = res.series_category_overrides;
+        }
+        if (res.sync_status) updateSyncStatusUI(res.sync_status);
+        document.getElementById("batch-edit-modal").classList.remove("open");
+        if (state.shelfSelectMode) {
+          state.shelfSelectedUids.clear();
+          updateShelfSelectionBar();
+        }
+        showToast(`🛠️ 已批次修改 ${res.updated || ctx.items.length} 本書籍的 ${changedCount} 項屬性（全入口已同步，可隨時於還原中心復原）`);
+        await loadCachedSheetState();
+        if (getActiveTabName() === "bookshelf") {
+          renderBookshelfWall(true);
+          requestAnimationFrame(() => window.scrollTo({ top: savedScrollY, behavior: "instant" }));
+        } else {
+          state.dirtyTabs.bookshelf = true;
+        }
+      } catch (e) {
+        showToast("批次修改失敗：" + e.message, true);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "💾 套用批次變更"; }
+      }
+    };
+
+    window.quickApplyCategoryBatch = async (items, cat, label) => {
+      if (!items || !items.length) return showToast("請先選取至少一本書籍", true);
+      const catNames = { novel: "📖 輕小說", manga: "💬 漫畫", doujin: "🎨 同人本", auto: "🤖 自動判定" };
+      const savedScrollY = window.scrollY;
+      try {
+        const res = await api("/api/sheet/batch_update_books", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            sheet_type: "purchased",
+            book_category: cat,
+            apply_series_category: true,
+            items,
+          }),
+        });
+        if (res.book_category_overrides) {
+          state.config = state.config || {};
+          state.config.book_category_overrides = res.book_category_overrides;
+        }
+        if (res.series_category_overrides) {
+          state.config = state.config || {};
+          state.config.series_category_overrides = res.series_category_overrides;
+        }
+        if (res.sync_status) updateSyncStatusUI(res.sync_status);
+        showToast(`🏷️ 已將 ${label || (items.length + " 本書")} 同步改為「${catNames[cat] || cat}」（書架／清單／手機端已同步）`);
+        await loadCachedSheetState();
+        if (getActiveTabName() === "bookshelf") {
+          renderBookshelfWall(true);
+          requestAnimationFrame(() => window.scrollTo({ top: savedScrollY, behavior: "instant" }));
+        }
+      } catch (e) {
+        showToast("切換分類失敗：" + e.message, true);
+      }
+    };
+
+    window.quickSeriesDrawerCategory = async (cat) => {
+      const items = (state._drawerItems || []).map(x => _rowToBatchItem(x.r));
+      const gName = state._drawerGroupName || "本套系列";
+      document.getElementById("shelf-series-modal")?.classList.remove("open");
+      await quickApplyCategoryBatch(items, cat, `《${gName}》（共 ${items.length} 冊）`);
+    };
 
     window.batchSetPurchasedRead = async (rs) => {
       const items = _getCheckedPurchasedItems();
@@ -8073,6 +8554,14 @@
       btn.addEventListener("click", () => {
         state.purchasedReadFilter = btn.dataset.read || "all";
         document.querySelectorAll(".pur-read-pill").forEach(b => b.classList.remove("active-all"));
+        btn.classList.add("active-all");
+        renderPurchasedTable();
+      });
+    });
+    document.querySelectorAll(".pur-cat-pill").forEach(btn => {
+      btn.addEventListener("click", () => {
+        state.purchasedCatFilter = btn.dataset.cat || "all";
+        document.querySelectorAll(".pur-cat-pill").forEach(b => b.classList.remove("active-all"));
         btn.classList.add("active-all");
         renderPurchasedTable();
       });
@@ -12888,10 +13377,26 @@
     });
 
     function classifyBookShelfCategory(r, attrs) {
+      // 1. 最優先：備註內雲端同步的 [分類:輕小說/漫畫/同人本] 標籤
+      const noteCat = (attrs && attrs.book_category) || parseBookNoteTagsJs(r["備註"] || "").book_category || "";
+      if (noteCat && ["novel", "manga", "doujin"].includes(noteCat)) {
+        return noteCat;
+      }
+      // 2. 單本手動覆寫（向下相容舊設定）
       const ovMap = (state.config && state.config.book_category_overrides) || {};
       const ovKey = String(r["系統ID"] || r["辨識鍵"] || r["書名"] || "");
       if (ovMap[ovKey] && ["novel", "manga", "doujin"].includes(ovMap[ovKey])) {
         return ovMap[ovKey];
+      }
+      // 3. 系列預設分類記憶（未來新買續集自動繼承！）
+      const serOv = (state.config && state.config.series_category_overrides) || {};
+      const serName = String(r._seriesCache || r["系列名"] || extractSeriesNameFromTitle(r["書名"] || "") || "").trim();
+      if (serName && Object.keys(serOv).length) {
+        if (serOv[serName] && ["novel", "manga", "doujin"].includes(serOv[serName])) return serOv[serName];
+        const normSer = _normSeriesLookup(serName);
+        for (const [k, v] of Object.entries(serOv)) {
+          if (_normSeriesLookup(k) === normSer && ["novel", "manga", "doujin"].includes(v)) return v;
+        }
       }
       const circle = String((attrs && attrs.circle) || r["社團"] || "").trim();
       const store = String(r["書店來源"] || "");
@@ -13042,7 +13547,8 @@
         else if (!unifiedSeriesCat[x.seriesKey]) unifiedSeriesCat[x.seriesKey] = x.bookCat;
       });
       const raw = rawPre.map(x => {
-        if (x.bookCat !== "doujin" && x.seriesKey && unifiedSeriesCat[x.seriesKey]) {
+        const hasExplicitCat = Boolean((x.attrs && x.attrs.book_category) || ((state.config && state.config.book_category_overrides) || {})[String(x.r["系統ID"] || x.r["辨識鍵"] || x.r["書名"] || "")]);
+        if (!hasExplicitCat && x.bookCat !== "doujin" && x.seriesKey && unifiedSeriesCat[x.seriesKey]) {
           x.bookCat = unifiedSeriesCat[x.seriesKey];
         }
         x.groupKey = x.bookCat === "doujin" ? `doujin::${x.seriesKey}` : x.seriesKey;
@@ -13160,12 +13666,15 @@
               const signBadgeC = (x.bookCat === "doujin" && dispC.isSigned)
                 ? `<div class="shelf-cov-br"><span class="shelf-cov-signed" title="簽名本收藏">✍️ 簽名</span></div>`
                 : "";
+              const uidC = _shelfUidOfRow(x.r);
+              const isSelC = state.shelfSelectMode && state.shelfSelectedUids.has(uidC);
               return `
-                <div class="shelf-card ${x.attrs.loan ? "is-lent" : ""} ${x.sensitive ? "is-sensitive" : ""}" onclick="openShelfEditBook(${fIdx})">
+                <div class="shelf-card ${x.attrs.loan ? "is-lent" : ""} ${x.sensitive ? "is-sensitive" : ""} ${isSelC ? "is-selected" : ""}" data-book-uid="${esc(uidC)}" onclick="onShelfBookCardClick(${fIdx})">
                   <div class="shelf-cov" style="background:${pStyle.grad};">
                     ${img}
+                    ${state.shelfSelectMode ? `<span class="shelf-sel-mark">${isSelC ? "✓" : ""}</span>` : ""}
                     <div class="shelf-safe-shield"><span>🙈</span><span>模糊保護</span></div>
-                    <span class="shelf-cov-media ${x.kind === "dual" ? "is-dual" : (x.kind === "ebook" ? "is-eb" : "is-ph")}">${x.kind === "dual" ? "📦+📱 雙版" : (x.kind === "ebook" ? "📱 電子" : "📦 實體")}</span>
+                    <span class="shelf-cov-media ${x.kind === "dual" ? "is-dual" : (x.kind === "ebook" ? "is-eb" : "is-ph")}" ${state.shelfSelectMode ? 'style="left:34px;"' : ""}>${x.kind === "dual" ? "📦+📱 雙版" : (x.kind === "ebook" ? "📱 電子" : "📦 實體")}</span>
                     ${signBadgeC}
                     <div class="shelf-cov-fb">${esc(dispC.text.slice(0, 22))}</div>
                   </div>
@@ -13247,12 +13756,14 @@
           const hasSignedInGroup = g.bookCat === "doujin" && (dispG.isSigned || g.items.some(it => formatDoujinDisplayTitleJs(it.r, true).isSigned));
           const signedBadgeG = hasSignedInGroup ? `<span class="shelf-cov-signed" title="含簽名本收藏">✍️ 簽名</span>` : "";
           const brStackG = (doneBadge || signedBadgeG) ? `<div class="shelf-cov-br">${doneBadge}${signedBadgeG}</div>` : "";
+          const isSelG = state.shelfSelectMode && g.items.length > 0 && g.items.every(it => state.shelfSelectedUids.has(_shelfUidOfRow(it.r)));
           return `
-            <div class="shelf-card series-stack ${g.sensitive ? "is-sensitive" : ""}" data-series-key="${esc(g.groupKey)}" onclick="openShelfSeriesDrawer(${gi})">
+            <div class="shelf-card series-stack ${g.sensitive ? "is-sensitive" : ""} ${isSelG ? "is-selected" : ""}" data-series-key="${esc(g.groupKey)}" onclick="onShelfSeriesCardClick(${gi})">
               <div class="shelf-cov" style="background:${pStyle.grad};">
                 ${img}
+                ${state.shelfSelectMode ? `<span class="shelf-sel-mark">${isSelG ? "✓" : ""}</span>` : ""}
                 <div class="shelf-safe-shield"><span>🙈</span><span>已啟用模糊保護</span></div>
-                <span class="shelf-cov-media ${g.kind === "dual" ? "is-dual" : (g.kind === "ebook" ? "is-eb" : "is-ph")}">${g.kind === "dual" ? "📦+📱 雙版" : (g.kind === "ebook" ? "📱 電子" : "📦 實體")}</span>
+                <span class="shelf-cov-media ${g.kind === "dual" ? "is-dual" : (g.kind === "ebook" ? "is-eb" : "is-ph")}" ${state.shelfSelectMode ? 'style="left:34px;"' : ""}>${g.kind === "dual" ? "📦+📱 雙版" : (g.kind === "ebook" ? "📱 電子" : "📦 實體")}</span>
                 <span class="shelf-cov-pill">共 ${g.items.length} 冊</span>
                 ${gapBadge}${brStackG}
                 <div class="shelf-cov-fb">${esc(dispG.text.slice(0, 26))}</div>
@@ -13290,12 +13801,14 @@
         const signBadgeS = (x.bookCat === "doujin" && dispS.isSigned)
           ? `<div class="shelf-cov-br"><span class="shelf-cov-signed" title="簽名本收藏">✍️ 簽名</span></div>`
           : "";
+        const isSelS = state.shelfSelectMode && state.shelfSelectedUids.has(uid);
         return `
-          <div class="shelf-card ${x.attrs.loan ? "is-lent" : ""} ${x.sensitive ? "is-sensitive" : ""}" data-book-uid="${esc(uid)}" onclick="openShelfEditBook(${idx})">
+          <div class="shelf-card ${x.attrs.loan ? "is-lent" : ""} ${x.sensitive ? "is-sensitive" : ""} ${isSelS ? "is-selected" : ""}" data-book-uid="${esc(uid)}" onclick="onShelfBookCardClick(${idx})">
             <div class="shelf-cov" style="background:${pStyle.grad};">
               ${img}
+              ${state.shelfSelectMode ? `<span class="shelf-sel-mark">${isSelS ? "✓" : ""}</span>` : ""}
               <div class="shelf-safe-shield"><span>🙈</span><span>已啟用模糊保護</span></div>
-              <span class="shelf-cov-media ${x.kind === "dual" ? "is-dual" : (x.kind === "ebook" ? "is-eb" : "is-ph")}">${x.kind === "dual" ? "📦+📱 雙版" : (x.kind === "ebook" ? "📱 電子" : "📦 實體")}</span>
+              <span class="shelf-cov-media ${x.kind === "dual" ? "is-dual" : (x.kind === "ebook" ? "is-eb" : "is-ph")}" ${state.shelfSelectMode ? 'style="left:34px;"' : ""}>${x.kind === "dual" ? "📦+📱 雙版" : (x.kind === "ebook" ? "📱 電子" : "📦 實體")}</span>
               ${pill ? `<span class="shelf-cov-pill">${pill}</span>` : ""}
               ${signBadgeS}
               <div class="shelf-cov-fb">${esc(dispS.text.slice(0, 26))}</div>
@@ -13321,6 +13834,109 @@
     });
     bindSmartSearch("shelf-search", () => renderBookshelfWall(false), 180);
 
+    state.shelfSelectMode = false;
+    state.shelfSelectedUids = new Set();
+
+    function _shelfUidOfRow(r) {
+      return String(r["系統ID"] || r["辨識鍵"] || r["書名"] || "");
+    }
+
+    function updateShelfSelectionBar() {
+      const btn = document.getElementById("btn-shelf-select-mode");
+      const bar = document.getElementById("shelf-batch-bar");
+      const sum = document.getElementById("shelf-sel-summary");
+      const cnt = state.shelfSelectedUids.size;
+      if (btn) {
+        btn.classList.toggle("btn-primary", Boolean(state.shelfSelectMode));
+        btn.textContent = state.shelfSelectMode ? `☑️ 多選中 (${cnt})` : "☑️ 批次多選";
+      }
+      if (bar) bar.style.display = state.shelfSelectMode ? "flex" : "none";
+      if (sum) {
+        sum.textContent = cnt > 0
+          ? `☑️ 已選取 ${cnt} 本書籍（可點「📖 轉輕小說」快速改分類，或按「🛠️ 批次修改屬性」一次改多欄）`
+          : "☑️ 批次多選中：點擊任意書封或套書卡即可勾選（點套書卡會自動全選該系列全部集數）";
+      }
+    }
+
+    window.toggleShelfSelectMode = (forceState) => {
+      state.shelfSelectMode = (typeof forceState === "boolean") ? forceState : !state.shelfSelectMode;
+      if (!state.shelfSelectMode) state.shelfSelectedUids.clear();
+      updateShelfSelectionBar();
+      renderBookshelfWall(true);
+    };
+
+    window.selectAllShelfFiltered = () => {
+      (state._shelfFiltered || []).forEach(x => {
+        const uid = _shelfUidOfRow(x.r);
+        if (uid) state.shelfSelectedUids.add(uid);
+      });
+      updateShelfSelectionBar();
+      renderBookshelfWall(true);
+    };
+
+    window.clearShelfSelection = () => {
+      state.shelfSelectedUids.clear();
+      updateShelfSelectionBar();
+      renderBookshelfWall(true);
+    };
+
+    function _getSelectedShelfBatchItems() {
+      const out = [];
+      const seen = new Set();
+      (state.sheetState.purchased || []).forEach(r => {
+        const uid = _shelfUidOfRow(r);
+        if (uid && state.shelfSelectedUids.has(uid) && !seen.has(uid)) {
+          seen.add(uid);
+          out.push(_rowToBatchItem(r));
+        }
+      });
+      return out;
+    }
+
+    window.quickBatchShelfCategory = async (cat) => {
+      const items = _getSelectedShelfBatchItems();
+      if (!items.length) return showToast("請先在書架上點選要變更分類的書籍或套書", true);
+      await quickApplyCategoryBatch(items, cat, `${items.length} 本選取書籍`);
+      state.shelfSelectedUids.clear();
+      updateShelfSelectionBar();
+    };
+
+    window.openBatchEditFromBookshelf = () => {
+      const items = _getSelectedShelfBatchItems();
+      openUnifiedBatchEditModal("purchased", items, "🖼️ 藏書書架批次多選修改");
+    };
+
+    window.onShelfBookCardClick = (filteredIdx) => {
+      const x = (state._shelfFiltered || [])[filteredIdx];
+      if (!x) return;
+      if (!state.shelfSelectMode) {
+        openShelfEditBook(filteredIdx);
+        return;
+      }
+      const uid = _shelfUidOfRow(x.r);
+      if (state.shelfSelectedUids.has(uid)) state.shelfSelectedUids.delete(uid);
+      else state.shelfSelectedUids.add(uid);
+      updateShelfSelectionBar();
+      renderBookshelfWall(true);
+    };
+
+    window.onShelfSeriesCardClick = (groupIdx) => {
+      const g = (state._shelfGroups || [])[groupIdx];
+      if (!g) return;
+      if (!state.shelfSelectMode) {
+        openShelfSeriesDrawer(groupIdx);
+        return;
+      }
+      const uids = g.items.map(it => _shelfUidOfRow(it.r)).filter(Boolean);
+      const allSel = uids.length > 0 && uids.every(u => state.shelfSelectedUids.has(u));
+      uids.forEach(u => {
+        if (allSel) state.shelfSelectedUids.delete(u);
+        else state.shelfSelectedUids.add(u);
+      });
+      updateShelfSelectionBar();
+      renderBookshelfWall(true);
+    };
+
     window.openShelfEditBook = (filteredIdx) => {
       const x = (state._shelfFiltered || [])[filteredIdx];
       if (x) openEditBookModal("purchased", -1, x.r);
@@ -13329,6 +13945,7 @@
     window.openShelfSeriesDrawer = (groupIdx) => {
       const g = (state._shelfGroups || [])[groupIdx];
       if (!g) return;
+      state._drawerGroupName = g.name;
       const statusTag = (g.isCompleted ? " 🏁完結" : "") + (g.volRange ? `｜${g.volRange}` : "");
       document.getElementById("ssm-title").textContent = `📚 ${g.name}（共 ${g.items.length} 冊${statusTag}・點擊任一冊編輯）`;
       state._drawerItems = g.items;

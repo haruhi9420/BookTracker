@@ -234,12 +234,15 @@ _TAG_READ_RE = re.compile(r"\[(未看|閱讀中|已讀)\]")
 _TAG_RATING_RE = re.compile(r"\[★([1-5])\]")
 _TAG_LOC_RE = re.compile(r"\[櫃:([^\]]+)\]")
 _TAG_COND_RE = re.compile(r"\[書況:([^\]]+)\]")
+_TAG_CAT_RE = re.compile(r"\[分類:(輕小說|小說|漫畫|同人本|同人)\]")
 _READ_CN_TO_CODE = {"未看": "unread", "閱讀中": "reading", "已讀": "read"}
 _READ_CODE_TO_CN = {"unread": "未看", "reading": "閱讀中", "read": "已讀"}
+_CAT_CN_TO_CODE = {"輕小說": "novel", "小說": "novel", "漫畫": "manga", "同人本": "doujin", "同人": "doujin"}
+_CAT_CODE_TO_CN = {"novel": "輕小說", "manga": "漫畫", "doujin": "同人本"}
 
 
 def parse_book_note_tags(note: str) -> Dict[str, Any]:
-    """解析備註欄內的結構化標籤（零破壞 15 欄結構，與 [電子書]、[借出:對象|日期] 完美並存）。"""
+    """解析備註欄內的結構化標籤（零破壞 24 欄結構，與 [電子書]、[借出:對象|日期]、[分類:...] 完美並存）。"""
     raw = str(note or "")
     is_ebook = "[電子書]" in raw
     m_loan = _TAG_LOAN_RE.search(raw)
@@ -252,9 +255,11 @@ def parse_book_note_tags(note: str) -> Dict[str, Any]:
     location = m_loc.group(1).strip() if m_loc else ""
     m_cond = _TAG_COND_RE.search(raw)
     condition = m_cond.group(1).strip() if m_cond else ""
+    m_cat = _TAG_CAT_RE.search(raw)
+    book_category = _CAT_CN_TO_CODE.get(m_cat.group(1), "") if m_cat else ""
 
     clean = raw
-    for pat in (_TAG_LOAN_RE, _TAG_READ_RE, _TAG_RATING_RE, _TAG_LOC_RE, _TAG_COND_RE):
+    for pat in (_TAG_LOAN_RE, _TAG_READ_RE, _TAG_RATING_RE, _TAG_LOC_RE, _TAG_COND_RE, _TAG_CAT_RE):
         clean = pat.sub("", clean)
     clean = clean.replace("[電子書]", "")
     clean = re.sub(r"\s+", " ", clean).strip()
@@ -265,6 +270,7 @@ def parse_book_note_tags(note: str) -> Dict[str, Any]:
         "rating": rating,
         "location": location,
         "condition": condition,
+        "book_category": book_category,
         "clean_note": clean,
     }
 
@@ -381,8 +387,9 @@ def update_book_note_tags(
     rating: Optional[int] = None,
     location: Optional[str] = None,
     condition: Optional[str] = None,
+    book_category: Optional[str] = None,
 ) -> str:
-    """精準更新備註欄內的閱讀狀態／評分／書櫃位置／書況標籤，完整保留 [電子書]、[借出:...] 與自訂文字。"""
+    """精準更新備註欄內的閱讀狀態／評分／書櫃位置／書況／分類標籤，完整保留 [電子書]、[借出:...] 與自訂文字。"""
     s = str(note or "").strip()
     if read_status is not None:
         s = _TAG_READ_RE.sub("", s)
@@ -408,6 +415,12 @@ def update_book_note_tags(
         cond = str(condition).strip().replace("]", "").replace("[", "")
         if cond:
             s = f"{s} [書況:{cond}]".strip()
+    if book_category is not None:
+        s = _TAG_CAT_RE.sub("", s)
+        bc = str(book_category).strip().lower()
+        cn_cat = _CAT_CODE_TO_CN.get(bc) or (_CAT_CODE_TO_CN.get(_CAT_CN_TO_CODE.get(str(book_category).strip(), ""), ""))
+        if cn_cat:
+            s = f"{s} [分類:{cn_cat}]".strip()
     return re.sub(r"\s+", " ", s).strip()
 
 

@@ -31,10 +31,10 @@ from core.sync_engine import LocalFirstSyncEngine
 
 
 def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
-    assert app_mod.APP_VERSION == "4.6.0"
-    assert app_mod.REQUIRED_GAS_VERSION == "4.6.0"
+    assert app_mod.APP_VERSION == "4.7.0"
+    assert app_mod.REQUIRED_GAS_VERSION == "4.7.0"
     gas_text = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "4.6.0";' in gas_text
+    assert 'const GAS_VERSION = "4.7.0";' in gas_text
     assert "const COL_SERIES = 23;" in gas_text
     assert "function extractSeriesNameGas_" in gas_text
 
@@ -42,7 +42,7 @@ def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
     assert manifest["version"] == "4.5.0"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert "v4.6.0" in html
+    assert "v4.7.0" in html
     assert "bt_gas_version_unlocked" in html
 
     # 測試 set_cloud_gas_version 單一真相源可立刻清除舊版鎖定狀態
@@ -941,10 +941,10 @@ def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, mo
     import app as app_mod_local
     import time as _time
 
-    assert app_mod_local.APP_VERSION == "4.6.0"
-    assert app_mod_local.REQUIRED_GAS_VERSION == "4.6.0"
+    assert app_mod_local.APP_VERSION == "4.7.0"
+    assert app_mod_local.REQUIRED_GAS_VERSION == "4.7.0"
     gs_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "4.6.0";' in gs_src
+    assert 'const GAS_VERSION = "4.7.0";' in gs_src
 
     monkeypatch.setattr("core.paths.get_app_root", lambda: tmp_path)
     monkeypatch.setattr("core.paths.get_config_path", lambda: tmp_path / "config.json")
@@ -976,7 +976,7 @@ def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, mo
     st = LocalStorage(tmp_path / "data" / "booktracker.db")
     assert st.get_kv("sheet_state") is None or True
     st.set_kv("sheet_state", {
-        "version": "4.6.0",
+        "version": "4.7.0",
         "revision": 3,
         "purchased": [
             {
@@ -1156,7 +1156,7 @@ def test_v450_commercial_theme_calendar_mobile_parity_and_signed_badge():
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for marker in (
-        'const GAS_VERSION = "4.6.0";',
+        'const GAS_VERSION = "4.7.0";',
         "function mobileDeleteBook(",
         "series_statuses: seriesStatuses",
         "toggleMobileTheme",
@@ -1200,7 +1200,7 @@ def test_v451_custom_cover_protection_and_fast_commercial_backfill(tmp_path, mon
     dj_ckey = cover_key_for_book(isbn="", book_key="dj::3", title="測試同人本", record_id="bt_d3")
     st.set_kv("custom_cover_keys", [manual_ckey])
     st.set_kv("sheet_state", {
-        "version": "4.6.0",
+        "version": "4.7.0",
         "revision": 10,
         "purchased": [
             {
@@ -1305,7 +1305,7 @@ def test_v460_four_commercial_themes_and_layout_system():
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for marker in (
-        'const GAS_VERSION = "4.6.0";',
+        'const GAS_VERSION = "4.7.0";',
         "html[data-style='eslite']",
         "html[data-style='linear']",
         "html[data-style='bookwalker']",
@@ -1316,6 +1316,147 @@ def test_v460_four_commercial_themes_and_layout_system():
         ".bk-cov::after",
     ):
         assert marker in gas_src, f"gas/Code.gs 缺少 v4.6.0 手機主題標記：{marker}"
+
+
+def test_v470_unified_category_sync_and_multi_field_batch_edit(tmp_path, monkeypatch):
+    """v4.7.0：驗證全入口同步書籍分類標籤（[分類:輕小說/漫畫/同人本]＋系列預設分類記憶）與多欄位批次修改屬性 API／UI／手機同步。"""
+    import app as app_mod_local
+    from core.normalizer import parse_book_note_tags, update_book_note_tags
+
+    # 1. 驗證備註標籤雙向讀寫 [分類:...] 同時完整保留既有 [電子書]／[借出:...]／自訂備註
+    n1 = update_book_note_tags("特裝預購 [電子書] [借出:好友|2026-12-01]", book_category="novel")
+    assert "[分類:輕小說]" in n1 and "[電子書]" in n1 and "[借出:好友|2026-12-01]" in n1
+    p1 = parse_book_note_tags(n1)
+    assert p1["book_category"] == "novel" and p1["is_ebook"] is True and p1["clean_note"] == "特裝預購"
+    n2 = update_book_note_tags(n1, book_category="doujin")
+    assert "[分類:同人本]" in n2 and "[分類:輕小說]" not in n2
+    n3 = update_book_note_tags(n2, book_category="")
+    assert "[分類:" not in n3 and "特裝預購" in n3
+
+    # 2. 驗證 /api/sheet/batch_update_books 一次批次更改分類＋系列記憶＋多屬性（載體／閱讀／評分／書櫃／書況／出版社／作者／系列名／版本）並留還原點
+    (tmp_path / "data").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "logs").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "config.json").write_text("{}", encoding="utf-8")
+
+    monkeypatch.setattr("core.paths.get_app_root", lambda: tmp_path)
+    monkeypatch.setattr("core.paths.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr("core.paths.get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr("core.paths.get_logs_dir", lambda: tmp_path / "logs")
+    monkeypatch.setattr("core.config.get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr(app_mod_local, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(app_mod_local, "get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr(app_mod_local, "get_logs_dir", lambda: tmp_path / "logs")
+
+    st = LocalStorage(tmp_path / "data" / "booktracker.db")
+    st.set_kv("sheet_state", {
+        "version": "4.7.0",
+        "revision": 20,
+        "purchased": [
+            {
+                "書名": "異界旅人編年史 (01)", "系列名": "異界旅人編年史", "出版社": "東立",
+                "作者": "舊作者", "版本": "普通版", "備註": "初版", "載體類型": "實體書",
+                "閱讀進度": "未看", "個人評分": "", "書櫃位置": "", "書況": "", "社團": "",
+                "ISBN": "9786269000001", "辨識鍵": "k1", "系統ID": "bt_b1",
+            },
+            {
+                "書名": "異界旅人編年史 (02)", "系列名": "異界旅人編年史", "出版社": "東立",
+                "作者": "舊作者", "版本": "普通版", "備註": "", "載體類型": "實體書",
+                "閱讀進度": "未看", "個人評分": "", "書櫃位置": "", "書況": "", "社團": "",
+                "ISBN": "9786269000002", "辨識鍵": "k2", "系統ID": "bt_b2",
+            },
+        ],
+        "wishlist": [
+            {
+                "書名": "異界旅人編年史 (03)", "系列名": "異界旅人編年史", "出版社": "東立",
+                "作者": "", "版本": "普通版", "備註": "", "載體類型": "實體書",
+                "ISBN": "9786269000003", "辨識鍵": "k3", "系統ID": "bt_w3",
+            },
+        ],
+        "ebook_wishlist": [],
+    })
+
+    flask_app = app_mod_local.create_app()
+    client = flask_app.test_client()
+
+    resp = client.post("/api/sheet/batch_update_books", json={
+        "sheet_type": "purchased",
+        "local_first": True,
+        "book_category": "novel",
+        "apply_series_category": True,
+        "media_type": "實體+電子",
+        "read_status": "read",
+        "rating": 5,
+        "location": "A櫃-2層",
+        "condition": "全新未拆",
+        "publisher": "台灣角川",
+        "author": "白川悠",
+        "series_name": "異界旅人編年史",
+        "edition": "首刷限定版",
+        "items": [
+            {"record_id": "bt_b1", "book_key": "k1", "orig_title": "異界旅人編年史 (01)"},
+            {"record_id": "bt_b2", "book_key": "k2", "orig_title": "異界旅人編年史 (02)"},
+        ],
+    })
+    assert resp.status_code == 200
+    j = resp.get_json()
+    assert j["ok"] is True and j["updated"] == 2
+    assert j["book_category_overrides"]["bt_b1"] == "novel"
+    assert j["series_category_overrides"]["異界旅人編年史"] == "novel"
+
+    after = st.get_kv("sheet_state")["purchased"]
+    for row in after:
+        assert "[分類:輕小說]" in row["備註"]
+        assert row["載體類型"] == "實體+電子"
+        assert row["閱讀進度"] == "已讀"
+        assert row["個人評分"] == 5
+        assert row["書櫃位置"] == "A櫃-2層"
+        assert row["書況"] == "全新未拆"
+        assert row["出版社"] == "台灣角川"
+        assert row["作者"] == "白川悠"
+        assert row["版本"] == "首刷限定版"
+    assert "初版" in after[0]["備註"]
+
+    # 待購買清單亦支援批次改分類與出版社／作者
+    resp_wl = client.post("/api/sheet/batch_update_books", json={
+        "sheet_type": "physical",
+        "local_first": True,
+        "book_category": "novel",
+        "publisher": "台灣角川",
+        "author": "白川悠",
+        "items": [{"record_id": "bt_w3", "book_key": "k3", "orig_title": "異界旅人編年史 (03)"}],
+    })
+    assert resp_wl.status_code == 200 and resp_wl.get_json()["ok"] is True
+    wl_row = st.get_kv("sheet_state")["wishlist"][0]
+    assert "[分類:輕小說]" in wl_row["備註"] and wl_row["出版社"] == "台灣角川" and wl_row["作者"] == "白川悠"
+
+    # 3. 驗證前端四大入口與手機端同步標記齊全
+    html_src = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    for marker in (
+        'id="batch-edit-modal"',
+        'id="shelf-batch-bar"',
+        'id="btn-shelf-select-mode"',
+        'id="btn-pur-batch-edit"',
+        'id="btn-wl-batch-edit"',
+        'id="ssm-batch-bar"',
+        "openUnifiedBatchEditModal",
+        "submitUnifiedBatchEdit",
+        "toggleShelfSelectMode",
+        "quickSeriesDrawerCategory",
+        "pur-cat-pill",
+        "series_category_overrides",
+    ):
+        assert marker in html_src, f"web/index.html 缺少 v4.7.0 標記：{marker}"
+
+    gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
+    for marker in (
+        'const GAS_VERSION = "4.7.0";',
+        "book_category_overrides: bookCatOverrides",
+        "series_category_overrides: seriesCatOverrides",
+        "parseMobileNoteCat",
+        "applyMobileNoteCat",
+        "id='ed-cat'",
+    ):
+        assert marker in gas_src, f"gas/Code.gs 缺少 v4.7.0 手機同步標記：{marker}"
 
 
 

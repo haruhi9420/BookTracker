@@ -232,7 +232,7 @@ def test_flask_v410_routes_cover_override_global_search_batch_cn_and_doujin(tmp_
     resp_ping = client.get("/api/doujin/ping", headers={"Origin": "https://www.melonbooks.co.jp"})
     assert resp_ping.status_code == 200
     assert resp_ping.headers.get("Access-Control-Allow-Origin") == "https://www.melonbooks.co.jp"
-    assert resp_ping.get_json()["app_version"] == "4.6.0"
+    assert resp_ping.get_json()["app_version"] == "4.7.0"
 
     r_dc = client.post("/api/doujin/circles", json={"circle_name": "微光社團", "authors": ["測試作者"], "melon_circle_id": "7777"}).get_json()
     assert r_dc["ok"] is True and r_dc["added"] == 1
@@ -279,7 +279,7 @@ def test_browser_extension_and_web_ui_v410_structure():
     assert "media-pill-ebook" in html and "media-pill-physical" in html
 
     gs = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "4.6.0";' in gs
+    assert 'const GAS_VERSION = "4.7.0";' in gs
     assert ".bk-cov.has-cover .bk-cov-fb{display:none}" in gs
     assert "setMobileShelfCat" in gs and "toggleMobileSafeMode" in gs and "bdg-eb" in gs and "bdg-ph" in gs
     assert "function mergeMediaTypeJs_(" in gs and "function resetPurchasedMediaType_(" in gs and "實體+電子" in gs
@@ -814,10 +814,10 @@ def test_v432_strict_gas_version_gate_blocks_writes_and_unlocks(tmp_path, monkey
     """v4.3.2（方案 A）：雲端 GAS 版本與主程式不符時全面攔截所有表單寫入（回 409），唯讀放行；更新版本並重驗後自動解鎖！"""
     from core.sync_engine import is_gas_version_exact_match
 
-    assert is_gas_version_exact_match("4.6.0", "4.6.0") is True
-    assert is_gas_version_exact_match("4.4.4", "4.6.0") is False
-    assert is_gas_version_exact_match("4.2.0", "4.6.0") is False
-    assert is_gas_version_exact_match("", "4.6.0") is False
+    assert is_gas_version_exact_match("4.7.0", "4.7.0") is True
+    assert is_gas_version_exact_match("4.4.4", "4.7.0") is False
+    assert is_gas_version_exact_match("4.2.0", "4.7.0") is False
+    assert is_gas_version_exact_match("", "4.7.0") is False
 
     monkeypatch.setattr("core.paths.get_app_root", lambda: tmp_path)
     monkeypatch.setattr("core.paths.get_data_dir", lambda: tmp_path / "data")
@@ -841,7 +841,7 @@ def test_v432_strict_gas_version_gate_blocks_writes_and_unlocks(tmp_path, monkey
     r_st = client.get("/api/sync/status").get_json()
     assert r_st["sync"]["gas_version_locked"] is True
     assert r_st["sync"]["sheet_version"] == "4.3.0"
-    assert r_st["sync"]["expected_gas_version"] == "4.6.0"
+    assert r_st["sync"]["expected_gas_version"] == "4.7.0"
 
     # 2. 所有寫入端點皆被 409 攔截，且本機快取資料完全沒被改動！
     for path, payload in (
@@ -855,7 +855,7 @@ def test_v432_strict_gas_version_gate_blocks_writes_and_unlocks(tmp_path, monkey
         assert resp.status_code == 409, f"{path} 應回傳 409 但得到 {resp.status_code}"
         j = resp.get_json()
         assert j["ok"] is False and j["gas_version_mismatch"] is True
-        assert j["cloud_gas_version"] == "4.3.0" and j["expected_gas_version"] == "4.6.0"
+        assert j["cloud_gas_version"] == "4.3.0" and j["expected_gas_version"] == "4.7.0"
 
     # 確認測試書未被任何寫入汙染
     assert (st.get_kv("sheet_state") or {})["purchased"][0]["載體類型"] == "電子書"
@@ -867,7 +867,7 @@ def test_v432_strict_gas_version_gate_blocks_writes_and_unlocks(tmp_path, monkey
     # 4. 使用者在 Apps Script 升級為 4.3.4 後點「重驗版本解鎖」-> 自動解鎖放行！
     class _FakeGas432:
         def is_configured(self): return True
-        def check_revision(self): return {"ok": True, "version": "4.6.0", "revision": 31}
+        def check_revision(self): return {"ok": True, "version": "4.7.0", "revision": 31}
         def reset_purchased_media(self, preserve_bookwalker=True): return {"updated": 1, "preserved": 0, "revision": 32}
 
     monkeypatch.setattr(app_module, "GasClient", lambda *a, **kw: _FakeGas432())
