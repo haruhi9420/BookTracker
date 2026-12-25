@@ -244,15 +244,30 @@ _TAG_READ_RE = re.compile(r"\[(未看|閱讀中|已讀)\]")
 _TAG_RATING_RE = re.compile(r"\[★([1-5])\]")
 _TAG_LOC_RE = re.compile(r"\[櫃:([^\]]+)\]")
 _TAG_COND_RE = re.compile(r"\[書況:([^\]]+)\]")
-_TAG_CAT_RE = re.compile(r"\[分類:(輕小說|小說|漫畫|同人本|同人)\]")
+_TAG_CAT_RE = re.compile(r"\[分類:([^\[\]\r\n]+)\]")
 _READ_CN_TO_CODE = {"未看": "unread", "閱讀中": "reading", "已讀": "read"}
 _READ_CODE_TO_CN = {"unread": "未看", "reading": "閱讀中", "read": "已讀"}
 _CAT_CN_TO_CODE = {"輕小說": "novel", "小說": "novel", "漫畫": "manga", "同人本": "doujin", "同人": "doujin"}
 _CAT_CODE_TO_CN = {"novel": "輕小說", "manga": "漫畫", "doujin": "同人本"}
 
 
+def normalize_book_category_value(raw: Any) -> str:
+    """將書籍分類代碼或名稱標準化：內建映射為 novel/manga/doujin，自訂分類保留原中文／文字名稱，auto/空值回傳 ''。"""
+    s = str(raw or "").replace("[", "").replace("]", "").replace("\r", "").replace("\n", "").strip()
+    if not s:
+        return ""
+    low = s.lower()
+    if low in ("auto", "all"):
+        return ""
+    if low in ("novel", "manga", "doujin"):
+        return low
+    if s in _CAT_CN_TO_CODE:
+        return _CAT_CN_TO_CODE[s]
+    return s[:24]
+
+
 def parse_book_note_tags(note: str) -> Dict[str, Any]:
-    """解析備註欄內的結構化標籤（零破壞 24 欄結構，與 [電子書]、[借出:對象|日期]、[分類:...] 完美並存）。"""
+    """解析備註欄內的結構化標籤（零破壞 26 欄結構，與 [電子書]、[借出:對象|日期]、[分類:...] 完美並存）。"""
     raw = str(note or "")
     is_ebook = "[電子書]" in raw
     m_loan = _TAG_LOAN_RE.search(raw)
@@ -266,7 +281,7 @@ def parse_book_note_tags(note: str) -> Dict[str, Any]:
     m_cond = _TAG_COND_RE.search(raw)
     condition = m_cond.group(1).strip() if m_cond else ""
     m_cat = _TAG_CAT_RE.search(raw)
-    book_category = _CAT_CN_TO_CODE.get(m_cat.group(1), "") if m_cat else ""
+    book_category = normalize_book_category_value(m_cat.group(1)) if m_cat else ""
 
     clean = raw
     for pat in (_TAG_LOAN_RE, _TAG_READ_RE, _TAG_RATING_RE, _TAG_LOC_RE, _TAG_COND_RE, _TAG_CAT_RE):
@@ -434,9 +449,9 @@ def update_book_note_tags(
             s = f"{s} [書況:{cond}]".strip()
     if book_category is not None:
         s = _TAG_CAT_RE.sub("", s)
-        bc = str(book_category).strip().lower()
-        cn_cat = _CAT_CODE_TO_CN.get(bc) or (_CAT_CODE_TO_CN.get(_CAT_CN_TO_CODE.get(str(book_category).strip(), ""), ""))
-        if cn_cat:
+        norm_cat = normalize_book_category_value(book_category)
+        if norm_cat:
+            cn_cat = _CAT_CODE_TO_CN.get(norm_cat, norm_cat)
             s = f"{s} [分類:{cn_cat}]".strip()
     return re.sub(r"\s+", " ", s).strip()
 

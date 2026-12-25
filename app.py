@@ -97,6 +97,7 @@ from core.normalizer import (
     generate_record_id,
     get_row_series_name,
     is_final_volume_title,
+    normalize_book_category_value,
     normalize_completed_flag,
     normalize_isbn,
     normalize_publisher,
@@ -130,10 +131,10 @@ from core.storage import LocalStorage
 from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible, is_gas_version_exact_match
 from core.tray import start_system_tray
 
-APP_VERSION = "4.11.1"
+APP_VERSION = "4.12.0"
 # 嚴格所需最新雲端 GAS 版號（獨立於 APP_VERSION：僅在 gas/Code.gs 實際有改動時才進版；
 # 兩端各自維持最新代號即可安全放行，不強迫未改 Code.gs 時也要同版號重貼！）
-REQUIRED_GAS_VERSION = "4.10.0"
+REQUIRED_GAS_VERSION = "4.12.0"
 
 # 背景長任務狀態（例如批量補齊舊書資訊）
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -4320,10 +4321,11 @@ def create_app() -> Flask:
         if not items or not isinstance(items, list):
             return jsonify({"ok": False, "error": "請先勾選至少一本書籍"}), 400
         if book_category is not None:
-            bc_norm = str(book_category).strip().lower()
-            if bc_norm not in ("", "auto", "novel", "manga", "doujin"):
+            bc_raw = str(book_category).strip()
+            bc_norm = normalize_book_category_value(bc_raw)
+            if bc_raw and bc_raw.lower() not in ("", "auto") and not bc_norm:
                 return jsonify({"ok": False, "error": f"無效的書籍分類：{book_category}"}), 400
-            book_category = bc_norm
+            book_category = bc_norm or ("auto" if bc_raw.lower() == "auto" else "")
 
         state = storage.get_kv("sheet_state") or {}
         pre_rev = int(state.get("revision") or 0)
@@ -7463,7 +7465,8 @@ def create_app() -> Flask:
         single_key = str(data.get("key") or data.get("record_id") or data.get("book_key") or "").strip()
         series_names = data.get("series_names")
         single_series = str(data.get("series_name") or "").strip()
-        cat = str(data.get("category") or "").strip().lower()
+        raw_cat = str(data.get("category") or "").strip()
+        cat = "auto" if raw_cat.lower() == "auto" else normalize_book_category_value(raw_cat)
         key_list = [str(k).strip() for k in (keys if isinstance(keys, list) else []) if str(k).strip()]
         if single_key and single_key not in key_list:
             key_list.append(single_key)
@@ -7472,8 +7475,8 @@ def create_app() -> Flask:
             ser_list.append(single_series)
         if not key_list and not ser_list:
             return jsonify({"ok": False, "error": "缺少書籍識別鍵或系列名稱"}), 400
-        if cat not in ("", "auto", "novel", "manga", "doujin"):
-            return jsonify({"ok": False, "error": f"無效的藏書類別：{cat}"}), 400
+        if raw_cat and raw_cat.lower() not in ("", "auto") and not cat:
+            return jsonify({"ok": False, "error": f"無效的藏書類別：{raw_cat}"}), 400
         cfg = load_config()
         ov = dict(cfg.get("book_category_overrides") or {})
         sov = dict(cfg.get("series_category_overrides") or {})
@@ -7499,6 +7502,162 @@ def create_app() -> Flask:
             "ok": True,
             "book_category_overrides": saved.get("book_category_overrides") or {},
             "series_category_overrides": saved.get("series_category_overrides") or {},
+        })
+
+    @app.route("/api/books/custom_categories", methods=["GET", "POST"])
+    def api_books_custom_categories():
+        """v4.12.0：管理使用者自訂書架分類（新增／改名與換色／刪除並安全轉移或回退），自動同步雲端與手機端。"""
+        cfg = load_config()
+        cur_list = list(cfg.get("custom_shelf_categories") or [])
+        if request.method == "GET":
+            return jsonify({"ok": True, "custom_shelf_categories": cur_list})
+
+        data = request.get_json(force=True) or {}
+        action = str(data.get("action") or "add").strip().lower()
+        valid_colors = {"indigo", "violet", "emerald", "amber", "rose", "sky", "teal", "slate"}
+        reserved = {"all", "auto", "novel", "manga", "doujin", "全部", "輕小說", "小說", "漫畫", "同人本", "同人"}
+
+        def _clean_name(v: Any) -> str:
+            return str(v or "").replace("[", "").replace("]", "").replace("\r", "").replace("\n", "").strip()[:24]
+
+        def _clean_icon(v: Any) -> str:
+            return str(v or "🏷️").strip()[:6] or "🏷️"
+
+        def _clean_color(v: Any) -> str:
+            c = str(v or "indigo").strip().lower()
+            return c if c in valid_colors else "indigo"
+
+        def _remap_books_category_tags(old_cat_name: str, new_cat_val: str) -> int:
+            """當自訂分類改名或刪除時，安全更新本機快取與雲端待同步佇列中的 [分類:old_cat_name] 標籤。"""
+            state = storage.get_kv("sheet_state") or {}
+            total_changed = 0
+            for list_key, st_type in (("purchased", "purchased"), ("wishlist", "physical"), ("ebook_wishlist", "ebook")):
+                rows = state.get(list_key) or []
+                gas_items: List[Dict[str, Any]] = []
+                for r in rows:
+                    if not isinstance(r, dict):
+                        continue
+                    note_raw = str(r.get("備註") or "")
+                    parsed_n = parse_book_note_tags(note_raw)
+                    if parsed_n.get("book_category") != old_cat_name:
+                        continue
+                    new_note = update_book_note_tags(note_raw, book_category=new_cat_val)
+                    if new_note == note_raw:
+                        continue
+                    r["備註"] = new_note
+                    total_changed += 1
+                    gas_items.append({
+                        "sheet_type": st_type,
+                        "record_id": str(r.get("系統ID") or "").strip(),
+                        "book_key": str(r.get("辨識鍵") or r.get("書名") or "").strip(),
+                        "orig_title": str(r.get("書名") or "").strip(),
+                        "orig_isbn": normalize_isbn(str(r.get("ISBN") or "")),
+                        "updates": {"note": new_note},
+                    })
+                if gas_items and get_gas().is_configured():
+                    sync_engine.enqueue({
+                        "op": "batch_patch",
+                        "sheet_type": st_type,
+                        "items": gas_items,
+                        "label": f"🏷️ 同步更新 {len(gas_items)} 本書籍分類標籤",
+                    })
+            if total_changed > 0:
+                _save_sheet_state_with_meta(state)
+            return total_changed
+
+        b_ov = dict(cfg.get("book_category_overrides") or {})
+        s_ov = dict(cfg.get("series_category_overrides") or {})
+        touched_books = 0
+
+        if action == "add":
+            name = _clean_name(data.get("name"))
+            if not name:
+                return jsonify({"ok": False, "error": "請輸入分類名稱"}), 400
+            if name.lower() in reserved:
+                return jsonify({"ok": False, "error": f"「{name}」為系統內建分類保留名稱，請改用其他名稱"}), 400
+            if any(str(x.get("name") or "").lower() == name.lower() for x in cur_list):
+                return jsonify({"ok": False, "error": f"自訂分類「{name}」已存在"}), 400
+            cur_list.append({
+                "name": name,
+                "icon": _clean_icon(data.get("icon")),
+                "color": _clean_color(data.get("color")),
+            })
+            logger.success("書架分類", "books.custom_cat.add", f"🏷️ 新增自訂書架分類「{name}」")
+        elif action == "update":
+            old_name = _clean_name(data.get("old_name") or data.get("name"))
+            new_name = _clean_name(data.get("name") or old_name)
+            if not old_name or not new_name:
+                return jsonify({"ok": False, "error": "缺少分類名稱"}), 400
+            if new_name.lower() in reserved:
+                return jsonify({"ok": False, "error": f"「{new_name}」為系統內建分類保留名稱"}), 400
+            idx = next((i for i, x in enumerate(cur_list) if str(x.get("name") or "") == old_name), -1)
+            if idx < 0:
+                return jsonify({"ok": False, "error": f"找不到自訂分類「{old_name}」"}), 404
+            if new_name.lower() != old_name.lower() and any(
+                i != idx and str(x.get("name") or "").lower() == new_name.lower() for i, x in enumerate(cur_list)
+            ):
+                return jsonify({"ok": False, "error": f"自訂分類「{new_name}」已存在"}), 400
+            cur_list[idx] = {
+                "name": new_name,
+                "icon": _clean_icon(data.get("icon") or cur_list[idx].get("icon")),
+                "color": _clean_color(data.get("color") or cur_list[idx].get("color")),
+            }
+            if new_name != old_name:
+                for k, v in list(b_ov.items()):
+                    if v == old_name:
+                        b_ov[k] = new_name
+                for k, v in list(s_ov.items()):
+                    if v == old_name:
+                        s_ov[k] = new_name
+                touched_books = _remap_books_category_tags(old_name, new_name)
+            logger.success("書架分類", "books.custom_cat.update", f"🏷️ 更新自訂書架分類「{old_name}」→「{new_name}」（同步 {touched_books} 本書）")
+        elif action == "delete":
+            name = _clean_name(data.get("name"))
+            if not name:
+                return jsonify({"ok": False, "error": "缺少要刪除的分類名稱"}), 400
+            new_list = [x for x in cur_list if str(x.get("name") or "") != name]
+            if len(new_list) == len(cur_list):
+                return jsonify({"ok": False, "error": f"找不到自訂分類「{name}」"}), 404
+            cur_list = new_list
+            fb_raw = str(data.get("fallback_category") or "auto").strip()
+            fb_val = "" if fb_raw.lower() in ("", "auto") else normalize_book_category_value(fb_raw)
+            if fb_val == name:
+                fb_val = ""
+            for k, v in list(b_ov.items()):
+                if v == name:
+                    if fb_val:
+                        b_ov[k] = fb_val
+                    else:
+                        b_ov.pop(k, None)
+            for k, v in list(s_ov.items()):
+                if v == name:
+                    if fb_val:
+                        s_ov[k] = fb_val
+                    else:
+                        s_ov.pop(k, None)
+            touched_books = _remap_books_category_tags(name, fb_val)
+            logger.success("書架分類", "books.custom_cat.delete", f"🗑️ 已刪除自訂分類「{name}」（{touched_books} 本書已安全轉移／回退）")
+        else:
+            return jsonify({"ok": False, "error": f"不支援的操作：{action}"}), 400
+
+        saved = save_config({
+            "custom_shelf_categories": cur_list,
+            "book_category_overrides": b_ov,
+            "series_category_overrides": s_ov,
+        })
+        if get_gas().is_configured():
+            def _bg_sync_csc(sc=saved):
+                try:
+                    get_gas().save_settings_backup(export_portable_rules(sc))
+                except Exception:
+                    pass
+            threading.Thread(target=_bg_sync_csc, daemon=True).start()
+        return jsonify({
+            "ok": True,
+            "custom_shelf_categories": saved.get("custom_shelf_categories") or [],
+            "book_category_overrides": saved.get("book_category_overrides") or {},
+            "series_category_overrides": saved.get("series_category_overrides") or {},
+            "touched_books": touched_books,
         })
 
     @app.route("/api/covers/override", methods=["POST"])

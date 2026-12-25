@@ -47,6 +47,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "normalized_ignored_groups": [],
     "book_category_overrides": {},
     "series_category_overrides": {},
+    "custom_shelf_categories": [],
     "beta_photo": {
         "enabled": False,
         "lan_enabled": False,
@@ -326,6 +327,27 @@ def save_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
                         seen_isp.add(sig)
                         clean_isp.append([a_s, b_s])
     merged["ignored_similar_pairs"] = clean_isp
+    raw_csc = merged.get("custom_shelf_categories")
+    clean_csc = []
+    seen_csc = set()
+    _valid_colors = {"indigo", "violet", "emerald", "amber", "rose", "sky", "teal", "slate"}
+    if isinstance(raw_csc, list):
+        for item in raw_csc:
+            if not isinstance(item, dict):
+                continue
+            cname = str(item.get("name") or "").replace("[", "").replace("]", "").strip()[:24]
+            if not cname:
+                continue
+            clow = cname.lower()
+            if clow in ("all", "auto", "novel", "manga", "doujin", "全部", "輕小說", "小說", "漫畫", "同人本", "同人") or clow in seen_csc:
+                continue
+            seen_csc.add(clow)
+            cicon = str(item.get("icon") or "🏷️").strip()[:6] or "🏷️"
+            ccolor = str(item.get("color") or "indigo").strip().lower()
+            if ccolor not in _valid_colors:
+                ccolor = "indigo"
+            clean_csc.append({"name": cname, "icon": cicon, "color": ccolor})
+    merged["custom_shelf_categories"] = clean_csc
     raw_rev = merged.get("reviewed_series")
     clean_rev = []
     seen_rev = set()
@@ -446,6 +468,7 @@ PORTABLE_RULE_KEYS = (
     "normalized_ignored_groups",
     "book_category_overrides",
     "series_category_overrides",
+    "custom_shelf_categories",
     "doujin_settings",
     "commercial_affix_settings",
     "doujin_circles",
@@ -460,8 +483,6 @@ PORTABLE_RULE_KEYS = (
     "drip_backfill",
     "shelf_prefs",
     "local_first",
-    "doujin_settings",
-    "commercial_affix_settings",
 )
 
 

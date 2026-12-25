@@ -130,16 +130,9 @@ document.getElementById("btn-sync-books-nb")?.addEventListener("click", () => {
     if (r && r.ok) {
       st.innerHTML = `<span style="color:#86efac;">✅ 同步完成！共讀取 ${r.received || 0} 本博客來新書（淨新增 ${r.added || 0} 本，每日新書總計 ${r.total_books || 0} 本）！</span>`;
     } else {
-      st.innerHTML = `<span style="color:#fca5a5;">⚠️ ${(r && r.error) || "讀取失敗，請先點下方捷徑開啟博客來新書頁再試"}</span>`;
+      st.innerHTML = `<span style="color:#fca5a5;">⚠️ ${(r && r.error) || "讀取失敗，請先於瀏覽器開啟博客來網頁後再試"}</span>`;
     }
   });
-});
-
-document.getElementById("btn-open-books-ln")?.addEventListener("click", () => {
-  chrome.tabs.create({ url: "https://www.books.com.tw/web/books_nbtopm_15/" });
-});
-document.getElementById("btn-open-books-mg")?.addEventListener("click", () => {
-  chrome.tabs.create({ url: "https://www.books.com.tw/web/books_nbtopm_16/" });
 });
 
 document.getElementById("btn-sync-bw-nb")?.addEventListener("click", () => {
@@ -158,12 +151,6 @@ document.getElementById("btn-save").addEventListener("click", async () => {
   const base = document.getElementById("inp-base").value.trim().replace(/\/+$/, "") || DEFAULT_BASE;
   await chrome.storage.local.set({ bt_api_base: base });
   await checkConn();
-});
-
-document.getElementById("btn-open-ui").addEventListener("click", async () => {
-  const res = await chrome.storage.local.get(["bt_api_base"]);
-  const base = (res.bt_api_base || DEFAULT_BASE).replace(/\/+$/, "");
-  chrome.tabs.create({ url: `${base}/?tab=doujin` });
 });
 
 loadState();
