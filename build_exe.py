@@ -131,10 +131,19 @@ def build() -> None:
             shutil.rmtree(dst)
         shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
 
-    # 複製使用說明
+    # 複製最新使用說明（README、Markdown 說明書與 PDF 說明書；若 PDF 正被開啟鎖定則溫和略過）
     readme = ROOT / "README.md"
     if readme.exists():
         shutil.copy2(readme, DIST_DIR / "README.md")
+    for doc_src, doc_dst in (
+        (ROOT / "docs" / "使用說明書.md", DIST_DIR / "使用說明書.md"),
+        (ROOT / "docs" / "BookTracker_使用說明書.pdf", DIST_DIR / "BookTracker_使用說明書.pdf"),
+    ):
+        if doc_src.exists():
+            try:
+                shutil.copy2(doc_src, doc_dst)
+            except PermissionError:
+                pass
 
     # 產生每日排程批次檔（方便直接掛到 Windows 工作排程器）
     bat = DIST_DIR / "每日排程抓取新書.bat"

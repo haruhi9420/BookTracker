@@ -11,7 +11,7 @@
 專為漫畫、輕小說、畫冊與同人誌收藏者打造的 **一站式追新書與個人藏書管家**。  
 所有資料 100% 儲存在 **你自己的 Google 試算表** 與 **本機 SQLite（Local-First 本地優先）**，零月費、免架伺服器、不經第三方雲端，完整涵蓋 **Windows 桌面版（4 大商業級視覺主題 × 深淺雙色 × 側欄／網格自由混搭）**、**Chrome / Edge 6 大站點伴侶擴充套件** 與 **免安裝手機 5 分頁行動 App**。
 
-> 📖 **完整圖文使用說明書**：[docs/使用說明書.md](docs/使用說明書.md) ｜ **Google Apps Script 部署指南**：[gas/SETUP.md](gas/SETUP.md) ｜ **瀏覽器伴侶擴充套件教學**：[browser_extension/README.md](browser_extension/README.md) ｜ **外附書源模組說明**：[scrapers/README.md](scrapers/README.md)
+> 📖 **完整圖文使用說明書**：[線上版 Markdown](docs/使用說明書.md) ｜ [離線版 PDF](docs/BookTracker_使用說明書.pdf) ｜ **Google Apps Script 部署指南**：[gas/SETUP.md](gas/SETUP.md) ｜ **瀏覽器伴侶擴充套件教學**：[browser_extension/README.md](browser_extension/README.md) ｜ **外附書源模組說明**：[scrapers/README.md](scrapers/README.md)
 
 ![BookTracker v4.12.3 每日新書勾選主介面（精品書店淺色風格）](docs/images/tab1_newbooks.png)
 
