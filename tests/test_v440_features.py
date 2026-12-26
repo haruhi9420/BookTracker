@@ -31,7 +31,7 @@ from core.sync_engine import LocalFirstSyncEngine
 
 
 def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
-    assert app_mod.APP_VERSION == "4.12.2"
+    assert app_mod.APP_VERSION == "4.12.3"
     assert app_mod.REQUIRED_GAS_VERSION == "4.12.2"
     gas_text = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     assert 'const GAS_VERSION = "4.12.2";' in gas_text
@@ -41,10 +41,10 @@ def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
     assert "function extractSeriesNameGas_" in gas_text
 
     manifest = json.loads((ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "4.12.2"
+    assert manifest["version"] == "4.12.3"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert "v4.12.2" in html
+    assert "v4.12.3" in html
     assert "bt_gas_version_unlocked" in html
 
     # 測試 set_cloud_gas_version 單一真相源可立刻清除舊版鎖定狀態
@@ -945,7 +945,7 @@ def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, mo
     import app as app_mod_local
     import time as _time
 
-    assert app_mod_local.APP_VERSION == "4.12.2"
+    assert app_mod_local.APP_VERSION == "4.12.3"
     assert app_mod_local.REQUIRED_GAS_VERSION == "4.12.2"
     gs_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     assert 'const GAS_VERSION = "4.12.2";' in gs_src
@@ -1100,7 +1100,7 @@ def test_v446_extension_deploy_guardrails_and_version_alerts(tmp_path, monkeypat
     d_ok = r_ok.get_json()
     assert d_ok["ok"] is True and d_ok["copied"] >= 6
     assert d_ok["status"]["needs_copy_update"] is False
-    assert d_ok["status"]["target_manifest_version"] == "4.12.2"
+    assert d_ok["status"]["target_manifest_version"] == "4.12.3"
     assert d_ok["status"]["browser_verified"] is False
     assert d_ok["status"]["alert_level"] == "unverified"
     assert (custom_ext / "background.js").exists()
@@ -1121,7 +1121,7 @@ def test_v446_extension_deploy_guardrails_and_version_alerts(tmp_path, monkeypat
     assert st2["running_version"] == "4.4.7"
 
     # 5. 模擬瀏覽器按 ↻ 重載後 onInstalled 自動報到 4.11.0 → 全面綠燈 alert_level='ok'
-    client.get("/api/doujin/ping", headers={"X-BookTracker-Ext-Version": "4.12.2"})
+    client.get("/api/doujin/ping", headers={"X-BookTracker-Ext-Version": "4.12.3"})
     st3 = client.get("/api/extension/status").get_json()
     assert st3["browser_verified"] is True
     assert st3["needs_browser_reload"] is False
@@ -1507,8 +1507,8 @@ def test_v480_tw_bookstores_extension_and_version_decoupling(tmp_path, monkeypat
     client = flask_app.test_client()
 
     # 1. /api/doujin/ping 明確回傳獨立 required_extension_version，且 popup.js 不再比對 app_version
-    rp = client.get("/api/doujin/ping", headers={"X-BookTracker-Ext-Version": "4.12.2"}).get_json()
-    assert rp["ok"] is True and rp["required_extension_version"] == "4.12.2"
+    rp = client.get("/api/doujin/ping", headers={"X-BookTracker-Ext-Version": "4.12.3"}).get_json()
+    assert rp["ok"] is True and rp["required_extension_version"] == "4.12.3"
     popup_js = (ROOT / "browser_extension" / "popup.js").read_text(encoding="utf-8")
     assert "required_extension_version" in popup_js
     assert "extVer === r.app_version" not in popup_js
@@ -1739,7 +1739,7 @@ def test_v490_signed_book_col_and_commercial_affixes(tmp_path, monkeypatch):
     # 6. 驗證桌面前端與手機端 v4.9.0 關鍵 UI／同步標記
     html_src = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     for marker in (
-        "v4.12.2",
+        "v4.12.3",
         'id="eb-signed-book"',
         'id="be-signed-book"',
         'id="btn-shelf-signed-only"',

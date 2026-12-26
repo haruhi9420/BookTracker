@@ -241,7 +241,7 @@ def test_v4122_static_mobile_web_and_extension_markers():
 
     html_src = (REPO_ROOT / "web" / "index.html").read_text(encoding="utf-8")
     for token in (
-        "v4.12.2",
+        "v4.12.3",
         'html[data-theme="light"] .legend-chip { background: var(--panel);',
         'id="filter-stale-days"',
         'id="input-stale-days-custom"',
@@ -255,7 +255,106 @@ def test_v4122_static_mobile_web_and_extension_markers():
     assert 'id="filter-store"' not in html_src
 
     manifest = json.loads((REPO_ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "4.12.2"
+    assert manifest["version"] == "4.12.3"
     bg_js = (REPO_ROOT / "browser_extension" / "background.js").read_text(encoding="utf-8")
-    for token in ("enrichPendingBooksComFromBrowser", "/api/books/ext_pending_enrich", "/api/books/ext_apply_enrich"):
-        assert token in bg_js, f"background.js 缺少 v4.12.2 標記：{token}"
+    for token in (
+        "enrichPendingBooksComFromBrowser",
+        "runBooksComBackgroundPipeline",
+        "bt_books_list_sync_ts",
+        "bt_books_cf_blocked_ts",
+        "skipEnrich: true",
+        "/api/books/ext_pending_enrich",
+        "/api/books/ext_apply_enrich",
+    ):
+        assert token in bg_js, f"background.js 缺少 v4.12.2/v4.12.3 標記：{token}"
+
+
+def test_v4123_option_a_enrichment_and_two_stage_list_sync_signal(tmp_path, monkeypatch):
+    """v4.12.3：選項 A 僅補核心欄位（不因僅缺 list_price 查單頁）、缺基本顯示資訊優先於僅缺 ISBN，且精準回報 needs_list_sync。"""
+    from datetime import timedelta
+    import app as app_mod
+
+    _patch_tmp_env(tmp_path, monkeypatch, app_mod)
+    st = LocalStorage(tmp_path / "data" / "booktracker.db")
+    now = datetime.now()
+    t_fetch = (now - timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
+    t_ext_old = (now - timedelta(minutes=30)).strftime("%Y-%m-%d %H:%M:%S")
+    t_ext_fresh = now.strftime("%Y-%m-%d %H:%M:%S")
+
+    st.set_kv(
+        "latest_fetch",
+        {
+            "fetched_at": t_fetch,
+            "books": [
+                # 1. 僅缺 list_price，但作者/出版社/出版日/封面/ISBN 全齊 → 選項 A 必須跳過不查！
+                {
+                    "book_key": "bk_no_listprice",
+                    "title": "只缺定價書 (01)",
+                    "store": "博客來",
+                    "url": "https://www.books.com.tw/products/0010700001",
+                    "isbn": "9786261000001",
+                    "author": "作者甲",
+                    "publisher": "東立",
+                    "publish_date": "2026-12-20",
+                    "list_price": None,
+                    "sale_price": 130,
+                    "image_url": "https://example.invalid/1.jpg",
+                },
+                # 2. 列表頁已有作者/出版社/出版日/封面，僅缺 ISBN → 排在次順位 isbn_only
+                {
+                    "book_key": "bk_isbn_only",
+                    "title": "列表已齊缺ISBN (02)",
+                    "store": "博客來",
+                    "url": "https://www.books.com.tw/products/0010700002",
+                    "isbn": "",
+                    "author": "作者乙",
+                    "publisher": "台灣角川",
+                    "publish_date": "2026-12-21",
+                    "list_price": None,
+                    "sale_price": 200,
+                    "image_url": "https://example.invalid/2.jpg",
+                },
+                # 3. Discord 速報缺作者與出版社 → 排在最高優先 core
+                {
+                    "book_key": "bk_core_missing",
+                    "title": "Discord殘缺速報 (03)",
+                    "store": "博客來",
+                    "from_discord": True,
+                    "url": "https://www.books.com.tw/products/0010700003",
+                    "isbn": "",
+                    "author": "",
+                    "publisher": "",
+                    "publish_date": "",
+                    "list_price": None,
+                    "sale_price": 190,
+                    "image_url": "",
+                },
+            ],
+            "reports": [],
+        },
+    )
+
+    flask_app = app_mod.create_app()
+    client = flask_app.test_client()
+
+    # 情境 A：ext_books_sync_meta 比 latest_fetch 舊 → needs_list_sync 必為 True
+    st.set_kv("ext_books_sync_meta", {"synced_at": t_ext_old, "count": 10})
+    r1 = client.get("/api/books/ext_pending_enrich?limit=10").get_json()
+    assert r1["ok"] is True
+    assert r1["needs_list_sync"] is True
+    keys = [x["book_key"] for x in r1["items"]]
+    assert "bk_no_listprice" not in keys
+    assert keys == ["bk_core_missing", "bk_isbn_only"]
+    assert r1["items"][0]["priority"] == "core"
+    assert r1["items"][1]["priority"] == "isbn_only"
+
+    # 情境 B：列表剛同步完（新於 latest_fetch 且 < 2 小時）→ needs_list_sync 必為 False
+    st.set_kv("ext_books_sync_meta", {"synced_at": t_ext_fresh, "count": 20})
+    r2 = client.get("/api/books/ext_pending_enrich?limit=10").get_json()
+    assert r2["needs_list_sync"] is False
+
+    # 情境 C：距離上次列表同步已超過 2 小時 → needs_list_sync 必為 True
+    t_ext_2h = (now - timedelta(hours=2, minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
+    st.set_kv("ext_books_sync_meta", {"synced_at": t_ext_2h, "count": 20})
+    r3 = client.get("/api/books/ext_pending_enrich?limit=10").get_json()
+    assert r3["needs_list_sync"] is True

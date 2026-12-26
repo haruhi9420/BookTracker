@@ -1,8 +1,8 @@
 # 📚 BookTracker 追書小幫手
 
-![Version](https://img.shields.io/badge/version-v4.12.2-blue?style=flat-square)
+![Version](https://img.shields.io/badge/version-v4.12.3-blue?style=flat-square)
 ![GAS](https://img.shields.io/badge/Google%20Apps%20Script-v4.12.2-16a34a?style=flat-square)
-![Extension](https://img.shields.io/badge/Browser%20Extension-v4.12.2-f59e0b?style=flat-square)
+![Extension](https://img.shields.io/badge/Browser%20Extension-v4.12.3-f59e0b?style=flat-square)
 ![CI](https://github.com/haruhi9420/BookTracker/actions/workflows/ci.yml/badge.svg)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square)
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0ea5e9?style=flat-square)
@@ -30,7 +30,7 @@
 ## 🚀 5 分鐘快速開始（全新使用者）
 
 ### 步驟 1：下載並解壓縮程式
-前往右側 **[Releases](../../releases)** 下載最新版 `BookTracker_v4.12.2_Windows.zip`，解壓縮至任一資料夾（例如 `D:\BookTracker\`），免安裝 Python。
+前往右側 **[Releases](../../releases)** 下載最新版 `BookTracker_v4.12.3_Windows.zip`，解壓縮至任一資料夾（例如 `D:\BookTracker\`），免安裝 Python。
 
 ### 步驟 2：建立空白 Google 試算表並部署 Apps Script（一次設定）
 1. 在你的 Google 雲端硬碟新建一份 **全新空白 Google 試算表**（免手動建立任何分頁，系統會自動建立標準 26 欄工作表）。
@@ -159,7 +159,7 @@ BookTracker/
 ├── gas/                     # Google Apps Script 橋接腳本（Code.gs）與部署教學（SETUP.md）
 ├── web/                     # 電腦端商業級深淺雙主題前端介面（index.html）
 ├── docs/                    # 完整圖文使用說明書與示範截圖
-└── tests/                   # 107 項自動化測試套件（GitHub Actions CI 驗證）
+└── tests/                   # 108 項自動化測試套件（GitHub Actions CI 驗證）
 ```
 
 ---
@@ -167,6 +167,9 @@ BookTracker/
 <details>
 <summary>📜 展開檢視版本更新紀錄（Changelog）</summary>
 
+- **v4.12.3（2026-12-26，免重貼 GAS・維持 GAS v4.12.2；需更新伴侶擴充套件至 v4.12.3）**：
+  - **🧩 博客來背景「先列表批發 → 後單頁補完」兩階段優先管線**：瀏覽器伴侶套件背景排程每 2 小時或主程式剛抓完新書／Discord 速報時，**優先自動同步 4 頁博客來新書列表**並與 Discord 速報合併補齊書目（防連發 15 分鐘冷卻；遇驗證頁禮貌冷卻 60 分鐘、開啟博客來分頁即自動解除），大幅減少後續逐頁查詢次數。
+  - **⚡ 單頁補完最省請求策略（選項 A）**：`/api/books/ext_pending_enrich` 僅針對缺少作者／出版社／出版日／封面／ISBN 任一核心欄位的博客來書目才安排單頁補完（不再因僅缺定價 `list_price` 多發請求），並優先補齊缺基本顯示資訊者、其次僅缺 ISBN 者（24 小時防重查）。
 - **v4.12.2（2026-12-26，需同步更新 GAS v4.12.2 與伴侶擴充套件 v4.12.2）**：
   - **📱 徹底修復手機端封面載入與快取**：所有手機封面 `<img>` 全面加上 `referrerpolicy="no-referrer"`（解決 BOOK☆WALKER 403 與誠品／哈密瓜直連顯示），`hydrateShelfCovers()` 改為「直連秒出圖＋背景靜默快取至 IndexedDB」；`mobileProxyCover()` 改用圖片檔頭魔術位元驗證（完整相容金石堂 `application/octet-stream`）並將大小上限放寬至 `1.5 MB`；修復 `updateMobileIndexCoverUrls_()` 漏增雲端版本戳與電腦端 `api_covers_push_to_cloud` SQLite 連線呼叫錯誤。
   - **⭐ 書架自訂系列代表封面（電腦＋手機同步）**：點開套書抽屜後，每冊下方新增 **`⭐ 設為系列封面`／`⭐ 系列代表（點此取消）`** 按鈕，自由指定喜愛的集數封面作為該系列書架卡片代表圖，自動儲存並雲端同步至手機端書架。

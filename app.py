@@ -131,7 +131,7 @@ from core.storage import LocalStorage
 from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible, is_gas_version_exact_match
 from core.tray import start_system_tray
 
-APP_VERSION = "4.12.2"
+APP_VERSION = "4.12.3"
 # 嚴格所需最新雲端 GAS 版號（獨立於 APP_VERSION：僅在 gas/Code.gs 實際有改動時才進版；
 # 兩端各自維持最新代號即可安全放行，不強迫未改 Code.gs 時也要同版號重貼！）
 REQUIRED_GAS_VERSION = "4.12.2"
@@ -10801,7 +10801,13 @@ def create_app() -> Flask:
 
     @app.route("/api/books/ext_pending_enrich", methods=["GET"])
     def api_books_ext_pending_enrich():
-        """v4.12.2：回傳來自 Discord 速報（或博客來來源）且缺漏詳細資訊的博客來商品連結清單，交由瀏覽器伴侶套件背景補完。"""
+        """
+        v4.12.2 / v4.12.3（選項 A ＋ 兩階段先列表後單頁）：
+        1. 告知瀏覽器伴侶套件是否需先執行「博客來 4 頁新書列表批發同步」（距離上次列表同步滿 2 小時，或主程式剛抓完新書／Discord 速報），
+           先用列表批發合併補齊 Discord 新書，大幅節省逐頁輪詢次數。
+        2. 單頁補完採用「選項 A」：僅補齊缺少核心欄位（作者／出版社／出版日／封面／ISBN 任一）的書，不再因僅缺定價 list_price 而發送請求；
+           且依「缺基本顯示資訊（作者／出版社／出版日／封面）優先 → 僅缺 ISBN 次之」分層排序。
+        """
         limit = max(1, min(30, int(request.args.get("limit", "12") or 12)))
         latest = storage.get_kv("latest_fetch") or {}
         books = list(latest.get("books") or [])
@@ -10810,7 +10816,26 @@ def create_app() -> Flask:
         # 24 小時前已嘗試過者自動過期可重試
         attempted = {u: ts for u, ts in attempted.items() if isinstance(ts, (int, float)) and (now_ts - ts) < 86400}
 
-        pending: List[Dict[str, Any]] = []
+        latest_fetched_at = str(latest.get("fetched_at") or "").strip()
+        ext_meta = storage.get_kv("ext_books_sync_meta") or {}
+        last_ext_sync_at = str(ext_meta.get("synced_at") or "").strip()
+        needs_list_sync = False
+        if not last_ext_sync_at:
+            needs_list_sync = True
+        else:
+            try:
+                dt_ext = datetime.strptime(last_ext_sync_at[:19], "%Y-%m-%d %H:%M:%S")
+                if (datetime.now() - dt_ext).total_seconds() >= 7200:
+                    needs_list_sync = True
+                elif latest_fetched_at:
+                    dt_lat = datetime.strptime(latest_fetched_at[:19], "%Y-%m-%d %H:%M:%S")
+                    if dt_lat > dt_ext:
+                        needs_list_sync = True
+            except Exception:
+                needs_list_sync = True
+
+        tier_core: List[Dict[str, Any]] = []
+        tier_isbn_only: List[Dict[str, Any]] = []
         seen_urls: set = set()
         for b in books:
             if not isinstance(b, dict):
@@ -10820,23 +10845,38 @@ def create_app() -> Flask:
                 continue
             if url in seen_urls or url in attempted:
                 continue
+            is_bkl_src = bool(b.get("from_discord")) or str(b.get("store") or "") == "博客來"
+            if not is_bkl_src:
+                continue
             missing_isbn = not normalize_isbn(str(b.get("isbn") or ""))
             missing_author = not str(b.get("author") or "").strip()
             missing_pub = not str(b.get("publisher") or "").strip()
             missing_date = not str(b.get("publish_date") or "").strip()
             missing_img = not str(b.get("image_url") or "").strip() or is_placeholder_cover(str(b.get("image_url") or ""))
-            missing_price = not b.get("list_price")
-            is_discord_src = bool(b.get("from_discord")) or str(b.get("store") or "") == "博客來"
-            if is_discord_src and (missing_isbn or missing_author or missing_pub or missing_date or missing_img or missing_price):
+            missing_core = missing_author or missing_pub or missing_date or missing_img
+            # 選項 A：僅於缺少作者／出版社／出版日／封面／ISBN 任一核心欄位時補查（不因僅缺定價 list_price 多發請求）
+            if missing_core or missing_isbn:
                 seen_urls.add(url)
-                pending.append({
+                entry = {
                     "url": url,
                     "book_key": str(b.get("book_key") or ""),
                     "title": str(b.get("title") or ""),
-                })
-                if len(pending) >= limit:
-                    break
-        return jsonify({"ok": True, "items": pending, "count": len(pending)})
+                    "priority": "core" if missing_core else "isbn_only",
+                }
+                if missing_core:
+                    tier_core.append(entry)
+                else:
+                    tier_isbn_only.append(entry)
+
+        pending = (tier_core + tier_isbn_only)[:limit]
+        return jsonify({
+            "ok": True,
+            "items": pending,
+            "count": len(pending),
+            "needs_list_sync": needs_list_sync,
+            "latest_fetched_at": latest_fetched_at,
+            "last_ext_books_sync_at": last_ext_sync_at,
+        })
 
     @app.route("/api/books/ext_apply_enrich", methods=["POST"])
     def api_books_ext_apply_enrich():

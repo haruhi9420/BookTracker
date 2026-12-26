@@ -746,7 +746,8 @@ function parseBooksComListHtmlBg(html, categoryLabel) {
   return items;
 }
 
-async function syncBooksComNewbooksFromBrowser() {
+async function syncBooksComNewbooksFromBrowser(opts = {}) {
+  const skipEnrich = Boolean(opts && opts.skipEnrich);
   const targets = [
     { cat: "輕小說", url: "https://www.books.com.tw/web/books_nbtopm_15/?o=1&v=1&page=1" },
     { cat: "輕小說", url: "https://www.books.com.tw/web/books_nbtopm_15/?o=1&v=1&page=2" },
@@ -781,6 +782,9 @@ async function syncBooksComNewbooksFromBrowser() {
   }
 
   if (!allItems.length) {
+    if (cfBlocked) {
+      await chrome.storage.local.set({ bt_books_cf_blocked_ts: Date.now() }).catch(() => null);
+    }
     return {
       ok: false,
       blocked: cfBlocked,
@@ -790,15 +794,22 @@ async function syncBooksComNewbooksFromBrowser() {
     };
   }
 
+  await chrome.storage.local.set({
+    bt_books_list_sync_ts: Date.now(),
+    bt_books_cf_blocked_ts: 0,
+  }).catch(() => null);
+
   const ingestRes = await callLocalApi("/api/books/ingest_store_newbooks", "POST", {
     store: "博客來",
     store_id: "books",
     items: allItems,
   });
-  // 順手補完來自 Discord 速報但缺詳細資訊的博客來商品頁（不阻塞主回應失敗）
-  try {
-    await enrichPendingBooksComFromBrowser(10);
-  } catch (_) {}
+  // 第 2 階段：列表批發合併完 Discord 速報後，再溫和補完剩餘仍缺核心欄位的單頁（不阻塞主回應）
+  if (!skipEnrich) {
+    try {
+      await enrichPendingBooksComFromBrowser(10);
+    } catch (_) {}
+  }
   return ingestRes;
 }
 
@@ -871,26 +882,36 @@ function parseBooksComProductHtmlBg(html, url) {
 }
 
 let _booksEnrichRunning = false;
-async function enrichPendingBooksComFromBrowser(maxItems = 6) {
+async function enrichPendingBooksComFromBrowser(maxItems = 6, preloadedItems = null) {
   if (_booksEnrichRunning) return { ok: true, busy: true };
   _booksEnrichRunning = true;
   try {
-    const pend = await callLocalApi(`/api/books/ext_pending_enrich?limit=${maxItems}`, "GET");
-    const items = (pend && pend.ok && Array.isArray(pend.items)) ? pend.items : [];
+    let items = Array.isArray(preloadedItems) ? preloadedItems : null;
+    if (!items) {
+      const pend = await callLocalApi(`/api/books/ext_pending_enrich?limit=${maxItems}`, "GET");
+      items = (pend && pend.ok && Array.isArray(pend.items)) ? pend.items : [];
+    }
     if (!items.length) return { ok: true, enriched: 0 };
     const results = [];
+    let hitCf = false;
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
       if (!it || !it.url) continue;
       try {
         const resp = await fetch(it.url, { credentials: "include" });
-        if (resp.status === 403 || resp.headers.get("cf-mitigated")) break;
+        if (resp.status === 403 || resp.headers.get("cf-mitigated")) {
+          hitCf = true;
+          break;
+        }
         if (!resp.ok) {
           results.push({ url: it.url, ok: false });
           continue;
         }
         const html = await resp.text();
-        if (/Just a moment|cf-browser-verification|challenge-platform/i.test(html.slice(0, 4000))) break;
+        if (/Just a moment|cf-browser-verification|challenge-platform/i.test(html.slice(0, 4000))) {
+          hitCf = true;
+          break;
+        }
         const parsed = parseBooksComProductHtmlBg(html, it.url);
         parsed.book_key = it.book_key || "";
         results.push(parsed);
@@ -899,10 +920,57 @@ async function enrichPendingBooksComFromBrowser(maxItems = 6) {
         await new Promise((r) => setTimeout(r, 1100));
       }
     }
-    if (!results.length) return { ok: true, enriched: 0 };
+    if (hitCf) {
+      await chrome.storage.local.set({ bt_books_cf_blocked_ts: Date.now() }).catch(() => null);
+    }
+    if (!results.length) return { ok: true, enriched: 0, blocked: hitCf };
     return await callLocalApi("/api/books/ext_apply_enrich", "POST", { items: results });
   } finally {
     _booksEnrichRunning = false;
+  }
+}
+
+let _booksPipelineRunning = false;
+async function runBooksComBackgroundPipeline() {
+  if (_booksPipelineRunning || _booksEnrichRunning) return;
+  _booksPipelineRunning = true;
+  try {
+    const storeState = await chrome.storage.local.get(["bt_books_list_sync_ts", "bt_books_cf_blocked_ts"]).catch(() => ({}));
+    const now = Date.now();
+    const lastCfTs = Number(storeState.bt_books_cf_blocked_ts || 0);
+    // 若先前碰到 Cloudflare 驗證頁，禮貌冷卻 60 分鐘不硬撞（手動點同步或重開博客來分頁後即解除）
+    if (lastCfTs > 0 && (now - lastCfTs) < 60 * 60 * 1000) {
+      return;
+    }
+
+    const pend = await callLocalApi("/api/books/ext_pending_enrich?limit=6", "GET").catch(() => null);
+    if (!pend || !pend.ok) return;
+
+    const lastListTs = Number(storeState.bt_books_list_sync_ts || 0);
+    const listCooldownOk = (now - lastListTs) >= 15 * 60 * 1000;
+    let itemsToEnrich = Array.isArray(pend.items) ? pend.items : [];
+
+    // 第 1 階段（最高優先）：若需要更新博客來新書列表且不在 15 分鐘防連發冷卻中，
+    // 先抓 4 頁新書列表批發合併補齊 Discord 速報，大幅減少後續單頁查詢！
+    if (pend.needs_list_sync && listCooldownOk) {
+      await chrome.storage.local.set({ bt_books_list_sync_ts: now }).catch(() => null);
+      const listRes = await syncBooksComNewbooksFromBrowser({ skipEnrich: true }).catch(() => null);
+      if (listRes && listRes.blocked) {
+        return; // 遇驗證頁立即停手，絕不接著硬查單頁
+      }
+      if (listRes && listRes.ok) {
+        // 列表批發合併完成後重新領取「真正仍缺核心欄位」的剩餘項目
+        const pendAfter = await callLocalApi("/api/books/ext_pending_enrich?limit=6", "GET").catch(() => null);
+        itemsToEnrich = (pendAfter && pendAfter.ok && Array.isArray(pendAfter.items)) ? pendAfter.items : [];
+      }
+    }
+
+    // 第 2 階段：僅對列表批發後仍缺核心欄位（選項 A）的書籍做溫和單頁補完
+    if (itemsToEnrich.length > 0) {
+      await enrichPendingBooksComFromBrowser(6, itemsToEnrich);
+    }
+  } finally {
+    _booksPipelineRunning = false;
   }
 }
 
@@ -919,10 +987,10 @@ chrome.runtime.onStartup.addListener(() => {
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === "bt_doujin_idle_crawl") {
-    // v4.8.0 / v4.12.2：例行喚醒順便報到版本號、巡檢同人社團，並溫和補完 Discord 速報博客來缺欄位詳情
+    // v4.8.0 / v4.12.3：例行喚醒順便報到版本號、巡檢同人社團，並依「先列表批發→後單頁補完」管線同步博客來新書
     callLocalApi("/api/doujin/ping", "GET").catch(() => null);
     runOneIdleCrawlStep();
-    enrichPendingBooksComFromBrowser(6).catch(() => null);
+    runBooksComBackgroundPipeline().catch(() => null);
   } else if (alarm.name === "bt_audit_keepalive") {
     runAuditBackgroundLoop();
   }
@@ -977,6 +1045,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
   if (msg.type === "api_call") {
+    if (sender && sender.tab && String(sender.tab.url || "").includes("books.com.tw")) {
+      chrome.storage.local.set({ bt_books_cf_blocked_ts: 0 }).catch(() => null);
+    }
     callLocalApi(msg.path, msg.method || "GET", msg.body !== undefined ? msg.body : null)
       .then((data) => sendResponse(data))
       .catch((err) => sendResponse({ ok: false, error: `無法連線本機 BookTracker（請確認主程式已啟動）：${err.message || err}` }));

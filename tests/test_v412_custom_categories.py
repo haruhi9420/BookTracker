@@ -115,7 +115,7 @@ def test_custom_categories_api_add_update_delete(tmp_path, monkeypatch):
 
 def test_extension_popup_simplified_and_versions_synced():
     manifest = json.loads((REPO_ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "4.12.2"
+    assert manifest["version"] == "4.12.3"
 
     popup_html = (REPO_ROOT / "browser_extension" / "popup.html").read_text(encoding="utf-8")
     for removed_id in ("btn-open-books-ln", "btn-open-books-mg", "btn-open-ui"):
@@ -170,7 +170,7 @@ def test_v4121_sync_compat_and_backoff_guards(tmp_path):
 def test_v4121_desktop_drawer_sort_and_styles():
     html = (REPO_ROOT / "web" / "index.html").read_text(encoding="utf-8")
     for token in (
-        "v4.12.2",
+        "v4.12.3",
         "toggleShelfSeriesDrawerSort",
         "_parseShelfVolSortKey",
         "ssm-custom-cat-btns",
