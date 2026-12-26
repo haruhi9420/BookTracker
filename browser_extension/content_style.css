@@ -75,3 +75,37 @@
 .bt-ext-mini-tag.owned { background: #16a34a; color: #fff; }
 .bt-ext-mini-tag.wl { background: #0284c7; color: #fff; }
 .bt-ext-mini-tag.sig { background: #d97706; color: #fff; }
+
+.bt-ext-edit-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid #475569;
+  display: none;
+}
+.bt-ext-edit-box.open { display: block; }
+.bt-ext-edit-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 8px;
+}
+.bt-ext-field label {
+  display: block;
+  font-size: 11px;
+  color: #94a3b8;
+  margin-bottom: 3px;
+}
+.bt-ext-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid #475569;
+  background: #0b1220;
+  color: #f8fafc !important;
+  font-size: 12px;
+  font-family: inherit;
+}
+.bt-ext-btn.purple { background: #6d28d9; border-color: #a78bfa; }
+.bt-ext-btn.slate { background: #334155; border-color: #64748b; }

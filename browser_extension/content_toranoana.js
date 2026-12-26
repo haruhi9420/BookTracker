@@ -210,8 +210,20 @@
       cBtn.addEventListener("click", async () => {
         cBtn.disabled = true;
         const msgEl = banner.querySelector(".bt-ext-msg");
-        const res = await api("/api/doujin/circles", "POST", { circle_name: circleName, authors, tora_circle_id: toraCircleId });
-        msgEl.textContent = (res && res.ok) ? "✅ 已收錄社團↔作者對應表！" : `❌ ${(res && res.error) || "失敗"}`;
+        msgEl.textContent = "⏳ 正在收錄社團並同步試算表...";
+        const res = await api("/api/doujin/circles", "POST", {
+          circle_name: circleName,
+          authors,
+          tora_circle_id: toraCircleId,
+          sync_sheet_now: true,
+        });
+        if (res && res.ok) {
+          msgEl.textContent = res.sheet_synced
+            ? "✅ 已收錄社團↔作者並立即同步試算表！"
+            : "✅ 已收錄本機社團表（尚未連線試算表或待同步）";
+        } else {
+          msgEl.textContent = `❌ ${(res && res.error) || "失敗"}`;
+        }
         cBtn.disabled = false;
       });
     }
@@ -221,12 +233,12 @@
   }
 
   // ==================== 2. 社團頁 (/cot/circle/<id>/) ====================
-  async function handleCirclePage() {
+  function extractToraSingleCircleData() {
     const cm = location.pathname.match(/\/cot\/circle\/(\d+)/);
     const toraCircleId = cm ? cm[1] : "";
     const h1 = document.querySelector("h1.p-heading-01") || document.querySelector("h1");
     const circleName = cleanCircleName(textOf(h1).replace(/\s*の商品一覧.*$/, "").trim());
-    if (!circleName) return;
+    if (!circleName) return null;
 
     const cards = [...document.querySelectorAll("ul.product-list-container > li.product-list-item.catalog-item-card")];
     const works = [];
@@ -257,29 +269,179 @@
     });
 
     const authors = [...authorsSet];
-    api("/api/doujin/works/ingest", "POST", {
-      source: "manual_browse",
-      circles: [{
-        circle_name: circleName,
-        authors,
-        tora_circle_id: toraCircleId,
-        last_crawled_at: new Date().toISOString().slice(0, 16).replace("T", " "),
-      }],
-      works,
-    });
+    const circleObj = {
+      circle_name: circleName,
+      authors,
+      tora_circle_id: toraCircleId,
+      last_crawled_at: new Date().toISOString().slice(0, 16).replace("T", " "),
+    };
+    return { h1, circleObj, works, cardEls };
+  }
+
+  async function handleCirclePage() {
+    const parsed = extractToraSingleCircleData();
+    if (!parsed) return;
+    const { h1, circleObj, works, cardEls } = parsed;
+    const { circle_name: circleName, tora_circle_id: toraCircleId, authors } = circleObj;
+
+    if (!isCommercialImprintName(circleName)) {
+      api("/api/doujin/works/ingest", "POST", {
+        source: "manual_browse",
+        circles: [circleObj],
+        works,
+      });
+    }
 
     const cMatch = await api("/api/doujin/match", "POST", { circle_name: circleName, tora_circle_id: toraCircleId, authors });
+    let matchedCfg = (cMatch && cMatch.matched_circle) || null;
+    let isRegistered = Boolean(matchedCfg);
+    let notifyOn = Boolean(matchedCfg && matchedCfg.notify_new_releases);
+    const displayAuthors = (matchedCfg && Array.isArray(matchedCfg.authors) && matchedCfg.authors.length)
+      ? matchedCfg.authors
+      : authors;
+    const notifyBtnText = () => notifyOn ? "🔔 新刊通知：已開啟（點此關閉）" : "🔕 開啟此社團新刊通知";
+
     const banner = document.createElement("div");
-    banner.className = "bt-ext-banner" + (cMatch && cMatch.any_owned_alert ? " st-sig" : "");
+    banner.className = "bt-ext-banner" + (cMatch && cMatch.any_owned_alert ? " st-sig" : (isRegistered ? " st-owned" : ""));
     banner.innerHTML = `
       <div class="bt-ext-row">
         <span class="bt-ext-title">📚 BookTracker 虎之穴社團：${esc(circleName)}</span>
+        ${isRegistered
+          ? `<span class="bt-ext-pill owned" data-role="reg-badge">✅ 已收錄於同人社團</span>`
+          : `<span class="bt-ext-pill new" data-role="reg-badge">🆕 尚未收錄</span>`}
         ${(cMatch && cMatch.creator_owned_count > 0)
           ? `<span class="bt-ext-pill sig">✍️ 已收藏此社團／作者作品共 ${cMatch.creator_owned_count} 本</span>`
           : `<span class="bt-ext-pill new">尚無此社團已購紀錄</span>`}
-        <span style="font-size:12px;color:#93c5fd;">本頁已自動同步 ${works.length} 筆作品</span>
+        <span style="font-size:12px;color:#93c5fd;">本頁作品 ${works.length} 筆</span>
+      </div>
+      <div style="margin-top:4px;font-size:12px;color:#cbd5e1;" data-role="circle-meta-line">
+        繪師／作家：<strong>${esc(displayAuthors.join(" / ") || "未標示")}</strong>
+        ${toraCircleId ? ` ｜ 虎之穴 ID：${esc(toraCircleId)}` : ""}
+      </div>
+      <div class="bt-ext-actions">
+        <button type="button" class="bt-ext-btn green" data-act="save-circle-now">📌 收錄／更新本頁社團（立即同步試算表）</button>
+        <button type="button" class="bt-ext-btn purple" data-act="toggle-edit">✏️ 編輯後收錄</button>
+        <button type="button" class="bt-ext-btn ${notifyOn ? "amber" : "slate"}" data-act="toggle-notify">${notifyBtnText()}</button>
+        <span class="bt-ext-msg" style="font-size:12px;color:#fde68a;align-self:center;"></span>
+      </div>
+      <div class="bt-ext-edit-box" data-role="edit-box">
+        <div class="bt-ext-edit-grid">
+          <div class="bt-ext-field">
+            <label>社團名稱</label>
+            <input type="text" class="bt-ext-input" data-f="circle_name" value="${esc(circleName)}" />
+          </div>
+          <div class="bt-ext-field">
+            <label>關聯繪師／作者（多位請用逗號分隔）</label>
+            <input type="text" class="bt-ext-input" data-f="authors" value="${esc(displayAuthors.join(", "))}" placeholder="例：繪師A, 筆名B" />
+          </div>
+          <div class="bt-ext-field">
+            <label>備註</label>
+            <input type="text" class="bt-ext-input" data-f="note" value="${esc((matchedCfg && matchedCfg.note) || "")}" />
+          </div>
+        </div>
+        <div class="bt-ext-actions">
+          <button type="button" class="bt-ext-btn green" data-act="commit-edit">💾 儲存修改並立即同步試算表</button>
+          <button type="button" class="bt-ext-btn slate" data-act="cancel-edit">取消</button>
+        </div>
       </div>
     `;
+
+    const msgEl = banner.querySelector(".bt-ext-msg");
+    const editBox = banner.querySelector('[data-role="edit-box"]');
+    const markRegistered = () => {
+      isRegistered = true;
+      const b = banner.querySelector('[data-role="reg-badge"]');
+      if (b) { b.className = "bt-ext-pill owned"; b.textContent = "✅ 已收錄於同人社團"; }
+      if (!banner.classList.contains("st-sig")) banner.classList.add("st-owned");
+    };
+
+    banner.querySelector('[data-act="save-circle-now"]').addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      msgEl.textContent = "⏳ 正在收錄並同步試算表「同人社團」分頁...";
+      const res = await api("/api/doujin/circles", "POST", { ...circleObj, sync_sheet_now: true });
+      if (res && res.ok) {
+        markRegistered();
+        msgEl.textContent = res.sheet_synced
+          ? `✅ 已收錄並立即同步試算表！（總計 ${res.total_circles || ""} 個社團）`
+          : "✅ 已收錄本機社團表（若需同步雲端請確認 GAS 連線）";
+      } else {
+        msgEl.textContent = `❌ ${(res && res.error) || "收錄失敗"}`;
+      }
+      btn.disabled = false;
+    });
+
+    banner.querySelector('[data-act="toggle-edit"]').addEventListener("click", () => {
+      editBox.classList.toggle("open");
+    });
+    banner.querySelector('[data-act="cancel-edit"]').addEventListener("click", () => {
+      editBox.classList.remove("open");
+    });
+    banner.querySelector('[data-act="commit-edit"]').addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      const editedName = cleanCircleName(editBox.querySelector('[data-f="circle_name"]').value);
+      if (!editedName) {
+        msgEl.textContent = "⚠️ 社團名稱不可為空";
+        return;
+      }
+      const editedAuthors = editBox.querySelector('[data-f="authors"]').value
+        .split(/[,、/]+/)
+        .map((x) => x.trim())
+        .filter(Boolean);
+      const payload = {
+        id: (matchedCfg && matchedCfg.id) || "",
+        circle_name: editedName,
+        authors: editedAuthors,
+        tora_circle_id: toraCircleId,
+        note: editBox.querySelector('[data-f="note"]').value.trim(),
+        manual_edit: true,
+        sync_sheet_now: true,
+      };
+      btn.disabled = true;
+      msgEl.textContent = "⏳ 正在儲存修改並同步試算表...";
+      const res = await api("/api/doujin/circles", "POST", payload);
+      if (res && res.ok) {
+        markRegistered();
+        editBox.classList.remove("open");
+        const metaLine = banner.querySelector('[data-role="circle-meta-line"]');
+        if (metaLine) {
+          metaLine.innerHTML = `繪師／作家：<strong>${esc(editedAuthors.join(" / ") || "未標示")}</strong>${toraCircleId ? ` ｜ 虎之穴 ID：${esc(toraCircleId)}` : ""}`;
+        }
+        msgEl.textContent = res.sheet_synced
+          ? "✅ 已儲存修改並立即同步試算表「同人社團」分頁！"
+          : "✅ 已儲存本機社團設定";
+      } else {
+        msgEl.textContent = `❌ ${(res && res.error) || "儲存失敗"}`;
+      }
+      btn.disabled = false;
+    });
+
+    banner.querySelector('[data-act="toggle-notify"]').addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      const nextState = !notifyOn;
+      btn.disabled = true;
+      msgEl.textContent = nextState ? "⏳ 開啟新刊通知並同步試算表..." : "⏳ 關閉新刊通知並同步試算表...";
+      const res = await api("/api/doujin/circles", "POST", {
+        action: "toggle_notify",
+        id: (matchedCfg && matchedCfg.id) || "",
+        circle_name: circleName,
+        authors: displayAuthors,
+        tora_circle_id: toraCircleId,
+        notify_new_releases: nextState,
+        sync_sheet_now: true,
+      });
+      if (res && res.ok) {
+        notifyOn = nextState;
+        markRegistered();
+        btn.textContent = notifyBtnText();
+        btn.className = "bt-ext-btn " + (notifyOn ? "amber" : "slate");
+        msgEl.textContent = (notifyOn ? "🔔 已開啟此社團背景新刊偵測" : "🔕 已關閉此社團背景新刊偵測") + (res.sheet_synced ? "（已同步試算表）" : "");
+      } else {
+        msgEl.textContent = `❌ ${(res && res.error) || "切換失敗"}`;
+      }
+      btn.disabled = false;
+    });
+
     if (h1) h1.insertAdjacentElement("afterend", banner);
 
     if (works.length) {
@@ -509,6 +671,71 @@
     main.insertAdjacentElement("afterbegin", banner);
     detectAndOfferPurgeCancelled(banner, cancelledItems, validPidSet);
   }
+
+  // ==================== 4. 供 Popup 一鍵呼叫：收錄目前分頁社團 ====================
+  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    if (!msg || msg.type !== "capture_current_page_circles") return;
+    (async () => {
+      try {
+        const pathNow = location.pathname;
+        if (/\/cot\/circle\/\d+/.test(pathNow)) {
+          const parsed = extractToraSingleCircleData();
+          if (!parsed) {
+            sendResponse({ ok: false, error: "無法解析本頁虎之穴社團資訊" });
+            return;
+          }
+          const res = await api("/api/doujin/circles", "POST", { ...parsed.circleObj, sync_sheet_now: true });
+          sendResponse({
+            ok: Boolean(res && res.ok),
+            mode: "single_circle",
+            count: 1,
+            added: (res && res.added) || 0,
+            updated: (res && res.updated) || 0,
+            total_circles: (res && res.total_circles) || 0,
+            sheet_synced: Boolean(res && res.sheet_synced),
+            summary: `虎之穴社團《${parsed.circleObj.circle_name}》`,
+            error: (res && res.error) || "",
+          });
+          return;
+        }
+        // 商品詳情頁或任何含社團連結的列表頁：收集所有 /cot/circle/<id> 社團
+        const seen = new Set();
+        const circles = [];
+        document.querySelectorAll('a[href*="/cot/circle/"]').forEach((a) => {
+          const cm = String(a.getAttribute("href") || "").match(/\/cot\/circle\/(\d+)/);
+          const cid = cm ? cm[1] : (a.getAttribute("data-view-circle-id") || "");
+          const name = cleanCircleName(a.getAttribute("data-view-circle-name") || textOf(a));
+          if (!cid || !name || seen.has(cid) || isCommercialImprintName(name)) return;
+          seen.add(cid);
+          circles.push({ circle_name: name, tora_circle_id: cid });
+        });
+        if (!circles.length) {
+          sendResponse({ ok: false, error: "本頁找不到虎之穴社團資訊，請切到社團頁或同人商品頁" });
+          return;
+        }
+        const res = await api("/api/doujin/works/ingest", "POST", {
+          source: "manual_browse",
+          sync_sheet_now: true,
+          circles,
+          works: [],
+        });
+        sendResponse({
+          ok: Boolean(res && res.ok),
+          mode: circles.length === 1 ? "single_circle" : "page_circles",
+          count: circles.length,
+          added: (res && res.circles_added) || 0,
+          updated: (res && res.circles_updated) || 0,
+          total_circles: (res && res.total_circles) || 0,
+          sheet_synced: Boolean(res && res.sheet_synced),
+          summary: circles.length === 1 ? `虎之穴社團《${circles[0].circle_name}》` : `本頁共 ${circles.length} 個虎之穴社團`,
+          error: (res && res.error) || "",
+        });
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err && err.message || err) });
+      }
+    })();
+    return true;
+  });
 
   const p = location.pathname;
   if (/\/item\/\d+/.test(p)) handleDetailPage();

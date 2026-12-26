@@ -58,6 +58,42 @@ async function checkConn() {
   });
 }
 
+document.getElementById("btn-capture-circle")?.addEventListener("click", async () => {
+  const st = document.getElementById("capture-circle-status");
+  const btn = document.getElementById("btn-capture-circle");
+  if (btn) btn.disabled = true;
+  if (st) st.innerHTML = `<span style="color:#fde68a;">⏳ 正在擷取目前分頁的社團並同步試算表...</span>`;
+  try {
+    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+    const tab = tabs && tabs[0];
+    const url = String((tab && tab.url) || "");
+    if (!tab || !tab.id || (!url.includes("melonbooks.co.jp") && !url.includes("toranoana.jp"))) {
+      if (st) st.innerHTML = `<span style="color:#fca5a5;">⚠️ 請先切換到哈密瓜（Melonbooks）或虎之穴（Toranoana）的社團／目錄／商品分頁。</span>`;
+      if (btn) btn.disabled = false;
+      return;
+    }
+    chrome.tabs.sendMessage(tab.id, { type: "capture_current_page_circles" }, (res) => {
+      if (btn) btn.disabled = false;
+      if (chrome.runtime.lastError) {
+        if (st) st.innerHTML = `<span style="color:#fca5a5;">⚠️ 無法連線至目前分頁（請重新整理該商店分頁後再試）。</span>`;
+        return;
+      }
+      if (res && res.ok) {
+        const syncTag = res.sheet_synced ? "☁️ 已同步試算表" : "已寫入本機";
+        if (st) {
+          st.innerHTML = `<span style="color:#86efac;">✅ 收錄完成！${res.summary || ""}（新增 ${res.added || 0}・更新 ${res.updated || 0}・總計 ${res.total_circles || ""}｜${syncTag}）</span>`;
+        }
+        checkConn();
+      } else {
+        if (st) st.innerHTML = `<span style="color:#fca5a5;">⚠️ ${(res && res.error) || "收錄失敗，請確認本機 BookTracker 已開啟"}</span>`;
+      }
+    });
+  } catch (err) {
+    if (btn) btn.disabled = false;
+    if (st) st.innerHTML = `<span style="color:#fca5a5;">⚠️ ${String(err && err.message || err)}</span>`;
+  }
+});
+
 document.getElementById("btn-check-auth").addEventListener("click", () => {
   const box = document.getElementById("auth-status-box");
   if (box) box.textContent = "⏳ 正在檢測哈密瓜與虎之穴登入／R18 狀態...";
