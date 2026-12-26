@@ -50,6 +50,7 @@ class BookItem:
     book_key: str = ""
     base_volume_key: str = ""
     author: str = ""
+    illustrator: str = ""
     publisher: str = ""
     publish_date: str = ""
     list_price: Optional[int] = None
@@ -132,6 +133,7 @@ class BookItem:
             book_key=parsed.book_key,
             base_volume_key=parsed.base_volume_key,
             author=str(raw.get("author") or "").strip(),
+            illustrator=str(raw.get("illustrator") or raw.get("繪師") or "").strip(),
             publisher=norm_pub,
             publish_date=str(raw.get("publish_date") or "").strip(),
             list_price=list_price,
@@ -251,7 +253,7 @@ def deduplicate_books(
             price_val = item.sale_price if item.sale_price is not None else 999999
             real_img = "" if is_placeholder_cover(item.image_url) else item.image_url
             completeness = sum(
-                1 for x in [item.author, item.publisher, item.publish_date, item.isbn, real_img, item.url] if x
+                1 for x in [item.author, item.illustrator, item.publisher, item.publish_date, item.isbn, real_img, item.url] if x
             )
             dim_values = {
                 "price": price_val,
@@ -268,6 +270,8 @@ def deduplicate_books(
         for other in group_sorted[1:]:
             if not best.author and other.author:
                 best.author = other.author
+            if not best.illustrator and other.illustrator:
+                best.illustrator = other.illustrator
             if not best.publisher and other.publisher:
                 best.publisher = normalize_publisher(other.publisher)
             if not best.publish_date and other.publish_date:

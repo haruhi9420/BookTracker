@@ -280,7 +280,21 @@ async function runOneIdleCrawlStep() {
         ? parseMelonCircleHtml(html, task.circle_id)
         : parseToraCircleHtml(html, task.circle_id);
       if ((parsed.circles && parsed.circles.length) || (parsed.works && parsed.works.length)) {
-        const ing = await callLocalApi("/api/doujin/works/ingest", "POST", parsed);
+        // v4.13.0：對列表頁缺發售日的前 3 筆最新作品補查單頁精準「発売日」，讓期間把關 100% 準確
+        const missingDateWorks = (parsed.works || []).filter((w) => !w.release_date && w.url).slice(0, 3);
+        for (const w of missingDateWorks) {
+          try {
+            const pResp = await fetch(w.url, { credentials: "include" });
+            if (pResp.ok) {
+              const pHtml = await pResp.text();
+              const dm = pHtml.match(/(?:発売日|発行日)[\s\S]{0,60}?(20\d{2})\s*[-/年.]\s*(\d{1,2})\s*[-/月.]\s*(\d{1,2})/i);
+              if (dm) {
+                w.release_date = `${dm[1]}-${String(dm[2]).padStart(2, "0")}-${String(dm[3]).padStart(2, "0")}`;
+              }
+            }
+          } catch (_) {}
+        }
+        const ing = await callLocalApi("/api/doujin/works/ingest", "POST", { ...parsed, source: "scheduled_crawl" });
         const newCnt = Number((ing && ing.new_releases_count) || 0);
         if (newCnt > 0) {
           lastCrawlStatus.new_releases_found += newCnt;
@@ -814,7 +828,7 @@ async function syncBooksComNewbooksFromBrowser(opts = {}) {
 }
 
 function parseBooksComProductHtmlBg(html, url) {
-  const out = { url, ok: true, isbn: "", author: "", publisher: "", publish_date: "", list_price: "", sale_price: "", image_url: "" };
+  const out = { url, ok: true, isbn: "", author: "", illustrator: "", publisher: "", publish_date: "", list_price: "", sale_price: "", image_url: "" };
   const s = String(html || "");
   if (!s) return { url, ok: false };
   // 1. JSON-LD (schema.org/Book)
@@ -857,6 +871,10 @@ function parseBooksComProductHtmlBg(html, url) {
   if (!out.isbn) {
     const im = s.match(/ISBN(?:13)?\s*[：:]\s*([0-9\-]{10,17})/i);
     if (im) out.isbn = im[1].replace(/[^0-9Xx]/g, "");
+  }
+  if (!out.illustrator) {
+    const ilm = s.match(/(?:繪者|繪師|插畫)\s*[：:]\s*(?:<[^>]+>\s*)*([^<\n\r]{1,40})/i);
+    if (ilm) out.illustrator = ilm[1].replace(/\s+/g, " ").trim();
   }
   if (!out.publisher) {
     const pm = s.match(/出版社\s*[：:]\s*(?:<[^>]+>)*\s*([^<\r\n]+)/i);

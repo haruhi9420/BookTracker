@@ -224,7 +224,7 @@ def test_v4122_unified_books_source_health_and_silent_discord_skip(tmp_path, mon
 def test_v4122_static_mobile_web_and_extension_markers():
     gas_src = (REPO_ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for token in (
-        'const GAS_VERSION = "4.12.4";',
+        'const GAS_VERSION = "4.13.0";',
         "referrerpolicy='no-referrer'",
         "series_cover_overrides",
         "_seriesCovOv",
@@ -241,7 +241,7 @@ def test_v4122_static_mobile_web_and_extension_markers():
 
     html_src = (REPO_ROOT / "web" / "index.html").read_text(encoding="utf-8")
     for token in (
-        "v4.12.4",
+        "v4.13.0",
         'html[data-theme="light"] .legend-chip { background: var(--panel);',
         'id="filter-stale-days"',
         'id="input-stale-days-custom"',
@@ -255,7 +255,7 @@ def test_v4122_static_mobile_web_and_extension_markers():
     assert 'id="filter-store"' not in html_src
 
     manifest = json.loads((REPO_ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "4.12.3"
+    assert manifest["version"] == "4.13.0"
     bg_js = (REPO_ROOT / "browser_extension" / "background.js").read_text(encoding="utf-8")
     for token in (
         "enrichPendingBooksComFromBrowser",
@@ -368,7 +368,7 @@ def test_v4124_normalize_completed_toggle_series_done_and_mobile_fixes(tmp_path,
     _patch_tmp_env(tmp_path, monkeypatch, app_mod)
     st = LocalStorage(tmp_path / "data" / "booktracker.db")
     seed_state = {
-        "version": "4.12.4",
+        "version": "4.13.0",
         "revision": 60,
         "purchased": [
             {
@@ -413,7 +413,7 @@ def test_v4124_normalize_completed_toggle_series_done_and_mobile_fixes(tmp_path,
     # 2. /api/sheet/normalize_books 支援明確標記完結、明確取消完結，以及自動連動追蹤系列為 completed
     class _FakeGas4124:
         def is_configured(self): return True
-        def check_revision(self): return {"ok": True, "version": "4.12.4", "revision": 60}
+        def check_revision(self): return {"ok": True, "version": "4.13.0", "revision": 60}
         def batch_update_books(self, items): return {"ok": True, "updated": len(items), "revision": 61}
         def sync_tracked_series(self, tracked_list): return {"ok": True, "revision": 62}
         def save_settings_backup(self, payload): return {"ok": True}
@@ -473,7 +473,7 @@ def test_v4124_normalize_completed_toggle_series_done_and_mobile_fixes(tmp_path,
     # 3. 驗證前端與手機端 v4.12.4 關鍵標記
     html_src = (REPO_ROOT / "web" / "index.html").read_text(encoding="utf-8")
     for token in (
-        "v4.12.4",
+        "v4.13.0",
         "toggleNbRowCompleted",
         "toggleNbStep3Completed",
         "chk-nb-mark-series-completed",
@@ -483,7 +483,7 @@ def test_v4124_normalize_completed_toggle_series_done_and_mobile_fixes(tmp_path,
 
     gas_src = (REPO_ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for token in (
-        'const GAS_VERSION = "4.12.4";',
+        'const GAS_VERSION = "4.13.0";',
         "_compressDataUrlToThumb",
         "enableMobileCoversQuick",
         "refreshMobileShelfCovBar",

@@ -163,9 +163,12 @@ def parse_local_html(html_text: str, category_label: str = "") -> List[Dict[str,
                 image_url = raw_img.split("?")[0]
 
         seen_urls.add(href)
+        from core.doujin import split_commercial_author_illustrator
+        author_c, illustrator_c, _ = split_commercial_author_illustrator(author)
         books.append({
             "title": title,
-            "author": author,
+            "author": author_c,
+            "illustrator": illustrator_c,
             "publisher": publisher,
             "publish_date": publish_date,
             "list_price": list_price,

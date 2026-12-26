@@ -1,8 +1,8 @@
 # 📚 BookTracker 追書小幫手
 
-![Version](https://img.shields.io/badge/version-v4.12.4-blue?style=flat-square)
-![GAS](https://img.shields.io/badge/Google%20Apps%20Script-v4.12.4-16a34a?style=flat-square)
-![Extension](https://img.shields.io/badge/Browser%20Extension-v4.12.3-f59e0b?style=flat-square)
+![Version](https://img.shields.io/badge/version-v4.13.0-blue?style=flat-square)
+![GAS](https://img.shields.io/badge/Google%20Apps%20Script-v4.13.0-16a34a?style=flat-square)
+![Extension](https://img.shields.io/badge/Browser%20Extension-v4.13.0-f59e0b?style=flat-square)
 ![CI](https://github.com/haruhi9420/BookTracker/actions/workflows/ci.yml/badge.svg)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square)
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0ea5e9?style=flat-square)
@@ -22,7 +22,8 @@
 - **不錯過任何新刊與特裝版**：5 執行緒並發彙整台灣 **10 大書源**（含墊腳石與 BOOK☆WALKER 電子新書比對），並將 **博客來直爬＋Discord 速報＋瀏覽器伴侶套件** 整併為單一書源；已追系列自動鎏金／淡紫置頂，搭配大字立體日曆磚、過舊書籍自動隱藏與發售倒數提醒。
 - **逛書店不再買重複**：手機瀏覽器開啟專屬頁面（`?page=mobile`）即可 **0 消耗離線掃碼／跳字模糊查書**，毫秒告訴你「這集買過了沒、收在哪一層書櫃、還缺哪幾集」，支援實體／電子雙幣購物籃結帳。
 - **精品級視覺化藏書書架牆**：永久本機 WebP 封面圖庫，支援 **套書卡片（集數升降冪智慧排序＋自由指定系列代表封面）⇄ 單冊展開 ⇄ 實體書櫃地圖** 三視角、**手動自訂書架分類（電腦與手機同步）**、全分類右下角 `✍️ 簽名`／`🏁 完結` 徽章與 `🙈 安全模式` 模糊保護。
-- **橫跨台灣書店、電子書與同人誌**：內建本機瀏覽器擴充套件（僅連 `127.0.0.1`、絕不存帳密），涵蓋 **博客來・誠品線上・金石堂・BOOK☆WALKER（台／日）・Melonbooks（哈密瓜）・Toranoana（虎之穴）** 6 大站點，提供商品頁即時查重、一鍵入庫與 `📦+📱 實體+電子` 雙版本管理。
+- **作者／繪師獨立管理與商業↔同人雙向關聯（`v4.13.0`）**：試算表升級標準 **27 欄（新增 `AA 繪師`）**＋獨立公開分頁 **`同人社團`**（電腦／手機雙向同步），支援商業書繪師／作者與同人社團跨語系別名關聯、自動探索潛在關聯建議、每日新書 `🎨 關注繪師插畫` 標記、VIP／黑名單繪師維度、列表中一鍵 `⇄ 作者／繪師互換`，以及「進階工具：作者／繪師全表重查確認與舊資料遷移精靈」。
+- **橫跨台灣書店、電子書與同人誌**：內建本機瀏覽器擴充套件（僅連 `127.0.0.1`、絕不存帳密），涵蓋 **博客來・誠品線上・金石堂・BOOK☆WALKER（台／日）・Melonbooks（哈密瓜）・Toranoana（虎之穴）** 6 大站點，提供商品頁雙向關聯提示、一鍵入庫、`📦+📱 實體+電子` 雙版本管理，以及 **白名單制＋發售日期間把關** 的同人新刊精準偵測（未勾選的社團插件絕不在背景抓頁）。
 - **雙幣消費、斷集偵測與行事曆**：原生分計 **`NT$`** 與 **`¥`** 花費並導入 **台灣銀行（BOT）即時日圓牌告匯率**，結合月預算警戒、年度藏書回顧、斷集點擊補登與 iOS / Android 行事曆（`.ics`）匯出。
 
 ---
@@ -30,11 +31,11 @@
 ## 🚀 5 分鐘快速開始（全新使用者）
 
 ### 步驟 1：下載並解壓縮程式
-前往右側 **[Releases](../../releases)** 下載最新版 `BookTracker_v4.12.4_Windows.zip`，解壓縮至任一資料夾（例如 `D:\BookTracker\`），免安裝 Python。
+前往右側 **[Releases](../../releases)** 下載最新版 `BookTracker_v4.13.0_Windows.zip`，解壓縮至任一資料夾（例如 `D:\BookTracker\`），免安裝 Python。
 
 ### 步驟 2：建立空白 Google 試算表並部署 Apps Script（一次設定）
-1. 在你的 Google 雲端硬碟新建一份 **全新空白 Google 試算表**（免手動建立任何分頁，系統連線後會自動建立標準 26 欄工作表）。
-2. 點選上方選單 **擴充功能（Extensions）→ Apps Script**，將資料夾內 `gas/Code.gs`（`v4.12.4`）全部貼上並按 `Ctrl + S` 儲存。
+1. 在你的 Google 雲端硬碟新建一份 **全新空白 Google 試算表**（免手動建立任何分頁，系統連線後會自動建立標準 27 欄工作表與獨立 `同人社團` 分頁）。
+2. 點選上方選單 **擴充功能（Extensions）→ Apps Script**，將資料夾內 `gas/Code.gs`（`v4.13.0`）全部貼上並按 `Ctrl + S` 儲存。
 3. 點右上角 **部署（Deploy）→ 新增部署作業（New deployment）** → 類型選 **網頁應用程式（Web app）**：
    - 執行身分（Execute as）：**我（Me）**
    - 誰可以存取（Who has access）：**所有人（Anyone）**
@@ -43,7 +44,7 @@
 ### 步驟 3：啟動 `BookTracker.exe` 並貼上網址
 1. 雙擊 `BookTracker.exe`，程式會自動開啟瀏覽器 `http://127.0.0.1:8765` 並常駐 Windows 右下角系統匣。
 2. 切換至 **⚙️ 外附模組與系統設定**，貼上步驟 2 的 `/exec` 網址 → 按 **「💾 一鍵儲存整個設定頁」** → 按 **「🔌 測試 Google 試算表連線」** 即完成啟用！
-3. 回到 **🆕 每日新書勾選** 按 **「🔄 立即抓取最新新書」**，勾選想買的書送出即會自動建立標準 26 欄工作表並開始同步。
+3. 回到 **🆕 每日新書勾選** 按 **「🔄 立即抓取最新新書」**，勾選想買的書送出即會自動建立標準 27 欄工作表並開始同步。
 
 ### 步驟 4（選用）：啟用手機 App 與瀏覽器伴侶套件
 - **📱 手機行動 App**：在「📊 表單管理與條碼入庫」點 **「📱 複製手機現場查書網址」**，用手機 Safari / Chrome 開啟並「加入主畫面」即可像原生 App 使用；於書架頁點一次 **`☁️ 補推封面網址至手機`**，手機點同步即可直連秒開封面並自動快取。
@@ -58,10 +59,10 @@ flowchart LR
     subgraph Sources["📚 10 大書源・條碼槍・6 大站點伴侶套件"]
         S1["誠品・金石堂・墊腳石・東立(含小說行事曆)<br/>角川・青文・尖端・長鴻・台灣東販官網<br/>(5 執行緒並發・可熱修 scrapers/)"]
         S2["博客來單一整合書源<br/>直爬 ＋ Discord 唯讀 Bot（選配）<br/>＋ 套件背景兩階段「先列表批發→後選項A單頁」"]
-        S3["USB-COM / HID 條碼槍<br/>＋ Chrome / Edge 伴侶套件 (v4.12.3)<br/>(博客來・誠品・金石堂・BW・哈密瓜・虎之穴)"]
+        S3["USB-COM / HID 條碼槍<br/>＋ Chrome / Edge 伴侶套件 (v4.13.0)<br/>(博客來・誠品・金石堂・BW・哈密瓜・虎之穴)"]
     end
 
-    subgraph Core["⚡ BookTracker.exe v4.12.4（Local-First・4 大商業主題）"]
+    subgraph Core["⚡ BookTracker.exe v4.13.0（Local-First・4 大商業主題）"]
         C1["SQLite 本機主庫 (<50ms 秒寫)<br/>3 秒自動批次同步＋退避防卡死護欄"]
         C2["標準 26 欄獨立系列／簽名／完結引擎 (A–Z)<br/>自訂書架分類・自訂系列封面・0ms Ctrl+K"]
         C3["永久本機 WebP 封面圖庫<br/>台幣／日圓雙幣＋台銀即時匯率＋行事曆"]

@@ -200,6 +200,7 @@
     // 僅真正的同人社團（非商業出版社）才寫入社團對應快取
     if (!isCommercial) {
       api("/api/doujin/works/ingest", "POST", {
+        source: "manual_browse",
         circles: circleName ? [{ circle_name: circleName, authors, melon_circle_id: melonCircleId }] : [],
         works: [item],
       });
@@ -222,6 +223,10 @@
     const sigHtml = (match && match.any_owned_alert)
       ? `<span class="bt-ext-pill sig">${esc(match.any_owned_reason)}</span>`
       : "";
+    const commOwnedCnt = Number((match && match.commercial_owned_count) || 0);
+    const commHtml = commOwnedCnt > 0
+      ? `<span class="bt-ext-pill owned" title="${esc((match.sample_commercial_titles || []).join(' / '))}">📚 已收商業作 ${commOwnedCnt} 本</span>`
+      : "";
 
     const originDesc = isCommercial
       ? `出版社（商業誌）：<strong>${esc(publisher || "未標示")}</strong>`
@@ -233,6 +238,7 @@
         <span class="bt-ext-title">📚 BookTracker</span>
         ${statusBadge}
         ${sigHtml}
+        ${commHtml}
       </div>
       <div style="margin-top:4px;font-size:12px;color:#cbd5e1;">
         ${originDesc} ｜ 作者：${esc(authors.join(" / ") || "未標示")} ${releaseDate ? `｜ 發行日：${esc(releaseDate)}` : ""} ${price ? `｜ ¥${price}` : ""}
@@ -337,7 +343,7 @@
       site_url: siteUrl,
       last_crawled_at: new Date().toISOString().slice(0, 16).replace("T", " "),
     };
-    api("/api/doujin/works/ingest", "POST", { circles: [circleObj], works });
+    api("/api/doujin/works/ingest", "POST", { source: "manual_browse", circles: [circleObj], works });
 
     const cMatch = await api("/api/doujin/match", "POST", { circle_name: circleName, melon_circle_id: melonCircleId, authors });
     const banner = document.createElement("div");

@@ -66,14 +66,19 @@ from core.cover_vault import (
     save_cover_from_url_or_page,
 )
 from core.doujin import (
+    build_creator_circle_index,
+    build_creators_overview,
     build_doujin_catalog,
+    classify_book_creators,
     clean_circle_name,
     detect_circle_new_releases,
     detect_commercial_title_affix_candidates,
     detect_doujin_title_affix_candidates,
     extract_product_id_from_url,
     filter_active_doujin_new_releases,
+    find_linked_circles_for_book,
     is_commercial_imprint_name,
+    is_doujin_novel_book,
     is_row_doujin_book,
     match_clean_title_to_circle_works,
     match_doujin_item,
@@ -84,7 +89,9 @@ from core.doujin import (
     parse_melon_circle_works_html,
     sanitize_circle_entry,
     split_author_names,
+    split_commercial_author_illustrator,
     strip_doujin_title_affixes,
+    suggest_creator_circle_links,
 )
 from core.gas_client import GasClient, GasClientError
 from core.logger import get_action_logger
@@ -131,10 +138,10 @@ from core.storage import LocalStorage
 from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible, is_gas_version_exact_match
 from core.tray import start_system_tray
 
-APP_VERSION = "4.12.4"
+APP_VERSION = "4.13.0"
 # 嚴格所需最新雲端 GAS 版號（獨立於 APP_VERSION：僅在 gas/Code.gs 實際有改動時才進版；
 # 兩端各自維持最新代號即可安全放行，不強迫未改 Code.gs 時也要同版號重貼！）
-REQUIRED_GAS_VERSION = "4.12.4"
+REQUIRED_GAS_VERSION = "4.13.0"
 
 # 背景長任務狀態（例如批量補齊舊書資訊）
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -1020,7 +1027,7 @@ def create_app() -> Flask:
                 else:
                     skipped += 1
                 # 互補空白欄位（例如 BOOK☆WALKER 書櫃＋訂單互補）
-                for src_k, dst_k in (("author", "作者"), ("publisher", "出版社"), ("publish_date", "出版日"), ("isbn", "ISBN"), ("url", "連結"), ("circle", "社團")):
+                for src_k, dst_k in (("author", "作者"), ("illustrator", "繪師"), ("publisher", "出版社"), ("publish_date", "出版日"), ("isbn", "ISBN"), ("url", "連結"), ("circle", "社團")):
                     if not str(hit.get(dst_k) or "").strip() and str(b.get(src_k) or "").strip():
                         hit[dst_k] = b[src_k]
                 for src_k, dst_k in (("list_price", "定價"), ("sale_price", "優惠價")):
@@ -1063,6 +1070,7 @@ def create_app() -> Flask:
                 "系列名": ser_val,
                 "簽名書": signed_val,
                 "完結": comp_val,
+                "繪師": str(b.get("illustrator") or b.get("繪師") or ""),
             }
             pur_rows.append(new_row)
             by_key[bk] = new_row
@@ -1138,6 +1146,7 @@ def create_app() -> Flask:
                 "系列名": ser_val,
                 "簽名書": signed_val,
                 "完結": comp_val,
+                "繪師": str(b.get("illustrator") or b.get("繪師") or ""),
             }
             cache_k = "ebook_wishlist" if tgt == "ebook" else "wishlist"
             state_obj.setdefault(cache_k, []).append(row)
@@ -1574,6 +1583,7 @@ def create_app() -> Flask:
         series_history_targets = build_series_history_targets(state)
         vip_cfg = cfg.get("vip_watch") or {}
         bl_cfg = cfg.get("blacklist") or {}
+        creator_circle_idx = build_creator_circle_index(cfg.get("doujin_circles") or [])
         for bd in books_dicts:
             tgt, tgt_src = _resolve_book_target(
                 cfg,
@@ -1585,11 +1595,14 @@ def create_app() -> Flask:
             )
             bd["target_sheet"] = tgt
             bd["target_source"] = tgt_src
+            linked_c = find_linked_circles_for_book(bd, creator_circle_idx)
+            bd["linked_circles"] = [c["circle_name"] for c in linked_c]
+            bd["is_linked_illustrator"] = bool(linked_c)
             is_vip, vip_reasons = match_vip_watch(bd, vip_cfg)
             is_bl, bl_reasons = match_blacklist(
                 bd,
                 bl_cfg,
-                exempt_genre=bool(is_vip or bd.get("is_tracked")),
+                exempt_genre=bool(is_vip or bd.get("is_tracked") or linked_c),
             )
             bd["is_vip"] = is_vip
             bd["vip_reasons"] = vip_reasons
@@ -2975,6 +2988,7 @@ def create_app() -> Flask:
         series_history_targets = build_series_history_targets(state_cache)
         vip_cfg = cfg.get("vip_watch") or {}
         bl_cfg = cfg.get("blacklist") or {}
+        creator_circle_idx_live = build_creator_circle_index(cfg.get("doujin_circles") or [])
         for b in latest.get("books", []):
             pub = normalize_publisher(b.get("publisher", ""))
             if not pub:
@@ -2993,11 +3007,14 @@ def create_app() -> Flask:
             b["target_source"] = tgt_src
             b["is_final_volume"] = is_final_volume_title(b.get("title", ""))
             b["dismissed"] = b.get("book_key") in dismissed
+            linked_c = find_linked_circles_for_book(b, creator_circle_idx_live)
+            b["linked_circles"] = [c["circle_name"] for c in linked_c]
+            b["is_linked_illustrator"] = bool(linked_c)
             is_vip, vip_reasons = match_vip_watch(b, vip_cfg)
             is_bl, bl_reasons = match_blacklist(
                 b,
                 bl_cfg,
-                exempt_genre=bool(is_vip or b.get("is_tracked")),
+                exempt_genre=bool(is_vip or b.get("is_tracked") or linked_c),
             )
             b["is_vip"] = is_vip
             b["vip_reasons"] = vip_reasons
@@ -3190,6 +3207,19 @@ def create_app() -> Flask:
             state = gas.get_state()
             storage.set_kv("sheet_state", state)
             cfg_cur = load_config()
+            # v4.13.0：若試算表已有「同人社團」獨立分頁資料，雙向合併至本機 config（尊重在試算表直接勾選的新刊開關與別名）
+            cloud_circles = fresh_cloud.get("doujin_circles")
+            if isinstance(cloud_circles, list) and cloud_circles:
+                try:
+                    merged_dc, c_add, c_upd = merge_doujin_circle_records(
+                        cfg_cur.get("doujin_circles") or [],
+                        cloud_circles,
+                        prefer_incoming_flags=True,
+                    )
+                    if c_add or c_upd:
+                        cfg_cur = save_config({"doujin_circles": merged_dc})
+                except Exception:
+                    pass
             # 若設定了額外分頁歸類，同步背景抓取動態額外分頁內容
             extra_roles = cfg_cur.get("extra_sheet_roles") or {}
             need_extra = [k for k, v in extra_roles.items() if v in ("tracking_only", "wishlist", "purchased")]
@@ -3417,6 +3447,19 @@ def create_app() -> Flask:
             else:
                 state = _enrich_state_rows_with_covers(_save_sheet_state_with_meta(fresh_cloud))
             cfg_cur = load_config()
+            # v4.13.0：若試算表已有「同人社團」獨立分頁資料，雙向合併至本機 config（尊重在試算表直接勾選的新刊開關與別名）
+            cloud_circles = fresh_cloud.get("doujin_circles")
+            if isinstance(cloud_circles, list) and cloud_circles:
+                try:
+                    merged_dc, c_add, c_upd = merge_doujin_circle_records(
+                        cfg_cur.get("doujin_circles") or [],
+                        cloud_circles,
+                        prefer_incoming_flags=True,
+                    )
+                    if c_add or c_upd:
+                        cfg_cur = save_config({"doujin_circles": merged_dc})
+                except Exception:
+                    pass
             # 若設定了額外分頁歸類，同步背景抓取動態額外分頁內容
             extra_roles = cfg_cur.get("extra_sheet_roles") or {}
             need_extra = [k for k, v in extra_roles.items() if v in ("tracking_only", "wishlist", "purchased")]
@@ -3923,6 +3966,7 @@ def create_app() -> Flask:
             "volume_label": "集數",
             "edition": "版本",
             "author": "作者",
+            "illustrator": "繪師",
             "publisher": "出版社",
             "publish_date": "出版日",
             "list_price": "定價",
@@ -4379,6 +4423,7 @@ def create_app() -> Flask:
         apply_series_category = bool(data.get("apply_series_category"))
         publisher = data.get("publisher")
         author = data.get("author")
+        illustrator = data.get("illustrator")
         circle = data.get("circle")
         series_name = data.get("series_name")
         edition = data.get("edition")
@@ -4412,6 +4457,7 @@ def create_app() -> Flask:
             ("circle", "社團"),
             ("publisher", "出版社"),
             ("author", "作者"),
+            ("illustrator", "繪師"),
             ("series_name", "系列名"),
             ("edition", "版本"),
             ("signed_book", "簽名書"),
@@ -4468,6 +4514,8 @@ def create_app() -> Flask:
                 updates["publisher"] = normalize_publisher(str(publisher).strip())
             if author is not None:
                 updates["author"] = str(author).strip()
+            if illustrator is not None:
+                updates["illustrator"] = str(illustrator).strip()
             if circle is not None:
                 updates["circle"] = str(circle).strip()
             if series_name is not None:
@@ -4833,7 +4881,7 @@ def create_app() -> Flask:
             return jsonify({"ok": False, "error": "請至少勾選一個要補齊的分頁"}), 400
 
         mode = str(data.get("mode") or "all").strip().lower()
-        if mode not in ("all", "isbn", "publisher"):
+        if mode not in ("all", "isbn", "publisher", "illustrator"):
             return jsonify({"ok": False, "error": f"不支援的補齊模式：{mode}"}), 400
         max_books = int(data.get("max_books") or 0)
 
@@ -4866,6 +4914,7 @@ def create_app() -> Flask:
                 {
                     "title": str(r.get("書名") or "").strip(),
                     "author": r.get("作者", ""),
+                    "illustrator": r.get("繪師", ""),
                     "publisher": r.get("出版社", ""),
                     "publish_date": r.get("出版日", ""),
                     "list_price": r.get("定價", ""),
@@ -4895,6 +4944,8 @@ def create_app() -> Flask:
                 return not bool(b.isbn)
             if mode == "publisher":
                 return not bool(b.publisher)
+            if mode == "illustrator":
+                return not bool(b.illustrator)
             return not (b.publisher and b.author and b.publish_date and b.url and b.sale_price and b.isbn)
 
         def worker():
@@ -4905,6 +4956,7 @@ def create_app() -> Flask:
                 phys_pubs, ebook_pubs, def_target = _routing_cfg(cfg)
                 scrapers = load_external_scrapers(cfg.get("enabled_scrapers"))
                 require_isbn = mode in ("all", "isbn")
+                require_illustrator = (mode == "illustrator")
 
                 state = gas.get_state()
                 legacy = storage.get_kv("legacy_data") or gas.get_legacy_data()
@@ -4955,6 +5007,18 @@ def create_app() -> Flask:
                 with JOBS_LOCK:
                     JOBS[job_id]["inferred_publishers"] = inferred
 
+                # 同系列繪師一秒繼承（若系列內已有任一集填入繪師，其餘同系列缺繪師者直接繼承）
+                series_ill_map: Dict[str, str] = {}
+                for _il_list in (phys_items, ebook_items, pur_items):
+                    for _b in _il_list:
+                        if _b.series_key and _b.illustrator and _b.series_key not in series_ill_map:
+                            series_ill_map[_b.series_key] = _b.illustrator
+                if series_ill_map:
+                    for _il_list in (phys_items, ebook_items, pur_items):
+                        for _b in _il_list:
+                            if _b.series_key and not _b.illustrator and _b.series_key in series_ill_map:
+                                _b.illustrator = series_ill_map[_b.series_key]
+
                 # 階段 B：建立跨分頁待補齊佇列
                 queue: List[tuple[str, BookItem]] = []
                 if "physical" in valid_sheets:
@@ -4992,6 +5056,7 @@ def create_app() -> Flask:
                             use_cache=True,
                             physical_publishers=phys_pubs,
                             require_isbn=require_isbn,
+                            require_illustrator=require_illustrator,
                             weights=cfg.get("enrich_weights"),
                             config=cfg,
                         )
@@ -5000,6 +5065,8 @@ def create_app() -> Flask:
                             enriched_count += 1
                             if book.publisher and book.series_key:
                                 series_pub_map.setdefault(book.series_key, book.publisher)
+                            if book.illustrator and book.series_key:
+                                series_ill_map.setdefault(book.series_key, book.illustrator)
                         if elapsed > 0.05:
                             time.sleep(0.15)
 
@@ -5739,9 +5806,9 @@ def create_app() -> Flask:
         action = str(data.get("action") or "add").lower()
         cfg = load_config()
         default_sec = (
-            {"series": [], "authors": [], "keywords": []}
+            {"series": [], "authors": [], "illustrators": [], "keywords": []}
             if section == "vip_watch"
-            else {"series": [], "authors": [], "keywords": [], "publishers": [], "genres": []}
+            else {"series": [], "authors": [], "illustrators": [], "keywords": [], "publishers": [], "genres": []}
         )
         sec = dict(cfg.get(section) or default_sec)
         for k in default_sec:
@@ -5766,7 +5833,7 @@ def create_app() -> Flask:
 
         field = str(data.get("field") or "series").lower()
         value = str(data.get("value") or "").strip()
-        allowed_fields = ("series", "authors", "keywords") if section == "vip_watch" else ("series", "authors", "keywords", "publishers", "genres")
+        allowed_fields = ("series", "authors", "illustrators", "keywords") if section == "vip_watch" else ("series", "authors", "illustrators", "keywords", "publishers", "genres")
         if field not in allowed_fields or not value:
             return jsonify({"ok": False, "error": "規則類型或內容不可為空"}), 400
         if field == "publishers":
@@ -6088,6 +6155,7 @@ def create_app() -> Flask:
                 {
                     "title": title,
                     "author": book.get("author") or "",
+                    "illustrator": book.get("illustrator") or data.get("illustrator") or "",
                     "publisher": book.get("publisher") or data.get("publisher") or "",
                     "publish_date": book.get("publish_date") or "",
                     "list_price": book.get("list_price") or data.get("price") or "",
@@ -8609,11 +8677,21 @@ def create_app() -> Flask:
         cfg = load_config()
         cur = list(cfg.get("doujin_circles") or [])
 
+        def _bg_sync_circles_sheet(circles_payload: List[Dict[str, Any]], snap_cfg: Dict[str, Any]) -> None:
+            try:
+                g = get_gas()
+                if g.is_configured():
+                    g.sync_doujin_circles(circles_payload)
+                    g.save_settings_backup(export_portable_rules(snap_cfg))
+            except Exception:
+                pass
+
         if action == "delete":
             cid = str(data.get("id") or "").strip()
             cname = str(data.get("circle_name") or "").strip()
             nxt = [x for x in cur if not ((cid and x.get("id") == cid) or (cname and x.get("circle_name") == cname))]
             saved = save_config({"doujin_circles": nxt})
+            threading.Thread(target=_bg_sync_circles_sheet, args=(list(saved.get("doujin_circles") or []), dict(saved)), daemon=True).start()
             logger.info("同人", "doujin.circle.delete", f"已移除同人社團設定：{cname or cid}")
             return jsonify({"ok": True, "doujin_circles": saved.get("doujin_circles") or []})
 
@@ -8625,11 +8703,52 @@ def create_app() -> Flask:
                     x["watch_signature"] = enabled
                     break
             saved = save_config({"doujin_circles": cur})
+            threading.Thread(target=_bg_sync_circles_sheet, args=(list(saved.get("doujin_circles") or []), dict(saved)), daemon=True).start()
             return jsonify({"ok": True, "doujin_circles": saved.get("doujin_circles") or []})
 
+        if action == "toggle_notify":
+            cid = str(data.get("id") or "").strip()
+            cname = str(data.get("circle_name") or "").strip()
+            enabled = bool(data.get("notify_new_releases", False))
+            found = False
+            for x in cur:
+                if (cid and x.get("id") == cid) or (cname and normalize_doujin_key(x.get("circle_name")) == normalize_doujin_key(cname)):
+                    x["notify_new_releases"] = enabled
+                    found = True
+                    break
+            if not found and cname:
+                new_c = sanitize_circle_entry({
+                    "circle_name": cname,
+                    "authors": data.get("authors") or [],
+                    "melon_circle_id": data.get("melon_circle_id") or "",
+                    "tora_circle_id": data.get("tora_circle_id") or "",
+                    "notify_new_releases": enabled,
+                })
+                if new_c:
+                    cur.append(new_c)
+            saved = save_config({"doujin_circles": cur})
+            threading.Thread(target=_bg_sync_circles_sheet, args=(list(saved.get("doujin_circles") or []), dict(saved)), daemon=True).start()
+            logger.info("同人", "doujin.circle.toggle_notify", f"{'🔔 已開啟' if enabled else '🔕 已關閉'}社團新刊背景通知：{cname or cid}")
+            return jsonify({"ok": True, "doujin_circles": saved.get("doujin_circles") or []})
+
+        if action == "batch_notify":
+            enabled = bool(data.get("notify_new_releases", False))
+            target_ids = set(str(x).strip() for x in (data.get("ids") or []) if str(x).strip())
+            changed_cnt = 0
+            for x in cur:
+                if not target_ids or x.get("id") in target_ids:
+                    if bool(x.get("notify_new_releases", False)) != enabled:
+                        x["notify_new_releases"] = enabled
+                        changed_cnt += 1
+            saved = save_config({"doujin_circles": cur})
+            threading.Thread(target=_bg_sync_circles_sheet, args=(list(saved.get("doujin_circles") or []), dict(saved)), daemon=True).start()
+            logger.success("同人", "doujin.circle.batch_notify", f"批次{'開啟' if enabled else '關閉'} {changed_cnt} 個社團的新刊背景偵測")
+            return jsonify({"ok": True, "changed": changed_cnt, "doujin_circles": saved.get("doujin_circles") or []})
+
         incoming = data.get("circles") if isinstance(data.get("circles"), list) else [data]
-        merged, added, updated = merge_doujin_circle_records(cur, incoming)
+        merged, added, updated = merge_doujin_circle_records(cur, incoming, prefer_incoming_flags=("notify_new_releases" in data))
         saved = save_config({"doujin_circles": merged})
+        threading.Thread(target=_bg_sync_circles_sheet, args=(list(saved.get("doujin_circles") or []), dict(saved)), daemon=True).start()
         logger.success("同人", "doujin.circle.upsert", f"同人社團對應表已更新（新增 {added}・更新 {updated}・共 {len(merged)} 個社團）")
         return jsonify({"ok": True, "added": added, "updated": updated, "doujin_circles": saved.get("doujin_circles") or []})
 
@@ -8642,6 +8761,18 @@ def create_app() -> Flask:
             cur["notify_any_owned_circle_author"] = bool(data["notify_any_owned_circle_author"])
         if "notify_new_releases_discord" in data:
             cur["notify_new_releases_discord"] = bool(data["notify_new_releases_discord"])
+        if "new_release_window_days" in data:
+            try:
+                cur["new_release_window_days"] = max(1, min(365, int(data["new_release_window_days"] or 60)))
+            except Exception:
+                cur["new_release_window_days"] = 60
+        if "new_release_include_upcoming" in data:
+            cur["new_release_include_upcoming"] = bool(data["new_release_include_upcoming"])
+        if "bg_crawl_interval_days" in data:
+            try:
+                cur["bg_crawl_interval_days"] = max(1, min(30, int(data["bg_crawl_interval_days"] or 1)))
+            except Exception:
+                cur["bg_crawl_interval_days"] = 1
         if "keepalive_enabled" in data:
             cur["keepalive_enabled"] = bool(data["keepalive_enabled"])
         if "bg_crawl_enabled" in data:
@@ -8719,12 +8850,17 @@ def create_app() -> Flask:
             cur_w = storage.get_kv("doujin_works_cache") or {}
             state = storage.get_kv("sheet_state") or {}
             baseline = storage.get_kv("doujin_baseline_circles") or []
+            d_set = cfg.get("doujin_settings") or {}
+            ingest_source = str(data.get("source") or "manual_browse").strip().lower()
             new_alerts, next_baseline = detect_circle_new_releases(
                 cur_w,
                 in_works,
                 state,
                 circles_cfg=circles_now,
                 baseline_circles=baseline,
+                source=ingest_source,
+                window_days=int(d_set.get("new_release_window_days") or 60),
+                include_upcoming=bool(d_set.get("new_release_include_upcoming", True)),
             )
             storage.set_kv("doujin_baseline_circles", next_baseline)
             next_w, added_w = merge_doujin_works_cache(cur_w, in_works)
@@ -8869,7 +9005,16 @@ def create_app() -> Flask:
                 pub_raw = raw_circle
             circle_name = "" if (is_bw_import or is_commercial) else raw_circle
             authors_clean = split_author_names(raw.get("authors") or raw.get("author") or "")
-            author_str = " / ".join(authors_clean)
+            raw_author_str = " / ".join(authors_clean)
+            raw_ill_str = str(raw.get("illustrator") or "").strip()
+            final_author, final_illustrator, _ = classify_book_creators(
+                raw_author_str,
+                raw_ill_str,
+                is_doujin=(not is_bw_import and not is_commercial),
+                title=title,
+                note=str(raw.get("note") or ""),
+                edition=str(raw.get("edition") or ""),
+            )
             store = str(raw.get("store") or "").strip() or ("BOOK☆WALKER" if is_bw_import else "同人書店")
             url = str(raw.get("url") or "").strip()
             cover_url = sanitize_melonbooks_cover_url(str(raw.get("cover_url") or raw.get("image_url") or "").strip())
@@ -8887,7 +9032,8 @@ def create_app() -> Flask:
             b_item = BookItem.from_raw(
                 {
                     "title": title,
-                    "author": author_str,
+                    "author": final_author,
+                    "illustrator": final_illustrator,
                     "publisher": pub_raw if (is_bw_import or is_commercial) else (pub_raw or circle_name or store),
                     "publish_date": rel_date,
                     "list_price": price_val,
@@ -10525,17 +10671,29 @@ def create_app() -> Flask:
 
     @app.route("/api/doujin/crawl_queue", methods=["GET"])
     def api_doujin_crawl_queue():
-        """提供擴充套件低頻背景慢爬佇列（僅於商店分頁閒置時依序更新社團頁與待補詳情商品頁）。"""
+        """
+        v4.13.0 白名單背景新刊偵測佇列：
+        - 嚴格僅針對明確開啟 `notify_new_releases=True` 的社團排入背景偵測！
+        - 未開啟新刊通知的社團絕不會由瀏覽器插件在背景發送任何請求。
+        - 支援自訂巡檢間隔天數（bg_crawl_interval_days）與新刊認定期間（new_release_window_days）。
+        """
         cfg = load_config()
         d_settings = cfg.get("doujin_settings") or {}
-        circles = list(cfg.get("doujin_circles") or [])
+        circles = [c for c in (cfg.get("doujin_circles") or []) if isinstance(c, dict) and bool(c.get("notify_new_releases", False))]
+        interval_days = max(1, min(30, int(d_settings.get("bg_crawl_interval_days") or 1)))
+        now_dt = datetime.now()
         tasks: List[Dict[str, Any]] = []
         sorted_c = sorted(circles, key=lambda x: str(x.get("last_crawled_at") or ""))
-        today_prefix = datetime.now().strftime("%Y-%m-%d")
         for c in sorted_c[:30]:
-            last_c = str(c.get("last_crawled_at") or "")
-            if last_c.startswith(today_prefix):
-                continue
+            last_c = str(c.get("last_crawled_at") or "").strip()
+            if last_c:
+                try:
+                    last_dt = datetime.strptime(last_c[:10], "%Y-%m-%d")
+                    if (now_dt - last_dt).days < interval_days:
+                        continue
+                except Exception:
+                    if last_c.startswith(now_dt.strftime("%Y-%m-%d")):
+                        continue
             if c.get("melon_circle_id"):
                 tasks.append({
                     "kind": "melon_circle",
@@ -10558,9 +10716,616 @@ def create_app() -> Flask:
             "keepalive_enabled": bool(d_settings.get("keepalive_enabled", True)),
             "interval_sec": int(d_settings.get("bg_crawl_interval_sec") or 90),
             "idle_sec": int(d_settings.get("bg_crawl_idle_sec") or 300),
+            "interval_days": interval_days,
+            "window_days": int(d_settings.get("new_release_window_days") or 60),
+            "whitelisted_circles_count": len(circles),
             "store_auth": storage.get_kv("doujin_store_auth") or {},
             "tasks": tasks[:25],
         })
+
+    # ==================== v4.13.0 同人社團獨立分頁同步・創作者↔社團關聯・一鍵互換・全表重查與遷移精靈 ====================
+
+    @app.route("/api/doujin/circles/sync_sheet", methods=["POST"])
+    def api_doujin_circles_sync_sheet():
+        """手動或自動雙向同步 Google 試算表公開分頁「同人社團」與本機 config.json。"""
+        data = request.get_json(silent=True) or {}
+        direction = str(data.get("direction") or "both").strip().lower()
+        gas = get_gas()
+        if not gas.is_configured():
+            return jsonify({"ok": False, "error": "尚未設定 Google Apps Script 網址"}), 400
+        cfg = load_config()
+        local_circles = list(cfg.get("doujin_circles") or [])
+        state = storage.get_kv("sheet_state") or {}
+        comm_ov = list(cfg.get("commercial_imprint_overrides") or [])
+
+        # 可選：從書單 T 社團 補入尚未登錄的新社團（預設全部 notify_new_releases=False）
+        if bool(data.get("include_discovered_from_sheet", False)):
+            cat = build_doujin_catalog(
+                state,
+                circles_cfg=local_circles,
+                works_cache=storage.get_kv("doujin_works_cache") or {},
+                doujin_settings=cfg.get("doujin_settings") or {},
+                commercial_overrides=comm_ov,
+            )
+            discovered = []
+            for c in (cat.get("circles") or []):
+                if c.get("from_sheet_only"):
+                    discovered.append({
+                        "circle_name": c["circle_name"],
+                        "authors": c.get("authors") or [],
+                        "notify_new_releases": False,
+                        "watch_signature": True,
+                        "note": c.get("note") or "",
+                    })
+            if discovered:
+                local_circles, _, _ = merge_doujin_circle_records(local_circles, discovered)
+
+        try:
+            if direction in ("pull", "both"):
+                cloud_res = gas.get_doujin_circles()
+                cloud_list = cloud_res.get("circles") if isinstance(cloud_res, dict) else []
+                if isinstance(cloud_list, list) and cloud_list:
+                    local_circles, _, _ = merge_doujin_circle_records(
+                        local_circles,
+                        cloud_list,
+                        prefer_incoming_flags=True,
+                    )
+            saved = save_config({"doujin_circles": local_circles})
+            push_res: Dict[str, Any] = {}
+            if direction in ("push", "both"):
+                push_res = gas.sync_doujin_circles(saved.get("doujin_circles") or [])
+                try:
+                    gas.save_settings_backup(export_portable_rules(saved))
+                except Exception:
+                    pass
+            logger.success("同人", "doujin.circles.sync_sheet", f"已同步「同人社團」試算表分頁（共 {len(saved.get('doujin_circles') or [])} 個社團）")
+            return jsonify({
+                "ok": True,
+                "total_circles": len(saved.get("doujin_circles") or []),
+                "doujin_circles": saved.get("doujin_circles") or [],
+                "sheet_result": push_res,
+            })
+        except GasClientError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 500
+
+    @app.route("/api/doujin/creators_overview", methods=["GET"])
+    def api_doujin_creators_overview():
+        """v4.13.0：回傳「✍️ 創作者關聯總覽（繪師／作者）」與自動偵測的潛在商業↔同人關聯建議。"""
+        cfg = load_config()
+        state = storage.get_kv("sheet_state") or {}
+        overview = build_creators_overview(state, cfg.get("doujin_circles") or [])
+        return jsonify({"ok": True, **overview})
+
+    @app.route("/api/doujin/apply_link", methods=["POST"])
+    def api_doujin_apply_link():
+        """v4.13.0：一鍵將指定繪師／作者（或商業筆名別名）關聯至目標同人社團，並同步至試算表。"""
+        data = request.get_json(force=True) or {}
+        circle_id = str(data.get("circle_id") or "").strip()
+        circle_name = str(data.get("circle_name") or "").strip()
+        creator_name = str(data.get("creator_name") or "").strip()
+        if not creator_name or not (circle_id or circle_name):
+            return jsonify({"ok": False, "error": "請指定目標同人社團與繪師／作者名稱"}), 400
+        cfg = load_config()
+        circles = list(cfg.get("doujin_circles") or [])
+        hit = None
+        for c in circles:
+            if (circle_id and c.get("id") == circle_id) or (circle_name and normalize_doujin_key(c.get("circle_name")) == normalize_doujin_key(circle_name)):
+                hit = c
+                break
+        if hit is None:
+            new_c = sanitize_circle_entry({
+                "circle_name": circle_name,
+                "authors": [creator_name],
+                "notify_new_releases": False,
+            })
+            if not new_c:
+                return jsonify({"ok": False, "error": "社團名稱無效"}), 400
+            circles.append(new_c)
+            hit = new_c
+        else:
+            hit["authors"] = split_author_names(list(hit.get("authors") or []) + [creator_name])
+        saved = save_config({"doujin_circles": circles})
+
+        def _bg_sync_link(c_list=list(saved.get("doujin_circles") or []), snap=dict(saved)):
+            try:
+                g = get_gas()
+                if g.is_configured():
+                    g.sync_doujin_circles(c_list)
+                    g.save_settings_backup(export_portable_rules(snap))
+            except Exception:
+                pass
+
+        threading.Thread(target=_bg_sync_link, daemon=True).start()
+        logger.success("同人", "doujin.apply_link", f"已建立關聯：「{creator_name}」↔ 同人社團《{hit['circle_name']}》")
+        return jsonify({"ok": True, "circle": hit, "doujin_circles": saved.get("doujin_circles") or []})
+
+    @app.route("/api/books/swap_creator_role", methods=["POST"])
+    def api_books_swap_creator_role():
+        """
+        v4.13.0：列表中一鍵切換「作者 ⇄ 繪師」快速修正（支援單筆與批次）：
+        - mode = "swap"（作者與繪師互換）
+        - mode = "to_illustrator"（將作者移入繪師、作者留空）
+        - mode = "to_author"（將繪師移入作者、繪師留空）
+        """
+        data = request.get_json(force=True) or {}
+        mode = str(data.get("mode") or "swap").strip().lower()
+        if mode not in ("swap", "to_illustrator", "to_author"):
+            return jsonify({"ok": False, "error": f"不支援的切換模式：{mode}"}), 400
+        sheet_type = str(data.get("sheet_type") or "purchased").strip().lower()
+        if sheet_type not in ("physical", "ebook", "purchased"):
+            return jsonify({"ok": False, "error": f"無效的分頁類型：{sheet_type}"}), 400
+        items = data.get("items")
+        if not isinstance(items, list):
+            items = [data]
+
+        state = storage.get_kv("sheet_state") or {}
+        list_key = "purchased" if sheet_type == "purchased" else ("ebook_wishlist" if sheet_type == "ebook" else "wishlist")
+        rows = state.get(list_key) or []
+        gas_items: List[Dict[str, Any]] = []
+        changed_summary: List[Dict[str, Any]] = []
+
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            rid = str(it.get("record_id") or "").strip()
+            bk = str(it.get("book_key") or "").strip()
+            ot = str(it.get("orig_title") or it.get("title") or "").strip()
+            oi = normalize_isbn(str(it.get("orig_isbn") or it.get("isbn") or ""))
+            matched = None
+            for r in rows:
+                if (
+                    (rid and str(r.get("系統ID") or "").strip() == rid)
+                    or (bk and str(r.get("辨識鍵") or r.get("書名") or "").strip() == bk)
+                    or (oi and normalize_isbn(str(r.get("ISBN") or "")) == oi)
+                    or (ot and str(r.get("書名") or "").strip() == ot)
+                ):
+                    matched = r
+                    break
+            if not matched:
+                continue
+            cur_au = str(matched.get("作者") or "").strip()
+            cur_il = str(matched.get("繪師") or "").strip()
+            if mode == "swap":
+                new_au, new_il = cur_il, cur_au
+            elif mode == "to_illustrator":
+                if not cur_au:
+                    continue
+                new_au = ""
+                new_il = " / ".join(split_author_names([cur_il, cur_au])) if cur_il else cur_au
+            else:  # to_author
+                if not cur_il:
+                    continue
+                new_il = ""
+                new_au = " / ".join(split_author_names([cur_au, cur_il])) if cur_au else cur_il
+            if new_au == cur_au and new_il == cur_il:
+                continue
+            matched["作者"] = new_au
+            matched["繪師"] = new_il
+            final_rid = rid or str(matched.get("系統ID") or "").strip()
+            final_bk = bk or str(matched.get("辨識鍵") or matched.get("書名") or "").strip()
+            final_title = str(matched.get("書名") or ot).strip()
+            gas_items.append({
+                "sheet_type": sheet_type,
+                "record_id": final_rid,
+                "book_key": final_bk,
+                "orig_title": final_title,
+                "orig_isbn": normalize_isbn(str(matched.get("ISBN") or oi)),
+                "updates": {"author": new_au, "illustrator": new_il},
+            })
+            changed_summary.append({"title": final_title, "author": new_au, "illustrator": new_il})
+
+        if not gas_items:
+            return jsonify({"ok": True, "updated": 0, "message": "所選書籍無可切換的作者／繪師資料"})
+
+        _save_sheet_state_with_meta(state)
+        cfg = load_config()
+        use_lf = bool((cfg.get("local_first") or {}).get("enabled", True))
+        gas = get_gas()
+        if use_lf and gas.is_configured():
+            for gi in gas_items:
+                sync_engine.enqueue({
+                    "op": "update",
+                    "sheet_type": gi["sheet_type"],
+                    "record_id": gi["record_id"],
+                    "book_key": gi["book_key"],
+                    "orig_title": gi["orig_title"],
+                    "orig_isbn": gi["orig_isbn"],
+                    "updates": gi["updates"],
+                })
+            logger.success("試算表", "books.swap_creator_role.local", f"⚡ 已一鍵切換 {len(gas_items)} 本書的作者／繪師角色（{mode}）")
+            return jsonify({"ok": True, "local_first": True, "updated": len(gas_items), "items": changed_summary, "sync_status": sync_engine.get_status()})
+        if gas.is_configured():
+            try:
+                res = gas.batch_update_books(gas_items)
+                logger.success("試算表", "books.swap_creator_role", f"已同步切換 {len(gas_items)} 本書的作者／繪師角色（{mode}）")
+                return jsonify({"ok": True, "updated": len(gas_items), "items": changed_summary, "result": res})
+            except GasClientError as exc:
+                return jsonify({"ok": False, "error": str(exc)}), 500
+        return jsonify({"ok": True, "updated": len(gas_items), "items": changed_summary})
+
+    @app.route("/api/migration/upgrade_schema_and_circles", methods=["POST"])
+    def api_migration_upgrade_schema_and_circles():
+        """v4.13.0 遷移步驟 1：升級試算表至 27 欄（AA 繪師）並建立／遷移公開分頁「同人社團」（預設全部關閉新刊背景通知）。"""
+        gas = get_gas()
+        if not gas.is_configured():
+            return jsonify({"ok": False, "error": "尚未設定 Google Apps Script 網址"}), 400
+        ok_f, err_f = _ensure_outbox_flushed_for_heavy_op("升級 27 欄與遷移同人社團分頁")
+        if not ok_f:
+            return jsonify({"ok": False, "pending_flush_failed": True, "error": err_f}), 409
+        try:
+            init_res = gas.init_sheets()
+            fresh_state = _save_sheet_state_with_meta(gas.get_state())
+            cfg = load_config()
+            comm_ov = list(cfg.get("commercial_imprint_overrides") or [])
+            cur_circles = list(cfg.get("doujin_circles") or [])
+            # 確保既有社團皆有標準欄位，未明確設定 notify_new_releases 者預設 False
+            normalized_cur = []
+            for c in cur_circles:
+                sc = sanitize_circle_entry(c)
+                if sc and not is_commercial_imprint_name(sc["circle_name"], comm_ov):
+                    normalized_cur.append(sc)
+            cat = build_doujin_catalog(
+                fresh_state,
+                circles_cfg=normalized_cur,
+                works_cache=storage.get_kv("doujin_works_cache") or {},
+                doujin_settings=cfg.get("doujin_settings") or {},
+                commercial_overrides=comm_ov,
+            )
+            discovered = []
+            for c in (cat.get("circles") or []):
+                if c.get("from_sheet_only"):
+                    discovered.append({
+                        "circle_name": c["circle_name"],
+                        "authors": c.get("authors") or [],
+                        "notify_new_releases": False,
+                        "watch_signature": True,
+                        "note": "由舊表單 T 社團自動遷移",
+                    })
+            merged_c, add_c, upd_c = merge_doujin_circle_records(normalized_cur, discovered)
+            saved = save_config({"doujin_circles": merged_c})
+            sync_res = gas.sync_doujin_circles(merged_c)
+            try:
+                gas.save_settings_backup(export_portable_rules(saved))
+            except Exception:
+                pass
+            logger.success(
+                "遷移",
+                "migration.schema_circles",
+                f"✅ 已升級 27 欄 AA 繪師並遷移 {len(merged_c)} 個社團至公開分頁「同人社團」（新發現 +{add_c}）",
+            )
+            return jsonify({
+                "ok": True,
+                "init_result": init_res,
+                "circles_total": len(merged_c),
+                "circles_added_from_sheet": add_c,
+                "sheet_result": sync_res,
+            })
+        except GasClientError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 500
+
+    @app.route("/api/migration/creator_audit/start", methods=["POST"])
+    def api_migration_creator_audit_start():
+        """
+        v4.13.0 進階工具：作者／繪師全表重查確認與舊資料遷移精靈（背景任務）：
+        - sheets: ["purchased", "physical", "ebook"]
+        - mode:
+            * "all_requery"（全部重新查詢確認：同人本依規則分流＋商業書強制重查作者／繪師，含同系列代表去重加速）
+            * "missing_illustrator"（僅針對缺繪師的書籍查詢）
+            * "rules_and_doujin_only"（純免上網秒級規則分流：同人本移至繪師＋商業書明確標記拆分）
+        不直接覆寫試算表，完成後回傳逐筆前後對照清單供使用者勾選／互換校正再送 commit！
+        """
+        data = request.get_json(silent=True) or {}
+        raw_sheets = data.get("sheets") or ["purchased", "physical", "ebook"]
+        valid_sheets = [s for s in raw_sheets if s in ("purchased", "physical", "ebook")]
+        if not valid_sheets:
+            return jsonify({"ok": False, "error": "請至少勾選一個分頁"}), 400
+        mode = str(data.get("mode") or "all_requery").strip().lower()
+        if mode not in ("all_requery", "missing_illustrator", "rules_and_doujin_only"):
+            mode = "all_requery"
+        series_dedup = bool(data.get("series_dedup", True))
+
+        job_id = "caudit-" + str(uuid.uuid4())[:6]
+        with JOBS_LOCK:
+            JOBS[job_id] = {
+                "job_id": job_id,
+                "status": "running",
+                "mode": mode,
+                "total": 0,
+                "processed": 0,
+                "queried_online": 0,
+                "reused_series": 0,
+                "changed_count": 0,
+                "current_title": "正在掃描書單並建立同系列去重分組...",
+                "results": [],
+                "error": "",
+                "stop_requested": False,
+            }
+
+        def worker():
+            try:
+                cfg = load_config()
+                phys_pubs, _, _ = _routing_cfg(cfg)
+                state = storage.get_kv("sheet_state") or {}
+                scrapers = load_external_scrapers(cfg.get("enabled_scrapers")) if mode != "rules_and_doujin_only" else []
+                sheet_map = (("purchased", "purchased", "已購買"), ("physical", "wishlist", "實體待購"), ("ebook", "ebook_wishlist", "電子待購"))
+
+                all_targets: List[Dict[str, Any]] = []
+                for st_code, state_key, st_lbl in sheet_map:
+                    if st_code not in valid_sheets:
+                        continue
+                    for r in (state.get(state_key) or []):
+                        if not isinstance(r, dict):
+                            continue
+                        title = str(r.get("書名") or "").strip()
+                        if not title:
+                            continue
+                        is_dj = is_row_doujin_book(r)
+                        cur_au = str(r.get("作者") or "").strip()
+                        cur_il = str(r.get("繪師") or "").strip()
+                        if mode == "missing_illustrator" and cur_il:
+                            continue
+                        ser_name, ser_key = get_row_series_name(r)
+                        all_targets.append({
+                            "sheet_type": st_code,
+                            "sheet_label": st_lbl,
+                            "record_id": str(r.get("系統ID") or "").strip(),
+                            "book_key": str(r.get("辨識鍵") or title).strip(),
+                            "title": title,
+                            "series_name": ser_name,
+                            "series_key": ser_key or parse_book_title(title).series_key,
+                            "isbn": normalize_isbn(str(r.get("ISBN") or "")),
+                            "publisher": str(r.get("出版社") or "").strip(),
+                            "url": str(r.get("連結") or "").strip(),
+                            "note": str(r.get("備註") or "").strip(),
+                            "edition": str(r.get("版本") or "").strip(),
+                            "circle": str(r.get("社團") or "").strip(),
+                            "is_doujin": is_dj,
+                            "orig_author": cur_au,
+                            "orig_illustrator": cur_il,
+                        })
+
+                with JOBS_LOCK:
+                    JOBS[job_id]["total"] = len(all_targets)
+
+                # 同系列代表結果快取：series_key -> (author, illustrator, source_note)
+                series_online_cache: Dict[str, Tuple[str, str, str]] = {}
+                results: List[Dict[str, Any]] = []
+                queried_online = 0
+                reused_series = 0
+                changed_count = 0
+
+                for idx, t in enumerate(all_targets, start=1):
+                    with JOBS_LOCK:
+                        if JOBS[job_id].get("stop_requested"):
+                            JOBS[job_id]["status"] = "stopped"
+                            break
+                        JOBS[job_id]["current_title"] = f"[{t['sheet_label']}] {t['title']}"
+
+                    orig_au = t["orig_author"]
+                    orig_il = t["orig_illustrator"]
+                    sug_au = orig_au
+                    sug_il = orig_il
+                    reason = "維持原狀"
+                    status_tag = "unchanged"
+
+                    # 1. 先執行零延遲本地規則分流（同人本預設歸繪師／商業書帶明確角色標記自動拆分）
+                    rule_au, rule_il, rule_reason = classify_book_creators(
+                        orig_au,
+                        orig_il,
+                        is_doujin=t["is_doujin"],
+                        title=t["title"],
+                        note=t["note"],
+                        edition=t["edition"],
+                    )
+                    if rule_au != orig_au or rule_il != orig_il:
+                        sug_au, sug_il = rule_au, rule_il
+                        reason = rule_reason
+                        status_tag = "doujin_moved" if t["is_doujin"] else "rule_split"
+
+                    # 2. 商業書連網重查（含同系列代表去重，省時 5 倍！）
+                    if (not t["is_doujin"]) and mode in ("all_requery", "missing_illustrator"):
+                        need_net = (mode == "all_requery") or (not sug_il)
+                        sk = t["series_key"]
+                        if need_net and series_dedup and sk and sk in series_online_cache:
+                            c_au, c_il, c_src = series_online_cache[sk]
+                            if c_au or c_il:
+                                if c_au and (mode == "all_requery" or not sug_au):
+                                    sug_au = c_au
+                                if c_il:
+                                    sug_il = c_il
+                                reason = f"同系列繼承（{c_src}）"
+                                status_tag = "changed" if (sug_au != orig_au or sug_il != orig_il) else "verified"
+                                reused_series += 1
+                                need_net = False
+
+                        if need_net:
+                            b_probe = BookItem.from_raw(
+                                {
+                                    "title": t["title"],
+                                    "author": "" if mode == "all_requery" else sug_au,
+                                    "illustrator": "" if mode == "all_requery" else sug_il,
+                                    "publisher": t["publisher"],
+                                    "url": t["url"],
+                                    "isbn": t["isbn"],
+                                },
+                                physical_publishers=phys_pubs,
+                            )
+                            t0 = time.monotonic()
+                            enrich_single_book(
+                                b_probe,
+                                scrapers,
+                                storage,
+                                use_cache=(mode != "all_requery"),
+                                physical_publishers=phys_pubs,
+                                require_isbn=False,
+                                require_illustrator=True,
+                                weights=cfg.get("enrich_weights"),
+                                config=cfg,
+                            )
+                            queried_online += 1
+                            q_au, q_il, _ = split_commercial_author_illustrator(b_probe.author, b_probe.illustrator)
+                            if q_au or q_il:
+                                if q_au:
+                                    sug_au = q_au
+                                if q_il:
+                                    sug_il = q_il
+                                src_lbl = b_probe.store or "書店查核"
+                                if sk:
+                                    series_online_cache[sk] = (q_au, q_il, src_lbl)
+                                reason = f"書店重查（{src_lbl}）"
+                                status_tag = "changed" if (sug_au != orig_au or sug_il != orig_il) else "verified"
+                            else:
+                                if sk and (sug_au or sug_il):
+                                    series_online_cache[sk] = ("", "", "查無更新")
+                                if status_tag == "unchanged":
+                                    status_tag = "not_found"
+                                    reason = "書店未查得額外繪師資訊"
+                            if (time.monotonic() - t0) > 0.05:
+                                time.sleep(0.12)
+
+                    has_diff = (sug_au != orig_au or sug_il != orig_il)
+                    if has_diff:
+                        changed_count += 1
+                    results.append({
+                        "uid": f"{t['sheet_type']}::{t['record_id'] or t['book_key'] or idx}",
+                        "sheet_type": t["sheet_type"],
+                        "sheet_label": t["sheet_label"],
+                        "record_id": t["record_id"],
+                        "book_key": t["book_key"],
+                        "title": t["title"],
+                        "isbn": t["isbn"],
+                        "publisher": t["publisher"],
+                        "circle": t["circle"],
+                        "is_doujin": t["is_doujin"],
+                        "orig_author": orig_au,
+                        "orig_illustrator": orig_il,
+                        "new_author": sug_au,
+                        "new_illustrator": sug_il,
+                        "changed": has_diff,
+                        "status": status_tag,
+                        "reason": reason,
+                        "selected": has_diff,
+                    })
+                    with JOBS_LOCK:
+                        JOBS[job_id]["processed"] = idx
+                        JOBS[job_id]["queried_online"] = queried_online
+                        JOBS[job_id]["reused_series"] = reused_series
+                        JOBS[job_id]["changed_count"] = changed_count
+
+                with JOBS_LOCK:
+                    JOBS[job_id]["results"] = results
+                    if JOBS[job_id]["status"] == "running":
+                        JOBS[job_id]["status"] = "done"
+                storage.set_kv("last_creator_audit_results", results)
+                logger.success(
+                    "遷移",
+                    "migration.creator_audit.done",
+                    f"作者／繪師全表重查完成：掃描 {len(results)} 本（連網 {queried_online}・系列繼承 {reused_series}・建議變動 {changed_count} 本）",
+                )
+            except Exception as exc:
+                with JOBS_LOCK:
+                    JOBS[job_id]["status"] = "error"
+                    JOBS[job_id]["error"] = str(exc)
+                logger.error("遷移", "migration.creator_audit.error", f"作者／繪師重查失敗：{exc}")
+
+        threading.Thread(target=worker, daemon=True).start()
+        return jsonify({"ok": True, "job_id": job_id})
+
+    @app.route("/api/migration/creator_audit/status/<job_id>", methods=["GET"])
+    def api_migration_creator_audit_status(job_id: str):
+        with JOBS_LOCK:
+            job = dict(JOBS.get(job_id) or {})
+        if not job:
+            return jsonify({"ok": False, "error": "找不到重查任務"}), 404
+        # 執行中不回傳完整大陣列避免輪詢卡頓，完成或暫停時一次回傳
+        if job.get("status") == "running":
+            job["results"] = []
+        return jsonify({"ok": True, **job})
+
+    @app.route("/api/migration/creator_audit/stop/<job_id>", methods=["POST"])
+    def api_migration_creator_audit_stop(job_id: str):
+        with JOBS_LOCK:
+            if job_id in JOBS:
+                JOBS[job_id]["stop_requested"] = True
+                return jsonify({"ok": True})
+        return jsonify({"ok": False, "error": "找不到重查任務"}), 404
+
+    @app.route("/api/migration/creator_audit/commit", methods=["POST"])
+    def api_migration_creator_audit_commit():
+        """v4.13.0 遷移步驟 3：將使用者確認與微調後的「作者／繪師」清單安全批次寫回 Google 試算表（寫入前自動建立本機備份快照）。"""
+        data = request.get_json(force=True) or {}
+        items = data.get("items") if isinstance(data.get("items"), list) else []
+        if not items:
+            return jsonify({"ok": False, "error": "請至少勾選一筆要寫回的書籍"}), 400
+
+        state = storage.get_kv("sheet_state") or {}
+        # 寫入前自動建立完整本機回滾快照
+        storage.set_kv(
+            "creator_migration_backup_snapshot",
+            {
+                "saved_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "count": len(items),
+                "snapshot": {
+                    "purchased": [dict(r) for r in (state.get("purchased") or [])],
+                    "wishlist": [dict(r) for r in (state.get("wishlist") or [])],
+                    "ebook_wishlist": [dict(r) for r in (state.get("ebook_wishlist") or [])],
+                },
+            },
+        )
+
+        gas_items: List[Dict[str, Any]] = []
+        sheet_key_map = {"purchased": "purchased", "physical": "wishlist", "ebook": "ebook_wishlist"}
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            st_code = str(it.get("sheet_type") or "purchased").strip().lower()
+            lk = sheet_key_map.get(st_code)
+            if not lk:
+                continue
+            rid = str(it.get("record_id") or "").strip()
+            bk = str(it.get("book_key") or "").strip()
+            ot = str(it.get("title") or "").strip()
+            oi = normalize_isbn(str(it.get("isbn") or ""))
+            new_au = str(it.get("new_author") or "").strip()
+            new_il = str(it.get("new_illustrator") or "").strip()
+
+            for r in (state.get(lk) or []):
+                if (
+                    (rid and str(r.get("系統ID") or "").strip() == rid)
+                    or (bk and str(r.get("辨識鍵") or r.get("書名") or "").strip() == bk)
+                    or (oi and normalize_isbn(str(r.get("ISBN") or "")) == oi)
+                    or (ot and str(r.get("書名") or "").strip() == ot)
+                ):
+                    r["作者"] = new_au
+                    r["繪師"] = new_il
+                    break
+            gas_items.append({
+                "sheet_type": st_code,
+                "record_id": rid,
+                "book_key": bk,
+                "orig_title": ot,
+                "orig_isbn": oi,
+                "updates": {"author": new_au, "illustrator": new_il},
+            })
+
+        if not gas_items:
+            return jsonify({"ok": False, "error": "沒有有效的更新項目"}), 400
+
+        _save_sheet_state_with_meta(state)
+        gas = get_gas()
+        if not gas.is_configured():
+            return jsonify({"ok": True, "updated": len(gas_items), "local_only": True})
+        try:
+            total_updated = 0
+            # 每批 80 筆分塊寫入避免 GAS 單次執行逾時
+            for i in range(0, len(gas_items), 80):
+                chunk = gas_items[i:i + 80]
+                res = gas.batch_update_books(chunk)
+                total_updated += int((res or {}).get("updated") or len(chunk))
+            logger.success("遷移", "migration.creator_audit.commit", f"✅ 已將 {total_updated} 本書的作者／繪師分離結果正式寫回 Google 試算表（已留存本機備份快照）")
+            return jsonify({"ok": True, "updated": total_updated, "total_submitted": len(gas_items)})
+        except GasClientError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 500
 
     # ==================== v4.3.0 BOOK☆WALKER 電子書新書匯入 ＋ [Beta 實驗室] 手機拍照本機辨識 API ====================
     @app.route("/api/books/ingest_ebook_newbooks", methods=["POST"])
@@ -10952,8 +11717,14 @@ def create_app() -> Flask:
                 b["isbn"] = isbn_new
                 changed = True
             auth_new = str(patch.get("author") or "").strip()
+            ill_new = str(patch.get("illustrator") or "").strip()
+            if auth_new and not ill_new:
+                auth_new, ill_new, _ = split_commercial_author_illustrator(auth_new)
             if auth_new and not str(b.get("author") or "").strip():
                 b["author"] = auth_new
+                changed = True
+            if ill_new and not str(b.get("illustrator") or "").strip():
+                b["illustrator"] = ill_new
                 changed = True
             pub_new = normalize_publisher(str(patch.get("publisher") or "").strip())
             if pub_new and not str(b.get("publisher") or "").strip():
@@ -11110,11 +11881,18 @@ def create_app() -> Flask:
             vol_range = f"第 {uniq_v[0]} 集" if len(uniq_v) == 1 else f"第 {uniq_v[0]}–{uniq_v[-1]} 集"
 
         status = "purchased" if matched_purchased else ("wishlist" if matched_wishlist else "none")
+        # v4.13.0 雙向提示：若該商業書的繪師／作者已關聯到使用者的同人社團，一併回傳給台灣書店擴充套件顯示！
+        c_idx = build_creator_circle_index(cfg.get("doujin_circles") or [])
+        linked_circles = find_linked_circles_for_book(
+            {"author": str(data.get("author") or ""), "illustrator": str(data.get("illustrator") or "")},
+            c_idx,
+        )
         return jsonify({
             "ok": True,
             "status": status,
             "matched_purchased": matched_purchased[:5],
             "matched_wishlist": matched_wishlist[:5],
+            "linked_circles": linked_circles[:5],
             "series_summary": {
                 "series_name": q_ser_canonical or (parsed.series_name if parsed else ""),
                 "owned_count": series_owned_cnt,
@@ -11145,10 +11923,14 @@ def create_app() -> Flask:
         store = str(data.get("store") or "網路書店").strip()
         today_str = datetime.now().strftime("%Y-%m-%d")
 
+        raw_au_q = str(data.get("author") or "").strip()
+        raw_il_q = str(data.get("illustrator") or "").strip()
+        au_q, il_q, _ = split_commercial_author_illustrator(raw_au_q, raw_il_q)
         bi = BookItem.from_raw(
             {
                 "title": title,
-                "author": str(data.get("author") or "").strip(),
+                "author": au_q,
+                "illustrator": il_q,
                 "publisher": pub,
                 "publish_date": str(data.get("publish_date") or "").strip().replace("/", "-")[:10],
                 "list_price": data.get("list_price"),

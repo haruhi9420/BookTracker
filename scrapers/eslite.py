@@ -80,9 +80,16 @@ def _clean_publisher(raw_pub: Any) -> str:
 
 
 def _parse_hit(hit: Dict[str, Any], category_label: str = "") -> Dict[str, Any]:
+    from core.doujin import split_commercial_author_illustrator
     f = hit.get("fields") or {}
     authors = f.get("author") or []
-    author_str = " / ".join(a.strip() for a in authors if isinstance(a, str) and a.strip())
+    raw_author_str = " / ".join(a.strip() for a in authors if isinstance(a, str) and a.strip())
+    raw_ill_val = f.get("illustrator") or f.get("painter") or ""
+    if isinstance(raw_ill_val, list):
+        raw_ill_str = " / ".join(str(x).strip() for x in raw_ill_val if str(x).strip())
+    else:
+        raw_ill_str = str(raw_ill_val).strip()
+    author_str, illustrator_str, _ = split_commercial_author_illustrator(raw_author_str, raw_ill_str)
 
     photo = str(f.get("product_photo_url") or "").strip()
     if photo and not photo.startswith("http"):
@@ -95,6 +102,7 @@ def _parse_hit(hit: Dict[str, Any], category_label: str = "") -> Dict[str, Any]:
     return {
         "title": str(f.get("name") or "").strip(),
         "author": author_str,
+        "illustrator": illustrator_str,
         "publisher": _clean_publisher(f.get("manufacturer")),
         "publish_date": _format_date(f.get("manufacturer_date") or ""),
         "list_price": f.get("mprice"),
@@ -247,7 +255,18 @@ def fetch_product_by_url(url: str) -> Dict[str, Any]:
         if len(isbn) in (10, 13):
             detail["isbn"] = isbn
         if d.get("author") or d.get("auth"):
-            detail["author"] = str(d.get("author") or d.get("auth")).strip()
+            from core.doujin import split_commercial_author_illustrator
+            raw_a = str(d.get("author") or d.get("auth")).strip()
+            raw_i = str(d.get("painter") or d.get("illustrator") or "").strip()
+            if not raw_i:
+                desc_txt = str(d.get("description") or d.get("short_description") or "")
+                m_il = re.search(r"(?:繪者|插畫|繪師|作畫)\s*[:：]\s*([^<\n\r/／]{1,35})", desc_txt)
+                if m_il:
+                    raw_i = m_il.group(1).strip()
+            au_c, il_c, _ = split_commercial_author_illustrator(raw_a, raw_i)
+            detail["author"] = au_c
+            if il_c:
+                detail["illustrator"] = il_c
         if d.get("original_name"):
             detail["original_name"] = str(d.get("original_name")).strip()
         if d.get("manufacturer"):

@@ -81,11 +81,15 @@ def _fetch_detail(pid: str, fallback_cat: str, base_tags: List[str], raw_label: 
             return None
         title = re.sub(r"^\s*【預購】\s*", "", title).strip()
 
-        # 作者
+        # 作者與繪者
         author = ""
-        m_au = re.search(r"作者\s+(.+?)(?=\s+(?:譯者|繪者|ISBN|出版日期|定價|優惠價|系列|$))", txt)
+        illustrator = ""
+        m_au = re.search(r"作者\s+(.+?)(?=\s+(?:譯者|繪者|插畫|ISBN|出版日期|定價|優惠價|系列|$))", txt)
         if m_au:
             author = re.sub(r"\s+", " ", m_au.group(1)).strip()
+        m_il = re.search(r"(?:繪者|插畫|繪師)\s+(.+?)(?=\s+(?:作者|譯者|ISBN|出版日期|定價|優惠價|系列|$))", txt)
+        if m_il:
+            illustrator = re.sub(r"\s+", " ", m_il.group(1)).strip()
 
         # ISBN
         isbn = ""
@@ -145,6 +149,7 @@ def _fetch_detail(pid: str, fallback_cat: str, base_tags: List[str], raw_label: 
         rec: Dict[str, Any] = {
             "title": title,
             "author": author,
+            "illustrator": illustrator,
             "publisher": "台灣東販",
             "category": cat,
             "publish_date": pub_date,

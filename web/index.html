@@ -3674,7 +3674,7 @@
       <div class="header-top-row">
         <div class="brand" style="margin-bottom:0;">
           📚 BookTracker 追書小幫手
-          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v4.12.4</span>
+          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v4.13.0</span>
         </div>
         <div class="header-actions" style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
           <select id="sel-theme-style" class="theme-style-sel" onchange="setThemeStyle(this.value, true)" title="自由切換 4 套商業級網站視覺風格（自動記憶）">
@@ -3904,11 +3904,12 @@
         </div>
         <details style="margin-top:10px;padding:8px 12px;border-radius:10px;border:1px solid var(--border);background:var(--surface-inset);">
           <summary style="cursor:pointer;font-size:0.84rem;font-weight:700;color:var(--text-2);">
-            🧰 表單初始化與進階維護工具（初次建表、24 欄對齊或批次重整時展開）
+            🧰 表單初始化與進階維護工具（初次建表、27 欄對齊／同人社團分頁或批次重整時展開）
           </summary>
           <div class="toolbar" style="margin-top:10px;">
-            <button id="btn-init-sheets" class="btn btn-primary">📋 初始化標準 24 欄分頁</button>
-            <button id="btn-refresh-fix-sheets" class="btn btn-accent">✨ 刷新並對齊現有表單（24 欄表頭・統出版社・依規則分流）</button>
+            <button id="btn-init-sheets" class="btn btn-primary">📋 初始化標準 27 欄＋同人社團分頁</button>
+            <button id="btn-refresh-fix-sheets" class="btn btn-accent">✨ 刷新並對齊現有表單（27 欄表頭・統出版社・依規則分流）</button>
+            <button type="button" class="btn btn-sm" style="background:rgba(131,24,67,0.22);border-color:rgba(244,114,182,0.5);color:#fbcfe8;" onclick="runMigrationUpgradeSchemaAndCircles()">🎨 升級 27 欄繪師＋遷移「同人社團」分頁</button>
             <button type="button" id="btn-reset-pur-physical" class="btn" onclick="resetPurchasedMediaToPhysical()" title="將既有非 BOOK☆WALKER 的已購書一鍵重設為「實體書」（附還原點），之後匯入 BW 自動標記雙版本">📦 重設既有已購為「實體書」</button>
             <button id="btn-migrate-purchased-only" class="btn">📥 匯入舊「已購買」分頁</button>
           </div>
@@ -3932,7 +3933,8 @@
         <div class="toolbar">
           <label for="enrich-mode" style="font-size:0.88rem;color:var(--muted);">補齊模式：</label>
           <select id="enrich-mode" style="min-width:290px;">
-            <option value="all">全部缺漏欄位（出版社／作者／出版日／價格／連結／ISBN）</option>
+            <option value="all">全部缺漏欄位（出版社／作者／繪師／出版日／價格／連結／ISBN）</option>
+            <option value="illustrator">僅補缺少「繪師」的書（含同系列一秒繼承）</option>
             <option value="isbn">僅補缺少「ISBN」的書（快速建立防重複 ISBN 索引）</option>
             <option value="publisher">僅補缺少「出版社」的書（含同系列一秒繼承）</option>
           </select>
@@ -3943,6 +3945,84 @@
           <div id="unified-progress-text" style="font-size:0.88rem;">準備中...</div>
           <div class="progress-track"><div id="unified-progress-fill" class="progress-fill"></div></div>
         </div>
+      </div>
+
+      <!-- v4.13.0 進階工具：作者／繪師全表重查確認與舊資料遷移精靈 -->
+      <div class="card">
+        <details id="creator-migration-details">
+          <summary style="cursor:pointer;font-size:0.98rem;font-weight:700;color:var(--primary);">
+            🧰 進階工具：作者／繪師全表重查確認與舊資料遷移精靈（27 欄升級・同人社團獨立分頁・確認後才寫回）
+          </summary>
+          <div style="margin-top:12px;">
+            <p style="margin:0 0 10px 0;font-size:0.86rem;color:var(--muted);">
+              將既有書庫安全升級為「<strong>作者／繪師分離（AA 欄）</strong>」與「<strong>同人社團獨立分頁</strong>」：支援同系列代表查詢省時 5 倍、同人本自動預設歸繪師（同人小說歸作者），並先於下方清單<strong>逐筆前後對照確認＋一鍵 ⇄ 互換修正</strong>，確認後才正式寫回試算表（寫入前自動建立還原快照）。
+            </p>
+            <div style="padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--surface-inset);margin-bottom:10px;">
+              <div style="font-size:0.84rem;font-weight:700;margin-bottom:6px;color:var(--text);">步驟 1：升級 27 欄表頭與遷移「同人社團」獨立分頁</div>
+              <div class="toolbar">
+                <button type="button" id="btn-cmig-step1" class="btn btn-sm btn-primary" onclick="runMigrationUpgradeSchemaAndCircles()">🚀 步驟 1：升級 27 欄 AA 繪師 ＋ 建立／遷移「同人社團」分頁</button>
+                <span id="cmig-step1-msg" style="font-size:0.8rem;color:var(--muted);">既有社團遷移後將預設「關閉新刊背景通知」，由你自行勾選要追蹤的社團。</span>
+              </div>
+            </div>
+
+            <div style="padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--surface-inset);margin-bottom:10px;">
+              <div style="font-size:0.84rem;font-weight:700;margin-bottom:6px;color:var(--text);">步驟 2：全表單作者／繪師重新查詢與規則分流（僅掃描預覽，不修改試算表）</div>
+              <div class="toolbar" style="gap:10px;margin-bottom:6px;">
+                <label style="font-size:0.83rem;"><input type="checkbox" id="cmig-sh-pur" checked /> 📚 已購買清單(新)</label>
+                <label style="font-size:0.83rem;"><input type="checkbox" id="cmig-sh-phys" checked /> 📦 待購買清單</label>
+                <label style="font-size:0.83rem;"><input type="checkbox" id="cmig-sh-eb" checked /> 📱 電子書待購</label>
+                <select id="cmig-mode" style="min-width:260px;">
+                  <option value="all_requery">🔎 全部重新查詢確認（商業書重查＋同人本歸繪師）</option>
+                  <option value="missing_illustrator">✨ 僅查詢缺少「繪師」的書（含同人本歸繪師）</option>
+                  <option value="rules_and_doujin_only">⚡ 僅免上網秒級規則分流（同人歸繪師＋明確標記拆分）</option>
+                </select>
+                <label style="font-size:0.82rem;" title="同系列只查代表冊後自動套用全系列，可省下 70~85% 查詢時間"><input type="checkbox" id="cmig-series-dedup" checked /> ⚡ 同系列代表加速</label>
+              </div>
+              <div class="toolbar">
+                <button type="button" id="btn-cmig-start" class="btn btn-sm btn-accent" onclick="startCreatorAuditJob()">🔎 步驟 2：開始重新查詢並產生確認清單</button>
+                <button type="button" id="btn-cmig-stop" class="btn btn-sm btn-warn" style="display:none;" onclick="stopCreatorAuditJob()">⏹ 暫停查詢並檢視目前結果</button>
+              </div>
+              <div id="cmig-progress-box" style="display:none;margin-top:8px;">
+                <div id="cmig-progress-text" style="font-size:0.82rem;">準備中...</div>
+                <div class="progress-track"><div id="cmig-progress-fill" class="progress-fill"></div></div>
+              </div>
+            </div>
+
+            <div id="cmig-review-box" style="display:none;">
+              <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+                <strong id="cmig-review-summary" style="font-size:0.86rem;color:var(--primary);">步驟 3：逐筆確認與修正</strong>
+                <div class="toolbar" style="gap:6px;">
+                  <select id="cmig-filter" onchange="renderCreatorAuditTable()" style="font-size:0.8rem;">
+                    <option value="changed">🔄 僅看有變動 / 新增繪師</option>
+                    <option value="doujin">🎨 僅看同人本</option>
+                    <option value="not_found">⚠️ 查無額外繪師 / 需確認</option>
+                    <option value="all">📋 顯示全部掃描書籍</option>
+                  </select>
+                  <input type="text" id="cmig-search" placeholder="篩選書名／作者／繪師..." oninput="renderCreatorAuditTable()" style="width:180px;font-size:0.8rem;" />
+                  <button type="button" class="btn btn-sm" onclick="toggleAllCreatorAuditSelection(true)">☑️ 全選目前篩選</button>
+                  <button type="button" class="btn btn-sm" onclick="toggleAllCreatorAuditSelection(false)">☐ 取消全選</button>
+                  <button type="button" id="btn-cmig-commit" class="btn btn-sm btn-success" onclick="commitCreatorAuditResults()">💾 步驟 3：將勾選項目正式寫回試算表</button>
+                </div>
+              </div>
+              <div class="table-wrap" style="max-height:48vh;">
+                <table>
+                  <thead>
+                    <tr>
+                      <th style="width:32px;">選</th>
+                      <th>分頁／書名</th>
+                      <th>原「作者」→「繪師」</th>
+                      <th>新「作者」（可微調）</th>
+                      <th>新「繪師」（可微調）</th>
+                      <th>快速校正</th>
+                      <th>判定來源</th>
+                    </tr>
+                  </thead>
+                  <tbody id="cmig-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </details>
       </div>
 
       <div class="card">
@@ -4322,17 +4402,22 @@
       <div class="card">
         <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;">
           <div>
-            <h2 style="margin:0;">🎨 同人社團 ↔ 作者／繪師對應與藏書統計（哈密瓜・虎之穴）</h2>
+            <h2 style="margin:0;">🎨 同人社團 ↔ 繪師／作者關聯中心（獨立試算表雙向同步）</h2>
             <div style="font-size:0.82rem;color:var(--muted);margin-top:2px;">
-              自動整合試算表 <code>T 社團</code> 欄、手動登錄清單與 Chrome/Edge 擴充套件同步資料，支援「<strong>該社團／作者買過任一本就高亮提示（收集簽名本模式）</strong>」。
+              與 Google 試算表公開分頁 <code>同人社團</code> 雙向同步，將商業書「繪師／作者」與同人社團串聯；新刊背景偵測改採<strong>白名單制＋發售日期間把關</strong>，未開啟的社團插件絕不在背景抓頁。
             </div>
           </div>
           <div class="toolbar">
+            <button type="button" class="btn btn-sm btn-accent" onclick="syncDoujinCirclesToSheet()" title="將同人社團與新刊開關雙向同步至試算表公開分頁「同人社團」">☁️ 雙向同步「同人社團」分頁</button>
             <button type="button" id="btn-dj-covers-only" class="btn btn-sm btn-success" onclick="startDoujinMissingCoversRecovery()" title="跳過整表重掃，直接針對目前缺少封面的簽名本／404 同人本，以隱藏前後綴後的純書名反查社團作品清單補回一般版無遮罩封面並同步至手機！">🖼️ 反查缺圖同人封面（社團清單）</button>
             <button type="button" id="btn-dj-local-audit" class="btn btn-sm btn-warn" onclick="startLocalDoujinAudit()" title="由本機 BookTracker 背景分段執行完整 4 步驟：離線清商業社／去作品數 → 商品頁校正 → 反查空白繪師社團 → 社團清單反查簽名書封面">🧹 背景校正哈密瓜／虎之穴書單</button>
             <button type="button" id="btn-dj-local-audit-stop" class="btn btn-sm btn-danger" style="display:none;" onclick="stopLocalDoujinAudit()">⏹️ 暫停校正</button>
             <button type="button" class="btn btn-sm btn-primary" onclick="loadDoujinOverview()">🔄 重新整理同人統計</button>
           </div>
+        </div>
+        <div class="toolbar" style="margin-bottom:10px;">
+          <button type="button" id="btn-dj-subtab-circles" class="subtab-btn active" onclick="switchDoujinSubtab('circles')">🎨 同人社團管理（白名單新刊・試算表同步）</button>
+          <button type="button" id="btn-dj-subtab-creators" class="subtab-btn" onclick="switchDoujinSubtab('creators')">✍️ 繪師／作者關聯總覽（跨商業書＆同人・潛在配對建議）</button>
         </div>
         <div id="dj-local-audit-bar" style="display:none;margin-bottom:12px;padding:10px 12px;border-radius:10px;border:1px solid rgba(245,158,11,0.55);background:rgba(120,53,15,0.22);font-size:0.83rem;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:5px;">
@@ -4344,29 +4429,45 @@
         </div>
         <div id="doujin-kpi-grid" class="kpi-grid" style="margin-bottom:12px;"></div>
 
+        <div id="dj-subpanel-circles">
         <div style="padding:10px 12px;border-radius:10px;border:1px solid rgba(245,158,11,0.45);background:rgba(120,53,15,0.16);margin-bottom:12px;">
           <div class="toolbar" style="gap:12px;">
-            <label style="display:inline-flex;align-items:center;gap:6px;font-size:0.84rem;color:#fde68a;font-weight:700;cursor:pointer;">
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:0.84rem;color:var(--text);font-weight:700;cursor:pointer;">
               <input type="checkbox" id="cfg-dj-any-owned" checked />
-              ✍️ 簽名本模式：該社團或作者只要買過「任一本」作品，就在哈密瓜／虎之穴頁面高亮提示
+              ✍️ 簽名本模式：該社團或繪師只要買過「任一本」作品，就在哈密瓜／虎之穴頁面高亮提示
             </label>
-            <label style="display:inline-flex;align-items:center;gap:6px;font-size:0.83rem;color:#bfdbfe;cursor:pointer;">
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:0.83rem;color:var(--text);cursor:pointer;">
               <input type="checkbox" id="cfg-dj-bg-crawl" />
-              🐢 啟用擴充套件低頻背景巡檢社團（僅閒置時執行，每社團每日最多 1 次）
+              🐢 啟用擴充套件背景新刊偵測（<strong>僅巡檢下方有勾選「🔔 新刊偵測」的社團</strong>）
             </label>
-            <label style="display:inline-flex;align-items:center;gap:6px;font-size:0.83rem;color:#86efac;cursor:pointer;">
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:0.83rem;color:var(--text);cursor:pointer;">
               <input type="checkbox" id="cfg-dj-keepalive" checked />
-              ♻️ 低頻登入保活偵測（自動偵測登出／R18 狀態，過期立即暫停絕不硬撞風控）
+              ♻️ 低頻登入保活偵測（登出立即暫停絕不硬撞風控）
             </label>
-            <label style="display:inline-flex;align-items:center;gap:6px;font-size:0.83rem;color:#f9a8d4;cursor:pointer;">
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:0.83rem;color:var(--text);cursor:pointer;">
               <input type="checkbox" id="cfg-dj-notify-discord" />
-              🔔 發現已收社團新刊（或商店登入過期）時主動推播 Discord 通知
+              🔔 發現白名單社團新刊時主動推播 Discord 通知
             </label>
-            <span style="font-size:0.78rem;color:var(--muted);">間隔</span>
-            <input type="number" id="cfg-dj-interval" min="30" max="600" value="90" style="width:72px;" />
+          </div>
+          <div class="toolbar" style="gap:10px;margin-top:8px;padding-top:8px;border-top:1px solid var(--border);">
+            <span style="font-size:0.8rem;font-weight:700;color:var(--primary);">📅 新刊認定期間：</span>
+            <select id="cfg-dj-window-preset" onchange="onDoujinWindowPresetChange()" style="font-size:0.8rem;">
+              <option value="30">最近 30 天內</option>
+              <option value="60" selected>最近 60 天內（預設）</option>
+              <option value="90">最近 90 天內</option>
+              <option value="custom">自訂天數</option>
+            </select>
+            <input type="number" id="cfg-dj-window-days" min="1" max="365" value="60" style="width:68px;display:none;" title="自訂新刊認定天數" />
+            <label style="display:inline-flex;align-items:center;gap:4px;font-size:0.8rem;cursor:pointer;">
+              <input type="checkbox" id="cfg-dj-include-upcoming" checked /> 包含尚未發售之預約新刊
+            </label>
+            <span style="font-size:0.78rem;color:var(--muted);">｜巡檢週期每</span>
+            <input type="number" id="cfg-dj-interval-days" min="1" max="30" value="1" style="width:58px;" />
+            <span style="font-size:0.78rem;color:var(--muted);">天｜步進</span>
+            <input type="number" id="cfg-dj-interval" min="30" max="600" value="90" style="width:64px;" />
             <span style="font-size:0.78rem;color:var(--muted);">秒｜閒置</span>
-            <input type="number" id="cfg-dj-idle" min="60" max="3600" value="300" style="width:76px;" />
-            <span style="font-size:0.78rem;color:var(--muted);">秒後啟動</span>
+            <input type="number" id="cfg-dj-idle" min="60" max="3600" value="300" style="width:68px;" />
+            <span style="font-size:0.78rem;color:var(--muted);">秒</span>
             <button type="button" id="btn-dj-save-settings" class="btn btn-sm btn-primary">💾 儲存同人設定</button>
           </div>
           <div id="dj-auth-status-bar" style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(148,163,184,0.2);display:flex;flex-wrap:wrap;gap:10px;align-items:center;font-size:0.8rem;color:var(--muted);">
@@ -4439,27 +4540,65 @@
         </details>
 
         <div class="toolbar" style="margin-bottom:8px;">
-          <input type="text" id="doujin-search" placeholder="搜尋社團名、作者筆名、哈密瓜/虎之穴 ID 或已購作品..." style="flex:1;min-width:240px;" />
+          <input type="text" id="doujin-search" placeholder="搜尋社團名、繪師／別名、哈密瓜/虎之穴 ID 或已購作品..." style="flex:1;min-width:240px;" />
+          <label style="font-size:0.8rem;display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="doujin-notify-only" onchange="renderDoujinTable()" /> 🔔 僅看開啟新刊偵測</label>
+          <button type="button" class="btn btn-sm" onclick="batchToggleDoujinNotify(false)" title="一次關閉所有社團的背景新刊偵測">🔕 全部關閉新刊偵測</button>
           <span id="doujin-count-label" style="font-size:0.82rem;color:var(--muted);"></span>
         </div>
         <div class="table-wrap" style="max-height:52vh;">
           <table>
             <thead>
               <tr>
+                <th title="僅勾選的社團會進入瀏覽器插件背景新刊偵測佇列，未勾選絕不發請求">🔔 新刊偵測</th>
                 <th>社團名稱</th>
-                <th>對應作者／繪師</th>
-                <th>已購冊數</th>
-                <th>待購</th>
-                <th>商店已知作品</th>
-                <th>簽名本提醒</th>
+                <th>關聯繪師／作者（含別名）</th>
+                <th>已購同人</th>
+                <th>商業連動</th>
+                <th>已知作品</th>
+                <th>簽名提醒</th>
                 <th>快速連結</th>
                 <th>操作</th>
               </tr>
             </thead>
             <tbody id="doujin-circles-body">
-              <tr><td colspan="8" style="text-align:center;color:var(--muted);">載入中...</td></tr>
+              <tr><td colspan="9" style="text-align:center;color:var(--muted);">載入中...</td></tr>
             </tbody>
           </table>
+        </div>
+        </div>
+
+        <!-- v4.13.0 ✍️ 繪師／作者關聯總覽（跨商業書＆同人社團＋潛在配對建議） -->
+        <div id="dj-subpanel-creators" style="display:none;">
+          <div id="dj-link-suggestions-box" style="display:none;padding:10px 12px;border-radius:10px;border:1.5px solid rgba(168,85,247,0.55);background:var(--surface-inset);margin-bottom:12px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+              <strong id="dj-link-sug-title" style="color:var(--primary);font-size:0.88rem;">🤖 自動探索潛在「商業繪師／作者 ↔ 同人社團」關聯建議</strong>
+              <button type="button" class="btn btn-sm" onclick="loadCreatorsOverview()">🔄 重新掃描建議</button>
+            </div>
+            <div id="dj-link-sug-list" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:8px;"></div>
+          </div>
+
+          <div class="toolbar" style="margin-bottom:8px;">
+            <input type="text" id="creators-search" placeholder="搜尋繪師、作者、別名、關聯同人社團或作品書名..." oninput="renderCreatorsTable()" style="flex:1;min-width:240px;" />
+            <label style="font-size:0.8rem;display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="creators-crossover-only" onchange="renderCreatorsTable()" /> ✨ 僅看「商業＋同人」跨界創作者</label>
+            <span id="creators-count-label" style="font-size:0.82rem;color:var(--muted);"></span>
+          </div>
+          <div class="table-wrap" style="max-height:54vh;">
+            <table>
+              <thead>
+                <tr>
+                  <th>繪師／作者（含別名）</th>
+                  <th>關聯同人社團</th>
+                  <th>🎨 商業插畫</th>
+                  <th>✍️ 商業著作</th>
+                  <th>📘 同人作品</th>
+                  <th>操作（新增社團關聯）</th>
+                </tr>
+              </thead>
+              <tbody id="creators-overview-body">
+                <tr><td colspan="6" style="text-align:center;color:var(--muted);">點上方分頁載入創作者關聯總覽...</td></tr>
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
 
@@ -4900,6 +5039,7 @@
               <select id="vip-add-field">
                 <option value="series">系列書名</option>
                 <option value="authors">作者</option>
+                <option value="illustrators">繪師</option>
                 <option value="keywords">書名/版本關鍵字</option>
               </select>
               <input type="text" id="vip-add-value" placeholder="輸入書名、作者或關鍵字..." style="flex:1;min-width:120px;" />
@@ -4919,6 +5059,7 @@
             <div class="toolbar" style="gap:6px;">
               <select id="bl-add-field">
                 <option value="authors">作者</option>
+                <option value="illustrators">繪師</option>
                 <option value="series">系列書名</option>
                 <option value="publishers">出版社</option>
                 <option value="keywords">關鍵字</option>
@@ -5307,7 +5448,18 @@
         <div class="bv-field full"><label for="eb-series">📚 獨立系列名（獨立欄位 X・書架／追蹤／斷集統一基準，留空自動推算）</label><input type="text" id="eb-series" placeholder="留空將依書名與別名自動推算；填入後將鎖定本冊所屬系列，不因書名副標或特典而分裂" /></div>
         <div class="bv-field"><label for="eb-vol">集數</label><input type="text" id="eb-vol" /></div>
         <div class="bv-field"><label for="eb-edition">版本</label><input type="text" id="eb-edition" /></div>
-        <div class="bv-field"><label for="eb-author">作者</label><input type="text" id="eb-author" /></div>
+        <div class="bv-field">
+          <label for="eb-author" style="display:flex;justify-content:space-between;align-items:center;">
+            <span>✍️ 作者（文／原作）</span>
+            <button type="button" class="btn btn-sm" style="padding:1px 7px;font-size:0.7rem;" onclick="swapFormInputs('eb-author','eb-illustrator')" title="一鍵互換作者與繪師欄位">⇄ 互換作者／繪師</button>
+          </label>
+          <input type="text" id="eb-author" placeholder="文字作者／單人漫畫家" />
+        </div>
+        <div class="bv-field">
+          <label for="eb-illustrator">🎨 繪師（插畫／同人・獨立欄位 AA）</label>
+          <input type="text" id="eb-illustrator" placeholder="輕小說插畫／同人繪師" />
+          <div id="eb-linked-circles-hint" style="font-size:0.74rem;margin-top:3px;min-height:1em;"></div>
+        </div>
         <div class="bv-field"><label for="eb-pub">出版社</label><input type="text" id="eb-pub" /></div>
         <div class="bv-field"><label for="eb-date">出版日</label><input type="text" id="eb-date" placeholder="YYYY-MM-DD" /></div>
         <div class="bv-field" id="eb-buydate-wrap"><label for="eb-buydate">購買日期</label><input type="text" id="eb-buydate" placeholder="YYYY-MM-DD" /></div>
@@ -5767,8 +5919,15 @@
           </div>
         </div>
         <div class="bv-field">
-          <label for="bv-author">作者／社團</label>
-          <input type="text" id="bv-author" placeholder="作者或同人社團名稱" />
+          <label for="bv-author" style="display:flex;justify-content:space-between;align-items:center;">
+            <span>✍️ 作者（文／原作）</span>
+            <button type="button" class="btn btn-sm" style="padding:1px 6px;font-size:0.7rem;" onclick="swapFormInputs('bv-author','bv-illustrator')">⇄ 互換</button>
+          </label>
+          <input type="text" id="bv-author" placeholder="作者名稱" />
+        </div>
+        <div class="bv-field">
+          <label for="bv-illustrator">🎨 繪師（插畫／同人）</label>
+          <input type="text" id="bv-illustrator" placeholder="插畫家或同人繪師（選填）" />
         </div>
         <div class="bv-field">
           <label for="bv-pub">出版社</label>
@@ -5986,6 +6145,14 @@
             <label class="be-opt-chk"><input type="checkbox" id="be-chk-author" /> 套用變更</label>
           </div>
           <input type="text" id="be-author" placeholder="批次統一作者名稱" oninput="document.getElementById('be-chk-author').checked=true" />
+        </div>
+
+        <div class="be-field">
+          <div class="be-field-head">
+            <span>🎨 繪師（AA 欄）</span>
+            <label class="be-opt-chk"><input type="checkbox" id="be-chk-illustrator" /> 套用變更</label>
+          </div>
+          <input type="text" id="be-illustrator" placeholder="批次統一繪師名稱" oninput="document.getElementById('be-chk-illustrator').checked=true" />
         </div>
 
         <div class="be-field">
@@ -6334,7 +6501,7 @@
         r._seriesCache = getRowSeriesNameJs(r);
         r._seriesKeyCache = _normSeriesLookup(r._seriesCache);
         r._isJpy = isJpyBookJs(r);
-        r._searchHay = `${r["書名"] || ""} ${r["系列名"] || ""} ${r._seriesCache} ${r["作者"] || ""} ${r["出版社"] || ""} ${r["ISBN"] || ""} ${r["購買日期"] || ""} ${r["備註"] || ""} ${r["載體類型"] || ""} ${r["閱讀進度"] || ""} ${r["書櫃位置"] || ""} ${r["書況"] || ""} ${r["借閱狀態"] || ""} ${r["社團"] || ""}`.toLowerCase();
+        r._searchHay = `${r["書名"] || ""} ${r["系列名"] || ""} ${r._seriesCache} ${r["作者"] || ""} ${r["繪師"] || ""} ${r["出版社"] || ""} ${r["ISBN"] || ""} ${r["購買日期"] || ""} ${r["備註"] || ""} ${r["載體類型"] || ""} ${r["閱讀進度"] || ""} ${r["書櫃位置"] || ""} ${r["書況"] || ""} ${r["借閱狀態"] || ""} ${r["社團"] || ""}`.toLowerCase();
       });
       [st.wishlist || [], st.ebook_wishlist || []].forEach(arr => {
         arr.forEach(r => {
@@ -6342,7 +6509,7 @@
           r._seriesCache = getRowSeriesNameJs(r);
           r._seriesKeyCache = _normSeriesLookup(r._seriesCache);
           r._isJpy = isJpyBookJs(r);
-          r._searchHay = `${r["書名"] || ""} ${r["系列名"] || ""} ${r._seriesCache} ${r["出版社"] || ""} ${r["作者"] || ""} ${r["ISBN"] || ""} ${r["社團"] || ""} ${r["備註"] || ""}`.toLowerCase();
+          r._searchHay = `${r["書名"] || ""} ${r["系列名"] || ""} ${r._seriesCache} ${r["出版社"] || ""} ${r["作者"] || ""} ${r["繪師"] || ""} ${r["ISBN"] || ""} ${r["社團"] || ""} ${r["備註"] || ""}`.toLowerCase();
         });
       });
     }
@@ -7023,6 +7190,10 @@
       const catBadge = b.category ? `<span class="badge badge-blue">${esc(b.category)}</span>` : "";
       const trackedBadge = b.is_tracked
         ? `<span class="badge badge-purple">⭐ 追蹤續集｜來源：${esc(b.tracked_source)}</span>` : "";
+      const linkedCirs = Array.isArray(b.linked_circles) ? b.linked_circles : [];
+      const linkedIllBadge = linkedCirs.length
+        ? `<button type="button" class="badge" style="cursor:pointer;background:rgba(236,72,153,0.2);border:1px solid rgba(244,114,182,0.65);color:#f9a8d4;" onclick="jumpToDoujinCircle('${esc(linkedCirs[0]).replace(/'/g, "\\'")}')" title="點擊前往同人社團《${esc(linkedCirs[0])}》查看關聯作品">🎨 關注繪師插畫｜${esc(linkedCirs[0])}</button>`
+        : "";
       const discordBadge = b.from_discord
         ? `<span class="badge badge-discord">💬 博客來（Discord 速報）</span>` : "";
 
@@ -7061,7 +7232,7 @@
         : "";
 
       const eyebrowHtml = [
-        vipBadge, blBadge, staleBadge, existBadge, trackedBadge, targetBadge, bwCrossBadge,
+        vipBadge, blBadge, staleBadge, existBadge, trackedBadge, linkedIllBadge, targetBadge, bwCrossBadge,
         editionBadge, finalBadge, savingsBadge, catBadge, genreBadges, discordBadge, countdownBadge,
       ].filter(Boolean).join("");
 
@@ -7079,6 +7250,7 @@
             <div class="book-meta">
               ${b.volume_label ? `<span>📖 第 ${esc(b.volume_label)} 集</span>` : ""}
               ${b.author ? `<span>✍️ ${esc(b.author)}</span>` : ""}
+              ${b.illustrator ? `<span title="繪師／插畫">🎨 ${esc(b.illustrator)}</span>` : ""}
               ${pubName ? `<span>🏢 ${esc(pubName)}</span>` : `<span style="color:#fcd34d;">🏢 未標示出版社</span>`}
               ${b.isbn ? `<span>🔖 ${esc(b.isbn)}</span>` : ""}
               ${b.original_name ? `<span title="日文原書名">🇯🇵 ${esc(b.original_name)}</span>` : ""}
@@ -7817,7 +7989,7 @@
             <td>${esc(r["集數"])}</td>
             <td>${r["版本"] && r["版本"] !== "普通版" ? `<span class="badge badge-amber">${esc(r["版本"])}</span>` : "普通版"}</td>
             <td class="wrap">${titleCell}</td>
-            <td>${esc(r["作者"])}</td>
+            <td class="wrap">${renderCreatorCellHtml(r, isEbookTab ? "ebook" : "physical", i)}</td>
             <td>${esc(r["出版社"])}</td>
             <td>${esc(r["出版日"])}</td>
             <td>${esc(fmtBookPriceJs(r, r["定價"]))}</td>
@@ -8463,6 +8635,15 @@
       document.getElementById("eb-vol").value = r["集數"] || "";
       document.getElementById("eb-edition").value = r["版本"] || "普通版";
       document.getElementById("eb-author").value = r["作者"] || "";
+      const ebIllEl = document.getElementById("eb-illustrator");
+      if (ebIllEl) ebIllEl.value = r["繪師"] || "";
+      const ebHintEl = document.getElementById("eb-linked-circles-hint");
+      if (ebHintEl) {
+        const lcs = findLinkedCirclesForRowJs(r);
+        ebHintEl.innerHTML = lcs.length
+          ? lcs.map(cn => `<button type="button" class="badge" style="cursor:pointer;margin-right:4px;background:rgba(236,72,153,0.18);border:1px solid rgba(244,114,182,0.5);color:#f9a8d4;" onclick="document.getElementById('edit-book-modal').classList.remove('open');jumpToDoujinCircle('${esc(cn).replace(/'/g, "\\'")}')">🎨 關聯社團：${esc(cn)} ↗</button>`).join("")
+          : "";
+      }
       document.getElementById("eb-pub").value = r["出版社"] || "";
       document.getElementById("eb-date").value = r["出版日"] || "";
       document.getElementById("eb-buydate").value = r["購買日期"] || "";
@@ -8551,6 +8732,7 @@
         volume_label: document.getElementById("eb-vol").value.trim(),
         edition: document.getElementById("eb-edition").value.trim() || "普通版",
         author: document.getElementById("eb-author").value.trim(),
+        illustrator: (document.getElementById("eb-illustrator")?.value || "").trim(),
         publisher: document.getElementById("eb-pub").value.trim(),
         publish_date: document.getElementById("eb-date").value.trim(),
         list_price: document.getElementById("eb-list-price").value.trim(),
@@ -9289,7 +9471,7 @@
             <td>${esc(r["集數"] || "")}</td>
             <td>${r["版本"] && r["版本"] !== "普通版" ? `<span class="badge badge-amber">${esc(r["版本"])}</span>` : "普通版"}</td>
             <td class="wrap">${titleCell}</td>
-            <td>${esc(r["作者"] || "")}</td>
+            <td class="wrap">${renderCreatorCellHtml(r, "purchased", i)}</td>
             <td>${esc(r["出版社"] || "")}</td>
             <td>${esc(r["出版日"] || "")}</td>
             <td>${esc(fmtBookPriceJs(r, r["優惠價"] || r["定價"] || ""))}</td>
@@ -9398,6 +9580,7 @@
         ["be-chk-series", "be-series"],
         ["be-chk-pub", "be-publisher"],
         ["be-chk-author", "be-author"],
+        ["be-chk-illustrator", "be-illustrator"],
         ["be-chk-circle", "be-circle"],
         ["be-chk-edition", "be-edition"],
       ].forEach(([cid, iid]) => {
@@ -9470,6 +9653,10 @@
       }
       if (document.getElementById("be-chk-author")?.checked) {
         payload.author = (document.getElementById("be-author")?.value || "").trim();
+        changedCount++;
+      }
+      if (document.getElementById("be-chk-illustrator")?.checked) {
+        payload.illustrator = (document.getElementById("be-illustrator")?.value || "").trim();
         changedCount++;
       }
       if (document.getElementById("be-chk-circle")?.checked) {
@@ -10677,7 +10864,7 @@
     });
 
     // ==================== 特別關注 / 黑名單（含出版社＋統合書店官方分類排除） ====================
-    const RULE_FIELD_LBL = { series: "系列", authors: "作者", keywords: "關鍵字", publishers: "出版社", genres: "官方分類" };
+    const RULE_FIELD_LBL = { series: "系列", authors: "作者", illustrators: "繪師", keywords: "關鍵字", publishers: "出版社", genres: "官方分類" };
 
     function renderGenreBlacklistUI() {
       const box = document.getElementById("bl-genre-groups");
@@ -10795,8 +10982,8 @@
     });
 
     function renderRuleChips() {
-      const vip = state.config.vip_watch || { series: [], authors: [], keywords: [] };
-      const bl = state.config.blacklist || { series: [], authors: [], keywords: [], publishers: [], genres: [] };
+      const vip = state.config.vip_watch || { series: [], authors: [], illustrators: [], keywords: [] };
+      const bl = state.config.blacklist || { series: [], authors: [], illustrators: [], keywords: [], publishers: [], genres: [] };
 
       function buildChips(obj, kind, cls, fields) {
         const chips = [];
@@ -10810,10 +10997,10 @@
         return chips;
       }
       const emptyRule = `<span style="font-size:0.78rem;color:var(--muted);">尚未新增任何項目（可在新書列表卡片直接點選新增）</span>`;
-      renderCollapsibleChipList("vip-rules-chips", buildChips(vip, "vip", "vip", ["series", "authors", "keywords"]), {
+      renderCollapsibleChipList("vip-rules-chips", buildChips(vip, "vip", "vip", ["series", "authors", "illustrators", "keywords"]), {
         limit: 12, emptyHtml: emptyRule, onToggle: renderRuleChips,
       });
-      renderCollapsibleChipList("bl-rules-chips", buildChips(bl, "blacklist", "bl", ["series", "authors", "publishers", "keywords"]), {
+      renderCollapsibleChipList("bl-rules-chips", buildChips(bl, "blacklist", "bl", ["series", "authors", "illustrators", "publishers", "keywords"]), {
         limit: 12, emptyHtml: emptyRule, onToggle: renderRuleChips,
       });
       renderGenreBlacklistUI();
@@ -10850,6 +11037,7 @@
       const btns = [];
       const seriesVal = (book.series_name || book.title || "").trim();
       const authorVal = (book.author || "").trim();
+      const illustratorVal = (book.illustrator || book["繪師"] || "").trim();
       const pubVal = (book.publisher || "").trim();
 
       if (seriesVal) {
@@ -10857,6 +11045,9 @@
       }
       if (authorVal) {
         btns.push(`<button type="button" class="btn ${isVip ? "btn-accent" : "btn-danger"}" id="rp-opt-author">${isVip ? "👑 關注此作者" : "🚫 封鎖此作者"}：${esc(authorVal)}</button>`);
+      }
+      if (illustratorVal) {
+        btns.push(`<button type="button" class="btn ${isVip ? "btn-primary" : "btn-danger"}" id="rp-opt-illustrator">${isVip ? "🎨 關注此繪師" : "🚫 封鎖此繪師"}：${esc(illustratorVal)}</button>`);
       }
       if (pubVal && !isVip) {
         btns.push(`<button type="button" class="btn btn-danger" id="rp-opt-pub">🚫 封鎖此出版社：${esc(pubVal)}</button>`);
@@ -10873,18 +11064,19 @@
       const bind = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = async () => { modal.classList.remove("open"); await fn(); }; };
       bind("rp-opt-series", () => mutateRule(kind, "add", "series", seriesVal));
       bind("rp-opt-author", () => mutateRule(kind, "add", "authors", authorVal));
+      bind("rp-opt-illustrator", () => mutateRule(kind, "add", "illustrators", illustratorVal));
       bind("rp-opt-pub", () => mutateRule("blacklist", "add", "publishers", pubVal));
       bind("rp-opt-unvip", async () => {
         for (const r of (book.vip_reasons || [])) {
           const [p, v] = r.split("：");
-          const f = p === "作者" ? "authors" : (p === "關鍵字" ? "keywords" : "series");
+          const f = p === "作者" ? "authors" : (p === "繪師" ? "illustrators" : (p === "關鍵字" ? "keywords" : "series"));
           if (v) await mutateRule("vip", "remove", f, v);
         }
       });
       bind("rp-opt-unbl", async () => {
         for (const r of (book.blacklist_reasons || [])) {
           const [p, v] = r.split("：");
-          const f = p.includes("作者") ? "authors" : (p.includes("出版社") ? "publishers" : (p.includes("官方分類") ? "genres" : (p.includes("關鍵字") ? "keywords" : "series")));
+          const f = p.includes("作者") ? "authors" : (p.includes("繪師") ? "illustrators" : (p.includes("出版社") ? "publishers" : (p.includes("官方分類") ? "genres" : (p.includes("關鍵字") ? "keywords" : "series"))));
           if (v) await mutateRule("blacklist", "remove", f, v);
         }
       });
@@ -11091,6 +11283,7 @@
       setField("bv-vol", b.volume_label || "", false);
       setField("bv-edition", b.edition || "普通版", true);
       setField("bv-author", b.author || "", false);
+      setField("bv-illustrator", b.illustrator || "", false);
       setField("bv-pub", b.publisher || "", false);
       setField("bv-date", b.publish_date || "", false);
       setField("bv-isbn", b.isbn || fallbackIsbn || "", true);
@@ -11192,7 +11385,7 @@
     };
 
     function _resetBvFormEmpty() {
-      ["bv-title", "bv-vol", "bv-author", "bv-pub", "bv-date", "bv-isbn", "bv-list-price", "bv-sale-price", "bv-store", "bv-note", "bv-url", "bv-image-url"].forEach(id => {
+      ["bv-title", "bv-vol", "bv-author", "bv-illustrator", "bv-pub", "bv-date", "bv-isbn", "bv-list-price", "bv-sale-price", "bv-store", "bv-note", "bv-url", "bv-image-url"].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.value = "";
       });
@@ -11275,6 +11468,8 @@
       if (!state._lastManualBook) return;
       const prev = state._lastManualBook;
       document.getElementById("bv-author").value = prev.author || "";
+      const bvIllPrev = document.getElementById("bv-illustrator");
+      if (bvIllPrev) bvIllPrev.value = prev.illustrator || "";
       document.getElementById("bv-pub").value = prev.publisher || "";
       document.getElementById("bv-store").value = prev.store || "";
       document.getElementById("bv-note").value = prev.note || "";
@@ -11329,6 +11524,7 @@
         volume_label: document.getElementById("bv-vol").value.trim(),
         edition: document.getElementById("bv-edition").value.trim() || "普通版",
         author: document.getElementById("bv-author").value.trim(),
+        illustrator: (document.getElementById("bv-illustrator")?.value || "").trim(),
         publisher: document.getElementById("bv-pub").value.trim(),
         publish_date: document.getElementById("bv-date").value.trim(),
         isbn: document.getElementById("bv-isbn").value.trim(),
@@ -15007,11 +15203,12 @@
           : "";
         const pill = x.attrs.loan ? "🤝 借出" : (x.attrs.rating > 0 ? "★".repeat(x.attrs.rating) : (x.attrs.read_status === "read" ? "✅ 已讀" : ""));
         const uid = String(x.r["系統ID"] || x.r["辨識鍵"] || x.r["書名"] || "");
+        const djCreator = x.r["繪師"] || x.r["作者"] || "";
         const subLine = x.bookCat === "doujin"
-          ? `🎨 ${x.circleName || "未標社團"}${x.r["作者"] ? "｜" + x.r["作者"] : ""}${x.r["書店來源"] ? "｜" + x.r["書店來源"] : ""}`
+          ? `🎨 ${x.circleName || "未標社團"}${djCreator ? "｜" + djCreator : ""}${x.r["書店來源"] ? "｜" + x.r["書店來源"] : ""}`
           : (x.bookCat === "novel"
-            ? `${x.r["作者"] ? "✍️ " + x.r["作者"] + "｜" : ""}${x.r["出版社"] || ""}`
-            : `${x.r["出版社"] || ""}${x.r["購買日期"] ? "｜" + x.r["購買日期"] : ""}`);
+            ? `${x.r["作者"] ? "✍️ " + x.r["作者"] : ""}${x.r["繪師"] ? "／🎨 " + x.r["繪師"] : ""}${(x.r["作者"] || x.r["繪師"]) ? "｜" : ""}${x.r["出版社"] || ""}`
+            : `${x.r["繪師"] ? "🎨 " + x.r["繪師"] + "｜" : ""}${x.r["出版社"] || ""}${x.r["購買日期"] ? "｜" + x.r["購買日期"] : ""}`);
         const dispS = formatDoujinDisplayTitleJs(x.r, x.bookCat === "doujin");
         const doneBadgeS = isRowCompletedBookJs(x.r) ? `<span class="shelf-cov-done" title="完結卷／單行本(全)">🏁 完結</span>` : "";
         const signBadgeS = isRowSignedBookJs(x.r, x.bookCat === "doujin") ? `<span class="shelf-cov-signed" title="簽名書收藏">✍️ 簽名</span>` : "";
@@ -16097,10 +16294,10 @@
         const kpi = document.getElementById("doujin-kpi-grid");
         if (kpi) {
           kpi.innerHTML = `
-            <div class="kpi-card"><div class="k-lbl">🎨 已登錄／偵測社團</div><div class="k-val">${sm.total_circles || 0}</div><div class="k-sub">自動整合試算表 T 欄與擴充套件</div></div>
-            <div class="kpi-card"><div class="k-lbl">✍️ 對應作者／繪師</div><div class="k-val" style="color:#c4b5fd;">${sm.total_authors || 0}</div><div class="k-sub">跨社團筆名自動聯動</div></div>
+            <div class="kpi-card"><div class="k-lbl">🎨 同人社團總數</div><div class="k-val">${sm.total_circles || 0}</div><div class="k-sub">已開啟新刊背景偵測：${sm.notify_enabled_circles || 0} 個</div></div>
+            <div class="kpi-card"><div class="k-lbl">✍️ 關聯繪師／作者</div><div class="k-val" style="color:#c4b5fd;">${sm.total_authors || 0}</div><div class="k-sub">跨商業書＆同人筆名聯動</div></div>
             <div class="kpi-card"><div class="k-lbl">📚 已購同人作品</div><div class="k-val" style="color:#86efac;">${sm.total_owned_doujin || 0} 本</div><div class="k-sub">待購同人 ${sm.total_wishlist_doujin || 0} 本</div></div>
-            <div class="kpi-card"><div class="k-lbl">🗂️ 已知商店作品目錄</div><div class="k-val" style="color:#fde68a;">${sm.total_known_works || 0} 筆</div><div class="k-sub">哈密瓜／虎之穴同步累積</div></div>
+            <div class="kpi-card"><div class="k-lbl">📅 新刊認定期間</div><div class="k-val" style="color:#fde68a;">${sm.new_release_window_days || 60} 天</div><div class="k-sub">已知作品目錄 ${sm.total_known_works || 0} 筆</div></div>
           `;
         }
         const chkAny = document.getElementById("cfg-dj-any-owned");
@@ -16111,6 +16308,23 @@
         if (chkKeep) chkKeep.checked = sm.keepalive_enabled !== false;
         const chkDc = document.getElementById("cfg-dj-notify-discord");
         if (chkDc) chkDc.checked = Boolean(sm.notify_new_releases_discord);
+        const winDays = Number(sm.new_release_window_days || 60);
+        const winPre = document.getElementById("cfg-dj-window-preset");
+        const winInp = document.getElementById("cfg-dj-window-days");
+        if (winPre && winInp) {
+          if (winDays === 30 || winDays === 60 || winDays === 90) {
+            winPre.value = String(winDays);
+            winInp.style.display = "none";
+          } else {
+            winPre.value = "custom";
+            winInp.style.display = "inline-block";
+          }
+          winInp.value = String(winDays);
+        }
+        const chkUpc = document.getElementById("cfg-dj-include-upcoming");
+        if (chkUpc) chkUpc.checked = sm.new_release_include_upcoming !== false;
+        const inpDays = document.getElementById("cfg-dj-interval-days");
+        if (inpDays) inpDays.value = sm.bg_crawl_interval_days || 1;
         const inpInt = document.getElementById("cfg-dj-interval");
         if (inpInt) inpInt.value = sm.bg_crawl_interval_sec || 90;
         const inpIdle = document.getElementById("cfg-dj-idle");
@@ -16178,15 +16392,18 @@
       const tb = document.getElementById("doujin-circles-body");
       if (!tb || !state.doujinData) return;
       const kw = (document.getElementById("doujin-search")?.value || "").trim().toLowerCase();
+      const notifyOnly = Boolean(document.getElementById("doujin-notify-only")?.checked);
       const list = (state.doujinData.circles || []).filter(c => {
+        if (notifyOnly && !c.notify_new_releases) return false;
         if (!kw) return true;
         const hay = `${c.circle_name} ${(c.authors || []).join(" ")} ${c.melon_circle_id || ""} ${c.tora_circle_id || ""} ${(c.owned_titles || []).join(" ")} ${c.note || ""}`.toLowerCase();
         return hay.includes(kw);
       });
       const cntLbl = document.getElementById("doujin-count-label");
-      if (cntLbl) cntLbl.textContent = `顯示 ${list.length} / 共 ${(state.doujinData.circles || []).length} 個社團`;
+      const enabledTot = (state.doujinData.circles || []).filter(x => x.notify_new_releases).length;
+      if (cntLbl) cntLbl.textContent = `顯示 ${list.length} / 共 ${(state.doujinData.circles || []).length} 個社團（🔔 開啟新刊偵測：${enabledTot}）`;
       if (!list.length) {
-        tb.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--muted);">尚無社團資料（可在上方手動新增，或安裝 Chrome/Edge 擴充套件後於哈密瓜／虎之穴自動同步）</td></tr>`;
+        tb.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--muted);">尚無符合條件的社團資料</td></tr>`;
         return;
       }
       tb.innerHTML = list.slice(0, 200).map((c, idx) => {
@@ -16198,21 +16415,25 @@
         const ownedTip = (c.owned_titles || []).length ? ` title="已購作品：\n${esc(c.owned_titles.map(t => formatDoujinDisplayTitleJs(t, true).text).join("\n"))}"` : "";
         const idSafe = esc(c.id).replace(/'/g, "\\'");
         const nameSafe = esc(c.circle_name).replace(/'/g, "\\'");
+        const hasStoreId = Boolean(c.melon_circle_id || c.tora_circle_id);
         return `
           <tr>
+            <td style="text-align:center;">
+              <input type="checkbox" ${c.notify_new_releases ? "checked" : ""} onchange="toggleDoujinNotify('${idSafe}','${nameSafe}', this.checked)" title="${hasStoreId ? "勾選後擴充套件才會在背景依設定期間偵測此社團新刊" : "可先勾選；補上哈密瓜或虎之穴 ID 後即啟動背景新刊偵測"}" />
+            </td>
             <td><strong>${esc(c.circle_name)}</strong>${c.note ? `<div style="font-size:0.72rem;color:var(--muted);">${esc(c.note)}</div>` : ""}</td>
             <td class="wrap">${(c.authors || []).map(a => `<span class="badge badge-purple" style="margin:1px;">${esc(a)}</span>`).join("") || `<span style="color:var(--muted);">—</span>`}</td>
-            <td${ownedTip}><strong style="color:${c.owned_count > 0 ? "#86efac" : "var(--muted)"};">${c.owned_count || 0} 本</strong>${c.has_any_owned ? ` <span class="badge badge-amber" style="font-size:0.68rem;">✍️ 已收</span>` : ""}</td>
-            <td>${c.wishlist_count || 0}</td>
+            <td${ownedTip}><strong style="color:${c.owned_count > 0 ? "#86efac" : "var(--muted)"};">${c.owned_count || 0} 本</strong>${c.wishlist_count ? ` <span style="font-size:0.72rem;color:var(--muted);">/ 待${c.wishlist_count}</span>` : ""}</td>
+            <td>${c.commercial_owned_count > 0 ? `<span class="badge badge-blue">📚 ${c.commercial_owned_count} 本</span>` : `<span style="color:var(--muted);">—</span>`}</td>
             <td>${c.known_works_count || 0} 筆${c.known_works_count > 0 ? ` <span style="font-size:0.74rem;color:#93c5fd;">(${c.completion_pct}%)</span>` : ""}</td>
-            <td>
+            <td style="text-align:center;">
               <input type="checkbox" ${c.watch_signature !== false ? "checked" : ""} ${c.from_sheet_only ? "disabled title='由試算表自動偵測，點編輯收錄後可個別開關'" : `onchange="toggleDoujinWatch('${idSafe}', this.checked)"`} />
             </td>
             <td><div style="display:flex;flex-wrap:wrap;gap:4px;">${links.join("") || "—"}</div></td>
             <td>
               <div class="row-act-wrap">
                 <button type="button" class="row-act-btn act-edit" onclick="fillDoujinFormFromRow(${idx})">✏️ 編輯</button>
-                <button type="button" class="row-act-btn" style="background:rgba(245,158,11,0.16);border-color:rgba(245,158,11,0.45);color:#fde68a;" onclick="promoteCircleToCommercial('${nameSafe}')" title="將此名稱永久歸類為商業出版社（清空 T 社團並歸位一般實體書架，未來不再誤判為同人社團）">🏢 改歸商業社</button>
+                <button type="button" class="row-act-btn" style="background:rgba(245,158,11,0.16);border-color:rgba(245,158,11,0.45);color:#fde68a;" onclick="promoteCircleToCommercial('${nameSafe}')" title="將此名稱永久歸類為商業出版社">🏢 改歸商業社</button>
                 ${!c.from_sheet_only ? `<button type="button" class="row-act-btn act-del" onclick="deleteDoujinCircle('${idSafe}','${nameSafe}')">🗑️</button>` : ""}
               </div>
             </td>
@@ -16334,6 +16555,10 @@
 
     document.getElementById("btn-dj-save-settings")?.addEventListener("click", async () => {
       try {
+        const presetVal = document.getElementById("cfg-dj-window-preset")?.value || "60";
+        const winDays = presetVal === "custom"
+          ? Math.max(1, Math.min(365, parseInt(document.getElementById("cfg-dj-window-days")?.value || "60", 10) || 60))
+          : parseInt(presetVal, 10) || 60;
         await api("/api/doujin/settings", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -16342,13 +16567,503 @@
             bg_crawl_enabled: Boolean(document.getElementById("cfg-dj-bg-crawl")?.checked),
             keepalive_enabled: document.getElementById("cfg-dj-keepalive")?.checked !== false,
             notify_new_releases_discord: Boolean(document.getElementById("cfg-dj-notify-discord")?.checked),
+            new_release_window_days: winDays,
+            new_release_include_upcoming: document.getElementById("cfg-dj-include-upcoming")?.checked !== false,
+            bg_crawl_interval_days: Math.max(1, Math.min(30, parseInt(document.getElementById("cfg-dj-interval-days")?.value || "1", 10) || 1)),
             bg_crawl_interval_sec: parseInt(document.getElementById("cfg-dj-interval")?.value || "90", 10) || 90,
             bg_crawl_idle_sec: parseInt(document.getElementById("cfg-dj-idle")?.value || "300", 10) || 300,
           }),
         });
-        showToast("✅ 已儲存同人社團提醒、保活偵測與新刊推播設定！");
+        showToast(`✅ 已儲存同人設定（新刊期間：最近 ${winDays} 天・僅偵測白名單社團）！`);
+        await loadDoujinOverview();
       } catch (e) { showToast("儲存失敗：" + e.message, true); }
     });
+
+    // ==================== v4.13.0 創作者分離・一鍵互換・同人社團獨立分頁同步・全表重查遷移精靈 ====================
+    window.swapFormInputs = (idA, idB) => {
+      const a = document.getElementById(idA);
+      const b = document.getElementById(idB);
+      if (!a || !b) return;
+      const tmp = a.value;
+      a.value = b.value;
+      b.value = tmp;
+      showToast("⇄ 已互換作者與繪師欄位");
+    };
+
+    function _normCreatorKeyJs(s) {
+      return String(s || "").normalize("NFKC").toLowerCase().replace(/[\s\u3000・·\-－_＿:：~～!！?？,，.。()（）\[\]【】「」『』/／\\]+/g, "");
+    }
+
+    function findLinkedCirclesForRowJs(r) {
+      const circles = (state.doujinData && state.doujinData.circles) || (state.config && state.config.doujin_circles) || [];
+      if (!r || !circles.length) return [];
+      const tokens = [];
+      [r["繪師"] || r.illustrator || "", r["作者"] || r.author || ""].forEach(raw => {
+        String(raw || "").split(/[\/／、,，\n]+/).forEach(p => {
+          const k = _normCreatorKeyJs(p);
+          if (k && k.length >= 2 && !tokens.includes(k)) tokens.push(k);
+        });
+      });
+      if (!tokens.length) return [];
+      const hits = [];
+      const seen = new Set();
+      circles.forEach(c => {
+        const cn = String(c.circle_name || "").trim();
+        if (!cn || seen.has(cn)) return;
+        const cKeys = (c.authors || []).map(_normCreatorKeyJs).concat([_normCreatorKeyJs(cn)]).filter(Boolean);
+        if (tokens.some(t => cKeys.includes(t))) {
+          seen.add(cn);
+          hits.push(cn);
+        }
+      });
+      return hits;
+    }
+
+    function renderCreatorCellHtml(r, sheetType, idx) {
+      const au = String(r["作者"] || "").trim();
+      const il = String(r["繪師"] || "").trim();
+      const cir = String(r["社團"] || "").trim();
+      const linked = !cir ? findLinkedCirclesForRowJs(r) : [];
+      const parts = [];
+      if (au) parts.push(`<div><span style="color:var(--muted);font-size:0.72rem;">著：</span>${esc(au)}</div>`);
+      if (il) parts.push(`<div><span style="color:var(--primary);font-size:0.72rem;">🎨繪：</span><strong>${esc(il)}</strong></div>`);
+      if (!au && !il) parts.push(`<span style="color:var(--muted);">—</span>`);
+      if (linked.length) {
+        const safeC = esc(linked[0]).replace(/'/g, "\\'");
+        parts.push(`<button type="button" class="badge" style="cursor:pointer;margin-top:2px;font-size:0.68rem;padding:1px 6px;background:rgba(236,72,153,0.16);border:1px solid rgba(244,114,182,0.45);color:#f9a8d4;" onclick="jumpToDoujinCircle('${safeC}')" title="點此跳轉同人社團《${esc(linked[0])}》">🎨 社團:${esc(linked[0])}</button>`);
+      }
+      if (au || il) {
+        parts.push(`<div style="margin-top:2px;"><button type="button" class="btn btn-sm" style="padding:1px 6px;font-size:0.68rem;opacity:0.86;" onclick="swapCreatorRoleRow('${sheetType}', ${idx}, 'swap')" title="一鍵互換此書的「作者 ⇄ 繪師」欄位（立即寫回試算表）">⇄ 互換作者/繪師</button></div>`);
+      }
+      return parts.join("");
+    }
+
+    window.swapCreatorRoleRow = async (sheetType, idx, mode = "swap") => {
+      const list = sheetType === "purchased" ? (state._purchasedRendered || []) : (state._wishlistRendered || []);
+      const r = list[idx];
+      if (!r) return;
+      try {
+        const res = await api("/api/books/swap_creator_role", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            sheet_type: sheetType,
+            mode,
+            record_id: r["系統ID"] || "",
+            book_key: r["辨識鍵"] || r["書名"] || "",
+            orig_title: r["書名"] || "",
+            orig_isbn: r["ISBN"] || "",
+          }),
+        });
+        if (res.updated > 0) {
+          const item = (res.items && res.items[0]) || {};
+          r["作者"] = item.author !== undefined ? item.author : (r["繪師"] || "");
+          r["繪師"] = item.illustrator !== undefined ? item.illustrator : (r["作者"] || "");
+          showToast(`⇄ 已切換《${r["書名"]}》：作者「${r["作者"] || "空"}」｜繪師「${r["繪師"] || "空"}」`);
+          if (sheetType === "purchased") renderPurchasedTable(true);
+          else renderWishlistTable();
+        } else {
+          showToast(res.message || "無可切換內容");
+        }
+      } catch (e) { showToast("切換失敗：" + e.message, true); }
+    };
+
+    window.jumpToDoujinCircle = async (circleName) => {
+      const btn = document.querySelector('.tab-btn[data-tab="doujin"]');
+      if (btn) btn.click();
+      switchDoujinSubtab("circles");
+      await loadDoujinOverview();
+      const inp = document.getElementById("doujin-search");
+      if (inp) {
+        inp.value = circleName || "";
+        renderDoujinTable();
+      }
+      showToast(`🎨 已定位同人社團：${circleName}`);
+    };
+
+    window.onDoujinWindowPresetChange = () => {
+      const pre = document.getElementById("cfg-dj-window-preset")?.value || "60";
+      const inp = document.getElementById("cfg-dj-window-days");
+      if (!inp) return;
+      if (pre === "custom") {
+        inp.style.display = "inline-block";
+        inp.focus();
+      } else {
+        inp.style.display = "none";
+        inp.value = pre;
+      }
+    };
+
+    window.switchDoujinSubtab = (sub) => {
+      const isCir = (sub !== "creators");
+      const pCir = document.getElementById("dj-subpanel-circles");
+      const pCre = document.getElementById("dj-subpanel-creators");
+      const bCir = document.getElementById("btn-dj-subtab-circles");
+      const bCre = document.getElementById("btn-dj-subtab-creators");
+      if (pCir) pCir.style.display = isCir ? "block" : "none";
+      if (pCre) pCre.style.display = isCir ? "none" : "block";
+      if (bCir) bCir.classList.toggle("active", isCir);
+      if (bCre) bCre.classList.toggle("active", !isCir);
+      if (!isCir) loadCreatorsOverview();
+    };
+
+    window.toggleDoujinNotify = async (id, circleName, enabled) => {
+      try {
+        await api("/api/doujin/circles", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "toggle_notify", id, circle_name: circleName, notify_new_releases: !!enabled }),
+        });
+        showToast(enabled ? `🔔 已將《${circleName}》加入新刊背景偵測白名單` : `🔕 已關閉《${circleName}》的新刊背景偵測`);
+        await loadDoujinOverview();
+      } catch (e) { showToast(e.message, true); }
+    };
+
+    window.batchToggleDoujinNotify = async (enabled) => {
+      if (!confirm(enabled ? "確定要開啟所有社團的新刊背景偵測嗎？" : "確定要關閉全部社團的新刊背景偵測嗎？（關閉後插件不會在背景爬任何社團）")) return;
+      try {
+        const res = await api("/api/doujin/circles", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "batch_notify", notify_new_releases: !!enabled }),
+        });
+        showToast(`✅ 已更新 ${res.changed || 0} 個社團的新刊背景偵測開關`);
+        await loadDoujinOverview();
+      } catch (e) { showToast(e.message, true); }
+    };
+
+    window.syncDoujinCirclesToSheet = async () => {
+      try {
+        const res = await api("/api/doujin/circles/sync_sheet", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ direction: "both", include_discovered_from_sheet: true }),
+        });
+        showToast(`☁️ 已雙向同步「同人社團」試算表分頁（共 ${res.total_circles || 0} 個社團）！`);
+        await loadDoujinOverview();
+      } catch (e) { showToast("同步同人社團失敗：" + e.message, true); }
+    };
+
+    window.loadCreatorsOverview = async () => {
+      try {
+        const res = await api("/api/doujin/creators_overview");
+        state._creatorsOverview = res;
+        const sugBox = document.getElementById("dj-link-suggestions-box");
+        const sugList = document.getElementById("dj-link-sug-list");
+        const sugTitle = document.getElementById("dj-link-sug-title");
+        const sugs = res.suggestions || [];
+        if (sugBox && sugList) {
+          if (sugs.length) {
+            sugBox.style.display = "block";
+            if (sugTitle) sugTitle.textContent = `🤖 發現 ${sugs.length} 組潛在「商業繪師／作者 ↔ 同人社團」關聯建議（一鍵建立關聯）`;
+            sugList.innerHTML = sugs.slice(0, 18).map(s => {
+              const cidS = esc(s.circle_id).replace(/'/g, "\\'");
+              const cnS = esc(s.circle_name).replace(/'/g, "\\'");
+              const crS = esc(s.creator_name).replace(/'/g, "\\'");
+              return `
+                <div style="padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--surface);display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                  <div style="min-width:0;">
+                    <div style="font-size:0.83rem;font-weight:700;">✍️ ${esc(s.creator_name)} ↔ 🎨 ${esc(s.circle_name)}</div>
+                    <div style="font-size:0.73rem;color:var(--muted);">${esc(s.reason)}・商業作 ${s.commercial_count} 本</div>
+                  </div>
+                  <button type="button" class="btn btn-sm btn-success" style="white-space:nowrap;" onclick="applyCreatorCircleLink('${cidS}','${cnS}','${crS}')">✅ 確認關聯</button>
+                </div>
+              `;
+            }).join("");
+          } else {
+            sugBox.style.display = "none";
+          }
+        }
+        renderCreatorsTable();
+      } catch (e) {
+        const tb = document.getElementById("creators-overview-body");
+        if (tb) tb.innerHTML = `<tr><td colspan="6" style="color:#fca5a5;text-align:center;">載入失敗：${esc(e.message)}</td></tr>`;
+      }
+    };
+
+    window.renderCreatorsTable = () => {
+      const tb = document.getElementById("creators-overview-body");
+      const data = state._creatorsOverview;
+      if (!tb || !data) return;
+      const kw = (document.getElementById("creators-search")?.value || "").trim().toLowerCase();
+      const crossOnly = Boolean(document.getElementById("creators-crossover-only")?.checked);
+      const list = (data.creators || []).filter(c => {
+        if (crossOnly && !c.is_crossover) return false;
+        if (!kw) return true;
+        const hay = [
+          c.name, ...(c.aliases || []),
+          ...(c.circles || []).map(x => x.circle_name),
+          ...(c.illustrator_books || []).map(x => x.title),
+          ...(c.author_books || []).map(x => x.title),
+          ...(c.doujin_books || []).map(x => x.title),
+        ].join(" ").toLowerCase();
+        return hay.includes(kw);
+      });
+      const lbl = document.getElementById("creators-count-label");
+      if (lbl) lbl.textContent = `顯示 ${list.length} / 共 ${data.total_creators || 0} 位創作者（跨商業＋同人：${data.crossover_count || 0} 位）`;
+      if (!list.length) {
+        tb.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--muted);">查無符合的創作者資料</td></tr>`;
+        return;
+      }
+      tb.innerHTML = list.slice(0, 200).map(c => {
+        const nameS = esc(c.name).replace(/'/g, "\\'");
+        const cirHtml = (c.circles || []).map(x => {
+          const cnS = esc(x.circle_name).replace(/'/g, "\\'");
+          return `<button type="button" class="badge" style="cursor:pointer;margin:1px;background:rgba(236,72,153,0.18);border:1px solid rgba(244,114,182,0.5);color:#f9a8d4;" onclick="jumpToDoujinCircle('${cnS}')">🎨 ${esc(x.circle_name)}</button>`;
+        }).join("") || `<span style="color:var(--muted);">尚未關聯</span>`;
+        const sampleTip = (arr) => arr && arr.length ? ` title="${esc(arr.slice(0, 10).map(x => x.title).join("\n"))}"` : "";
+        return `
+          <tr>
+            <td>
+              <strong>${esc(c.name)}</strong>${c.is_crossover ? ` <span class="badge badge-amber" style="font-size:0.68rem;">✨ 跨界</span>` : ""}
+              ${(c.aliases && c.aliases.length) ? `<div style="font-size:0.72rem;color:var(--muted);">別名：${esc(c.aliases.join(" / "))}</div>` : ""}
+            </td>
+            <td class="wrap">${cirHtml}</td>
+            <td${sampleTip(c.illustrator_books)}>${c.illustrator_count ? `<strong style="color:#93c5fd;">${c.illustrator_count} 本</strong>` : "—"}</td>
+            <td${sampleTip(c.author_books)}>${c.author_count ? `<strong>${c.author_count} 本</strong>` : "—"}</td>
+            <td${sampleTip(c.doujin_books)}>${c.doujin_count ? `<strong style="color:#f9a8d4;">${c.doujin_count} 本</strong>` : "—"}</td>
+            <td>
+              <button type="button" class="btn btn-sm" onclick="promptManualCircleLink('${nameS}')">🔗 關聯同人社團</button>
+            </td>
+          </tr>
+        `;
+      }).join("");
+    };
+
+    window.applyCreatorCircleLink = async (circleId, circleName, creatorName) => {
+      try {
+        await api("/api/doujin/apply_link", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ circle_id: circleId, circle_name: circleName, creator_name: creatorName }),
+        });
+        showToast(`✅ 已建立關聯：「${creatorName}」↔ 同人社團《${circleName}》！`);
+        await loadDoujinOverview();
+        await loadCreatorsOverview();
+      } catch (e) { showToast("建立關聯失敗：" + e.message, true); }
+    };
+
+    window.promptManualCircleLink = async (creatorName) => {
+      const circleName = prompt(`請輸入要與「${creatorName}」關聯的同人社團名稱（若社團尚未建檔會自動建立）：`);
+      if (!circleName || !circleName.trim()) return;
+      await applyCreatorCircleLink("", circleName.trim(), creatorName);
+    };
+
+    // ── v4.13.0 進階工具：作者／繪師全表重查確認與舊資料遷移精靈 ──
+    let _creatorAuditJobId = "";
+    let _creatorAuditTimer = null;
+
+    window.runMigrationUpgradeSchemaAndCircles = async () => {
+      const btn = document.getElementById("btn-cmig-step1");
+      const msg = document.getElementById("cmig-step1-msg");
+      if (btn) { btn.disabled = true; btn.textContent = "⏳ 升級表頭與遷移社團中..."; }
+      try {
+        const res = await api("/api/migration/upgrade_schema_and_circles", { method: "POST" });
+        const txt = `✅ 已升級 27 欄 AA 繪師並建立／遷移「同人社團」分頁（共 ${res.circles_total || 0} 個社團・新發現 +${res.circles_added_from_sheet || 0}・皆預設關閉新刊通知）`;
+        if (msg) { msg.textContent = txt; msg.style.color = "#86efac"; }
+        showToast(txt);
+        await loadCachedSheetState();
+        await loadDoujinOverview();
+      } catch (e) {
+        if (msg) { msg.textContent = "❌ 失敗：" + e.message; msg.style.color = "#fca5a5"; }
+        showToast("升級遷移失敗：" + e.message, true);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "🚀 步驟 1：升級 27 欄 AA 繪師 ＋ 建立／遷移「同人社團」分頁"; }
+      }
+    };
+
+    window.startCreatorAuditJob = async () => {
+      const sheets = [];
+      if (document.getElementById("cmig-sh-pur")?.checked) sheets.push("purchased");
+      if (document.getElementById("cmig-sh-phys")?.checked) sheets.push("physical");
+      if (document.getElementById("cmig-sh-eb")?.checked) sheets.push("ebook");
+      if (!sheets.length) return showToast("請至少勾選一個要重查的分頁", true);
+      const mode = document.getElementById("cmig-mode")?.value || "all_requery";
+      const series_dedup = Boolean(document.getElementById("cmig-series-dedup")?.checked);
+
+      const btnStart = document.getElementById("btn-cmig-start");
+      const btnStop = document.getElementById("btn-cmig-stop");
+      const pBox = document.getElementById("cmig-progress-box");
+      if (btnStart) btnStart.disabled = true;
+      if (btnStop) btnStop.style.display = "inline-flex";
+      if (pBox) pBox.style.display = "block";
+      try {
+        const res = await api("/api/migration/creator_audit/start", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sheets, mode, series_dedup }),
+        });
+        _creatorAuditJobId = res.job_id;
+        pollCreatorAuditStatus(_creatorAuditJobId);
+      } catch (e) {
+        if (btnStart) btnStart.disabled = false;
+        if (btnStop) btnStop.style.display = "none";
+        showToast("啟動重查失敗：" + e.message, true);
+      }
+    };
+
+    window.stopCreatorAuditJob = async () => {
+      if (!_creatorAuditJobId) return;
+      try {
+        await api(`/api/migration/creator_audit/stop/${_creatorAuditJobId}`, { method: "POST" });
+        showToast("⏹ 已送出暫停指令，正在整理目前已查結果...");
+      } catch (e) { showToast(e.message, true); }
+    };
+
+    function pollCreatorAuditStatus(jobId) {
+      if (_creatorAuditTimer) clearTimeout(_creatorAuditTimer);
+      api(`/api/migration/creator_audit/status/${jobId}`).then(res => {
+        const pTxt = document.getElementById("cmig-progress-text");
+        const pFill = document.getElementById("cmig-progress-fill");
+        const pct = res.total > 0 ? Math.round((res.processed / res.total) * 100) : 0;
+        if (pTxt) {
+          pTxt.textContent = `進度 ${res.processed || 0} / ${res.total || 0}（${pct}%）｜連網 ${res.queried_online || 0}・系列繼承 ${res.reused_series || 0}・建議變動 ${res.changed_count || 0} 本｜${res.current_title || ""}`;
+        }
+        if (pFill) pFill.style.width = `${pct}%`;
+
+        if (res.status === "running") {
+          _creatorAuditTimer = setTimeout(() => pollCreatorAuditStatus(jobId), 800);
+          return;
+        }
+        const btnStart = document.getElementById("btn-cmig-start");
+        const btnStop = document.getElementById("btn-cmig-stop");
+        if (btnStart) btnStart.disabled = false;
+        if (btnStop) btnStop.style.display = "none";
+        if (res.status === "error") {
+          showToast("重查失敗：" + (res.error || "未知錯誤"), true);
+          return;
+        }
+        state._creatorAuditResults = res.results || [];
+        const revBox = document.getElementById("cmig-review-box");
+        if (revBox) revBox.style.display = "block";
+        renderCreatorAuditTable();
+        showToast(`✅ 重查完成：共掃描 ${state._creatorAuditResults.length} 本，其中 ${res.changed_count || 0} 本建議調整！請於下方確認後再寫回。`);
+      }).catch(err => {
+        const btnStart = document.getElementById("btn-cmig-start");
+        const btnStop = document.getElementById("btn-cmig-stop");
+        if (btnStart) btnStart.disabled = false;
+        if (btnStop) btnStop.style.display = "none";
+        showToast("查詢進度失敗：" + err.message, true);
+      });
+    }
+
+    function _getFilteredCreatorAuditRows() {
+      const all = state._creatorAuditResults || [];
+      const flt = document.getElementById("cmig-filter")?.value || "changed";
+      const kw = (document.getElementById("cmig-search")?.value || "").trim().toLowerCase();
+      return all.filter(r => {
+        if (flt === "changed" && !r.changed) return false;
+        if (flt === "doujin" && !r.is_doujin) return false;
+        if (flt === "not_found" && r.status !== "not_found") return false;
+        if (kw) {
+          const hay = `${r.title} ${r.orig_author} ${r.orig_illustrator} ${r.new_author} ${r.new_illustrator} ${r.circle || ""}`.toLowerCase();
+          if (!hay.includes(kw)) return false;
+        }
+        return true;
+      });
+    }
+
+    window.renderCreatorAuditTable = () => {
+      const tb = document.getElementById("cmig-tbody");
+      const sum = document.getElementById("cmig-review-summary");
+      const all = state._creatorAuditResults || [];
+      const rows = _getFilteredCreatorAuditRows();
+      const selCnt = all.filter(x => x.selected).length;
+      if (sum) sum.textContent = `步驟 3：逐筆確認清單（顯示 ${rows.length} / 共 ${all.length} 本｜已勾選寫回 ${selCnt} 本）`;
+      if (!tb) return;
+      if (!rows.length) {
+        tb.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--muted);">目前篩選條件下沒有符合的書籍</td></tr>`;
+        return;
+      }
+      tb.innerHTML = rows.slice(0, 300).map(r => {
+        const uidS = esc(r.uid).replace(/'/g, "\\'");
+        return `
+          <tr>
+            <td><input type="checkbox" ${r.selected ? "checked" : ""} onchange="toggleOneCreatorAudit('${uidS}', this.checked)" /></td>
+            <td class="wrap"><span class="badge badge-gray" style="font-size:0.68rem;">${esc(r.sheet_label)}</span> ${r.is_doujin ? `<span class="badge badge-purple" style="font-size:0.68rem;">🎨同人</span> ` : ""}<strong>${esc(r.title)}</strong></td>
+            <td style="font-size:0.78rem;color:var(--muted);">著：${esc(r.orig_author || "—")}<br/>繪：${esc(r.orig_illustrator || "—")}</td>
+            <td><input type="text" value="${esc(r.new_author || "")}" style="width:130px;font-size:0.78rem;padding:3px 6px;" oninput="editCreatorAuditField('${uidS}','new_author',this.value)" /></td>
+            <td><input type="text" value="${esc(r.new_illustrator || "")}" style="width:130px;font-size:0.78rem;padding:3px 6px;" oninput="editCreatorAuditField('${uidS}','new_illustrator',this.value)" /></td>
+            <td>
+              <div style="display:flex;gap:3px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-sm" style="padding:2px 6px;font-size:0.72rem;" onclick="swapCreatorAuditRow('${uidS}','swap')" title="互換新作者與新繪師">⇄ 互換</button>
+                <button type="button" class="btn btn-sm" style="padding:2px 6px;font-size:0.72rem;" onclick="swapCreatorAuditRow('${uidS}','to_ill')" title="移到繪師欄">→繪師</button>
+                <button type="button" class="btn btn-sm" style="padding:2px 6px;font-size:0.72rem;" onclick="swapCreatorAuditRow('${uidS}','to_au')" title="移到作者欄">→作者</button>
+              </div>
+            </td>
+            <td style="font-size:0.76rem;color:var(--muted);">${esc(r.reason || "")}</td>
+          </tr>
+        `;
+      }).join("");
+    };
+
+    window.toggleOneCreatorAudit = (uid, checked) => {
+      const hit = (state._creatorAuditResults || []).find(x => x.uid === uid);
+      if (hit) hit.selected = !!checked;
+      const sum = document.getElementById("cmig-review-summary");
+      if (sum) {
+        const all = state._creatorAuditResults || [];
+        sum.textContent = `步驟 3：逐筆確認清單（顯示 ${_getFilteredCreatorAuditRows().length} / 共 ${all.length} 本｜已勾選寫回 ${all.filter(x => x.selected).length} 本）`;
+      }
+    };
+
+    window.editCreatorAuditField = (uid, field, val) => {
+      const hit = (state._creatorAuditResults || []).find(x => x.uid === uid);
+      if (!hit) return;
+      hit[field] = val.trim();
+      hit.changed = (hit.new_author !== hit.orig_author || hit.new_illustrator !== hit.orig_illustrator);
+      if (hit.changed) hit.selected = true;
+    };
+
+    window.swapCreatorAuditRow = (uid, op) => {
+      const hit = (state._creatorAuditResults || []).find(x => x.uid === uid);
+      if (!hit) return;
+      if (op === "swap") {
+        const tmp = hit.new_author;
+        hit.new_author = hit.new_illustrator;
+        hit.new_illustrator = tmp;
+      } else if (op === "to_ill") {
+        if (hit.new_author) {
+          hit.new_illustrator = hit.new_illustrator ? `${hit.new_illustrator} / ${hit.new_author}` : hit.new_author;
+          hit.new_author = "";
+        }
+      } else if (op === "to_au") {
+        if (hit.new_illustrator) {
+          hit.new_author = hit.new_author ? `${hit.new_author} / ${hit.new_illustrator}` : hit.new_illustrator;
+          hit.new_illustrator = "";
+        }
+      }
+      hit.changed = (hit.new_author !== hit.orig_author || hit.new_illustrator !== hit.orig_illustrator);
+      hit.selected = true;
+      renderCreatorAuditTable();
+    };
+
+    window.toggleAllCreatorAuditSelection = (checked) => {
+      _getFilteredCreatorAuditRows().forEach(r => { r.selected = !!checked; });
+      renderCreatorAuditTable();
+    };
+
+    window.commitCreatorAuditResults = async () => {
+      const chosen = (state._creatorAuditResults || []).filter(x => x.selected);
+      if (!chosen.length) return showToast("請先勾選至少一筆要寫回試算表的書籍", true);
+      if (!confirm(`確定將勾選的 ${chosen.length} 本書的「作者／繪師」正式寫回 Google 試算表嗎？\n\n（寫入前系統會自動建立本機備份快照與雲端回滾紀錄）`)) return;
+      const btn = document.getElementById("btn-cmig-commit");
+      if (btn) { btn.disabled = true; btn.textContent = "⏳ 寫回試算表中..."; }
+      try {
+        const res = await api("/api/migration/creator_audit/commit", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ items: chosen }),
+        });
+        showToast(`✅ 已成功將 ${res.updated || chosen.length} 本書的作者／繪師分離結果寫回試算表！`);
+        await loadCachedSheetState();
+        await loadDoujinOverview();
+      } catch (e) {
+        showToast("寫回失敗：" + e.message, true);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "💾 步驟 3：將勾選項目正式寫回試算表"; }
+      }
+    };
 
     bindSmartSearch("doujin-search", renderDoujinTable, 160);
 

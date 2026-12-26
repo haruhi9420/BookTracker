@@ -113,6 +113,7 @@ def parse_discord_message(msg: Dict[str, Any]) -> List[Dict[str, Any]]:
         desc = str(emb.get("description") or "").strip()
 
         author = ""
+        illustrator = ""
         publisher = ""
         publish_date = ""
         list_price: Optional[int] = None
@@ -130,6 +131,8 @@ def parse_discord_message(msg: Dict[str, Any]) -> List[Dict[str, Any]]:
                 publish_date = _normalize_date(fval) or publish_date
             elif "作者" in fname:
                 author = fval
+            elif any(k in fname for k in ("繪者", "繪師", "插畫", "作畫")):
+                illustrator = fval
             elif "出版社" in fname:
                 publisher = fval
             elif "價" in fname or "元" in fval or "折" in fval:
@@ -150,6 +153,12 @@ def parse_discord_message(msg: Dict[str, Any]) -> List[Dict[str, Any]]:
             m_a = re.search(r"作者[：:\s]*([^\n\r|｜]{1,40})", desc)
             if m_a:
                 author = m_a.group(1).strip()
+        if not illustrator and desc:
+            m_i = re.search(r"(?:繪者|繪師|插畫|作畫)[：:\s]*([^\n\r|｜]{1,40})", desc)
+            if m_i:
+                illustrator = m_i.group(1).strip()
+        from core.doujin import split_commercial_author_illustrator
+        author, illustrator, _ = split_commercial_author_illustrator(author, illustrator)
         if not publisher and desc:
             m_p = re.search(r"出版社[：:\s]*([^\n\r|｜]{1,30})", desc)
             if m_p:
@@ -166,6 +175,7 @@ def parse_discord_message(msg: Dict[str, Any]) -> List[Dict[str, Any]]:
         results.append({
             "title": clean_title,
             "author": author,
+            "illustrator": illustrator,
             "publisher": publisher,
             "publish_date": publish_date,
             "list_price": list_price,

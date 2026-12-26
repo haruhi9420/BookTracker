@@ -51,11 +51,12 @@ def _clean_rule_list(raw: Any) -> List[str]:
 
 
 def match_vip_watch(book: Dict[str, Any], vip_cfg: Optional[Dict[str, Any]]) -> Tuple[bool, List[str]]:
-    """檢查書籍是否命中「特別關注（VIP）」條件（系列書名／作者／關鍵字）。"""
+    """檢查書籍是否命中「特別關注（VIP）」條件（系列書名／作者／繪師／關鍵字）。"""
     if not vip_cfg:
         return False, []
     title = str(book.get("title") or "")
     author = str(book.get("author") or "")
+    illustrator = str(book.get("illustrator") or book.get("繪師") or "")
     edition = str(book.get("edition") or "")
     series_name = str(book.get("series_name") or "")
     series_key = str(book.get("series_key") or "")
@@ -67,7 +68,8 @@ def match_vip_watch(book: Dict[str, Any], vip_cfg: Optional[Dict[str, Any]]) -> 
     title_n = _norm_match_str(title)
     series_n = _norm_match_str(series_name or series_key)
     author_l = author.lower()
-    hay_kw = f"{title} {edition} {author}".lower()
+    illustrator_l = illustrator.lower()
+    hay_kw = f"{title} {edition} {author} {illustrator}".lower()
 
     reasons: List[str] = []
     for s_rule in _clean_rule_list(vip_cfg.get("series")):
@@ -83,6 +85,11 @@ def match_vip_watch(book: Dict[str, Any], vip_cfg: Optional[Dict[str, Any]]) -> 
         al = a_rule.lower()
         if al and al in author_l:
             reasons.append(f"作者：{a_rule}")
+
+    for i_rule in _clean_rule_list(vip_cfg.get("illustrators")):
+        il = i_rule.lower()
+        if il and (il in illustrator_l or (not illustrator_l and il in author_l)):
+            reasons.append(f"繪師：{i_rule}")
 
     for kw in _clean_rule_list(vip_cfg.get("keywords")):
         kl = kw.lower()
@@ -197,6 +204,7 @@ def match_blacklist(
         return False, []
     title = str(book.get("title") or "")
     author = str(book.get("author") or "")
+    illustrator = str(book.get("illustrator") or book.get("繪師") or "")
     edition = str(book.get("edition") or "")
     publisher = normalize_publisher(str(book.get("publisher") or ""))
     series_name = str(book.get("series_name") or "")
@@ -209,7 +217,8 @@ def match_blacklist(
     title_n = _norm_match_str(title)
     series_n = _norm_match_str(series_name or series_key)
     author_l = author.lower()
-    hay_kw = f"{title} {edition} {author}".lower()
+    illustrator_l = illustrator.lower()
+    hay_kw = f"{title} {edition} {author} {illustrator}".lower()
 
     reasons: List[str] = []
     for s_rule in _clean_rule_list(bl_cfg.get("series")):
@@ -225,6 +234,11 @@ def match_blacklist(
         al = a_rule.lower()
         if al and al in author_l:
             reasons.append(f"封鎖作者：{a_rule}")
+
+    for i_rule in _clean_rule_list(bl_cfg.get("illustrators")):
+        il = i_rule.lower()
+        if il and il in illustrator_l:
+            reasons.append(f"封鎖繪師：{i_rule}")
 
     for kw in _clean_rule_list(bl_cfg.get("keywords")):
         kl = kw.lower()

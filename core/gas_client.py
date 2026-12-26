@@ -13,7 +13,7 @@ _SAFE_RETRY_ACTIONS = {
 }
 _HEAVY_WRITE_ACTIONS = {
     "replace_wishlist", "merge_purchased", "refresh_and_fix_sheets",
-    "add_books", "sync_tracked_series", "apply_sync_batch",
+    "add_books", "sync_tracked_series", "sync_doujin_circles", "apply_sync_batch",
 }
 
 
@@ -134,6 +134,14 @@ class GasClient:
 
     def sync_tracked_series(self, series_list: List[Dict[str, Any]]) -> Dict[str, Any]:
         return self._post("sync_tracked_series", {"series_list": series_list}).get("result", {})
+
+    def sync_doujin_circles(self, circles: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """v4.13.0：將同人社團名單與新刊通知開關同步寫入公開分頁「同人社團」。"""
+        return self._post("sync_doujin_circles", {"circles": circles or []}).get("result", {})
+
+    def get_doujin_circles(self) -> Dict[str, Any]:
+        """v4.13.0：從試算表「同人社團」分頁讀取最新社團名單。"""
+        return self._post("get_doujin_circles").get("result", {})
 
     def sort_sheets(self) -> Dict[str, Any]:
         return self._post("sort_sheets").get("result", {})

@@ -143,6 +143,7 @@
     const match = await api("/api/doujin/match", "POST", item);
     if (!isCommercial) {
       api("/api/doujin/works/ingest", "POST", {
+        source: "manual_browse",
         circles: circleName ? [{ circle_name: circleName, authors, tora_circle_id: toraCircleId }] : [],
         works: [item],
       });
@@ -165,6 +166,10 @@
     const sigHtml = (match && match.any_owned_alert)
       ? `<span class="bt-ext-pill sig">${esc(match.any_owned_reason)}</span>`
       : "";
+    const commOwnedCnt = Number((match && match.commercial_owned_count) || 0);
+    const commHtml = commOwnedCnt > 0
+      ? `<span class="bt-ext-pill owned" title="${esc((match.sample_commercial_titles || []).join(' / '))}">📚 已收商業作 ${commOwnedCnt} 本</span>`
+      : "";
 
     banner.className = cls;
     banner.innerHTML = `
@@ -172,6 +177,7 @@
         <span class="bt-ext-title">📚 BookTracker</span>
         ${statusBadge}
         ${sigHtml}
+        ${commHtml}
       </div>
       <div style="margin-top:4px;font-size:12px;color:#cbd5e1;">
         社團：<strong>${esc(circleName || "未標示")}</strong> ｜ 作家：${esc(authors.join(" / ") || "未標示")} ${releaseDate ? `｜ 發行日：${esc(releaseDate)}` : ""} ${price ? `｜ ¥${price}` : ""}
@@ -252,6 +258,7 @@
 
     const authors = [...authorsSet];
     api("/api/doujin/works/ingest", "POST", {
+      source: "manual_browse",
       circles: [{
         circle_name: circleName,
         authors,

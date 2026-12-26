@@ -252,6 +252,14 @@ def parse_detail_html(html: str) -> Dict[str, Any]:
     m_au = re.search(r"作者\s*[:：]\s*([^\n\r]{1,60})", full_text)
     if m_au:
         detail["author"] = re.sub(r"\s+", " ", m_au.group(1)).strip()
+    m_il = re.search(r"(?:繪者|繪師|插畫|插畫家|作畫)\s*[:：]\s*([^\n\r]{1,60})", full_text)
+    if m_il:
+        detail["illustrator"] = re.sub(r"\s+", " ", m_il.group(1)).strip()
+    if detail.get("author") and not detail.get("illustrator"):
+        from core.doujin import split_commercial_author_illustrator
+        a_s, i_s, did = split_commercial_author_illustrator(detail["author"])
+        if did:
+            detail["author"], detail["illustrator"] = a_s, i_s
 
     m_pub = re.search(r"出版社\s*[:：]\s*([^\n\r]{1,40})", full_text)
     if m_pub:
@@ -315,6 +323,8 @@ def _merge_detail(item: Dict[str, Any], detail: Dict[str, Any]) -> None:
         item["publish_date"] = detail["publish_date"]
     if detail.get("author") and not item.get("author"):
         item["author"] = detail["author"]
+    if detail.get("illustrator") and not item.get("illustrator"):
+        item["illustrator"] = detail["illustrator"]
     if detail.get("raw_genre") and not item.get("raw_genre"):
         item["raw_genre"] = detail["raw_genre"]
     if detail.get("genre_tags"):

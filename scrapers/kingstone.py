@@ -201,6 +201,14 @@ def _fetch_product_detail(url: str) -> Dict[str, Any]:
             m = re.search(r"出版日[期]?[：:\s]*(\d{4}[-/年]\d{1,2}[-/月]\d{1,2})", text)
             if m:
                 detail["publish_date"] = _normalize_date(m.group(1))
+        m_il = re.search(r"(?:繪者|繪師|插畫|作畫)[：:\s]*([^\n\r]{1,40})", text)
+        if m_il:
+            detail["illustrator"] = m_il.group(1).strip()
+        if detail.get("author") and not detail.get("illustrator"):
+            from core.doujin import split_commercial_author_illustrator
+            a_s, i_s, did = split_commercial_author_illustrator(detail["author"])
+            if did:
+                detail["author"], detail["illustrator"] = a_s, i_s
         m_orig = re.search(r"(?:原文書名|原書名|日文書名)[：:\s]*([^\n\r]{2,60})", text)
         if m_orig:
             detail["original_name"] = m_orig.group(1).strip()
@@ -270,6 +278,8 @@ def _merge_detail(item: Dict[str, Any], detail: Dict[str, Any]) -> None:
         item["publish_date"] = detail["publish_date"]
     if detail.get("author") and not item.get("author"):
         item["author"] = detail["author"]
+    if detail.get("illustrator") and not item.get("illustrator"):
+        item["illustrator"] = detail["illustrator"]
     if detail.get("original_name") and not item.get("original_name"):
         item["original_name"] = detail["original_name"]
     if detail.get("raw_genre") and not item.get("raw_genre"):

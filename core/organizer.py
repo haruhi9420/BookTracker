@@ -964,6 +964,7 @@ def enrich_single_book(
     use_cache: bool = True,
     physical_publishers: Optional[List[str]] = None,
     require_isbn: bool = False,
+    require_illustrator: bool = False,
     weights: Optional[Dict[str, Any]] = None,
     config: Optional[Dict[str, Any]] = None,
     preserve_primary_store: bool = False,
@@ -982,16 +983,16 @@ def enrich_single_book(
         book.target_sheet = classify_purchase_target(book.publisher, physical_publishers)
 
     has_core = bool(book.author and book.publish_date and book.url and book.sale_price and book.publisher)
-    if has_core and (not require_isbn or bool(book.isbn)):
+    if has_core and (not require_isbn or bool(book.isbn)) and (not require_illustrator or bool(book.illustrator)):
         return book, False
 
     eslite_sc = next((s for s in scrapers if s.store_id == "eslite" and s.module and not s.load_error), None)
     kingstone_sc = next((s for s in scrapers if s.store_id == "kingstone" and s.module and not s.load_error), None)
     tcsb_sc = next((s for s in scrapers if s.store_id == "tcsb" and s.module and not s.load_error), None)
 
-    # 階段 0：已有誠品／金石堂／墊腳石網址時直接讀商品詳情頁補 ISBN、出版日、作者、日文原名！
+    # 階段 0：已有誠品／金石堂／墊腳石網址時直接讀商品詳情頁補 ISBN、出版日、作者、繪師、日文原名！
     url_updated = False
-    if book.url and (not book.isbn or not book.publish_date or not book.author or not book.publisher):
+    if book.url and (not book.isbn or not book.publish_date or not book.author or (require_illustrator and not book.illustrator) or not book.publisher):
         low_u = book.url.lower()
         det: Dict[str, Any] = {}
         if "eslite.com/product/" in low_u and eslite_sc and callable(getattr(eslite_sc.module, "fetch_product_by_url", None)):
@@ -1001,23 +1002,24 @@ def enrich_single_book(
         elif "tcsb.com.tw/product/" in low_u and tcsb_sc and callable(getattr(tcsb_sc.module, "fetch_product_by_url", None)):
             det = tcsb_sc.module.fetch_product_by_url(book.url) or {}
         if det:
-            before_snap = (book.isbn, book.publish_date, book.author, book.publisher, book.original_name)
+            before_snap = (book.isbn, book.publish_date, book.author, book.illustrator, book.publisher, book.original_name)
             _apply_enrichment(
                 book,
                 det,
                 physical_publishers=physical_publishers,
                 preserve_primary_store=preserve_primary_store,
             )
-            after_snap = (book.isbn, book.publish_date, book.author, book.publisher, book.original_name)
+            after_snap = (book.isbn, book.publish_date, book.author, book.illustrator, book.publisher, book.original_name)
             if after_snap != before_snap:
                 url_updated = True
                 # 若現在全部欄位皆齊全，直接更新快取並回傳
                 now_core = bool(book.author and book.publish_date and book.url and book.sale_price and book.publisher)
-                if now_core and (not require_isbn or bool(book.isbn)):
+                if now_core and (not require_isbn or bool(book.isbn)) and (not require_illustrator or bool(book.illustrator)):
                     storage.set_enrich_cache(
                         book.book_key,
                         {
                             "author": book.author,
+                            "illustrator": book.illustrator,
                             "publisher": book.publisher,
                             "publish_date": book.publish_date,
                             "list_price": book.list_price,
@@ -1036,7 +1038,7 @@ def enrich_single_book(
         cached = storage.get_enrich_cache(book.book_key)
         if cached is not None:
             if cached["found"]:
-                if not require_isbn or cached["data"].get("isbn"):
+                if (not require_isbn or cached["data"].get("isbn")) and (not require_illustrator or cached["data"].get("illustrator")):
                     _apply_enrichment(
                         book,
                         cached["data"],
@@ -1044,7 +1046,7 @@ def enrich_single_book(
                         preserve_primary_store=preserve_primary_store,
                     )
                     return book, True
-            elif not require_isbn and not url_updated:
+            elif not require_isbn and not require_illustrator and not url_updated:
                 return book, False
 
     # 組合多階段搜尋詞（含羅馬數字 fallback、去符號、截主名、中英混排取純中文核心詞）
@@ -1143,6 +1145,7 @@ def enrich_single_book(
         matched_candidates.sort(key=lambda x: x[0], reverse=True)
         merged_meta: Dict[str, Any] = {
             "author": "",
+            "illustrator": "",
             "publisher": "",
             "publish_date": "",
             "list_price": None,
@@ -1156,6 +1159,8 @@ def enrich_single_book(
         for _, cand in matched_candidates:
             if not merged_meta["author"] and cand.author:
                 merged_meta["author"] = cand.author
+            if not merged_meta["illustrator"] and cand.illustrator:
+                merged_meta["illustrator"] = cand.illustrator
             if not merged_meta["publisher"] and cand.publisher:
                 merged_meta["publisher"] = normalize_publisher(cand.publisher)
             if not merged_meta["publish_date"] and cand.publish_date:
@@ -1217,6 +1222,13 @@ def _apply_enrichment(
     )
     if not book.author and meta.get("author"):
         book.author = meta["author"]
+    if not book.illustrator and meta.get("illustrator"):
+        book.illustrator = str(meta["illustrator"]).strip()
+    if book.author and not book.illustrator:
+        from core.doujin import split_commercial_author_illustrator
+        a_s, i_s, did = split_commercial_author_illustrator(book.author)
+        if did:
+            book.author, book.illustrator = a_s, i_s
     if book.publisher and "bookwalker" in book.publisher.lower().replace("☆", ""):
         book.publisher = ""
     if not book.publisher and meta.get("publisher"):

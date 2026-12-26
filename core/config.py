@@ -59,6 +59,9 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "doujin_settings": {
         "notify_any_owned_circle_author": True,
         "notify_new_releases_discord": False,
+        "new_release_window_days": 60,
+        "new_release_include_upcoming": True,
+        "bg_crawl_interval_days": 1,
         "keepalive_enabled": True,
         "bg_crawl_enabled": False,
         "bg_crawl_interval_sec": 90,
@@ -129,11 +132,13 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "vip_watch": {
         "series": [],
         "authors": [],
+        "illustrators": [],
         "keywords": [],
     },
     "blacklist": {
         "series": [],
         "authors": [],
+        "illustrators": [],
         "keywords": [],
         "publishers": [],
         "genres": [],
@@ -416,9 +421,13 @@ def save_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
         merged["monthly_budget_limit"] = max(0, min(mbl, 10000000))
     except Exception:
         merged["monthly_budget_limit"] = 0
-    # 確保 blacklist 內新欄位永遠為 list
+    # 確保 vip_watch / blacklist 內新欄位永遠為 list
+    vw = merged.setdefault("vip_watch", {})
+    for vk in ("series", "authors", "illustrators", "keywords"):
+        if not isinstance(vw.get(vk), list):
+            vw[vk] = []
     bl = merged.setdefault("blacklist", {})
-    for bk in ("series", "authors", "keywords", "publishers", "genres"):
+    for bk in ("series", "authors", "illustrators", "keywords", "publishers", "genres"):
         if not isinstance(bl.get(bk), list):
             bl[bk] = []
 

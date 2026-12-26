@@ -112,12 +112,15 @@
     if (!title) return null;
 
     let author = "";
+    let illustrator = "";
     let publisher = "";
     let publishDate = "";
     document.querySelectorAll(".type02_p003 ul li").forEach((li) => {
       const txt = cleanText(li.textContent);
       if (!author && txt.startsWith("作者：")) {
         author = cleanText(txt.replace(/^作者：/, "").replace(/追蹤作者.*/, "").replace(/新功能介紹.*/, ""));
+      } else if (!illustrator && (txt.startsWith("繪者：") || txt.startsWith("插畫：") || txt.startsWith("繪師："))) {
+        illustrator = cleanText(txt.replace(/^(?:繪者|插畫|繪師)：/, "").replace(/追蹤作者.*/, "").replace(/新功能介紹.*/, ""));
       } else if (!publisher && txt.startsWith("出版社：")) {
         const sp = li.querySelector("a span") || li.querySelector("a");
         publisher = cleanPublisher((sp && sp.textContent) || txt.replace(/^出版社：/, "").replace(/訂閱出版社新書快訊.*/, ""));
@@ -174,6 +177,7 @@
       store: "博客來",
       title,
       author,
+      illustrator,
       publisher,
       publish_date: publishDate,
       isbn,
@@ -282,6 +286,9 @@
     if (!title) return null;
 
     const author = cleanText(document.querySelector('a[data-test-id="author-link"]')?.textContent || "");
+    const esSpecAll = cleanText(document.querySelector(".product-information, .books-publication")?.textContent || "");
+    const mEsIl = esSpecAll.match(/(?:繪者|插畫|繪師)\s*[：:／/]\s*([^\s/／|｜,，]{1,30})/);
+    const illustrator = mEsIl ? cleanText(mEsIl[1]) : "";
     const publisher = cleanPublisher(document.querySelector('a[data-test-id="supplier-link"]')?.textContent || (prodLd.brand && prodLd.brand.name) || "");
     const publishDate = normalizeDateStr(document.querySelector(".books-publication .publicDate")?.textContent || "");
 
@@ -319,6 +326,7 @@
       store: "誠品線上",
       title,
       author,
+      illustrator,
       publisher,
       publish_date: publishDate,
       isbn,
@@ -352,6 +360,7 @@
     if (!title) return null;
 
     let author = "";
+    let illustrator = "";
     let publisher = "";
     let publishDate = "";
     document.querySelectorAll("ul.basiccol.followarea li.basicunit").forEach((li) => {
@@ -359,6 +368,8 @@
       const txt = cleanText(li.textContent);
       if (!author && lbl.includes("作者")) {
         author = cleanText(li.querySelector("a")?.textContent || txt.replace(/^作者[：:\s]*/, ""));
+      } else if (!illustrator && (lbl.includes("繪者") || lbl.includes("插畫") || lbl.includes("繪師"))) {
+        illustrator = cleanText(li.querySelector("a")?.textContent || txt.replace(/^(?:繪者|插畫|繪師)[：:\s]*/, ""));
       } else if (!publisher && lbl.includes("出版社")) {
         publisher = cleanPublisher(li.querySelector("a")?.textContent || txt.replace(/^出版社[：:\s]*/, ""));
       } else if (!publishDate && lbl.includes("出版日")) {
@@ -402,6 +413,7 @@
       store: "金石堂",
       title,
       author,
+      illustrator,
       publisher,
       publish_date: publishDate,
       isbn,
@@ -458,6 +470,8 @@
       url: book.url,
       store: book.store,
       publisher: book.publisher,
+      author: book.author || "",
+      illustrator: book.illustrator || "",
     });
     if (!m || !m.ok) {
       bar.innerHTML = `
@@ -500,6 +514,10 @@
     const serLine = (ser.owned_count > 0 || ser.wishlist_count > 0)
       ? `<div style="margin-top:5px;padding:4px 8px;border-radius:7px;background:rgba(217,164,65,0.14);color:#fde68a;font-size:11.5px;">⭐ 同系列「${esc(ser.series_name)}」：已購 ${ser.owned_count} 冊${ser.vol_range ? `（${esc(ser.vol_range)}）` : ""}${ser.wishlist_count ? `・待購 ${ser.wishlist_count} 冊` : ""}</div>`
       : "";
+    const linkedCircles = Array.isArray(m.linked_circles) ? m.linked_circles : [];
+    const circleLine = linkedCircles.length
+      ? `<div style="margin-top:5px;padding:4px 8px;border-radius:7px;background:rgba(236,72,153,0.18);border:1px solid rgba(244,114,182,0.4);color:#fbcfe8;font-size:11.5px;">🎨 該繪師／作者關聯同人社團：<strong>${linkedCircles.map((c) => esc(c.circle_name)).join("、")}</strong></div>`
+      : "";
 
     const btnStyle = (bg, fg) => `flex:1;padding:6px 8px;border-radius:8px;border:none;background:${bg};color:${fg};font-weight:800;font-size:12px;cursor:pointer;`;
     bar.innerHTML = `
@@ -509,6 +527,7 @@
       </div>
       ${detailHtml}
       ${serLine}
+      ${circleLine}
       <div id="bt-tw-msg" style="font-size:11.5px;color:#93c5fd;margin-top:5px;display:none;"></div>
       <div style="display:flex;gap:6px;margin-top:9px;">
         ${st !== "wishlist" ? `<button type="button" id="bt-tw-add-wl" style="${btnStyle("#d9a441", "#1a1408")}">➕ 加入待購買</button>` : ""}

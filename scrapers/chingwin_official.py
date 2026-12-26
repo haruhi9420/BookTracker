@@ -86,10 +86,13 @@ def _fetch_detail(url: str) -> Dict[str, Any]:
                     if re.search(r"[\u3040-\u30ff\uac00-\ud7af]", st):
                         out["original_name"] = st
 
-        # 作者
-        m_au = re.search(r"作家[：:]\s*(.+?)(?=\s*(?:繪者[：:]|譯者[：:]|集數[：:]|包裝[：:]|級別[：:]|開本[：:]|出版日期[：:]|ISBN[：:]|定價|$))", txt)
+        # 作者與繪者
+        m_au = re.search(r"作家[：:]\s*(.+?)(?=\s*(?:繪者[：:]|插畫[：:]|譯者[：:]|集數[：:]|包裝[：:]|級別[：:]|開本[：:]|出版日期[：:]|ISBN[：:]|定價|$))", txt)
         if m_au:
             out["author"] = re.sub(r"\s+", " ", m_au.group(1)).strip()
+        m_il = re.search(r"(?:繪者|插畫|繪師)[：:]\s*(.+?)(?=\s*(?:作家[：:]|作者[：:]|譯者[：:]|集數[：:]|包裝[：:]|級別[：:]|開本[：:]|出版日期[：:]|ISBN[：:]|定價|$))", txt)
+        if m_il:
+            out["illustrator"] = re.sub(r"\s+", " ", m_il.group(1)).strip()
 
         # 出版日期（若缺則退回預購到貨時間）
         m_date = re.search(r"出版日期[：:]\s*(20\d{2}[/-]\d{1,2}[/-]\d{1,2})", txt)
@@ -342,6 +345,8 @@ def fetch_new_books(
                     b["original_name"] = info["original_name"]
                 if info.get("author") and not b.get("author"):
                     b["author"] = info["author"]
+                if info.get("illustrator") and not b.get("illustrator"):
+                    b["illustrator"] = info["illustrator"]
                 if info.get("list_price") and not b.get("list_price"):
                     b["list_price"] = info["list_price"]
                 if info.get("sale_price") and not b.get("sale_price"):

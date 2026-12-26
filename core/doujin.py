@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from datetime import datetime
+from datetime import date, datetime, timedelta
 import re
 import unicodedata
 import uuid
@@ -639,6 +639,7 @@ def sanitize_circle_entry(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "twitter_url": str(raw.get("twitter_url") or "").strip(),
         "site_url": str(raw.get("site_url") or "").strip(),
         "watch_signature": bool(raw.get("watch_signature", True)),
+        "notify_new_releases": bool(raw.get("notify_new_releases", False)),
         "note": str(raw.get("note") or "").strip(),
         "last_crawled_at": str(raw.get("last_crawled_at") or "").strip(),
     }
@@ -647,6 +648,8 @@ def sanitize_circle_entry(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 def merge_doujin_circle_records(
     existing: Optional[List[Dict[str, Any]]],
     incoming: Optional[List[Dict[str, Any]]],
+    *,
+    prefer_incoming_flags: bool = False,
 ) -> Tuple[List[Dict[str, Any]], int, int]:
     """
     合併既有社團清單與新匯入（手動／擴充套件）社團資料：
@@ -683,6 +686,13 @@ def merge_doujin_circle_records(
         if c.get("note") and not hit.get("note"):
             hit["note"] = c["note"]
             changed = True
+        if prefer_incoming_flags:
+            if bool(hit.get("notify_new_releases", False)) != bool(c.get("notify_new_releases", False)):
+                hit["notify_new_releases"] = bool(c.get("notify_new_releases", False))
+                changed = True
+            if bool(hit.get("watch_signature", True)) != bool(c.get("watch_signature", True)):
+                hit["watch_signature"] = bool(c.get("watch_signature", True))
+                changed = True
         _index(hit)
         return changed
 
@@ -797,6 +807,7 @@ def _collect_sheet_doujin_index(sheet_state: Optional[Dict[str, Any]]) -> Dict[s
     wl_by_author: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     doujin_owned_by_author: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     doujin_wl_by_author: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    commercial_owned_by_creator: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     discovered_circles: Dict[str, Dict[str, Any]] = {}
 
     def _add(rows: List[Dict[str, Any]], is_pur: bool) -> None:
@@ -806,7 +817,10 @@ def _collect_sheet_doujin_index(sheet_state: Optional[Dict[str, Any]]) -> Dict[s
                 continue
             circle = clean_circle_name(r.get("社團") or "")
             author_raw = str(r.get("作者") or "").strip()
-            authors = split_author_names(author_raw)
+            illustrator_raw = str(r.get("繪師") or r.get("illustrator") or "").strip()
+            creators = split_author_names(
+                ([illustrator_raw] if illustrator_raw else []) + ([author_raw] if author_raw else [])
+            )
             url = str(r.get("連結") or "").strip()
             store = str(r.get("書店來源") or "").strip()
             is_dj = is_row_doujin_book(r)
@@ -814,7 +828,8 @@ def _collect_sheet_doujin_index(sheet_state: Optional[Dict[str, Any]]) -> Dict[s
                 "title": title,
                 "circle": circle,
                 "author": author_raw,
-                "authors": authors,
+                "illustrator": illustrator_raw,
+                "authors": creators,
                 "url": url,
                 "store": store,
                 "date": str(r.get("購買日期") or r.get("出版日") or "").strip(),
@@ -832,14 +847,16 @@ def _collect_sheet_doujin_index(sheet_state: Optional[Dict[str, Any]]) -> Dict[s
             if ck:
                 (owned_by_circle if is_pur else wl_by_circle)[ck].append(entry)
                 dc = discovered_circles.setdefault(ck, {"circle_name": circle, "authors": set()})
-                for a in authors:
+                for a in creators:
                     dc["authors"].add(a)
-            for a in authors:
+            for a in creators:
                 ak = normalize_doujin_key(a)
                 if ak:
                     (owned_by_author if is_pur else wl_by_author)[ak].append(entry)
                     if is_dj:
                         (doujin_owned_by_author if is_pur else doujin_wl_by_author)[ak].append(entry)
+                    elif is_pur:
+                        commercial_owned_by_creator[ak].append(entry)
 
     _add(pur_rows, True)
     _add(wl_rows, False)
@@ -854,6 +871,7 @@ def _collect_sheet_doujin_index(sheet_state: Optional[Dict[str, Any]]) -> Dict[s
         "wl_by_author": wl_by_author,
         "doujin_owned_by_author": doujin_owned_by_author,
         "doujin_wl_by_author": doujin_wl_by_author,
+        "commercial_owned_by_creator": commercial_owned_by_creator,
         "discovered_circles": discovered_circles,
     }
 
@@ -887,6 +905,7 @@ def build_doujin_catalog(
                 "twitter_url": "",
                 "site_url": "",
                 "watch_signature": True,
+                "notify_new_releases": False,
                 "note": "由試算表「社團」欄自動偵測",
                 "last_crawled_at": "",
                 "from_sheet_only": True,
@@ -965,11 +984,23 @@ def build_doujin_catalog(
         denom = max(known_cnt, owned_cnt + wl_cnt)
         completion_pct = round(owned_cnt * 100.0 / denom, 1) if denom > 0 else 0.0
 
+        comm_owned_set: Set[str] = set()
+        for a in (c.get("authors") or []):
+            ak = normalize_doujin_key(a)
+            if not ak:
+                continue
+            for item in (idx.get("commercial_owned_by_creator", {}).get(ak) or []):
+                tk = normalize_doujin_key(item.get("title") or "")
+                if tk:
+                    comm_owned_set.add(tk)
+
         rec = {
             **c,
+            "notify_new_releases": bool(c.get("notify_new_releases", False)),
             "owned_count": owned_cnt,
             "wishlist_count": wl_cnt,
             "known_works_count": known_cnt,
+            "commercial_owned_count": len(comm_owned_set),
             "completion_pct": completion_pct,
             "has_any_owned": owned_cnt > 0,
             "owned_titles": [x["title"] for x in owned_items[:20]],
@@ -987,7 +1018,7 @@ def build_doujin_catalog(
                 am["circles"].append(c["circle_name"])
             am["owned_count"] = max(am["owned_count"], len(idx["owned_by_author"].get(ak) or []), owned_cnt)
 
-    enriched_circles.sort(key=lambda x: (-x["owned_count"], -x["wishlist_count"], x["circle_name"].lower()))
+    enriched_circles.sort(key=lambda x: (-int(bool(x.get("notify_new_releases"))), -x["owned_count"], -x["wishlist_count"], x["circle_name"].lower()))
     authors_list = sorted(author_map.values(), key=lambda x: (-x["owned_count"], x["author"].lower()))
 
     return {
@@ -995,11 +1026,15 @@ def build_doujin_catalog(
         "authors": authors_list,
         "summary": {
             "total_circles": len(enriched_circles),
+            "notify_enabled_circles": sum(1 for x in enriched_circles if x.get("notify_new_releases")),
             "total_authors": len(authors_list),
             "total_owned_doujin": total_owned_doujin,
             "total_wishlist_doujin": total_wl_doujin,
             "total_known_works": len(works),
             "notify_any_owned_circle_author": bool(settings.get("notify_any_owned_circle_author", True)),
+            "new_release_window_days": int(settings.get("new_release_window_days") or 60),
+            "new_release_include_upcoming": bool(settings.get("new_release_include_upcoming", True)),
+            "bg_crawl_interval_days": int(settings.get("bg_crawl_interval_days") or 1),
             "bg_crawl_enabled": bool(settings.get("bg_crawl_enabled", False)),
             "bg_crawl_interval_sec": int(settings.get("bg_crawl_interval_sec") or 90),
             "bg_crawl_idle_sec": int(settings.get("bg_crawl_idle_sec") or 300),
@@ -1113,7 +1148,48 @@ def match_doujin_item(
         "any_owned_reason": reason,
         "sample_owned_titles": [x["title"] for x in creator_owned_list[:8]],
         "matched_circle": matched_circle_cfg,
+        "commercial_owned_count": len(
+            {
+                normalize_doujin_key(x["title"])
+                for a in authors
+                for x in idx.get("commercial_owned_by_creator", {}).get(normalize_doujin_key(a), [])
+                if x.get("title")
+            }
+            | {
+                normalize_doujin_key(x["title"])
+                for a in (matched_circle_cfg.get("authors") or [] if matched_circle_cfg else [])
+                for x in idx.get("commercial_owned_by_creator", {}).get(normalize_doujin_key(a), [])
+                if x.get("title")
+            }
+        ),
+        "sample_commercial_titles": list(
+            dict.fromkeys(
+                [
+                    x["title"]
+                    for a in (
+                        list(authors)
+                        + list((matched_circle_cfg.get("authors") or []) if matched_circle_cfg else [])
+                    )
+                    for x in idx.get("commercial_owned_by_creator", {}).get(normalize_doujin_key(a), [])
+                    if x.get("title")
+                ]
+            )
+        )[:6],
     }
+
+
+def parse_doujin_release_date(raw: Any) -> Optional[date]:
+    """解析哈密瓜／虎之穴作品發售日（支援 YYYY-MM-DD、YYYY/MM/DD、YYYY年MM月DD日）。"""
+    s = unicodedata.normalize("NFKC", str(raw or "")).strip()
+    if not s:
+        return None
+    m = re.search(r"(20\d{2})\s*[-/年.]\s*(\d{1,2})\s*[-/月.]\s*(\d{1,2})", s)
+    if not m:
+        return None
+    try:
+        return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    except Exception:
+        return None
 
 
 def detect_circle_new_releases(
@@ -1122,11 +1198,19 @@ def detect_circle_new_releases(
     sheet_state: Optional[Dict[str, Any]],
     circles_cfg: Optional[List[Dict[str, Any]]] = None,
     baseline_circles: Optional[List[str]] = None,
+    *,
+    source: str = "scheduled_crawl",
+    window_days: int = 60,
+    include_upcoming: bool = True,
+    today_override: Optional[date] = None,
 ) -> Tuple[List[Dict[str, Any]], List[str]]:
     """
-    v4.2.0：偵測已收／已登錄社團在哈密瓜或虎之穴的「全新上架同人新刊」：
-    - 防初次轟炸基準線（baseline_circles）：某社團第 1 次被掃描到的舊作品僅建檔為基準線，不觸發新刊提醒；
-      第 2 次以後若該社團冒出先前未見過、且不在已購／待購清單的全新 product_id，即標記為新刊通知！
+    v4.13.0：白名單＋發售日期間＋來源隔離的同人社團新刊精準偵測：
+    1. 來源隔離：僅 `source` 為 `"scheduled_crawl"` 或 `"new_release_check"` 時觸發通知；
+       手動瀏覽商店頁（`manual_browse`）、補封面（`cover_backfill`）或訂單匯入僅更新作品目錄快取，絕不誤報新刊。
+    2. 白名單制：僅針對明確開啟 `notify_new_releases=True` 的社團偵測新刊（未開啟者絕不通知）。
+    3. 發售日期間把關：若作品具發售日且早於 `today - window_days` 天（舊刊），絕不通知；
+       若 `include_upcoming=False` 則略過尚未發售之未來預約品。
     回傳 (new_alerts, updated_baseline_circles)。
     """
     cache = existing_cache or {}
@@ -1140,13 +1224,22 @@ def detect_circle_new_releases(
         for ck in _circle_identity_keys(w):
             baseline_set.add(ck)
 
-    # 收集使用者「已收或已登錄」的社團鍵集合
+    # v4.13.0 嚴格白名單：僅蒐集「明確開啟 notify_new_releases=True」的社團鍵
     watched_keys: Set[str] = set()
     for c in (circles_cfg or []):
+        if not isinstance(c, dict) or not bool(c.get("notify_new_releases", False)):
+            continue
         for ck in _circle_identity_keys(c):
             watched_keys.add(ck)
-    for ck in idx["owned_by_circle"].keys():
-        watched_keys.add(f"name::{ck}")
+
+    src_norm = str(source or "scheduled_crawl").strip().lower()
+    allow_alert = src_norm in ("scheduled_crawl", "new_release_check")
+    try:
+        win_days = max(1, min(int(window_days), 3650))
+    except Exception:
+        win_days = 60
+    today_d = today_override or date.today()
+    cutoff_d = today_d - timedelta(days=win_days)
 
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
     new_alerts: List[Dict[str, Any]] = []
@@ -1173,14 +1266,27 @@ def detect_circle_new_releases(
         wkey = f"{store}::{pid}" if pid else f"{store}::{normalize_doujin_key(title)}"
         c_keys = _circle_identity_keys(w)
         touched_circle_keys |= c_keys
-        if wkey in cache or wkey in seen_new_keys:
+        if not allow_alert or wkey in cache or wkey in seen_new_keys:
             continue
 
-        # 僅針對「已建立基準線」且「屬於已收藏或已登錄社團」發送新刊提醒
-        has_baseline = any(ck in baseline_set for ck in c_keys)
+        # 僅針對「已開啟新刊通知白名單」之社團發送提醒
         is_watched = any(ck in watched_keys for ck in c_keys)
-        if not (has_baseline and is_watched):
+        if not is_watched:
             continue
+
+        # 依發售日期間把關：若具發售日則須落於 [cutoff_d, today] 或（啟用預約時）未來日期
+        rel_raw = str(w.get("release_date") or "").strip()
+        rel_date = parse_doujin_release_date(rel_raw)
+        has_baseline = any(ck in baseline_set for ck in c_keys)
+        if rel_date is not None:
+            if rel_date < cutoff_d:
+                continue
+            if not include_upcoming and rel_date > today_d:
+                continue
+        else:
+            # 無發售日時，必須該社團已建立基準線才認定為新上架，避免初次掃描把無日期舊書全報成新刊
+            if not has_baseline:
+                continue
 
         # 已購買或已在待購清單則不重複提醒
         tk = normalize_doujin_key(title)
@@ -1198,7 +1304,7 @@ def detect_circle_new_releases(
             "circle_name": str(w.get("circle_name") or "").strip(),
             "authors": split_author_names(w.get("authors") or w.get("author") or []),
             "price": w.get("price") if w.get("price") not in (None, "") else "",
-            "release_date": str(w.get("release_date") or "").strip(),
+            "release_date": rel_date.isoformat() if rel_date else rel_raw,
             "is_r18": bool(w.get("is_r18", False)),
             "url": url,
             "cover_url": str(w.get("cover_url") or "").strip(),
@@ -1250,3 +1356,395 @@ def filter_active_doujin_new_releases(
         out.append(a)
     out.sort(key=lambda x: str(x.get("detected_at") or ""), reverse=True)
     return out[:60]
+
+
+# ==================== v4.13.0 作者／繪師分離・同人小說辨識・創作者↔社團雙向關聯引擎 ====================
+
+_DOUJIN_NOVEL_RE = re.compile(
+    r"(?:同人小說|同人小説|小説本|小說本|ノベル|短編集|SS本|SS集|文字本|長編小説|短編小説|二次創作小説|\bnovel\b)",
+    re.IGNORECASE,
+)
+
+_ILLUST_ROLE_LABELED_RE = re.compile(
+    r"(?:繪者|绘者|繪師|绘师|插畫|插画|作畫|作画|漫畫|漫画|繪|絵|イラストレーター|イラスト|キャラクター原案|キャラ原案)\s*[:：]\s*([^/／、,，\n;；]+)",
+    re.IGNORECASE,
+)
+_AUTHOR_ROLE_LABELED_RE = re.compile(
+    r"(?:作者|原作|作家|原著|著|文|腳本|脚本|構成|故事|ストーリー)\s*[:：]\s*([^/／、,，\n;；]+)",
+    re.IGNORECASE,
+)
+_TRAILING_ILLUST_MARKER_RE = re.compile(
+    r"^(.+?)\s*(?:[(（\[]\s*(?:繪者|绘者|繪師|插畫|插画|作畫|作画|漫畫|漫画|繪|絵|イラスト)\s*[)）\]]|(?:繪者|绘者|插畫|插画|作畫|作画|繪|絵))\s*$",
+    re.IGNORECASE,
+)
+_TRAILING_AUTHOR_MARKER_RE = re.compile(
+    r"^(.+?)\s*(?:[(（\[]\s*(?:作者|原作|原著|著|文|腳本|故事)\s*[)）\]]|(?:原作|原著|著|文))\s*$",
+    re.IGNORECASE,
+)
+_TRAILING_TRANS_MARKER_RE = re.compile(
+    r"(?:譯者|译者|翻譯|翻译|譯|訳)\s*$",
+    re.IGNORECASE,
+)
+
+
+def is_doujin_novel_book(title: Any = "", note: Any = "", edition: Any = "") -> bool:
+    """判斷同人本是否明確屬於同人文字／小說本（同人小說歸作者，其餘同人誌預設歸繪師）。"""
+    hay = f"{title or ''} {note or ''} {edition or ''}"
+    return bool(_DOUJIN_NOVEL_RE.search(hay))
+
+
+def _clean_person_token(s: str) -> str:
+    t = unicodedata.normalize("NFKC", str(s or "")).strip()
+    t = re.sub(r"^(?:作者|原作|作家|原著|繪者|绘者|繪師|绘师|插畫|插画|作畫|作画|漫畫|漫画|著|文|繪|絵|イラストレーター|イラスト)\s*[:：]\s*", "", t, flags=re.I)
+    t = re.sub(r"\s*[(（]\s*(?:作者|原作|繪者|插畫|作畫|著|繪|文)\s*[)）]\s*$", "", t, flags=re.I)
+    return t.strip(" /／、,，;；・")
+
+
+def split_commercial_author_illustrator(
+    raw_author: Any,
+    raw_illustrator: Any = "",
+) -> Tuple[str, str, bool]:
+    """
+    從單一或雙欄位字串中精準拆出 (author, illustrator, did_split)。
+    支援：
+      - 「作者：A / 繪者：B」「原作：A、作畫：B」「文：A／圖：B」
+      - 「A（著）／B（繪）」「A 著 / B 繪」
+      - 單人創作無繪者標記者保留於 author，不誤拆。
+    """
+    in_auth = str(raw_author or "").strip()
+    in_ill = str(raw_illustrator or "").strip()
+    if in_ill:
+        return _clean_person_token(in_auth) or in_auth, _clean_person_token(in_ill) or in_ill, False
+    if not in_auth:
+        return "", "", False
+
+    norm = unicodedata.normalize("NFKC", in_auth).replace("\u3000", " ").strip()
+    # 1. 明確帶冒號職稱：「原作：A / 作畫：B」「作者：A 繪者：B」
+    m_ill_all = _ILLUST_ROLE_LABELED_RE.findall(norm)
+    m_au_all = _AUTHOR_ROLE_LABELED_RE.findall(norm)
+    if m_ill_all:
+        ills = [_clean_person_token(x) for x in m_ill_all if _clean_person_token(x)]
+        aus = [_clean_person_token(x) for x in m_au_all if _clean_person_token(x)]
+        if not aus:
+            # 把繪者段落移除後剩下的視為主作者
+            rem = _ILLUST_ROLE_LABELED_RE.sub("", norm)
+            rem = re.sub(r"(?:譯者|翻譯)\s*[:：]\s*[^/／、,，\n;；]+", "", rem)
+            for p in re.split(r"[/／、,，;；\n]+", rem):
+                cp = _clean_person_token(p)
+                if cp and not _TRAILING_TRANS_MARKER_RE.search(p) and cp not in ills:
+                    aus.append(cp)
+        au_str = " / ".join(dict.fromkeys(aus))
+        ill_str = " / ".join(dict.fromkeys(ills))
+        if ill_str and (au_str != in_auth or ill_str):
+            return au_str, ill_str, True
+
+    # 2. 以分隔符切段檢查尾端角色標籤（例如「A 著 / B 繪」、「A（原作）、B（作畫）」）
+    segs = [s.strip() for s in re.split(r"[/／、,，;；\n]+", norm) if s.strip()]
+    if len(segs) >= 2:
+        aus2: List[str] = []
+        ills2: List[str] = []
+        has_explicit_ill = False
+        for seg in segs:
+            if _TRAILING_TRANS_MARKER_RE.search(seg):
+                continue
+            mi = _TRAILING_ILLUST_MARKER_RE.match(seg)
+            if mi:
+                nm = _clean_person_token(mi.group(1))
+                if nm:
+                    ills2.append(nm)
+                    has_explicit_ill = True
+                continue
+            ma = _TRAILING_AUTHOR_MARKER_RE.match(seg)
+            if ma:
+                nm = _clean_person_token(ma.group(1))
+                if nm:
+                    aus2.append(nm)
+                continue
+            nm = _clean_person_token(seg)
+            if nm:
+                aus2.append(nm)
+        if has_explicit_ill and ills2:
+            return " / ".join(dict.fromkeys(aus2)), " / ".join(dict.fromkeys(ills2)), True
+
+    return in_auth, "", False
+
+
+def classify_book_creators(
+    raw_author: Any,
+    raw_illustrator: Any = "",
+    *,
+    is_doujin: bool = False,
+    title: Any = "",
+    note: Any = "",
+    edition: Any = "",
+) -> Tuple[str, str, str]:
+    """
+    v4.13.0 統一創作者歸屬規則：
+    - 同人本：預設歸入「繪師」（除非明確偵測為同人小說／文字本才歸「作者」）。
+    - 商業書：若同時具繪者／作畫標記則自動拆分為「作者」＋「繪師」；單人漫畫家維持於「作者」。
+    回傳 (final_author, final_illustrator, reason)。
+    """
+    a = str(raw_author or "").strip()
+    il = str(raw_illustrator or "").strip()
+    if is_doujin:
+        if il:
+            return a, il, "已填寫繪師"
+        if not a:
+            return "", "", "無創作者"
+        if is_doujin_novel_book(title, note, edition):
+            return a, "", "同人小說歸作者"
+        return "", a, "同人本預設歸繪師"
+    new_a, new_il, did = split_commercial_author_illustrator(a, il)
+    if did:
+        return new_a, new_il, "依作者／繪者標記拆分"
+    return new_a, new_il, "維持不變"
+
+
+def build_creator_circle_index(
+    circles_cfg: Optional[List[Dict[str, Any]]],
+) -> Dict[str, List[Dict[str, Any]]]:
+    """建立 正規化創作者名（含別名） -> 關聯同人社團清單 的快速查詢表。"""
+    index: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for raw in (circles_cfg or []):
+        c = sanitize_circle_entry(raw)
+        if not c:
+            continue
+        seen_c_keys: Set[str] = set()
+        for nm in list(c.get("authors") or []) + [c.get("circle_name") or ""]:
+            k = normalize_doujin_key(nm)
+            if k and len(k) >= 2 and k not in seen_c_keys:
+                seen_c_keys.add(k)
+                index[k].append({
+                    "id": c["id"],
+                    "circle_name": c["circle_name"],
+                    "authors": c["authors"],
+                    "notify_new_releases": bool(c.get("notify_new_releases", False)),
+                    "melon_circle_id": c.get("melon_circle_id", ""),
+                    "tora_circle_id": c.get("tora_circle_id", ""),
+                })
+    return index
+
+
+def find_linked_circles_for_book(
+    book: Dict[str, Any],
+    creator_index: Dict[str, List[Dict[str, Any]]],
+) -> List[Dict[str, Any]]:
+    """依一本書的「繪師」與「作者」同時比對，回傳其關聯的同人社團（去重）。"""
+    if not creator_index or not isinstance(book, dict):
+        return []
+    raw_names: List[str] = []
+    for field in ("illustrator", "繪師", "author", "作者"):
+        v = str(book.get(field) or "").strip()
+        if v:
+            raw_names.extend(split_author_names(v))
+    hits: List[Dict[str, Any]] = []
+    seen_cid: Set[str] = set()
+    for nm in raw_names:
+        k = normalize_doujin_key(nm)
+        if not k:
+            continue
+        for c in creator_index.get(k, []):
+            ck = normalize_doujin_key(c.get("circle_name") or "")
+            if ck and ck not in seen_cid:
+                seen_cid.add(ck)
+                hits.append(c)
+    return hits
+
+
+def suggest_creator_circle_links(
+    sheet_state: Optional[Dict[str, Any]],
+    circles_cfg: Optional[List[Dict[str, Any]]],
+) -> List[Dict[str, Any]]:
+    """
+    v4.13.0 自動探索「潛在關聯建議」：
+    比對書庫中商業書的繪師／作者與已登錄同人社團（或未登錄社團名），
+    找出尚未綁定但名稱完全相同、包含或高度相似的候選配對，供一鍵確認關聯。
+    """
+    st = sheet_state or {}
+    circles, _, _ = merge_doujin_circle_records(circles_cfg or [], [])
+    if not circles:
+        return []
+
+    # 蒐集商業書的繪師與作者及其代表作品
+    comm_creators: Dict[str, Dict[str, Any]] = {}
+    for sec in ("purchased", "wishlist", "ebook_wishlist"):
+        for r in (st.get(sec) or []):
+            if not isinstance(r, dict) or is_row_doujin_book(r):
+                continue
+            title = str(r.get("書名") or "").strip()
+            for role, col in (("illustrator", "繪師"), ("author", "作者")):
+                for nm in split_author_names(r.get(col) or ""):
+                    nk = normalize_doujin_key(nm)
+                    if not nk or len(nk) < 2:
+                        continue
+                    rec = comm_creators.setdefault(
+                        nk, {"name": nm, "key": nk, "roles": set(), "count": 0, "sample_titles": []}
+                    )
+                    rec["roles"].add(role)
+                    rec["count"] += 1
+                    if title and title not in rec["sample_titles"] and len(rec["sample_titles"]) < 4:
+                        rec["sample_titles"].append(title)
+
+    suggestions: List[Dict[str, Any]] = []
+    seen_pair: Set[Tuple[str, str]] = set()
+    for c in circles:
+        ck = normalize_doujin_key(c["circle_name"])
+        existing_akeys = {normalize_doujin_key(a) for a in (c.get("authors") or []) if normalize_doujin_key(a)}
+        # 候選比對目標：社團本身名稱與既有成員筆名
+        targets = [(c["circle_name"], ck)] + [(a, normalize_doujin_key(a)) for a in (c.get("authors") or [])]
+
+        for nk, cre in comm_creators.items():
+            if nk in existing_akeys:
+                continue  # 已經關聯
+            best_score = 0.0
+            match_reason = ""
+            for t_name, tk in targets:
+                if not tk or len(tk) < 2:
+                    continue
+                if nk == tk:
+                    best_score = 1.0
+                    match_reason = f"與「{t_name}」完全相同"
+                    break
+                if len(nk) >= 3 and len(tk) >= 3 and (nk in tk or tk in nk):
+                    sc = 0.86
+                    if sc > best_score:
+                        best_score = sc
+                        match_reason = f"與「{t_name}」名稱高度重疊"
+                else:
+                    dice = _bigram_dice(nk, tk)
+                    if dice >= 0.72 and dice > best_score:
+                        best_score = round(dice, 2)
+                        match_reason = f"與「{t_name}」字形相似（{int(dice * 100)}%）"
+            if best_score >= 0.72:
+                pair = (c["id"], nk)
+                if pair in seen_pair:
+                    continue
+                seen_pair.add(pair)
+                suggestions.append({
+                    "circle_id": c["id"],
+                    "circle_name": c["circle_name"],
+                    "creator_name": cre["name"],
+                    "roles": sorted(cre["roles"]),
+                    "commercial_count": cre["count"],
+                    "sample_titles": cre["sample_titles"],
+                    "score": best_score,
+                    "reason": match_reason,
+                })
+
+    suggestions.sort(key=lambda x: (-x["score"], -x["commercial_count"], x["creator_name"].lower()))
+    return suggestions[:50]
+
+
+def build_creators_overview(
+    sheet_state: Optional[Dict[str, Any]],
+    circles_cfg: Optional[List[Dict[str, Any]]],
+) -> Dict[str, Any]:
+    """
+    v4.13.0 彙整「✍️ 創作者關聯總覽（繪師／作者）」：
+    將同一位繪師／作者在商業書（作者本／繪師本）與關聯同人社團的作品統一串連統計。
+    """
+    st = sheet_state or {}
+    circles, _, _ = merge_doujin_circle_records(circles_cfg or [], [])
+    creator_idx = build_creator_circle_index(circles)
+
+    # 先將每個社團底下的多筆名歸到代表組鍵（確保同人的日文原名＋商業中文譯名併在同一位老師下）
+    alias_to_canon: Dict[str, str] = {}
+    canon_display: Dict[str, str] = {}
+    for c in circles:
+        auths = list(c.get("authors") or [])
+        if not auths:
+            continue
+        primary_k = normalize_doujin_key(auths[0])
+        if not primary_k:
+            continue
+        canon_display.setdefault(primary_k, auths[0])
+        for a in auths:
+            ak = normalize_doujin_key(a)
+            if ak:
+                alias_to_canon.setdefault(ak, primary_k)
+
+    creators_map: Dict[str, Dict[str, Any]] = {}
+
+    def _ensure_creator(raw_name: str) -> Optional[Dict[str, Any]]:
+        nk = normalize_doujin_key(raw_name)
+        if not nk:
+            return None
+        ck = alias_to_canon.get(nk, nk)
+        rec = creators_map.get(ck)
+        if rec is None:
+            rec = {
+                "key": ck,
+                "name": canon_display.get(ck) or raw_name,
+                "aliases": [],
+                "circles": [],
+                "illustrator_books": [],
+                "author_books": [],
+                "doujin_books": [],
+                "owned_count": 0,
+                "wishlist_count": 0,
+            }
+            creators_map[ck] = rec
+        if raw_name and raw_name != rec["name"] and raw_name not in rec["aliases"]:
+            rec["aliases"].append(raw_name)
+        for lc in creator_idx.get(nk, []):
+            if lc["circle_name"] not in [x["circle_name"] for x in rec["circles"]]:
+                rec["circles"].append(lc)
+        return rec
+
+    # 先把所有社團的已綁定創作者建好（即使尚未買到商業書也會出現）
+    for c in circles:
+        for a in (c.get("authors") or []):
+            _ensure_creator(a)
+
+    for sec, is_pur in (("purchased", True), ("wishlist", False), ("ebook_wishlist", False)):
+        for r in (st.get(sec) or []):
+            if not isinstance(r, dict):
+                continue
+            title = str(r.get("書名") or "").strip()
+            if not title:
+                continue
+            is_dj = is_row_doujin_book(r)
+            item_brief = {
+                "title": title,
+                "publisher": str(r.get("出版社") or "").strip(),
+                "circle": clean_circle_name(r.get("社團") or ""),
+                "status": "purchased" if is_pur else "wishlist",
+                "is_doujin": is_dj,
+            }
+            seen_for_row: Set[str] = set()
+            for role, col in (("illustrator", "繪師"), ("author", "作者")):
+                for nm in split_author_names(r.get(col) or ""):
+                    rec = _ensure_creator(nm)
+                    if not rec:
+                        continue
+                    bucket = "doujin_books" if is_dj else ("illustrator_books" if role == "illustrator" else "author_books")
+                    if len(rec[bucket]) < 25:
+                        rec[bucket].append(item_brief)
+                    if rec["key"] not in seen_for_row:
+                        seen_for_row.add(rec["key"])
+                        if is_pur:
+                            rec["owned_count"] += 1
+                        else:
+                            rec["wishlist_count"] += 1
+
+    items = []
+    for rec in creators_map.values():
+        has_il = len(rec["illustrator_books"]) > 0
+        has_au = len(rec["author_books"]) > 0
+        has_dj = len(rec["doujin_books"]) > 0 or len(rec["circles"]) > 0
+        items.append({
+            **rec,
+            "illustrator_count": len(rec["illustrator_books"]),
+            "author_count": len(rec["author_books"]),
+            "doujin_count": len(rec["doujin_books"]),
+            "is_crossover": bool((has_il or has_au) and has_dj),
+        })
+
+    items.sort(key=lambda x: (-int(x["is_crossover"]), -len(x["circles"]), -(x["owned_count"] + x["wishlist_count"]), x["name"].lower()))
+    suggestions = suggest_creator_circle_links(st, circles)
+    return {
+        "creators": items[:400],
+        "total_creators": len(items),
+        "crossover_count": sum(1 for x in items if x["is_crossover"]),
+        "suggestions": suggestions,
+    }
