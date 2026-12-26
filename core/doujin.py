@@ -640,6 +640,7 @@ def sanitize_circle_entry(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "site_url": str(raw.get("site_url") or "").strip(),
         "watch_signature": bool(raw.get("watch_signature", True)),
         "notify_new_releases": bool(raw.get("notify_new_releases", False)),
+        "authors_locked": bool(raw.get("authors_locked", False)),
         "note": str(raw.get("note") or "").strip(),
         "last_crawled_at": str(raw.get("last_crawled_at") or "").strip(),
     }
@@ -650,18 +651,23 @@ def merge_doujin_circle_records(
     incoming: Optional[List[Dict[str, Any]]],
     *,
     prefer_incoming_flags: bool = False,
+    replace_fields: bool = False,
 ) -> Tuple[List[Dict[str, Any]], int, int]:
     """
     合併既有社團清單與新匯入（手動／擴充套件）社團資料：
-    依 melon_circle_id、tora_circle_id 或正規化社團名稱自動去重並補齊作者名單與外部連結。
+    - 一般自動匯入（replace_fields=False）：依 ID／社團名去重並補齊空白欄位；若該社團已手動鎖定作者（authors_locked=True），絕不把被刪掉的作者加回！
+    - 使用者手動編輯（replace_fields=True）：以編輯後的作者名單、ID、網址與備註完整覆寫，並標記 authors_locked=True 防止快取或爬蟲回填復活已刪除作者。
     回傳 (merged_list, added_count, updated_count)。
     """
     merged: List[Dict[str, Any]] = []
+    by_id: Dict[str, Dict[str, Any]] = {}
     by_key: Dict[str, Dict[str, Any]] = {}
     by_melon: Dict[str, Dict[str, Any]] = {}
     by_tora: Dict[str, Dict[str, Any]] = {}
 
     def _index(entry: Dict[str, Any]) -> None:
+        if entry.get("id"):
+            by_id[entry["id"]] = entry
         k = normalize_doujin_key(entry["circle_name"])
         if k:
             by_key[k] = entry
@@ -670,22 +676,42 @@ def merge_doujin_circle_records(
         if entry.get("tora_circle_id"):
             by_tora[entry["tora_circle_id"]] = entry
 
-    def _merge_into(hit: Dict[str, Any], c: Dict[str, Any]) -> bool:
+    def _merge_into(hit: Dict[str, Any], c: Dict[str, Any], *, is_replace: bool = False) -> bool:
         changed = False
-        merged_authors = split_author_names(list(hit.get("authors") or []) + list(c.get("authors") or []))
-        if merged_authors != list(hit.get("authors") or []):
-            hit["authors"] = merged_authors
-            changed = True
-        for f in ("melon_circle_id", "tora_circle_id", "pixiv_url", "twitter_url", "site_url", "last_crawled_at"):
-            if c.get(f) and not hit.get(f):
-                hit[f] = c[f]
+        if is_replace:
+            if c["circle_name"] != hit.get("circle_name"):
+                hit["circle_name"] = c["circle_name"]
                 changed = True
-            elif f == "last_crawled_at" and c.get(f) and str(c.get(f)) > str(hit.get(f) or ""):
-                hit[f] = c[f]
+            new_authors = split_author_names(list(c.get("authors") or []))
+            if new_authors != list(hit.get("authors") or []):
+                hit["authors"] = new_authors
                 changed = True
-        if c.get("note") and not hit.get("note"):
-            hit["note"] = c["note"]
-            changed = True
+            if not hit.get("authors_locked"):
+                hit["authors_locked"] = True
+                changed = True
+            for f in ("melon_circle_id", "tora_circle_id", "pixiv_url", "twitter_url", "site_url", "note"):
+                if str(c.get(f) or "") != str(hit.get(f) or ""):
+                    hit[f] = c.get(f) or ""
+                    changed = True
+            if c.get("last_crawled_at") and str(c.get("last_crawled_at")) > str(hit.get("last_crawled_at") or ""):
+                hit["last_crawled_at"] = c["last_crawled_at"]
+                changed = True
+        else:
+            if not hit.get("authors_locked"):
+                merged_authors = split_author_names(list(hit.get("authors") or []) + list(c.get("authors") or []))
+                if merged_authors != list(hit.get("authors") or []):
+                    hit["authors"] = merged_authors
+                    changed = True
+            for f in ("melon_circle_id", "tora_circle_id", "pixiv_url", "twitter_url", "site_url", "last_crawled_at"):
+                if c.get(f) and not hit.get(f):
+                    hit[f] = c[f]
+                    changed = True
+                elif f == "last_crawled_at" and c.get(f) and str(c.get(f)) > str(hit.get(f) or ""):
+                    hit[f] = c[f]
+                    changed = True
+            if c.get("note") and not hit.get("note"):
+                hit["note"] = c["note"]
+                changed = True
         if prefer_incoming_flags:
             if bool(hit.get("notify_new_releases", False)) != bool(c.get("notify_new_releases", False)):
                 hit["notify_new_releases"] = bool(c.get("notify_new_releases", False))
@@ -702,12 +728,13 @@ def merge_doujin_circle_records(
             continue
         k = normalize_doujin_key(c["circle_name"])
         hit = (
-            (c["melon_circle_id"] and by_melon.get(c["melon_circle_id"]))
+            by_id.get(c["id"])
+            or (c["melon_circle_id"] and by_melon.get(c["melon_circle_id"]))
             or (c["tora_circle_id"] and by_tora.get(c["tora_circle_id"]))
             or by_key.get(k)
         )
         if hit:
-            _merge_into(hit, c)
+            _merge_into(hit, c, is_replace=False)
             continue
         merged.append(c)
         _index(c)
@@ -718,14 +745,18 @@ def merge_doujin_circle_records(
         c = sanitize_circle_entry(raw)
         if not c:
             continue
+        if replace_fields:
+            c["authors_locked"] = True
         k = normalize_doujin_key(c["circle_name"])
+        raw_id = str(raw.get("id") or "").strip() if isinstance(raw, dict) else ""
         hit = (
-            (c["melon_circle_id"] and by_melon.get(c["melon_circle_id"]))
+            (raw_id and by_id.get(raw_id))
+            or (c["melon_circle_id"] and by_melon.get(c["melon_circle_id"]))
             or (c["tora_circle_id"] and by_tora.get(c["tora_circle_id"]))
             or by_key.get(k)
         )
         if hit:
-            if _merge_into(hit, c):
+            if _merge_into(hit, c, is_replace=replace_fields):
                 updated += 1
         else:
             merged.append(c)
@@ -946,15 +977,17 @@ def build_doujin_catalog(
                 if wk_id:
                     known_works_dict[wk_id] = w
 
-        extra_authors: List[str] = list(c.get("authors") or [])
-        disc_info = idx["discovered_circles"].get(ck)
-        if disc_info:
-            extra_authors.extend(sorted(disc_info.get("authors") or []))
-        for w_item in known_works_dict.values():
-            extra_authors.extend(split_author_names(w_item.get("authors") or w_item.get("author") or []))
-        merged_authors = split_author_names(extra_authors)
-        if merged_authors:
-            c = {**c, "authors": merged_authors}
+        # 若使用者已手動編輯並鎖定此社團作者名單（authors_locked=True），嚴格尊重手動名單絕不從快取或試算表復活已刪除作者！
+        if not c.get("authors_locked"):
+            extra_authors: List[str] = list(c.get("authors") or [])
+            disc_info = idx["discovered_circles"].get(ck)
+            if disc_info:
+                extra_authors.extend(sorted(disc_info.get("authors") or []))
+            for w_item in known_works_dict.values():
+                extra_authors.extend(split_author_names(w_item.get("authors") or w_item.get("author") or []))
+            merged_authors = split_author_names(extra_authors)
+            if merged_authors:
+                c = {**c, "authors": merged_authors}
 
         # v4.4.1：僅連帶統計「同人／社團書籍」之同繪師作品，嚴格排除一般台灣商業輕小說／漫畫（不膨脹同人已購與同人待購數）
         seen_owned_t = {normalize_doujin_key(x["title"]) for x in owned_items}

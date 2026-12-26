@@ -16453,6 +16453,7 @@
     window.fillDoujinFormFromRow = (idx) => {
       const c = (state._doujinRendered || [])[idx];
       if (!c) return;
+      state._editingDoujinCircleId = c.from_sheet_only ? "" : (c.id || "");
       const det = document.getElementById("dj-add-circle-details");
       if (det) { det.open = true; det.scrollIntoView({ behavior: "smooth", block: "nearest" }); }
       document.getElementById("dj-inp-circle").value = c.circle_name || "";
@@ -16462,7 +16463,9 @@
       document.getElementById("dj-inp-pixiv").value = c.pixiv_url || "";
       document.getElementById("dj-inp-twitter").value = c.twitter_url || "";
       document.getElementById("dj-inp-note").value = c.from_sheet_only ? "" : (c.note || "");
-      document.getElementById("dj-inp-circle").focus();
+      const saveBtn = document.getElementById("btn-dj-add-circle");
+      if (saveBtn) saveBtn.textContent = `💾 儲存「${c.circle_name}」修改並同步試算表`;
+      document.getElementById("dj-inp-authors").focus();
     };
 
     window.toggleDoujinWatch = async (id, enabled) => {
@@ -16506,11 +16509,15 @@
     document.getElementById("btn-dj-add-circle")?.addEventListener("click", async () => {
       const circle_name = (document.getElementById("dj-inp-circle")?.value || "").trim();
       if (!circle_name) return showToast("請輸入社團名稱", true);
+      const saveBtn = document.getElementById("btn-dj-add-circle");
+      if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = "⏳ 儲存並同步試算表中..."; }
       try {
-        await api("/api/doujin/circles", {
+        const res = await api("/api/doujin/circles", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            id: state._editingDoujinCircleId || "",
+            manual_edit: true,
             circle_name,
             authors: (document.getElementById("dj-inp-authors")?.value || "").trim(),
             melon_circle_id: (document.getElementById("dj-inp-melon")?.value || "").trim(),
@@ -16520,13 +16527,22 @@
             note: (document.getElementById("dj-inp-note")?.value || "").trim(),
           }),
         });
+        state._editingDoujinCircleId = "";
         ["dj-inp-circle", "dj-inp-authors", "dj-inp-melon", "dj-inp-tora", "dj-inp-pixiv", "dj-inp-twitter", "dj-inp-note"].forEach(id => {
           const el = document.getElementById(id);
           if (el) el.value = "";
         });
-        showToast(`✅ 已儲存社團「${circle_name}」對應資料！`);
+        if (res.sheet_sync_error) {
+          showToast(`✅ 本機已儲存社團「${circle_name}」，但同步試算表時失敗：${res.sheet_sync_error}`, true);
+        } else {
+          showToast(`✅ 已儲存社團「${circle_name}」${res.sheet_synced ? "並同步寫回試算表「同人社團」分頁！" : "！"}`);
+        }
         await loadDoujinOverview();
-      } catch (e) { showToast("儲存失敗：" + e.message, true); }
+      } catch (e) {
+        showToast("儲存失敗：" + e.message, true);
+      } finally {
+        if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = "💾 儲存社團↔作者對應"; }
+      }
     });
 
     window.dismissDoujinNewRelease = async (key, all = false) => {

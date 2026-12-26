@@ -8759,11 +8759,43 @@ def create_app() -> Flask:
             return jsonify({"ok": True, "changed": changed_cnt, "doujin_circles": saved.get("doujin_circles") or []})
 
         incoming = data.get("circles") if isinstance(data.get("circles"), list) else [data]
-        merged, added, updated = merge_doujin_circle_records(cur, incoming, prefer_incoming_flags=("notify_new_releases" in data))
+        is_manual_edit = bool(data.get("manual_edit", False)) or action == "edit"
+        merged, added, updated = merge_doujin_circle_records(
+            cur,
+            incoming,
+            prefer_incoming_flags=("notify_new_releases" in data),
+            replace_fields=is_manual_edit,
+        )
         saved = save_config({"doujin_circles": merged})
-        threading.Thread(target=_bg_sync_circles_sheet, args=(list(saved.get("doujin_circles") or []), dict(saved)), daemon=True).start()
-        logger.success("同人", "doujin.circle.upsert", f"同人社團對應表已更新（新增 {added}・更新 {updated}・共 {len(merged)} 個社團）")
-        return jsonify({"ok": True, "added": added, "updated": updated, "doujin_circles": saved.get("doujin_circles") or []})
+        sheet_synced = False
+        sheet_sync_error = ""
+        if is_manual_edit:
+            g = get_gas()
+            if g.is_configured():
+                try:
+                    g.sync_doujin_circles(list(saved.get("doujin_circles") or []))
+                    sheet_synced = True
+                except Exception as exc:
+                    sheet_sync_error = str(exc)
+            def _bg_backup_only(snap_cfg=dict(saved)):
+                try:
+                    g2 = get_gas()
+                    if g2.is_configured():
+                        g2.save_settings_backup(export_portable_rules(snap_cfg))
+                except Exception:
+                    pass
+            threading.Thread(target=_bg_backup_only, daemon=True).start()
+        else:
+            threading.Thread(target=_bg_sync_circles_sheet, args=(list(saved.get("doujin_circles") or []), dict(saved)), daemon=True).start()
+        logger.success("同人", "doujin.circle.upsert", f"同人社團對應表已更新（新增 {added}・更新 {updated}・共 {len(merged)} 個社團{'・已同步試算表' if sheet_synced else ''}）")
+        return jsonify({
+            "ok": True,
+            "added": added,
+            "updated": updated,
+            "sheet_synced": sheet_synced,
+            "sheet_sync_error": sheet_sync_error,
+            "doujin_circles": saved.get("doujin_circles") or [],
+        })
 
     @app.route("/api/doujin/settings", methods=["POST"])
     def api_doujin_settings():

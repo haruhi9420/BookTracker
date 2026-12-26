@@ -314,3 +314,46 @@ def test_save_config_windows_lock_retry_and_api_json_errors(tmp_path, monkeypatc
     assert r404.is_json and r404.get_json()["ok"] is False
 
 
+def test_manual_circle_edit_deletes_author_and_prevents_resurrection():
+    """驗證手動編輯社團刪除錯誤作者後，不會被合併邏輯、作品快取或試算表回補再次復活。"""
+    from core.doujin import build_doujin_catalog, merge_doujin_circle_records
+
+    existing = [
+        {
+            "id": "dc_demo1",
+            "circle_name": "星塵屋",
+            "authors": ["主繪師A", "誤抓客座B"],
+            "melon_circle_id": "99999",
+            "note": "舊備註",
+        }
+    ]
+    # 1. 手動編輯刪除「誤抓客座B」並清空備註
+    merged, added, updated = merge_doujin_circle_records(
+        existing,
+        [{"id": "dc_demo1", "circle_name": "星塵屋", "authors": ["主繪師A"], "melon_circle_id": "99999", "note": ""}],
+        replace_fields=True,
+    )
+    assert added == 0 and updated == 1
+    assert merged[0]["authors"] == ["主繪師A"]
+    assert merged[0]["note"] == ""
+    assert merged[0]["authors_locked"] is True
+
+    # 2. 後續擴充套件自動同步（replace_fields=False）不可把「誤抓客座B」再塞回來
+    merged2, _, _ = merge_doujin_circle_records(
+        merged,
+        [{"circle_name": "星塵屋", "authors": ["主繪師A", "誤抓客座B"], "melon_circle_id": "99999"}],
+        replace_fields=False,
+    )
+    assert merged2[0]["authors"] == ["主繪師A"]
+
+    # 3. build_doujin_catalog 即使作品快取與試算表內仍有「誤抓客座B」，也不得復活
+    cat = build_doujin_catalog(
+        sheet_state={"purchased": [{"書名": "合本", "社團": "星塵屋", "繪師": "主繪師A / 誤抓客座B"}], "wishlist": [], "ebook_wishlist": []},
+        circles_cfg=merged2,
+        works_cache={"melonbooks::1": {"title": "合本", "circle_name": "星塵屋", "melon_circle_id": "99999", "authors": ["主繪師A", "誤抓客座B"]}},
+    )
+    hit = next(c for c in cat["circles"] if c["circle_name"] == "星塵屋")
+    assert hit["authors"] == ["主繪師A"]
+
+
+
