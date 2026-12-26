@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
+import uuid
 from typing import Any, Dict
 
 from core.paths import get_config_path
+
+_CONFIG_IO_LOCK = threading.RLock()
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "gas_url": "",
@@ -216,42 +221,48 @@ def _merge_config_dict(base: Dict[str, Any], incoming: Dict[str, Any]) -> Dict[s
 
 
 def load_config() -> Dict[str, Any]:
-    path = get_config_path()
-    bak_path = path.with_suffix(".json.bak")
-    cfg = json.loads(json.dumps(DEFAULT_CONFIG))
-    loaded = False
-    raw_user_cfg: Dict[str, Any] = {}
-    for candidate in (path, bak_path):
-        if candidate.exists():
-            try:
-                user_cfg = json.loads(candidate.read_text(encoding="utf-8"))
-                if isinstance(user_cfg, dict):
-                    raw_user_cfg = user_cfg
-                    _merge_config_dict(cfg, user_cfg)
-                    loaded = True
-                    break
-            except Exception:
-                continue
-    # 升級保護：若舊版 config.json 尚未設定 scan_mode，一律切換為安全預設「confirm（手動確認）」
-    raw_bs = raw_user_cfg.get("barcode_scanner") if isinstance(raw_user_cfg, dict) else None
-    bs = cfg.setdefault("barcode_scanner", {})
-    if not isinstance(raw_bs, dict) or raw_bs.get("scan_mode") not in ("confirm", "auto", "test"):
-        bs["scan_mode"] = "confirm"
-        bs["auto_transfer_on_scan"] = False
-    else:
-        bs["auto_transfer_on_scan"] = (bs["scan_mode"] == "auto")
-    # 確保新增的官網來源自動補入既有 config.json 的 store_priority 尾端（不影響使用者原有排序）
-    sp = cfg.get("store_priority")
-    if isinstance(sp, list):
-        for st_name in DEFAULT_CONFIG["store_priority"]:
-            if st_name not in sp:
-                sp.append(st_name)
-    if not path.exists() and not loaded:
-        save_config(cfg)
-    return cfg
+    with _CONFIG_IO_LOCK:
+        path = get_config_path()
+        bak_path = path.with_suffix(".json.bak")
+        cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+        loaded = False
+        raw_user_cfg: Dict[str, Any] = {}
+        for candidate in (path, bak_path):
+            if candidate.exists():
+                try:
+                    user_cfg = json.loads(candidate.read_text(encoding="utf-8"))
+                    if isinstance(user_cfg, dict):
+                        raw_user_cfg = user_cfg
+                        _merge_config_dict(cfg, user_cfg)
+                        loaded = True
+                        break
+                except Exception:
+                    continue
+        # 升級保護：若舊版 config.json 尚未設定 scan_mode，一律切換為安全預設「confirm（手動確認）」
+        raw_bs = raw_user_cfg.get("barcode_scanner") if isinstance(raw_user_cfg, dict) else None
+        bs = cfg.setdefault("barcode_scanner", {})
+        if not isinstance(raw_bs, dict) or raw_bs.get("scan_mode") not in ("confirm", "auto", "test"):
+            bs["scan_mode"] = "confirm"
+            bs["auto_transfer_on_scan"] = False
+        else:
+            bs["auto_transfer_on_scan"] = (bs["scan_mode"] == "auto")
+        # 確保新增的官網來源自動補入既有 config.json 的 store_priority 尾端（不影響使用者原有排序）
+        sp = cfg.get("store_priority")
+        if isinstance(sp, list):
+            for st_name in DEFAULT_CONFIG["store_priority"]:
+                if st_name not in sp:
+                    sp.append(st_name)
+        if not path.exists() and not loaded:
+            save_config(cfg)
+        return cfg
 
 
 def save_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    with _CONFIG_IO_LOCK:
+        return _save_config_locked(cfg)
+
+
+def _save_config_locked(cfg: Dict[str, Any]) -> Dict[str, Any]:
     path = get_config_path()
     bak_path = path.with_suffix(".json.bak")
     tmp_path = path.with_suffix(".json.tmp")
@@ -432,13 +443,38 @@ def save_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
             bl[bk] = []
 
     serialized = json.dumps(merged, ensure_ascii=False, indent=2)
-    tmp_path.write_text(serialized, encoding="utf-8")
+    unique_tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    unique_tmp.write_text(serialized, encoding="utf-8")
     if path.exists():
         try:
             bak_path.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
         except Exception:
             pass
-    tmp_path.replace(path)
+    # Windows 防毒／背景執行緒短暫檔案鎖定重試（最多 8 次），若仍遭鎖定則回退安全覆寫絕不噴 500
+    replaced = False
+    for attempt in range(8):
+        try:
+            unique_tmp.replace(path)
+            replaced = True
+            break
+        except PermissionError:
+            time.sleep(0.06 * (attempt + 1))
+        except OSError:
+            time.sleep(0.06 * (attempt + 1))
+    if not replaced:
+        try:
+            path.write_text(serialized, encoding="utf-8")
+        finally:
+            try:
+                unique_tmp.unlink(missing_ok=True)
+            except Exception:
+                pass
+    # 順手清理舊版殘留的固定檔名 config.json.tmp
+    try:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+    except Exception:
+        pass
     return merged
 
 

@@ -1276,6 +1276,10 @@ function initStandardSheets_() {
   ensureHiddenSheet_(ss, SHEET_SYNC_LOG, SYNC_LOG_HEADERS);
   ensureHiddenSheet_(ss, SHEET_CLOUD_ROLLBACK, CLOUD_ROLLBACK_HEADERS);
   ensureHiddenSheet_(ss, SHEET_MOBILE_INDEX, MOBILE_INDEX_HEADERS);
+  // v4.13.0：若使用者原本已啟用分頁保護鎖，新建「同人社團」等分頁時一併自動上鎖
+  if (isSheetProtectionEnabled_()) {
+    try { setSheetProtection_(true); } catch (_) {}
+  }
   return {
     wishlist_rows: Math.max(0, s1.getLastRow() - 1),
     ebook_wishlist_rows: Math.max(0, sE.getLastRow() - 1),
@@ -3055,7 +3059,7 @@ function isSheetProtectionEnabled_() {
 function setSheetProtection_(enabled) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const targetNames = [
-    SHEET_WISHLIST, SHEET_EBOOK_WISHLIST, SHEET_PURCHASED, SHEET_TRACKED,
+    SHEET_WISHLIST, SHEET_EBOOK_WISHLIST, SHEET_PURCHASED, SHEET_TRACKED, SHEET_DOUJIN_CIRCLES,
     SHEET_SETTINGS_BACKUP, SHEET_SYNC_LOG, SHEET_CLOUD_ROLLBACK, SHEET_MOBILE_INDEX
   ];
   const descPrefix = "[BookTracker保護鎖]";

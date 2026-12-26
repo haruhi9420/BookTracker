@@ -12,7 +12,7 @@ _SAFE_RETRY_ACTIONS = {
     "init_sheets", "sort_sheets", "get_changes_since", "get_cloud_rollback",
 }
 _HEAVY_WRITE_ACTIONS = {
-    "replace_wishlist", "merge_purchased", "refresh_and_fix_sheets",
+    "init_sheets", "replace_wishlist", "merge_purchased", "refresh_and_fix_sheets",
     "add_books", "sync_tracked_series", "sync_doujin_circles", "apply_sync_batch",
 }
 

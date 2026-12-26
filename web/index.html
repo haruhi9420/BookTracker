@@ -6549,7 +6549,14 @@
 
     async function api(url, opts = {}) {
       const resp = await fetch(url, opts);
-      const data = await resp.json();
+      const rawText = await resp.text();
+      let data = null;
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch (_) {
+        const snippet = String(rawText || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
+        throw new Error(`伺服器回傳非 JSON 回應（HTTP ${resp.status}）${snippet ? "：" + snippet : ""}`);
+      }
       if (!resp.ok || data.ok === false) {
         if (data && data.gas_version_mismatch) {
           showGasVersionMismatchBanner(data.cloud_gas_version || "舊版", data.required_gas_version || data.expected_gas_version || state.requiredGasVersion || "4.4.4");

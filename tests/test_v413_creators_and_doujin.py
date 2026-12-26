@@ -268,11 +268,49 @@ def test_v413_flask_api_whitelist_swap_links_and_migration(tmp_path, monkeypatch
     # 5. 靜態版本與核心結構檢查（GAS / Web / Extension 全對齊 4.13.0）
     repo = pathlib.Path(__file__).resolve().parent.parent
     gas_src = (repo / "gas" / "Code.gs").read_text(encoding="utf-8")
-    for tok in ('const GAS_VERSION = "4.13.0";', 'const SHEET_DOUJIN_CIRCLES = "同人社團";', "const COL_ILLUSTRATOR = 26;", "syncDoujinCircles_", "swapMobFields"):
+    for tok in ('const GAS_VERSION = "4.13.0";', 'const SHEET_DOUJIN_CIRCLES = "同人社團";', "const COL_ILLUSTRATOR = 26;", "syncDoujinCircles_", "swapMobFields", "SHEET_TRACKED, SHEET_DOUJIN_CIRCLES"):
         assert tok in gas_src, f"gas/Code.gs missing: {tok}"
     html_src = (repo / "web" / "index.html").read_text(encoding="utf-8")
     for tok in ("v4.13.0", "creator-migration-details", "swapCreatorRoleRow", "dj-subpanel-creators", "toggleDoujinNotify", "cfg-dj-window-preset"):
         assert tok in html_src, f"web/index.html missing: {tok}"
     manifest = json.loads((repo / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["version"] == "4.13.0"
+
+
+def test_save_config_windows_lock_retry_and_api_json_errors(tmp_path, monkeypatch):
+    """驗證 Windows 檔案暫時鎖定時 save_config 自動重試不崩潰，且所有 /api/* 錯誤必回傳 JSON（絕不回傳 HTML）。"""
+    import pathlib
+    import app as app_mod
+    from core.config import load_config, save_config
+
+    cfg_path = tmp_path / "config.json"
+    monkeypatch.setattr("core.paths.get_app_root", lambda: tmp_path)
+    monkeypatch.setattr("core.paths.get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr("core.paths.get_config_path", lambda: cfg_path)
+    monkeypatch.setattr("core.config.get_config_path", lambda: cfg_path)
+    monkeypatch.setattr("core.cover_vault.get_data_dir", lambda: tmp_path / "data")
+
+    save_config({"monthly_budget_limit": 1000})
+    orig_replace = pathlib.Path.replace
+    calls = {"n": 0}
+
+    def flaky_replace(self, target):
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            raise PermissionError("simulated Windows AV lock")
+        return orig_replace(self, target)
+
+    monkeypatch.setattr(pathlib.Path, "replace", flaky_replace)
+    saved = save_config({"monthly_budget_limit": 2500})
+    assert saved["monthly_budget_limit"] == 2500
+    assert load_config()["monthly_budget_limit"] == 2500
+    assert calls["n"] >= 3
+
+    fa = app_mod.create_app()
+    fa.config["TESTING"] = False
+    c = fa.test_client()
+    r404 = c.get("/api/nonexistent_endpoint_xyz")
+    assert r404.status_code == 404
+    assert r404.is_json and r404.get_json()["ok"] is False
+
 

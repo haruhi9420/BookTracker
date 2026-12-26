@@ -334,6 +334,19 @@ def create_app() -> Flask:
                     pass
         return None
 
+    @app.errorhandler(Exception)
+    def _handle_unexpected_api_error(exc: Exception):
+        """確保所有 /api/* 路由遇到非預期例外時一律回傳 JSON 錯誤並寫入 LOG，絕不回傳 HTML 500 頁面。"""
+        from werkzeug.exceptions import HTTPException
+        if isinstance(exc, HTTPException):
+            if request.path.startswith("/api/"):
+                return jsonify({"ok": False, "error": f"HTTP {exc.code}：{exc.description}"}), exc.code
+            return exc
+        if request.path.startswith("/api/"):
+            logger.error("系統", "api.unhandled_error", f"{request.path} 發生例外：{type(exc).__name__}: {exc}")
+            return jsonify({"ok": False, "error": f"本機處理異常（{type(exc).__name__}）：{exc}"}), 500
+        raise exc
+
     @app.after_request
     def _add_extension_cors(resp: Response) -> Response:
         origin = str(request.headers.get("Origin") or "").strip()
@@ -10787,6 +10800,9 @@ def create_app() -> Flask:
             })
         except GasClientError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 500
+        except Exception as exc:
+            logger.error("同人", "doujin.circles.sync_sheet.error", f"同步同人社團分頁失敗：{type(exc).__name__}: {exc}")
+            return jsonify({"ok": False, "error": f"同步同人社團失敗（{type(exc).__name__}）：{exc}"}), 500
 
     @app.route("/api/doujin/creators_overview", methods=["GET"])
     def api_doujin_creators_overview():
@@ -11002,6 +11018,9 @@ def create_app() -> Flask:
             })
         except GasClientError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 500
+        except Exception as exc:
+            logger.error("遷移", "migration.schema_circles.error", f"升級 27 欄／遷移社團失敗：{type(exc).__name__}: {exc}")
+            return jsonify({"ok": False, "error": f"遷移失敗（{type(exc).__name__}）：{exc}"}), 500
 
     @app.route("/api/migration/creator_audit/start", methods=["POST"])
     def api_migration_creator_audit_start():
@@ -11326,6 +11345,9 @@ def create_app() -> Flask:
             return jsonify({"ok": True, "updated": total_updated, "total_submitted": len(gas_items)})
         except GasClientError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 500
+        except Exception as exc:
+            logger.error("遷移", "migration.creator_audit.commit.error", f"寫回作者／繪師分離結果失敗：{type(exc).__name__}: {exc}")
+            return jsonify({"ok": False, "error": f"寫回失敗（{type(exc).__name__}）：{exc}"}), 500
 
     # ==================== v4.3.0 BOOK☆WALKER 電子書新書匯入 ＋ [Beta 實驗室] 手機拍照本機辨識 API ====================
     @app.route("/api/books/ingest_ebook_newbooks", methods=["POST"])
