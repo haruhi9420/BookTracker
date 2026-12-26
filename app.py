@@ -131,10 +131,10 @@ from core.storage import LocalStorage
 from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible, is_gas_version_exact_match
 from core.tray import start_system_tray
 
-APP_VERSION = "4.12.3"
+APP_VERSION = "4.12.4"
 # 嚴格所需最新雲端 GAS 版號（獨立於 APP_VERSION：僅在 gas/Code.gs 實際有改動時才進版；
 # 兩端各自維持最新代號即可安全放行，不強迫未改 Code.gs 時也要同版號重貼！）
-REQUIRED_GAS_VERSION = "4.12.2"
+REQUIRED_GAS_VERSION = "4.12.4"
 
 # 背景長任務狀態（例如批量補齊舊書資訊）
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -6523,6 +6523,8 @@ def create_app() -> Flask:
         delete_items = data.get("delete_items") or []
         sync_tracked = bool(data.get("sync_tracked", True))
         cleanup_aliases = bool(data.get("cleanup_aliases", True))
+        mark_series_completed = bool(data.get("mark_series_completed", False))
+        completed_series_name = str(data.get("completed_series_name") or "").strip()
         if not isinstance(items, list):
             items = []
         if not isinstance(delete_items, list):
@@ -6623,8 +6625,13 @@ def create_app() -> Flask:
                 "book_key": new_book_key,
                 "series_name": new_series,
             }
-            # v4.10.0：書名一致化整理改名前先自動偵測原書名是否含完結／(全) 字樣，永久鎖存至第 26 欄「Z 完結」
-            if is_final_volume_title(orig_title) or is_final_volume_title(new_title):
+            # v4.10.0 / v4.12.4：若前端整理精靈有明確送出 completed_book，嚴格尊重使用者勾選／取消；
+            # 舊呼叫端未傳該鍵時，仍於改名前自動偵測原／新書名完結字樣鎖存至第 26 欄「Z 完結」。
+            explicit_completed = ("completed_book" in it) or ("new_completed" in it)
+            if explicit_completed:
+                raw_comp = it.get("completed_book") if "completed_book" in it else ("是" if it.get("new_completed") else "")
+                updates["completed_book"] = normalize_completed_flag(raw_comp)
+            elif is_final_volume_title(orig_title) or is_final_volume_title(new_title):
                 updates["completed_book"] = "是"
             # v3.0.5：採單次原子請求 batch_normalize_and_delete，於記憶體同時定位刪除與更新，保留精準 row_num！
             gas_items.append({
@@ -6647,6 +6654,7 @@ def create_app() -> Flask:
                 "orig_date": orig_date,
                 "orig_note": orig_note,
                 "updates": updates,
+                "_explicit_completed": explicit_completed,
             })
 
         if not gas_items and not gas_delete_items:
@@ -6722,7 +6730,7 @@ def create_app() -> Flask:
                 pre_upd_indices[st_k].add(hit_u)
                 r_orig = rows[hit_u]
                 upd = pspec["updates"]
-                if normalize_completed_flag(r_orig.get("完結")) == "是":
+                if not pspec.get("_explicit_completed") and normalize_completed_flag(r_orig.get("完結")) == "是":
                     upd["completed_book"] = "是"
                 rev_u_norm: Dict[str, Any] = {
                     "title": str(r_orig.get("書名") or pspec.get("orig_title") or ""),
@@ -6778,7 +6786,7 @@ def create_app() -> Flask:
                         rows[hit_i]["辨識鍵"] = upd["book_key"]
                         if upd.get("series_name"):
                             rows[hit_i]["系列名"] = upd["series_name"]
-                        if upd.get("completed_book"):
+                        if "completed_book" in upd:
                             rows[hit_i]["完結"] = upd["completed_book"]
 
             latest_rev = upd_res.get("revision") or del_res.get("revision")
@@ -6828,6 +6836,30 @@ def create_app() -> Flask:
                         next_aliases[al_k] = can_v
                 if cleaned_aliases:
                     cfg = save_config({"series_aliases": next_aliases})
+
+            # v4.12.4：若本批整理勾選「連動將追蹤系列設為 🏆 已完結」，寫入 series_statuses 並背景備份至雲端（手機同步）
+            marked_series_done = ""
+            if mark_series_completed:
+                target_sn = completed_series_name
+                if not target_sn:
+                    for pspec in local_patches:
+                        if pspec["updates"].get("completed_book") == "是":
+                            target_sn = str(pspec["updates"].get("series_name") or "").strip()
+                            if target_sn:
+                                break
+                if target_sn:
+                    next_statuses = dict(cfg.get("series_statuses") or {})
+                    if next_statuses.get(target_sn) != "completed":
+                        next_statuses[target_sn] = "completed"
+                        cfg = save_config({"series_statuses": next_statuses})
+                        if gas.is_configured():
+                            def _bg_sync_done_st(sc=cfg):
+                                try:
+                                    get_gas().save_settings_backup(export_portable_rules(sc))
+                                except Exception:
+                                    pass
+                            threading.Thread(target=_bg_sync_done_st, daemon=True).start()
+                    marked_series_done = target_sn
 
             # 重新彙整追蹤系列並同步更新本機 state["tracked"]（立即清除 0 本舊追蹤列）與雲端試算表
             legacy_now = storage.get_kv("legacy_data")
@@ -6883,6 +6915,8 @@ def create_app() -> Flask:
                 "undo_id": undo_id,
                 "cleaned_aliases": cleaned_aliases,
                 "series_aliases": cfg.get("series_aliases") or {},
+                "series_statuses": cfg.get("series_statuses") or {},
+                "marked_series_completed": marked_series_done,
                 "tracked_count": len(idx["tracked_list"]),
                 "tracked_synced": tracked_synced,
                 "tracked_summary": idx["tracked_list"],

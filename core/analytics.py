@@ -21,8 +21,10 @@ import zipfile
 
 from core.normalizer import (
     extract_row_structured_fields,
+    is_final_volume_title,
     is_jpy_book,
     make_series_key,
+    normalize_completed_flag,
     normalize_isbn,
     normalize_publisher,
     parse_book_title,
@@ -1182,6 +1184,8 @@ def find_similar_book_groups(
                 "store": str(r.get("書店來源") or "").strip(),
                 "note": str(r.get("備註") or "").strip(),
                 "orig_series": str(r.get("系列名") or "").strip(),
+                "orig_completed": normalize_completed_flag(r.get("完結")),
+                "is_completed": normalize_completed_flag(r.get("完結")) == "是" or is_final_volume_title(title),
                 "parsed_series": str(r.get("系列名") or "").strip() or p.series_name or title,
                 "parsed_series_key": make_series_key(str(r.get("系列名") or "").strip()) if str(r.get("系列名") or "").strip() else (p.series_key or re.sub(r"\s+", "", title).lower()),
                 "volume_num": p.volume_num if p.volume_num is not None else 9999.0,

@@ -409,18 +409,18 @@ def test_v434_single_click_unlock_persists_across_all_tabs(tmp_path, monkeypatch
 
 
 def test_v433_version_sync_and_guards_present():
-    """v4.12.3：嚴格檢查主程式、REQUIRED_GAS_VERSION、GAS、擴充套件、前端與預設 3 秒防抖、跨分頁廣播全數對齊。"""
-    assert app_mod.APP_VERSION == "4.12.3"
-    assert app_mod.REQUIRED_GAS_VERSION == "4.12.2"
+    """v4.12.4：嚴格檢查主程式、REQUIRED_GAS_VERSION、GAS、擴充套件、前端與預設 3 秒防抖、跨分頁廣播全數對齊。"""
+    assert app_mod.APP_VERSION == "4.12.4"
+    assert app_mod.REQUIRED_GAS_VERSION == "4.12.4"
     assert DEFAULT_CONFIG["local_first"]["debounce_sec"] == 3
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "4.12.2";' in gas_src
+    assert 'const GAS_VERSION = "4.12.4";' in gas_src
     assert 'curKind === "batch_patch"' in gas_src
     assert "Array.isArray(op.books)" in gas_src
     assert "Array.isArray(op.items)" in gas_src
     manifest = json.loads((ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["version"] == "4.12.3"
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert "v4.12.3" in html
+    assert "v4.12.4" in html
     assert 'addEventListener("beforeunload"' in html
     assert "bt_gas_version_unlocked" in html

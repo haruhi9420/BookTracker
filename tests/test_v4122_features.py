@@ -224,7 +224,7 @@ def test_v4122_unified_books_source_health_and_silent_discord_skip(tmp_path, mon
 def test_v4122_static_mobile_web_and_extension_markers():
     gas_src = (REPO_ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for token in (
-        'const GAS_VERSION = "4.12.2";',
+        'const GAS_VERSION = "4.12.4";',
         "referrerpolicy='no-referrer'",
         "series_cover_overrides",
         "_seriesCovOv",
@@ -241,7 +241,7 @@ def test_v4122_static_mobile_web_and_extension_markers():
 
     html_src = (REPO_ROOT / "web" / "index.html").read_text(encoding="utf-8")
     for token in (
-        "v4.12.3",
+        "v4.12.4",
         'html[data-theme="light"] .legend-chip { background: var(--panel);',
         'id="filter-stale-days"',
         'id="input-stale-days-custom"',
@@ -358,3 +358,140 @@ def test_v4123_option_a_enrichment_and_two_stage_list_sync_signal(tmp_path, monk
     st.set_kv("ext_books_sync_meta", {"synced_at": t_ext_2h, "count": 20})
     r3 = client.get("/api/books/ext_pending_enrich?limit=10").get_json()
     assert r3["needs_list_sync"] is True
+
+
+def test_v4124_normalize_completed_toggle_series_done_and_mobile_fixes(tmp_path, monkeypatch):
+    """v4.12.4：整理精靈步驟 2/3 完結標記（支援明確勾選與取消）＋系列自動完結連動＋手機封面縮圖/LRU/7 項修復驗證。"""
+    import app as app_mod
+    from core.analytics import find_similar_book_groups
+
+    _patch_tmp_env(tmp_path, monkeypatch, app_mod)
+    st = LocalStorage(tmp_path / "data" / "booktracker.db")
+    seed_state = {
+        "version": "4.12.4",
+        "revision": 60,
+        "purchased": [
+            {
+                "_row": 2,
+                "書名": "星辰物語 05",
+                "系列名": "星辰物語",
+                "集數": "5",
+                "版本": "普通版",
+                "出版社": "東立",
+                "載體類型": "實體書",
+                "完結": "",
+                "ISBN": "9786265550005",
+                "辨識鍵": "star::5",
+                "系統ID": "bt_st5",
+            },
+            {
+                "_row": 3,
+                "書名": "星辰物語 04 完結誤標",
+                "系列名": "星辰物語",
+                "集數": "4",
+                "版本": "普通版",
+                "出版社": "東立",
+                "載體類型": "實體書",
+                "完結": "是",
+                "ISBN": "9786265550004",
+                "辨識鍵": "star::4",
+                "系統ID": "bt_st4",
+            },
+        ],
+        "wishlist": [],
+        "ebook_wishlist": [],
+        "tracked": [],
+    }
+    st.set_kv("sheet_state", seed_state)
+
+    # 1. find_similar_book_groups 應回傳 orig_completed 與 is_completed
+    cand = find_similar_book_groups(seed_state, include_wishlist=False)
+    by_id = {b["record_id"]: b for b in cand["all_books"]}
+    assert by_id["bt_st5"]["orig_completed"] == "" and by_id["bt_st5"]["is_completed"] is False
+    assert by_id["bt_st4"]["orig_completed"] == "是" and by_id["bt_st4"]["is_completed"] is True
+
+    # 2. /api/sheet/normalize_books 支援明確標記完結、明確取消完結，以及自動連動追蹤系列為 completed
+    class _FakeGas4124:
+        def is_configured(self): return True
+        def check_revision(self): return {"ok": True, "version": "4.12.4", "revision": 60}
+        def batch_update_books(self, items): return {"ok": True, "updated": len(items), "revision": 61}
+        def sync_tracked_series(self, tracked_list): return {"ok": True, "revision": 62}
+        def save_settings_backup(self, payload): return {"ok": True}
+
+    monkeypatch.setattr(app_mod, "GasClient", lambda *a, **kw: _FakeGas4124())
+    flask_app = app_mod.create_app()
+    client = flask_app.test_client()
+
+    resp = client.post(
+        "/api/sheet/normalize_books",
+        json={
+            "items": [
+                {
+                    "sheet_type": "purchased",
+                    "row_num": 2,
+                    "orig_title": "星辰物語 05",
+                    "orig_isbn": "9786265550005",
+                    "book_key": "star::5",
+                    "new_title": "星辰物語 (05)",
+                    "new_volume_label": "5",
+                    "new_edition": "普通版",
+                    "new_series": "星辰物語",
+                    "completed_book": "是",
+                },
+                {
+                    "sheet_type": "purchased",
+                    "row_num": 3,
+                    "orig_title": "星辰物語 04 完結誤標",
+                    "orig_isbn": "9786265550004",
+                    "book_key": "star::4",
+                    "new_title": "星辰物語 (04)",
+                    "new_volume_label": "4",
+                    "new_edition": "普通版",
+                    "new_series": "星辰物語",
+                    "completed_book": "",
+                },
+            ],
+            "delete_items": [],
+            "mark_series_completed": True,
+            "completed_series_name": "星辰物語",
+            "sync_tracked": True,
+        },
+    )
+    assert resp.status_code == 200
+    d = resp.get_json()
+    assert d["ok"] is True
+    assert d["marked_series_completed"] == "星辰物語"
+    assert d["series_statuses"]["星辰物語"] == "completed"
+
+    after_pur = (st.get_kv("sheet_state") or {})["purchased"]
+    r5 = next(r for r in after_pur if r["系統ID"] == "bt_st5")
+    r4 = next(r for r in after_pur if r["系統ID"] == "bt_st4")
+    assert r5["書名"] == "星辰物語 (05)" and r5["完結"] == "是"
+    # 使用者明確取消完結時，絕不可被原書名「完結誤標」覆蓋回「是」！
+    assert r4["書名"] == "星辰物語 (04)" and r4["完結"] == ""
+
+    # 3. 驗證前端與手機端 v4.12.4 關鍵標記
+    html_src = (REPO_ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    for token in (
+        "v4.12.4",
+        "toggleNbRowCompleted",
+        "toggleNbStep3Completed",
+        "chk-nb-mark-series-completed",
+        "nb-series-done-banner",
+    ):
+        assert token in html_src, f"web/index.html 缺少 v4.12.4 標記：{token}"
+
+    gas_src = (REPO_ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
+    for token in (
+        'const GAS_VERSION = "4.12.4";',
+        "_compressDataUrlToThumb",
+        "enableMobileCoversQuick",
+        "refreshMobileShelfCovBar",
+        "_findLiveMobileRow",
+        "fmtDualCurrencyMob(sumNtd,sumJpy)",
+        "id='add-cat'",
+        "id='add-signed'",
+        "id='add-completed'",
+        "id='mpur-cov-bar'",
+    ):
+        assert token in gas_src, f"gas/Code.gs 缺少 v4.12.4 標記：{token}"

@@ -31,10 +31,10 @@ from core.sync_engine import LocalFirstSyncEngine
 
 
 def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
-    assert app_mod.APP_VERSION == "4.12.3"
-    assert app_mod.REQUIRED_GAS_VERSION == "4.12.2"
+    assert app_mod.APP_VERSION == "4.12.4"
+    assert app_mod.REQUIRED_GAS_VERSION == "4.12.4"
     gas_text = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "4.12.2";' in gas_text
+    assert 'const GAS_VERSION = "4.12.4";' in gas_text
     assert "const COL_SERIES = 23;" in gas_text
     assert "const COL_SIGNED = 24;" in gas_text
     assert "const COL_COMPLETED = 25;" in gas_text
@@ -44,7 +44,7 @@ def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
     assert manifest["version"] == "4.12.3"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert "v4.12.3" in html
+    assert "v4.12.4" in html
     assert "bt_gas_version_unlocked" in html
 
     # 測試 set_cloud_gas_version 單一真相源可立刻清除舊版鎖定狀態
@@ -945,10 +945,10 @@ def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, mo
     import app as app_mod_local
     import time as _time
 
-    assert app_mod_local.APP_VERSION == "4.12.3"
-    assert app_mod_local.REQUIRED_GAS_VERSION == "4.12.2"
+    assert app_mod_local.APP_VERSION == "4.12.4"
+    assert app_mod_local.REQUIRED_GAS_VERSION == "4.12.4"
     gs_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "4.12.2";' in gs_src
+    assert 'const GAS_VERSION = "4.12.4";' in gs_src
 
     monkeypatch.setattr("core.paths.get_app_root", lambda: tmp_path)
     monkeypatch.setattr("core.paths.get_config_path", lambda: tmp_path / "config.json")
@@ -980,7 +980,7 @@ def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, mo
     st = LocalStorage(tmp_path / "data" / "booktracker.db")
     assert st.get_kv("sheet_state") is None or True
     st.set_kv("sheet_state", {
-        "version": "4.12.2",
+        "version": "4.12.4",
         "revision": 3,
         "purchased": [
             {
@@ -1160,7 +1160,7 @@ def test_v450_commercial_theme_calendar_mobile_parity_and_signed_badge():
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for marker in (
-        'const GAS_VERSION = "4.12.2";',
+        'const GAS_VERSION = "4.12.4";',
         "function mobileDeleteBook(",
         "series_statuses: seriesStatuses",
         "toggleMobileTheme",
@@ -1204,7 +1204,7 @@ def test_v451_custom_cover_protection_and_fast_commercial_backfill(tmp_path, mon
     dj_ckey = cover_key_for_book(isbn="", book_key="dj::3", title="測試同人本", record_id="bt_d3")
     st.set_kv("custom_cover_keys", [manual_ckey])
     st.set_kv("sheet_state", {
-        "version": "4.12.2",
+        "version": "4.12.4",
         "revision": 10,
         "purchased": [
             {
@@ -1309,7 +1309,7 @@ def test_v460_four_commercial_themes_and_layout_system():
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for marker in (
-        'const GAS_VERSION = "4.12.2";',
+        'const GAS_VERSION = "4.12.4";',
         "html[data-style='eslite']",
         "html[data-style='linear']",
         "html[data-style='bookwalker']",
@@ -1353,7 +1353,7 @@ def test_v470_unified_category_sync_and_multi_field_batch_edit(tmp_path, monkeyp
 
     st = LocalStorage(tmp_path / "data" / "booktracker.db")
     st.set_kv("sheet_state", {
-        "version": "4.12.2",
+        "version": "4.12.4",
         "revision": 20,
         "purchased": [
             {
@@ -1453,7 +1453,7 @@ def test_v470_unified_category_sync_and_multi_field_batch_edit(tmp_path, monkeyp
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for marker in (
-        'const GAS_VERSION = "4.12.2";',
+        'const GAS_VERSION = "4.12.4";',
         "book_category_overrides: bookCatOverrides",
         "series_category_overrides: seriesCatOverrides",
         "parseMobileNoteCat",
@@ -1484,7 +1484,7 @@ def test_v480_tw_bookstores_extension_and_version_decoupling(tmp_path, monkeypat
 
     st = LocalStorage(tmp_path / "data" / "booktracker.db")
     st.set_kv("sheet_state", {
-        "version": "4.12.2",
+        "version": "4.12.4",
         "revision": 30,
         "purchased": [
             {
@@ -1619,7 +1619,7 @@ def test_v490_signed_book_col_and_commercial_affixes(tmp_path, monkeypatch):
     assert f_plain["signed_book"] == "" and f_plain["is_signed"] is False
 
     sheet_seed = {
-        "version": "4.12.2",
+        "version": "4.12.4",
         "revision": 40,
         "purchased": [
             {
@@ -1739,7 +1739,7 @@ def test_v490_signed_book_col_and_commercial_affixes(tmp_path, monkeypatch):
     # 6. 驗證桌面前端與手機端 v4.9.0 關鍵 UI／同步標記
     html_src = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     for marker in (
-        "v4.12.3",
+        "v4.12.4",
         'id="eb-signed-book"',
         'id="be-signed-book"',
         'id="btn-shelf-signed-only"',
@@ -1754,7 +1754,7 @@ def test_v490_signed_book_col_and_commercial_affixes(tmp_path, monkeypatch):
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for marker in (
-        'const GAS_VERSION = "4.12.2";',
+        'const GAS_VERSION = "4.12.4";',
         "const COL_SIGNED = 24;",
         "const COL_COMPLETED = 25;",
         "function normalizeSignedJs_(",
@@ -1863,7 +1863,7 @@ def test_v4100_completed_col_tracked_prune_and_merged_col(tmp_path, monkeypatch)
 
     st = LocalStorage(tmp_path / "data" / "booktracker.db")
     st.set_kv("sheet_state", {
-        "version": "4.12.2",
+        "version": "4.12.4",
         "revision": 50,
         "purchased": [
             {

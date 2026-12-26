@@ -3614,6 +3614,58 @@
       border-color: #d97706;
       color: #92400e;
     }
+    .nb-comp-btn {
+      padding: 4px 8px;
+      border-radius: 7px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-inset);
+      color: var(--muted);
+      font-size: 0.75rem;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all 0.14s;
+    }
+    .nb-comp-btn:hover:not(:disabled) {
+      border-color: #f59e0b;
+      color: #fde68a;
+    }
+    .nb-comp-btn.is-on {
+      border-color: #f59e0b;
+      background: linear-gradient(135deg, rgba(245, 158, 11, 0.3), rgba(217, 119, 6, 0.38));
+      color: #fef3c7;
+    }
+    html[data-theme="light"] .nb-comp-btn {
+      background: #f8fafc;
+      border-color: #cbd5e1;
+      color: #475569;
+    }
+    html[data-theme="light"] .nb-comp-btn:hover:not(:disabled) {
+      background: #fef3c7;
+      border-color: #d97706;
+      color: #92400e;
+    }
+    html[data-theme="light"] .nb-comp-btn.is-on {
+      background: #fef3c7;
+      border-color: #d97706;
+      color: #92400e;
+    }
+    .nb-series-done-banner {
+      display: none;
+      margin-bottom: 10px;
+      padding: 9px 12px;
+      border-radius: 10px;
+      border: 1.5px solid #f59e0b;
+      background: rgba(245, 158, 11, 0.14);
+      color: #fef3c7;
+      font-size: 0.83rem;
+      font-weight: 700;
+    }
+    html[data-theme="light"] .nb-series-done-banner {
+      background: #fffbeb;
+      border-color: #d97706;
+      color: #92400e;
+    }
   </style>
 </head>
 <body>
@@ -3622,7 +3674,7 @@
       <div class="header-top-row">
         <div class="brand" style="margin-bottom:0;">
           📚 BookTracker 追書小幫手
-          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v4.12.3</span>
+          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v4.12.4</span>
         </div>
         <div class="header-actions" style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
           <select id="sel-theme-style" class="theme-style-sel" onchange="setThemeStyle(this.value, true)" title="自由切換 4 套商業級網站視覺風格（自動記憶）">
@@ -5531,7 +5583,7 @@
             <button type="button" id="btn-nb-apply-fmt" class="btn btn-sm btn-primary">⚡ 一鍵套用至全部</button>
           </div>
           <div style="font-size:0.76rem;color:var(--muted);">
-            💡 提示：每列「<strong>新集數</strong>／<strong>新版本</strong>／<strong>新書名</strong>」皆可逐筆微調；若發現重複錄入，可直接點右側 <strong>🗑️ 刪除</strong> 標記（標記後變紅底刪除線，寫入前隨時可點 <strong>↩️ 取消</strong> 反悔，並於步驟 3 進行最終確認）。
+            💡 提示：每列「<strong>新集數</strong>／<strong>新版本</strong>／<strong>新書名</strong>」皆可逐筆微調，並可直接勾選 <strong>🏁 完結</strong>（寫入獨立第 26 欄 <code>Z 完結</code>，步驟 3 亦可最後修正或取消並自動連動追蹤系列為 🏆 已完結）；若發現重複錄入，可點右側 <strong>🗑️ 刪除</strong> 標記。
           </div>
         </div>
 
@@ -5540,11 +5592,12 @@
             <thead>
               <tr>
                 <th style="width:92px;">所屬分頁</th>
-                <th style="width:28%;">原書名（日期／價格／ISBN／備註）</th>
-                <th style="width:96px;">新集數</th>
-                <th style="width:106px;">新版本</th>
+                <th style="width:26%;">原書名（日期／價格／ISBN／備註）</th>
+                <th style="width:92px;">新集數</th>
+                <th style="width:102px;">新版本</th>
                 <th>新書名（可逐字微調）</th>
-                <th style="width:124px;text-align:center;">操作</th>
+                <th style="width:88px;text-align:center;">完結標記</th>
+                <th style="width:120px;text-align:center;">操作</th>
               </tr>
             </thead>
             <tbody id="nb-preview-tbody"></tbody>
@@ -5593,14 +5646,21 @@
               <thead>
                 <tr>
                   <th style="width:96px;">分頁</th>
-                  <th style="width:42%;">原本書名（原集數／版本）</th>
-                  <th style="width:32px;text-align:center;">➜</th>
-                  <th>更新後書名（新集數／版本）</th>
+                  <th style="width:36%;">原本書名（原集數／版本）</th>
+                  <th style="width:28px;text-align:center;">➜</th>
+                  <th>更新後書名（新集數／版本／完結標記）</th>
+                  <th style="width:112px;text-align:center;">最後修正</th>
                 </tr>
               </thead>
               <tbody id="nb-diff-tbody"></tbody>
             </table>
           </div>
+        </div>
+        <div id="nb-series-done-banner" class="nb-series-done-banner">
+          <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;">
+            <input type="checkbox" id="chk-nb-mark-series-completed" checked />
+            <span id="nb-series-done-text">🏆 本批有書籍標記完結：寫入後同步將追蹤系列設為「已完結」（電腦＋手機同步）</span>
+          </label>
         </div>
         <div style="display:flex;flex-wrap:wrap;gap:14px;margin-bottom:12px;font-size:0.83rem;color:#cbd5e1;">
           <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;color:#86efac;">
@@ -12991,6 +13051,8 @@
         const vol = String(b.orig_vol || b.vol_guess || "").trim();
         const ed = String(b.orig_edition || "普通版").trim() || "普通版";
         const newT = master ? _nbBuildTitle(master, vol, ed, b.orig_title, fmt, keepSuf) : b.orig_title;
+        const origComp = String(b.orig_completed || "").trim() === "是";
+        const initComp = origComp || Boolean(b.is_completed);
         return {
           uid: b.uid,
           row_num: b.row_num || 0,
@@ -13000,6 +13062,7 @@
           orig_vol: b.orig_vol,
           orig_edition: b.orig_edition,
           orig_isbn: b.orig_isbn,
+          orig_completed: origComp,
           book_key: b.book_key,
           date: b.date || "",
           purchased_date: b.purchased_date || "",
@@ -13012,24 +13075,39 @@
           new_vol: vol,
           new_edition: ed,
           new_title: newT,
+          new_completed: initComp,
           mark_delete: false,
         };
       });
+      nbWizard._step3SeriesCompUserTouched = false;
       renderNbPreviewTable();
       _nbSetStep(2);
+    }
+
+    function _nbIsRowModified(r) {
+      return Boolean(
+        !r.mark_delete && r.new_title && (
+          r.new_title !== r.orig_title
+          || r.new_vol !== r.orig_vol
+          || r.new_edition !== r.orig_edition
+          || Boolean(r.new_completed) !== Boolean(r.orig_completed)
+        )
+      );
     }
 
     function _nbUpdateStep2NextBtn() {
       const btn = document.getElementById("btn-nb-to-step3");
       if (!btn) return;
       const delCnt = nbWizard.draftRows.filter(r => r.mark_delete).length;
-      const renCnt = nbWizard.draftRows.filter(r => !r.mark_delete && r.new_title && (r.new_title !== r.orig_title || r.new_vol !== r.orig_vol || r.new_edition !== r.orig_edition)).length;
+      const renCnt = nbWizard.draftRows.filter(_nbIsRowModified).length;
+      const compCnt = nbWizard.draftRows.filter(r => !r.mark_delete && r.new_completed).length;
+      const compTag = compCnt > 0 ? `｜🏁 完結 ${compCnt} 本` : "";
       if (delCnt > 0) {
         btn.className = "btn btn-danger";
-        btn.textContent = `🚨 下一步：最終確認（修改 ${renCnt} 本｜🗑️ 刪除 ${delCnt} 本）→`;
+        btn.textContent = `🚨 下一步：最終確認（修改 ${renCnt} 本${compTag}｜🗑️ 刪除 ${delCnt} 本）→`;
       } else {
         btn.className = "btn btn-primary";
-        btn.textContent = `📋 下一步：檢視最終逐筆比對清單（修改 ${renCnt} 本）→`;
+        btn.textContent = `📋 下一步：檢視最終逐筆比對清單（修改 ${renCnt} 本${compTag}）→`;
       }
     }
 
@@ -13057,7 +13135,10 @@
           </td>
           <td><input type="text" class="nb-row-vol" data-idx="${i}" value="${esc(r.new_vol)}" ${isDel ? "disabled" : ""} placeholder="例: 1 / 全" style="width:86px;padding:5px 7px;font-size:0.82rem;" /></td>
           <td><input type="text" class="nb-row-ed" data-idx="${i}" value="${esc(r.new_edition)}" ${isDel ? "disabled" : ""} placeholder="普通版" style="width:96px;padding:5px 7px;font-size:0.82rem;" /></td>
-          <td><input type="text" class="nb-row-title ${!isDel && r.new_title !== r.orig_title ? "nb-changed-input" : ""}" data-idx="${i}" value="${esc(r.new_title)}" ${isDel ? "disabled" : ""} style="width:100%;min-width:220px;padding:5px 8px;font-size:0.84rem;" /></td>
+          <td><input type="text" class="nb-row-title ${!isDel && r.new_title !== r.orig_title ? "nb-changed-input" : ""}" data-idx="${i}" value="${esc(r.new_title)}" ${isDel ? "disabled" : ""} style="width:100%;min-width:200px;padding:5px 8px;font-size:0.84rem;" /></td>
+          <td style="text-align:center;">
+            <button type="button" class="nb-comp-btn ${r.new_completed ? "is-on" : ""}" ${isDel ? "disabled" : ""} title="${r.new_completed ? "已標記為完結卷（點此取消）" : "點此標記為最後一集／完結卷（寫入第 26 欄 Z 完結）"}" onclick="toggleNbRowCompleted(${i})">${r.new_completed ? "🏁 已完結" : "☐ 完結"}</button>
+          </td>
           <td style="text-align:center;">
             <div style="display:flex;gap:4px;justify-content:center;align-items:center;">
               <button type="button" class="btn btn-sm" style="padding:4px 7px;" ${isDel ? "disabled" : ""} title="依主系列名與目前集數重組此列書名" onclick="rebuildNbSingleRow(${i})">↻</button>
@@ -13108,6 +13189,13 @@
       });
       _nbUpdateStep2NextBtn();
     }
+
+    window.toggleNbRowCompleted = (i) => {
+      const row = nbWizard.draftRows[i];
+      if (!row || row.mark_delete) return;
+      row.new_completed = !row.new_completed;
+      renderNbPreviewTable();
+    };
 
     window.toggleNbRowDelete = (i) => {
       const row = nbWizard.draftRows[i];
@@ -13176,16 +13264,91 @@
       }
     }
 
+    function _nbRefreshStep3SeriesDoneBanner() {
+      const banner = document.getElementById("nb-series-done-banner");
+      const chk = document.getElementById("chk-nb-mark-series-completed");
+      const txt = document.getElementById("nb-series-done-text");
+      if (!banner || !chk) return;
+      const compRows = nbWizard.draftRows.filter(r => !r.mark_delete && r.new_completed);
+      const master = (document.getElementById("nb-master-series")?.value || "").trim()
+        || (compRows[0] && (nbWizard.byUid[compRows[0].uid]?.parsed_series || ""))
+        || "";
+      if (compRows.length > 0 && master) {
+        banner.style.display = "block";
+        if (!nbWizard._step3SeriesCompUserTouched) chk.checked = true;
+        if (txt) {
+          txt.textContent = `🏆 偵測到本批有 ${compRows.length} 冊標記完結：寫入後同步將系列「${master}」追蹤狀態設為「已完結」（電腦＋手機同步）`;
+        }
+      } else {
+        banner.style.display = "none";
+        chk.checked = false;
+      }
+    }
+
+    function _nbRenderStep3DiffTable() {
+      const changed = nbWizard.draftRows.filter(_nbIsRowModified);
+      nbWizard.diffRows = changed;
+      const renSec = document.getElementById("nb-rename-section");
+      if (changed.length > 0) {
+        renSec.style.display = "block";
+        const purCnt = changed.filter(r => r.sheet_type === "purchased").length;
+        const wlCnt = changed.length - purCnt;
+        const compCnt = changed.filter(r => r.new_completed).length;
+        document.getElementById("nb-diff-summary").innerHTML =
+          `✏️ 準備修改 <strong>${changed.length} 本</strong> 書籍名稱／集數／完結狀態（📚 已購買 <strong>${purCnt} 本</strong>${wlCnt ? ` ＋ 🛒 待購買 <strong>${wlCnt} 本</strong>` : ""}${compCnt ? ` ｜ 🏁 含完結 <strong>${compCnt} 本</strong>` : ""}）。請逐筆核對（可於最右側即時修正或取消完結標記）：`;
+        document.getElementById("nb-diff-tbody").innerHTML = changed.map(r => {
+          let compBadge = "";
+          if (r.new_completed && !r.orig_completed) {
+            compBadge = ` <span class="badge badge-amber">🏁 新增完結標記</span>`;
+          } else if (r.new_completed) {
+            compBadge = ` <span class="badge badge-amber">🏁 已完結</span>`;
+          } else if (r.orig_completed && !r.new_completed) {
+            compBadge = ` <span class="badge badge-red">↩️ 取消完結標記</span>`;
+          }
+          const uidEsc = esc(r.uid).replace(/'/g, "\\'");
+          return `
+          <tr>
+            <td>${_nbSheetBadgeHtml(r.sheet_type)}</td>
+            <td class="wrap" style="font-size:0.82rem;color:#cbd5e1;">
+              <div style="text-decoration:${r.new_title !== r.orig_title ? "line-through" : "none"};opacity:0.85;">${esc(r.orig_title)}</div>
+              <div style="font-size:0.74rem;color:var(--muted);">集數：<code>${esc(r.orig_vol || "空")}</code>｜版本：${esc(r.orig_edition || "普通版")}${r.orig_completed ? "｜原：🏁 完結" : ""}</div>
+            </td>
+            <td style="text-align:center;color:#4ade80;font-weight:900;">➜</td>
+            <td class="wrap" style="font-size:0.84rem;">
+              <div style="font-weight:800;color:#86efac;">${esc(r.new_title)}${compBadge}</div>
+              <div style="font-size:0.74rem;color:#fde68a;">集數：<code>${esc(r.new_vol || "空")}</code>${r.new_vol !== r.orig_vol ? " ✨" : ""}｜版本：${esc(r.new_edition || "普通版")}${r.new_edition !== r.orig_edition ? " ✨" : ""}</div>
+            </td>
+            <td style="text-align:center;">
+              <button type="button" class="nb-comp-btn ${r.new_completed ? "is-on" : ""}" onclick="toggleNbStep3Completed('${uidEsc}')" title="${r.new_completed ? "點此立即取消這本書的完結標記" : "點此立即補標這本書為完結卷"}">${r.new_completed ? "↩️ 取消完結" : "🏁 補標完結"}</button>
+            </td>
+          </tr>
+          `;
+        }).join("");
+      } else {
+        renSec.style.display = "none";
+      }
+      _nbRefreshStep3SeriesDoneBanner();
+      _nbRefreshCommitBtnState();
+    }
+
+    window.toggleNbStep3Completed = (uid) => {
+      const row = nbWizard.draftRows.find(r => r.uid === uid && !r.mark_delete);
+      if (!row) return;
+      row.new_completed = !row.new_completed;
+      renderNbPreviewTable();
+      _nbRenderStep3DiffTable();
+      showToast(row.new_completed ? `🏁 已補標完結：《${row.new_title}》` : `↩️ 已取消完結標記：《${row.new_title}》`);
+    };
+
     function enterNbStep3() {
       const toDelete = nbWizard.draftRows.filter(r => r.mark_delete);
-      const changed = nbWizard.draftRows.filter(r =>
-        !r.mark_delete && r.new_title && (r.new_title !== r.orig_title || r.new_vol !== r.orig_vol || r.new_edition !== r.orig_edition)
-      );
+      const changed = nbWizard.draftRows.filter(_nbIsRowModified);
       if (!changed.length && !toDelete.length) {
-        return showToast("目前沒有任何書名／集數修改，也沒有標記刪除的書籍，請先在步驟 2 調整", true);
+        return showToast("目前沒有任何書名／集數／完結修改，也沒有標記刪除的書籍，請先在步驟 2 調整", true);
       }
       nbWizard.diffRows = changed;
       nbWizard.deleteRows = toDelete;
+      nbWizard._step3SeriesCompUserTouched = false;
 
       // 1. 醒目紅框刪除警告專區（第 2 道防呆）
       const delBox = document.getElementById("nb-del-warning-box");
@@ -13214,33 +13377,8 @@
         delBox.style.display = "none";
       }
 
-      // 2. 書名／集數修改明細（與刪除區完全分開）
-      const renSec = document.getElementById("nb-rename-section");
-      if (changed.length > 0) {
-        renSec.style.display = "block";
-        const purCnt = changed.filter(r => r.sheet_type === "purchased").length;
-        const wlCnt = changed.length - purCnt;
-        document.getElementById("nb-diff-summary").innerHTML =
-          `✏️ 準備修改 <strong>${changed.length} 本</strong> 書籍名稱／集數（📚 已購買 <strong>${purCnt} 本</strong>${wlCnt ? ` ＋ 🛒 待購買 <strong>${wlCnt} 本</strong>` : ""}）。請逐筆核對以下「原名稱 ➜ 新名稱」：`;
-        document.getElementById("nb-diff-tbody").innerHTML = changed.map(r => `
-          <tr>
-            <td>${_nbSheetBadgeHtml(r.sheet_type)}</td>
-            <td class="wrap" style="font-size:0.82rem;color:#cbd5e1;">
-              <div style="text-decoration:${r.new_title !== r.orig_title ? "line-through" : "none"};opacity:0.85;">${esc(r.orig_title)}</div>
-              <div style="font-size:0.74rem;color:var(--muted);">集數：<code>${esc(r.orig_vol || "空")}</code>｜版本：${esc(r.orig_edition || "普通版")}</div>
-            </td>
-            <td style="text-align:center;color:#4ade80;font-weight:900;">➜</td>
-            <td class="wrap" style="font-size:0.84rem;">
-              <div style="font-weight:800;color:#86efac;">${esc(r.new_title)}</div>
-              <div style="font-size:0.74rem;color:#fde68a;">集數：<code>${esc(r.new_vol || "空")}</code>${r.new_vol !== r.orig_vol ? " ✨" : ""}｜版本：${esc(r.new_edition || "普通版")}${r.new_edition !== r.orig_edition ? " ✨" : ""}</div>
-            </td>
-          </tr>
-        `).join("");
-      } else {
-        renSec.style.display = "none";
-      }
-
-      _nbRefreshCommitBtnState();
+      // 2. 書名／集數／完結修改明細（含即時修正與連動追蹤系列完結）
+      _nbRenderStep3DiffTable();
       _nbSetStep(3);
     }
 
@@ -13312,6 +13450,9 @@
     document.getElementById("btn-nb-to-step3")?.addEventListener("click", enterNbStep3);
     document.getElementById("btn-nb-back2")?.addEventListener("click", () => _nbSetStep(2));
     document.getElementById("chk-nb-confirm-delete")?.addEventListener("change", _nbRefreshCommitBtnState);
+    document.getElementById("chk-nb-mark-series-completed")?.addEventListener("change", () => {
+      nbWizard._step3SeriesCompUserTouched = true;
+    });
     document.getElementById("btn-nb-commit")?.addEventListener("click", async () => {
       const renCnt = nbWizard.diffRows.length;
       const delCnt = nbWizard.deleteRows.length;
@@ -13354,6 +13495,7 @@
               new_volume_label: r.new_vol,
               new_edition: r.new_edition,
               new_series: masterSeriesVal,
+              completed_book: r.new_completed ? "是" : "",
             })),
             delete_items: nbWizard.deleteRows.map(r => ({
               sheet_type: r.sheet_type,
@@ -13367,9 +13509,12 @@
             })),
             cleanup_aliases: document.getElementById("chk-nb-cleanup-aliases")?.checked !== false,
             sync_tracked: document.getElementById("chk-nb-sync-tracked")?.checked !== false,
+            mark_series_completed: Boolean(document.getElementById("chk-nb-mark-series-completed")?.checked),
+            completed_series_name: masterSeriesVal,
           }),
         });
         if (state.config && res.series_aliases) state.config.series_aliases = res.series_aliases;
+        if (state.config && res.series_statuses) state.config.series_statuses = res.series_statuses;
         // v4.2.0：若勾選「寫入完成後自動標記群組為已整理」，批次將本次所整理群組加入未來忽略清單
         let autoIgnoredCnt = 0;
         if (document.getElementById("chk-nb-auto-ignore-done")?.checked) {
@@ -13400,6 +13545,7 @@
         if (res.updated) parts.push(`更新 ${res.updated} 本`);
         if (res.deleted) parts.push(`永久刪除 ${res.deleted} 本`);
         if (cleanCnt) parts.push(`清除 ${cleanCnt} 條冗餘別名`);
+        if (res.marked_series_completed) parts.push(`系列「${res.marked_series_completed}」已設為 🏆 已完結`);
         if (autoIgnoredCnt) parts.push(`已自動標記 ${autoIgnoredCnt} 組整理完畢`);
         showToast(`✅ 整理完成！${parts.join("、")}，追蹤系列現為 ${res.tracked_count} 個！`);
         await loadCachedSheetState();

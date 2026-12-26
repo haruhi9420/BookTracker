@@ -122,7 +122,7 @@ def test_extension_popup_simplified_and_versions_synced():
         assert removed_id not in popup_html
 
     gas_src = (REPO_ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "4.12.2";' in gas_src
+    assert 'const GAS_VERSION = "4.12.4";' in gas_src
     assert "custom_shelf_categories" in gas_src
     assert 'kind === "append_wishlist"' in gas_src
     assert "toggleMobileDrawerSort" in gas_src
@@ -147,7 +147,7 @@ def test_v4121_sync_compat_and_backoff_guards(tmp_path):
     # 2. 驗證雲端拒絕整批 op 時，不再 1.5s 無限空轉，而是記錄錯誤並退避
     class _RejectGas:
         def is_configured(self): return True
-        def check_revision(self): return {"ok": True, "version": "4.12.2", "revision": 10}
+        def check_revision(self): return {"ok": True, "version": "4.12.4", "revision": 10}
         def apply_sync_batch(self, send_ops, source="desktop"):
             return {"ok": True, "applied": 0, "results": [{"op_id": o["op_id"], "ok": False, "error": "模擬雲端拒絕"} for o in send_ops]}
 
@@ -155,7 +155,7 @@ def test_v4121_sync_compat_and_backoff_guards(tmp_path):
         storage=st,
         gas_factory=lambda: _RejectGas(),
         cfg_loader=lambda: {"local_first": {"enabled": True, "debounce_sec": 3}},
-        expected_gas_version="4.12.2",
+        expected_gas_version="4.12.4",
     )
     eng.enqueue({"op_id": "op_bad", "op": "upsert", "sheet_type": "ebook", "books": [{"title": "測試書"}]})
     res = eng.flush_now()
@@ -170,7 +170,7 @@ def test_v4121_sync_compat_and_backoff_guards(tmp_path):
 def test_v4121_desktop_drawer_sort_and_styles():
     html = (REPO_ROOT / "web" / "index.html").read_text(encoding="utf-8")
     for token in (
-        "v4.12.3",
+        "v4.12.4",
         "toggleShelfSeriesDrawerSort",
         "_parseShelfVolSortKey",
         "ssm-custom-cat-btns",
