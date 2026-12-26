@@ -115,14 +115,14 @@ def test_custom_categories_api_add_update_delete(tmp_path, monkeypatch):
 
 def test_extension_popup_simplified_and_versions_synced():
     manifest = json.loads((REPO_ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "4.12.0"
+    assert manifest["version"] == "4.12.2"
 
     popup_html = (REPO_ROOT / "browser_extension" / "popup.html").read_text(encoding="utf-8")
     for removed_id in ("btn-open-books-ln", "btn-open-books-mg", "btn-open-ui"):
         assert removed_id not in popup_html
 
     gas_src = (REPO_ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "4.12.1";' in gas_src
+    assert 'const GAS_VERSION = "4.12.2";' in gas_src
     assert "custom_shelf_categories" in gas_src
     assert 'kind === "append_wishlist"' in gas_src
     assert "toggleMobileDrawerSort" in gas_src
@@ -147,7 +147,7 @@ def test_v4121_sync_compat_and_backoff_guards(tmp_path):
     # 2. 驗證雲端拒絕整批 op 時，不再 1.5s 無限空轉，而是記錄錯誤並退避
     class _RejectGas:
         def is_configured(self): return True
-        def check_revision(self): return {"ok": True, "version": "4.12.1", "revision": 10}
+        def check_revision(self): return {"ok": True, "version": "4.12.2", "revision": 10}
         def apply_sync_batch(self, send_ops, source="desktop"):
             return {"ok": True, "applied": 0, "results": [{"op_id": o["op_id"], "ok": False, "error": "模擬雲端拒絕"} for o in send_ops]}
 
@@ -155,7 +155,7 @@ def test_v4121_sync_compat_and_backoff_guards(tmp_path):
         storage=st,
         gas_factory=lambda: _RejectGas(),
         cfg_loader=lambda: {"local_first": {"enabled": True, "debounce_sec": 3}},
-        expected_gas_version="4.12.1",
+        expected_gas_version="4.12.2",
     )
     eng.enqueue({"op_id": "op_bad", "op": "upsert", "sheet_type": "ebook", "books": [{"title": "測試書"}]})
     res = eng.flush_now()
@@ -170,7 +170,7 @@ def test_v4121_sync_compat_and_backoff_guards(tmp_path):
 def test_v4121_desktop_drawer_sort_and_styles():
     html = (REPO_ROOT / "web" / "index.html").read_text(encoding="utf-8")
     for token in (
-        "v4.12.1",
+        "v4.12.2",
         "toggleShelfSeriesDrawerSort",
         "_parseShelfVolSortKey",
         "ssm-custom-cat-btns",

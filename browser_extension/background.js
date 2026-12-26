@@ -790,11 +790,120 @@ async function syncBooksComNewbooksFromBrowser() {
     };
   }
 
-  return await callLocalApi("/api/books/ingest_store_newbooks", "POST", {
+  const ingestRes = await callLocalApi("/api/books/ingest_store_newbooks", "POST", {
     store: "博客來",
     store_id: "books",
     items: allItems,
   });
+  // 順手補完來自 Discord 速報但缺詳細資訊的博客來商品頁（不阻塞主回應失敗）
+  try {
+    await enrichPendingBooksComFromBrowser(10);
+  } catch (_) {}
+  return ingestRes;
+}
+
+function parseBooksComProductHtmlBg(html, url) {
+  const out = { url, ok: true, isbn: "", author: "", publisher: "", publish_date: "", list_price: "", sale_price: "", image_url: "" };
+  const s = String(html || "");
+  if (!s) return { url, ok: false };
+  // 1. JSON-LD (schema.org/Book)
+  const ldRe = /<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+  let m;
+  while ((m = ldRe.exec(s)) !== null) {
+    try {
+      const obj = JSON.parse(m[1].trim());
+      const arr = Array.isArray(obj) ? obj : [obj];
+      for (const node of arr) {
+        if (!node || typeof node !== "object") continue;
+        if (!out.isbn && (node.isbn || node.gtin13)) {
+          const digits = String(node.isbn || node.gtin13).replace(/[^0-9Xx]/g, "");
+          if (digits.length === 13 || digits.length === 10) out.isbn = digits;
+        }
+        if (!out.author && node.author) {
+          if (Array.isArray(node.author)) out.author = node.author.map(a => (a && a.name) || a).filter(Boolean).join(" / ");
+          else if (typeof node.author === "object" && node.author.name) out.author = String(node.author.name);
+          else if (typeof node.author === "string") out.author = node.author;
+        }
+        if (!out.publisher && node.publisher) {
+          out.publisher = (typeof node.publisher === "object" && node.publisher.name) ? String(node.publisher.name) : String(node.publisher);
+        }
+        if (!out.publish_date && node.datePublished) {
+          const dm = String(node.datePublished).match(/(20\d{2}|19\d{2})[-/](\d{1,2})[-/](\d{1,2})/);
+          if (dm) out.publish_date = `${dm[1]}-${dm[2].padStart(2, "0")}-${dm[3].padStart(2, "0")}`;
+        }
+        if (!out.image_url && node.image) {
+          const im = Array.isArray(node.image) ? node.image[0] : node.image;
+          if (typeof im === "string" && im.startsWith("http")) out.image_url = im;
+        }
+        if (node.offers) {
+          const off = Array.isArray(node.offers) ? node.offers[0] : node.offers;
+          if (off && off.price && !out.sale_price) out.sale_price = String(off.price).replace(/[^\d]/g, "");
+        }
+      }
+    } catch (_) {}
+  }
+  // 2. HTML 書目欄位補齊
+  if (!out.isbn) {
+    const im = s.match(/ISBN(?:13)?\s*[：:]\s*([0-9\-]{10,17})/i);
+    if (im) out.isbn = im[1].replace(/[^0-9Xx]/g, "");
+  }
+  if (!out.publisher) {
+    const pm = s.match(/出版社\s*[：:]\s*(?:<[^>]+>)*\s*([^<\r\n]+)/i);
+    if (pm) out.publisher = _stripHtmlTagsBg(pm[1]).trim();
+  }
+  if (!out.publish_date) {
+    const dm = s.match(/出版日期\s*[：:]\s*(20\d{2}|19\d{2})[/-](\d{1,2})[/-](\d{1,2})/i);
+    if (dm) out.publish_date = `${dm[1]}-${dm[2].padStart(2, "0")}-${dm[3].padStart(2, "0")}`;
+  }
+  if (!out.list_price) {
+    const lpm = s.match(/定價\s*[：:]\s*(?:<[^>]+>)*\s*(\d{2,5})\s*元/i);
+    if (lpm) out.list_price = lpm[1];
+  }
+  if (!out.sale_price) {
+    const spm = s.match(/優惠價\s*[：:]\s*(?:<[^>]+>)*\s*(?:\d+\s*折\s*)?(?:<[^>]+>)*\s*(\d{2,5})\s*元/i);
+    if (spm) out.sale_price = spm[1];
+  }
+  if (!out.image_url) {
+    const ogm = s.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i);
+    if (ogm && ogm[1].startsWith("http")) out.image_url = ogm[1].replace(/&amp;/g, "&");
+  }
+  return out;
+}
+
+let _booksEnrichRunning = false;
+async function enrichPendingBooksComFromBrowser(maxItems = 6) {
+  if (_booksEnrichRunning) return { ok: true, busy: true };
+  _booksEnrichRunning = true;
+  try {
+    const pend = await callLocalApi(`/api/books/ext_pending_enrich?limit=${maxItems}`, "GET");
+    const items = (pend && pend.ok && Array.isArray(pend.items)) ? pend.items : [];
+    if (!items.length) return { ok: true, enriched: 0 };
+    const results = [];
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (!it || !it.url) continue;
+      try {
+        const resp = await fetch(it.url, { credentials: "include" });
+        if (resp.status === 403 || resp.headers.get("cf-mitigated")) break;
+        if (!resp.ok) {
+          results.push({ url: it.url, ok: false });
+          continue;
+        }
+        const html = await resp.text();
+        if (/Just a moment|cf-browser-verification|challenge-platform/i.test(html.slice(0, 4000))) break;
+        const parsed = parseBooksComProductHtmlBg(html, it.url);
+        parsed.book_key = it.book_key || "";
+        results.push(parsed);
+      } catch (_) {}
+      if (i + 1 < items.length) {
+        await new Promise((r) => setTimeout(r, 1100));
+      }
+    }
+    if (!results.length) return { ok: true, enriched: 0 };
+    return await callLocalApi("/api/books/ext_apply_enrich", "POST", { items: results });
+  } finally {
+    _booksEnrichRunning = false;
+  }
 }
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -810,9 +919,10 @@ chrome.runtime.onStartup.addListener(() => {
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === "bt_doujin_idle_crawl") {
-    // v4.8.0：每次例行喚醒順便輕量報到版本號（即使瀏覽器比 BookTracker.exe 早開也能自動轉綠燈，不再誤跳黃條）
+    // v4.8.0 / v4.12.2：例行喚醒順便報到版本號、巡檢同人社團，並溫和補完 Discord 速報博客來缺欄位詳情
     callLocalApi("/api/doujin/ping", "GET").catch(() => null);
     runOneIdleCrawlStep();
+    enrichPendingBooksComFromBrowser(6).catch(() => null);
   } else if (alarm.name === "bt_audit_keepalive") {
     runAuditBackgroundLoop();
   }

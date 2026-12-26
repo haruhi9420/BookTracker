@@ -131,10 +131,10 @@ from core.storage import LocalStorage
 from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible, is_gas_version_exact_match
 from core.tray import start_system_tray
 
-APP_VERSION = "4.12.1"
+APP_VERSION = "4.12.2"
 # 嚴格所需最新雲端 GAS 版號（獨立於 APP_VERSION：僅在 gas/Code.gs 實際有改動時才進版；
 # 兩端各自維持最新代號即可安全放行，不強迫未改 Code.gs 時也要同版號重貼！）
-REQUIRED_GAS_VERSION = "4.12.1"
+REQUIRED_GAS_VERSION = "4.12.2"
 
 # 背景長任務狀態（例如批量補齊舊書資訊）
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -349,6 +349,8 @@ def create_app() -> Flask:
     @app.route("/api/books/ingest_store_newbooks", methods=["OPTIONS"])
     @app.route("/api/books/ext_match", methods=["OPTIONS"])
     @app.route("/api/books/ext_quick_add", methods=["OPTIONS"])
+    @app.route("/api/books/ext_pending_enrich", methods=["OPTIONS"])
+    @app.route("/api/books/ext_apply_enrich", methods=["OPTIONS"])
     def _bw_cors_preflight():
         return Response(status=204)
 
@@ -1305,6 +1307,12 @@ def create_app() -> Flask:
                     "warning": sc.load_error or "已停用",
                 })
                 continue
+            # v4.12.2：若 Discord 速報尚未設定 Bot Token 或頻道 ID，靜默跳過不跳警示
+            if sc.store_id == "discord_books":
+                _dtok = str(cfg.get("discord_bot_token") or "").strip()
+                _dchs = [str(x).strip() for x in (cfg.get("discord_channel_ids") or []) if str(x).strip()]
+                if not _dtok or not _dchs:
+                    continue
             if sc.load_error or not sc.module:
                 logger.error("抓書", f"scraper.{sc.store_id}.load_error", f"外部模組 {sc.store_name} 載入失敗", str(sc.load_error or ""))
                 store_reports.append({
@@ -1429,14 +1437,72 @@ def create_app() -> Flask:
         if discord_need_isbn > 0:
             logger.info("Discord", "discord.isbn_enrich.done", f"Discord 博客來新書跨店反查 ISBN：{discord_got_isbn}/{discord_need_isbn} 本成功補齊")
 
-        # v4.0.0 單店失敗保留舊快取 ＋ 全站 0 筆防洗白保護
+        # v4.0.0 / v4.12.2 單店失敗保留舊快取 ＋ 博客來多來源（直爬／Discord 速報／瀏覽器套件）合併為單一書源
         prev_latest = storage.get_kv("latest_fetch") or {}
         prev_books = list(prev_latest.get("books") or [])
+        ext_books_meta = storage.get_kv("ext_books_sync_meta") or {}
+        ext_books_count = int(ext_books_meta.get("count") or 0)
+        ext_books_at = str(ext_books_meta.get("synced_at") or "").strip()
+        ext_books_recent = False
+        if ext_books_at and ext_books_count > 0:
+            try:
+                dt_ext = datetime.strptime(ext_books_at[:19], "%Y-%m-%d %H:%M:%S")
+                ext_books_recent = (datetime.now() - dt_ext).total_seconds() <= 72 * 3600
+            except Exception:
+                ext_books_recent = False
+
+        # 先把上一次瀏覽器套件同步到的博客來新書（72 小時內）一併併入，確保新書列表不會被重抓洗掉
+        if prev_books:
+            prev_books_bkl = [b for b in prev_books if str(b.get("store") or "") == "博客來"]
+            cur_bkl_count = sum(1 for x in raw_items if x.store == "博客來")
+            if prev_books_bkl and (ext_books_recent or cur_bkl_count == 0):
+                raw_items.extend(
+                    BookItem.from_raw(
+                        b,
+                        default_store="博客來",
+                        physical_publishers=phys_pubs,
+                        ebook_publishers=ebook_pubs,
+                        default_target_sheet=def_target,
+                    )
+                    for b in prev_books_bkl
+                )
+
+        # 合併 store_reports 中的 books 與 discord_books 為單一「博客來」書源：任一管道（直爬／Discord／套件）有資料即綠燈！
+        bkl_reps = [r for r in store_reports if r.get("store_id") in ("books", "discord_books")]
+        non_bkl_reps = [r for r in store_reports if r.get("store_id") not in ("books", "discord_books")]
+        if bkl_reps:
+            direct_rep = next((r for r in bkl_reps if r.get("store_id") == "books"), None)
+            discord_rep = next((r for r in bkl_reps if r.get("store_id") == "discord_books"), None)
+            direct_cnt = int((direct_rep or {}).get("count") or 0)
+            discord_cnt = int((discord_rep or {}).get("count") or 0)
+            total_bkl_raw = sum(1 for x in raw_items if x.store == "博客來")
+            sources_used: List[str] = []
+            if direct_cnt > 0:
+                sources_used.append(f"直爬 {direct_cnt}")
+            if discord_cnt > 0:
+                sources_used.append(f"Discord 速報 {discord_cnt}")
+            if ext_books_recent:
+                sources_used.append(f"瀏覽器套件 {ext_books_count}")
+            if sources_used or total_bkl_raw > 0:
+                desc_note = "＋".join(sources_used) if sources_used else f"沿用近期同步 {total_bkl_raw} 筆"
+                merged_bkl = {
+                    "store_id": "books",
+                    "store_name": "博客來",
+                    "status": "ok",
+                    "count": max(total_bkl_raw, direct_cnt + discord_cnt),
+                    "warning": f"已整合：{desc_note}",
+                }
+            elif direct_rep and direct_rep.get("status") == "disabled" and (not discord_rep or discord_rep.get("status") == "disabled"):
+                merged_bkl = direct_rep
+            else:
+                merged_bkl = direct_rep or discord_rep
+            store_reports = [merged_bkl] + non_bkl_reps
+
         if prev_books:
             failed_store_names = {
                 r["store_name"]
                 for r in store_reports
-                if r.get("status") == "error" or (r.get("status") != "disabled" and int(r.get("count") or 0) == 0)
+                if r.get("store_name") != "博客來" and (r.get("status") == "error" or (r.get("status") != "disabled" and int(r.get("count") or 0) == 0))
             }
             if failed_store_names:
                 fallback_items = [
@@ -7660,6 +7726,44 @@ def create_app() -> Flask:
             "touched_books": touched_books,
         })
 
+    @app.route("/api/books/series_cover", methods=["POST"])
+    def api_books_series_cover():
+        """v4.12.2：設定或清除書架套書的「自訂代表封面」（從系列內指定某一本書當代表封面，電腦＋手機同步）。"""
+        data = request.get_json(force=True) or {}
+        series_name = str(data.get("series_name") or "").strip()
+        if not series_name:
+            return jsonify({"ok": False, "error": "缺少系列名稱"}), 400
+        clear_flag = bool(data.get("clear", False))
+        cfg = load_config()
+        sco = dict(cfg.get("series_cover_overrides") or {})
+        if clear_flag:
+            sco.pop(series_name, None)
+            logger.info("書架", "books.series_cover.clear", f"↩️ 已清除《{series_name}》自訂系列封面（恢復自動）")
+        else:
+            book_uid = str(data.get("book_uid") or "").strip()
+            cover_key = str(data.get("cover_key") or "").strip()
+            cover_url = sanitize_melonbooks_cover_url(str(data.get("cover_url") or "").strip())
+            if not (book_uid or cover_key or cover_url):
+                return jsonify({"ok": False, "error": "缺少指定的書籍識別碼或封面資訊"}), 400
+            sco[series_name] = {
+                "book_uid": book_uid,
+                "cover_key": cover_key,
+                "cover_url": cover_url if cover_url.startswith(("http://", "https://")) else "",
+            }
+            logger.success("書架", "books.series_cover.set", f"⭐ 已設定《{series_name}》系列代表封面")
+        saved = save_config({"series_cover_overrides": sco})
+        if get_gas().is_configured():
+            def _bg_sync_sco(sc=saved):
+                try:
+                    get_gas().save_settings_backup(export_portable_rules(sc))
+                except Exception:
+                    pass
+            threading.Thread(target=_bg_sync_sco, daemon=True).start()
+        return jsonify({
+            "ok": True,
+            "series_cover_overrides": saved.get("series_cover_overrides") or {},
+        })
+
     @app.route("/api/covers/override", methods=["POST"])
     def api_cover_override():
         """
@@ -7874,7 +7978,7 @@ def create_app() -> Flask:
         by_pid_img: Dict[str, str] = {}
 
         try:
-            with storage._connect() as con:
+            with storage._conn() as con:
                 for bk_row, meta_j in con.execute("SELECT book_key, metadata_json FROM enrich_cache WHERE found=1").fetchall():
                     try:
                         m = json.loads(meta_j or "{}")
@@ -10660,7 +10764,7 @@ def create_app() -> Flask:
             r["blacklist_reasons"] = bl_reasons
         reannotated = book_dicts
 
-        reps = [r for r in (latest.get("reports") or []) if isinstance(r, dict) and r.get("store_id") != store_id]
+        reps = [r for r in (latest.get("reports") or []) if isinstance(r, dict) and r.get("store_id") not in (store_id, "discord_books" if store_id == "books" else "")]
         reps.append({
             "store_id": store_id,
             "store_name": store_name,
@@ -10668,6 +10772,11 @@ def create_app() -> Flask:
             "count": len(new_items),
             "warning": f"透過瀏覽器套件同步（{datetime.now().strftime('%H:%M')}）",
         })
+        if store_id == "books":
+            storage.set_kv("ext_books_sync_meta", {
+                "count": len(new_items),
+                "synced_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            })
         latest["books"] = reannotated
         latest["reports"] = reps
         latest["deduped_count"] = len(reannotated)
@@ -10689,6 +10798,146 @@ def create_app() -> Flask:
             "added": added_net,
             "total_books": len(reannotated),
         })
+
+    @app.route("/api/books/ext_pending_enrich", methods=["GET"])
+    def api_books_ext_pending_enrich():
+        """v4.12.2：回傳來自 Discord 速報（或博客來來源）且缺漏詳細資訊的博客來商品連結清單，交由瀏覽器伴侶套件背景補完。"""
+        limit = max(1, min(30, int(request.args.get("limit", "12") or 12)))
+        latest = storage.get_kv("latest_fetch") or {}
+        books = list(latest.get("books") or [])
+        attempted = dict(storage.get_kv("ext_books_enrich_attempted") or {})
+        now_ts = time.time()
+        # 24 小時前已嘗試過者自動過期可重試
+        attempted = {u: ts for u, ts in attempted.items() if isinstance(ts, (int, float)) and (now_ts - ts) < 86400}
+
+        pending: List[Dict[str, Any]] = []
+        seen_urls: set = set()
+        for b in books:
+            if not isinstance(b, dict):
+                continue
+            url = str(b.get("url") or "").strip().split("?")[0]
+            if not url or "books.com.tw/products/" not in url.lower():
+                continue
+            if url in seen_urls or url in attempted:
+                continue
+            missing_isbn = not normalize_isbn(str(b.get("isbn") or ""))
+            missing_author = not str(b.get("author") or "").strip()
+            missing_pub = not str(b.get("publisher") or "").strip()
+            missing_date = not str(b.get("publish_date") or "").strip()
+            missing_img = not str(b.get("image_url") or "").strip() or is_placeholder_cover(str(b.get("image_url") or ""))
+            missing_price = not b.get("list_price")
+            is_discord_src = bool(b.get("from_discord")) or str(b.get("store") or "") == "博客來"
+            if is_discord_src and (missing_isbn or missing_author or missing_pub or missing_date or missing_img or missing_price):
+                seen_urls.add(url)
+                pending.append({
+                    "url": url,
+                    "book_key": str(b.get("book_key") or ""),
+                    "title": str(b.get("title") or ""),
+                })
+                if len(pending) >= limit:
+                    break
+        return jsonify({"ok": True, "items": pending, "count": len(pending)})
+
+    @app.route("/api/books/ext_apply_enrich", methods=["POST"])
+    def api_books_ext_apply_enrich():
+        """v4.12.2：接收瀏覽器伴侶套件從博客來商品頁解析回來的完整詳細書目，就地補全每日新書（含 Discord 速報）並寫入快取。"""
+        data = request.get_json(force=True) or {}
+        items = data.get("items") if isinstance(data.get("items"), list) else []
+        if not items:
+            return jsonify({"ok": False, "error": "沒有可補完的書目項目"}), 400
+
+        latest = dict(storage.get_kv("latest_fetch") or {})
+        books = list(latest.get("books") or [])
+        attempted = dict(storage.get_kv("ext_books_enrich_attempted") or {})
+        now_ts = time.time()
+
+        by_url: Dict[str, Dict[str, Any]] = {}
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            u = str(it.get("url") or "").strip().split("?")[0]
+            if not u:
+                continue
+            attempted[u] = now_ts
+            if it.get("ok") is False:
+                continue
+            by_url[u] = it
+
+        enriched_cnt = 0
+        updated_books_for_cov: List[Dict[str, Any]] = []
+        for b in books:
+            if not isinstance(b, dict):
+                continue
+            u = str(b.get("url") or "").strip().split("?")[0]
+            patch = by_url.get(u)
+            if not patch:
+                continue
+            changed = False
+            isbn_new = normalize_isbn(str(patch.get("isbn") or ""))
+            if isbn_new and not normalize_isbn(str(b.get("isbn") or "")):
+                b["isbn"] = isbn_new
+                changed = True
+            auth_new = str(patch.get("author") or "").strip()
+            if auth_new and not str(b.get("author") or "").strip():
+                b["author"] = auth_new
+                changed = True
+            pub_new = normalize_publisher(str(patch.get("publisher") or "").strip())
+            if pub_new and not str(b.get("publisher") or "").strip():
+                b["publisher"] = pub_new
+                changed = True
+            date_new = str(patch.get("publish_date") or "").strip().replace("/", "-")[:10]
+            if re.match(r"^\d{4}-\d{2}-\d{2}$", date_new) and not str(b.get("publish_date") or "").strip():
+                b["publish_date"] = date_new
+                changed = True
+            lp_new = patch.get("list_price")
+            if lp_new and not b.get("list_price"):
+                try:
+                    b["list_price"] = int(float(lp_new))
+                    changed = True
+                except Exception:
+                    pass
+            sp_new = patch.get("sale_price")
+            if sp_new and not b.get("sale_price"):
+                try:
+                    b["sale_price"] = int(float(sp_new))
+                    changed = True
+                except Exception:
+                    pass
+            img_new = str(patch.get("image_url") or "").strip()
+            if img_new and img_new.startswith("http") and (not str(b.get("image_url") or "").strip() or is_placeholder_cover(str(b.get("image_url") or ""))):
+                b["image_url"] = img_new
+                changed = True
+            if changed:
+                enriched_cnt += 1
+                updated_books_for_cov.append(b)
+                bk = str(b.get("book_key") or "").strip()
+                if bk:
+                    try:
+                        storage.set_enrich_cache(bk, {
+                            "isbn": b.get("isbn", ""),
+                            "author": b.get("author", ""),
+                            "publisher": b.get("publisher", ""),
+                            "publish_date": b.get("publish_date", ""),
+                            "list_price": b.get("list_price") or "",
+                            "sale_price": b.get("sale_price") or "",
+                            "image_url": b.get("image_url", ""),
+                            "url": u,
+                            "store": "博客來",
+                        }, found=True)
+                    except Exception:
+                        pass
+
+        storage.set_kv("ext_books_enrich_attempted", attempted)
+        if enriched_cnt > 0:
+            latest["books"] = books
+            storage.set_kv("latest_fetch", latest)
+            _cache_newbook_covers_async(updated_books_for_cov)
+            logger.success(
+                "抓書",
+                "books.ext_enrich.done",
+                f"🧩 瀏覽器套件已背景補完 {enriched_cnt} 本博客來／Discord 速報新書詳細資訊（含 ISBN／作者／出版社／封面）",
+            )
+        return jsonify({"ok": True, "enriched": enriched_cnt, "received": len(items)})
 
     @app.route("/api/books/ext_match", methods=["POST"])
     def api_books_ext_match():

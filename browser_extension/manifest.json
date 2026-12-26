@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "BookTracker 追書伴侶（博客來・誠品・金石堂・BW・哈密瓜・虎之穴）",
-  "version": "4.12.0",
+  "version": "4.12.2",
   "description": "搭配本機 BookTracker：支援博客來／誠品線上／金石堂商品頁即時查重與一鍵入庫、博客來新書背景／前景同步，以及 BOOK☆WALKER、哈密瓜、虎之穴完整連動！",
   "permissions": [
     "storage",

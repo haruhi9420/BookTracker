@@ -48,6 +48,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "book_category_overrides": {},
     "series_category_overrides": {},
     "custom_shelf_categories": [],
+    "series_cover_overrides": {},
     "beta_photo": {
         "enabled": False,
         "lan_enabled": False,
@@ -348,6 +349,22 @@ def save_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
                 ccolor = "indigo"
             clean_csc.append({"name": cname, "icon": cicon, "color": ccolor})
     merged["custom_shelf_categories"] = clean_csc
+    raw_sco = merged.get("series_cover_overrides")
+    clean_sco = {}
+    if isinstance(raw_sco, dict):
+        for sk, sv in raw_sco.items():
+            sn = str(sk or "").strip()
+            if not sn:
+                continue
+            if isinstance(sv, dict):
+                buid = str(sv.get("book_uid") or "").strip()
+                ckey = str(sv.get("cover_key") or "").strip()
+                curl = str(sv.get("cover_url") or "").strip()
+                if buid or ckey or curl:
+                    clean_sco[sn] = {"book_uid": buid, "cover_key": ckey, "cover_url": curl}
+            elif isinstance(sv, str) and sv.strip():
+                clean_sco[sn] = {"book_uid": sv.strip(), "cover_key": "", "cover_url": ""}
+    merged["series_cover_overrides"] = clean_sco
     raw_rev = merged.get("reviewed_series")
     clean_rev = []
     seen_rev = set()
@@ -469,6 +486,7 @@ PORTABLE_RULE_KEYS = (
     "book_category_overrides",
     "series_category_overrides",
     "custom_shelf_categories",
+    "series_cover_overrides",
     "doujin_settings",
     "commercial_affix_settings",
     "doujin_circles",

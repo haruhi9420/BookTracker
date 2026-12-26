@@ -2498,7 +2498,7 @@
     html[data-theme="light"] .action-bar { background: rgba(255, 255, 255, 0.96); border-top-color: #cbd5e1; color: #0f172a; }
     html[data-theme="light"] .conflict-item { background: #f8fafc; border-color: #cbd5e1; }
     html[data-theme="light"] .legend-bar { background: #f8fafc; border-color: #e2e8f0; }
-    html[data-theme="light"] .legend-chip { color: #475569; }
+    html[data-theme="light"] .legend-chip { background: var(--panel); border-color: var(--border-strong); color: #1e293b; font-weight: 700; }
 
     /* ==================== v4.6.0 四大商業級視覺風格系統（4 主題 × 深淺雙色 × 側欄／網格自由混搭） ==================== */
     :root {
@@ -3576,6 +3576,44 @@
       border-color: #dc2626;
       color: #991b1b;
     }
+    .ssm-set-cov-btn {
+      width: 100%;
+      margin-top: 6px;
+      padding: 4px 6px;
+      border-radius: 7px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-inset);
+      color: var(--text);
+      font-size: 0.72rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: background 0.14s, border-color 0.14s, color 0.14s;
+    }
+    .ssm-set-cov-btn:hover {
+      border-color: #f59e0b;
+      background: rgba(245, 158, 11, 0.18);
+      color: #fde68a;
+    }
+    .ssm-set-cov-btn.is-rep {
+      border-color: #f59e0b;
+      background: linear-gradient(135deg, rgba(245, 158, 11, 0.28), rgba(217, 119, 6, 0.35));
+      color: #fef3c7;
+    }
+    html[data-theme="light"] .ssm-set-cov-btn {
+      background: #f8fafc;
+      border-color: #cbd5e1;
+      color: #334155;
+    }
+    html[data-theme="light"] .ssm-set-cov-btn:hover {
+      background: #fef3c7;
+      border-color: #d97706;
+      color: #92400e;
+    }
+    html[data-theme="light"] .ssm-set-cov-btn.is-rep {
+      background: #fef3c7;
+      border-color: #d97706;
+      color: #92400e;
+    }
   </style>
 </head>
 <body>
@@ -3584,7 +3622,7 @@
       <div class="header-top-row">
         <div class="brand" style="margin-bottom:0;">
           📚 BookTracker 追書小幫手
-          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v4.12.1</span>
+          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v4.12.2</span>
         </div>
         <div class="header-actions" style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
           <select id="sel-theme-style" class="theme-style-sel" onchange="setThemeStyle(this.value, true)" title="自由切換 4 套商業級網站視覺風格（自動記憶）">
@@ -3666,8 +3704,7 @@
 
       <div class="card">
         <div class="toolbar">
-          <button id="btn-fetch" class="btn btn-primary">🔄 立即抓取最新新書</button>
-          <button id="btn-sync-discord" class="btn btn-discord" title="讀取你設定的 Discord 頻道最新博客來速報並自動補齊 ISBN">💬 同步博客來速報</button>
+          <button id="btn-fetch" class="btn btn-primary" title="一次抓取全部已啟用書店與官網新書；若有設定 Discord 博客來速報會一併同步，未設定自動跳過">🔄 立即抓取最新新書</button>
           <select id="filter-sort" style="border-color:var(--border-strong);font-weight:700;">
             <option value="tracked_date_desc">排序：⭐ 追蹤置頂 ＋ 📅 出版日（新 → 舊）[預設]</option>
             <option value="date_desc">排序：📅 出版日（新 → 舊，全部混排）</option>
@@ -3691,20 +3728,6 @@
             <option value="">全部分類</option>
             <option value="輕小說">輕小說</option>
             <option value="漫畫">漫畫</option>
-          </select>
-          <select id="filter-store">
-            <option value="">全部書店</option>
-            <option value="博客來">博客來</option>
-            <option value="誠品線上">誠品線上</option>
-            <option value="金石堂">金石堂</option>
-            <option value="墊腳石">墊腳石</option>
-            <option value="東立官網">東立官網（預告／新刊）</option>
-            <option value="台灣角川官網">台灣角川官網（預購／特裝）</option>
-            <option value="青文官網">青文官網（預定表／預購）</option>
-            <option value="尖端官網">尖端官網（即將上市／預購）</option>
-            <option value="長鴻官網">長鴻官網（月表／新刊）</option>
-            <option value="台灣東販官網">台灣東販官網（本月新刊／預購）</option>
-            <option value="BOOK☆WALKER">BOOK☆WALKER（📱 電子新書）</option>
           </select>
           <div id="pub-dropdown" class="pub-dropdown">
             <button type="button" id="btn-pub-dropdown" class="pub-dropdown-btn">🏢 全部出版社 ▾</button>
@@ -3739,6 +3762,19 @@
           <label style="display:inline-flex;align-items:center;gap:5px;font-size:0.82rem;cursor:pointer;">
             <input type="checkbox" id="chk-show-blacklisted" /> 顯示黑名單 (<span id="bl-hidden-count">0</span>)
           </label>
+          <span style="display:inline-flex;align-items:center;gap:5px;font-size:0.82rem;flex-wrap:wrap;">
+            <select id="filter-stale-days" title="自動隱藏出版日已超過指定天數的舊書（尚未發售預購與未定日不會隱藏）" style="font-size:0.8rem;padding:4px 7px;">
+              <option value="30">隱藏超過 1 個月</option>
+              <option value="90">隱藏超過 3 個月</option>
+              <option value="180" selected>隱藏超過半年（預設）</option>
+              <option value="custom">自訂天數...</option>
+              <option value="0">不隱藏舊書</option>
+            </select>
+            <input type="number" id="input-stale-days-custom" min="1" max="3650" value="180" placeholder="天數" title="輸入自訂隱藏天數（超過此天數的已出版舊書會自動隱藏）" style="display:none;width:74px;font-size:0.8rem;padding:4px 6px;" />
+            <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;" title="勾選後可暫時顯示被自動隱藏的過舊書籍">
+              <input type="checkbox" id="chk-show-stale" /> 顯示過舊書籍 (<span id="stale-hidden-count">0</span>)
+            </label>
+          </span>
         </div>
 
         <div id="status-filter-bar" class="status-bar">
@@ -4981,7 +5017,7 @@
       <div class="card">
         <h2>🤖 Discord 官方唯讀 Bot（博客來速報自動同步）與日版封面備援</h2>
         <p style="margin:0 0 12px 0;font-size:0.86rem;color:var(--muted);">
-          填入你伺服器內加入的官方唯讀 Discord Bot Token 與 Webhook 速報頻道 ID（支援同時填寫輕小說＋漫畫等多個頻道），系統就能自動讀取「實體輕小說報報」等 Embed 卡片，完整保留博客來連結、價格與封面，並自動透過誠品／金石堂補上 13 碼 ISBN！
+          填入你伺服器內加入的官方唯讀 Discord Bot Token 與 Webhook 速報頻道 ID（支援同時填寫輕小說＋漫畫等多個頻道），系統在按下「🔄 立即抓取最新新書」或自動背景排程時即會自動一併同步（未設定自動靜默跳過），並與瀏覽器伴侶套件整合為單一「博客來」書源，由套件於背景自動補全完整 ISBN、作者、出版社、出版日與封面！
         </p>
         <div class="form-grid">
           <label>Discord Bot Token</label>
@@ -6545,27 +6581,86 @@
       renderWishlistTable();
     };
 
+    const NB_STALE_PREF_KEY = "bt_nb_stale_pref_v1";
+
+    function loadNewbooksStalePref() {
+      try {
+        const raw = JSON.parse(localStorage.getItem(NB_STALE_PREF_KEY) || "null");
+        if (raw && typeof raw === "object") {
+          const mode = String(raw.mode || "180");
+          const customDays = Math.max(1, Math.min(3650, parseInt(raw.customDays, 10) || 180));
+          const sel = document.getElementById("filter-stale-days");
+          const inp = document.getElementById("input-stale-days-custom");
+          if (sel && ["30", "90", "180", "custom", "0"].includes(mode)) sel.value = mode;
+          if (inp) {
+            inp.value = String(customDays);
+            inp.style.display = (sel && sel.value === "custom") ? "inline-block" : "none";
+          }
+        }
+      } catch (_) {}
+    }
+
+    function saveNewbooksStalePref() {
+      try {
+        const sel = document.getElementById("filter-stale-days");
+        const inp = document.getElementById("input-stale-days-custom");
+        const mode = sel ? sel.value : "180";
+        const customDays = Math.max(1, Math.min(3650, parseInt(inp && inp.value, 10) || 180));
+        localStorage.setItem(NB_STALE_PREF_KEY, JSON.stringify({ mode, customDays }));
+      } catch (_) {}
+    }
+
+    function getNewbooksStaleThresholdDays() {
+      const sel = document.getElementById("filter-stale-days");
+      const mode = sel ? sel.value : "180";
+      if (mode === "0") return 0;
+      if (mode === "custom") {
+        const inp = document.getElementById("input-stale-days-custom");
+        const n = parseInt(inp && inp.value, 10);
+        return (Number.isFinite(n) && n > 0) ? Math.min(3650, n) : 180;
+      }
+      const n = parseInt(mode, 10);
+      return (Number.isFinite(n) && n > 0) ? n : 180;
+    }
+
+    function isBookStaleForNewbooks(b, thresholdDays, todayMs) {
+      if (!thresholdDays || thresholdDays <= 0) return false;
+      const ds = String((b && b.publish_date) || "").slice(0, 10);
+      if (ds.length < 10) return false;
+      const dMs = new Date(ds).getTime();
+      if (isNaN(dMs)) return false;
+      const diffDays = (todayMs - dMs) / 86400000;
+      return diffDays > thresholdDays;
+    }
+
     function getBaseFilteredBooks() {
       const cat = document.getElementById("filter-category").value;
-      const store = document.getElementById("filter-store").value;
       const target = document.getElementById("filter-target").value;
       const dateRange = document.getElementById("filter-daterange").value;
       const kw = document.getElementById("filter-keyword").value.trim().toLowerCase();
       const hideDismissed = document.getElementById("chk-hide-dismissed").checked;
       const showBlacklisted = document.getElementById("chk-show-blacklisted").checked;
+      const showStale = Boolean(document.getElementById("chk-show-stale")?.checked);
+      const staleDays = getNewbooksStaleThresholdDays();
       const hasPubFilter = state.selectedPublishers.size > 0;
 
       const todayMs = new Date(new Date().toISOString().slice(0, 10)).getTime();
       let blCount = 0;
+      let staleCount = 0;
 
       const out = state.books.filter(b => {
         if (b.is_blacklisted) {
           blCount++;
           if (!showBlacklisted) return false;
         }
+        const isStale = isBookStaleForNewbooks(b, staleDays, todayMs);
+        b._is_stale = isStale;
+        if (isStale) {
+          staleCount++;
+          if (!showStale) return false;
+        }
         if (state.nbSpecialOnly && !isSpecialEditionBook(b.title, b.edition, b.is_special)) return false;
         if (cat && b.category !== cat) return false;
-        if (store && b.store !== store) return false;
         if (hasPubFilter) {
           const p = (b.publisher || "").trim();
           const key = p || "__EMPTY__";
@@ -6591,6 +6686,8 @@
       });
       const blEl = document.getElementById("bl-hidden-count");
       if (blEl) blEl.textContent = String(blCount);
+      const stEl = document.getElementById("stale-hidden-count");
+      if (stEl) stEl.textContent = String(staleCount);
       return out;
     }
 
@@ -6854,6 +6951,9 @@
       const blBadge = b.is_blacklisted
         ? `<span class="badge badge-red" title="${esc((b.blacklist_reasons || []).join('｜'))}">🚫 黑名單${(b.blacklist_reasons && b.blacklist_reasons.length) ? `｜${esc(b.blacklist_reasons[0])}` : ""}</span>`
         : "";
+      const staleBadge = b._is_stale
+        ? `<span class="badge badge-gray" title="出版日已超過目前設定的自動隱藏天數">🕰️ 過舊書籍</span>`
+        : "";
       const genreBadges = (Array.isArray(b.genre_tags) && b.genre_tags.length)
         ? b.genre_tags.slice(0, 2).map(g => `<span class="badge badge-gray" style="background:rgba(99,102,241,0.18);color:#c7d2fe;border:1px solid rgba(129,140,248,0.35);" title="${esc(b.raw_genre || g)}">🏷️ ${esc(g)}</span>`).join(" ")
         : "";
@@ -6901,7 +7001,7 @@
         : "";
 
       const eyebrowHtml = [
-        vipBadge, blBadge, existBadge, trackedBadge, targetBadge, bwCrossBadge,
+        vipBadge, blBadge, staleBadge, existBadge, trackedBadge, targetBadge, bwCrossBadge,
         editionBadge, finalBadge, savingsBadge, catBadge, genreBadges, discordBadge, countdownBadge,
       ].filter(Boolean).join("");
 
@@ -7070,8 +7170,12 @@
       refreshPublisherFilterOptions();
       if (autoCheckTracked) {
         state.selectedKeys.clear();
+        const showStale = Boolean(document.getElementById("chk-show-stale")?.checked);
+        const staleDays = getNewbooksStaleThresholdDays();
+        const todayMs = new Date(new Date().toISOString().slice(0, 10)).getTime();
         state.books.forEach(b => {
-          if ((b.is_vip || b.is_tracked) && !b.already_in_sheet && !b.dismissed && !b.is_blacklisted) {
+          const staleHide = !showStale && isBookStaleForNewbooks(b, staleDays, todayMs);
+          if ((b.is_vip || b.is_tracked) && !b.already_in_sheet && !b.dismissed && !b.is_blacklisted && !staleHide) {
             state.selectedKeys.add(b.book_key);
           }
         });
@@ -7142,22 +7246,6 @@
       ev.target.value = "";
     });
 
-    document.getElementById("btn-sync-discord").addEventListener("click", async () => {
-      const btn = document.getElementById("btn-sync-discord");
-      btn.disabled = true;
-      btn.textContent = "⏳ 正在讀取 Discord 頻道並補齊 ISBN...";
-      try {
-        const res = await api("/api/discord/sync", { method: "POST" });
-        await loadCachedBooks();
-        showToast(`Discord 同步完成！讀取 ${res.synced_count} 本博客來速報，去重合併後共 ${res.total_count} 本！`);
-      } catch (e) {
-        showToast("Discord 同步失敗：" + e.message, true);
-      } finally {
-        btn.disabled = false;
-        btn.textContent = "💬 同步 Discord 博客來速報";
-      }
-    });
-
     document.querySelectorAll("#status-filter-bar .status-pill[data-status]").forEach(btn => {
       btn.addEventListener("click", () => {
         if (!btn.dataset.status) return;
@@ -7222,14 +7310,18 @@
       });
     }
 
-    ["filter-sort", "filter-category", "filter-store", "filter-target", "chk-hide-dismissed"].forEach(id => {
+    ["filter-sort", "filter-category", "filter-target", "chk-hide-dismissed"].forEach(id => {
       document.getElementById(id).addEventListener("change", renderBooks);
     });
     bindSmartSearch("filter-keyword", renderBooks, 180);
 
     document.getElementById("btn-select-tracked").addEventListener("click", () => {
+      const showStale = Boolean(document.getElementById("chk-show-stale")?.checked);
+      const staleDays = getNewbooksStaleThresholdDays();
+      const todayMs = new Date(new Date().toISOString().slice(0, 10)).getTime();
       state.books.forEach(b => {
-        if ((b.is_vip || b.is_tracked) && !b.already_in_sheet && !b.is_blacklisted) state.selectedKeys.add(b.book_key);
+        const staleHide = !showStale && isBookStaleForNewbooks(b, staleDays, todayMs);
+        if ((b.is_vip || b.is_tracked) && !b.already_in_sheet && !b.is_blacklisted && !staleHide) state.selectedKeys.add(b.book_key);
       });
       renderBooks();
     });
@@ -10754,9 +10846,21 @@
       mutateRule("blacklist", "add", f, v);
     });
 
-    // 日期快篩、黑名單開關與已勾選清單預覽
+    // 日期快篩、黑名單／過舊書籍開關與已勾選清單預覽
+    loadNewbooksStalePref();
     document.getElementById("filter-daterange").addEventListener("change", renderBooks);
     document.getElementById("chk-show-blacklisted").addEventListener("change", renderBooks);
+    document.getElementById("chk-show-stale")?.addEventListener("change", renderBooks);
+    document.getElementById("filter-stale-days")?.addEventListener("change", (ev) => {
+      const inp = document.getElementById("input-stale-days-custom");
+      if (inp) inp.style.display = (ev.target.value === "custom") ? "inline-block" : "none";
+      saveNewbooksStalePref();
+      renderBooks();
+    });
+    document.getElementById("input-stale-days-custom")?.addEventListener("input", () => {
+      saveNewbooksStalePref();
+      renderBooks();
+    });
     document.getElementById("btn-preview-selected").addEventListener("click", () => {
       const selected = state.books.filter(b => state.selectedKeys.has(b.book_key));
       const modal = document.getElementById("selected-preview-modal");
@@ -14644,28 +14748,42 @@
       }
 
       if (state.shelfMode === "series") {
-        // v4.4.0：與「追蹤系列」100% 同源分組（優先獨立 X 系列名 + 別名 + 統一系列類別，絕不因書名副標或小說/漫畫推測差異分裂）
+        // v4.4.0 / v4.12.2：與「追蹤系列」100% 同源分組，並優先套用使用者自訂的系列代表封面
         const stMap = (state.config && state.config.series_statuses) || {};
+        const covOvMap = (state.config && state.config.series_cover_overrides) || {};
         const map = new Map();
         filtered.forEach(x => {
           const gk = x.groupKey || x.seriesKey || x.series;
           if (!map.has(gk)) {
+            const ovObj = covOvMap[x.series] || null;
+            const ovUid = (ovObj && typeof ovObj === "object") ? String(ovObj.book_uid || "") : String(ovObj || "");
+            const ovUrl = (ovObj && typeof ovObj === "object") ? String(ovObj.cover_url || "") : "";
             map.set(gk, {
-              groupKey: gk, name: x.series, items: [], cover: "", pub: x.r["出版社"] || "",
-              circle: x.circleName, author: x.r["作者"] || "", kind: x.kind, bookCat: x.bookCat, sensitive: x.sensitive,
+              groupKey: gk, name: x.series, items: [], cover: "", customCoverUid: ovUid, customCoverUrl: ovUrl,
+              pub: x.r["出版社"] || "", circle: x.circleName, author: x.r["作者"] || "",
+              kind: x.kind, bookCat: x.bookCat, sensitive: x.sensitive,
               volSet: new Set(), hasEndMarker: false,
             });
           }
           const g = map.get(gk);
           g.items.push(x);
           if (g.kind !== x.kind) g.kind = "dual";
-          if (!g.cover && x.r._cover_url) g.cover = x.r._cover_url;
+          const rowUid = _shelfUidOfRow(x.r);
+          if (g.customCoverUid && rowUid === g.customCoverUid && x.r._cover_url) {
+            g.cover = x.r._cover_url;
+            g._customCoverMatched = true;
+          } else if (!g._customCoverMatched && !g.cover && x.r._cover_url) {
+            g.cover = x.r._cover_url;
+          }
           if (!g.pub && x.r["出版社"]) g.pub = x.r["出版社"];
           if (!g.author && x.r["作者"]) g.author = x.r["作者"];
           if (x.sensitive) g.sensitive = true;
           const vn = _extractIntVolForShelf(x.r);
           if (vn !== null) g.volSet.add(vn);
           if (isRowCompletedBookJs(x.r)) g.hasEndMarker = true;
+        });
+        map.forEach(g => {
+          if (!g._customCoverMatched && g.customCoverUrl) g.cover = g.customCoverUrl;
         });
         const groups = Array.from(map.values()).map(g => {
           const vols = Array.from(g.volSet).sort((a, b) => a - b);
@@ -14915,6 +15033,34 @@
       renderShelfSeriesDrawerContent();
     };
 
+    window.setShelfSeriesCover = async (itemIdx, clearIt = false) => {
+      const g = state._drawerGroupObj;
+      const x = (state._drawerItems || [])[itemIdx];
+      if (!g || !x) return;
+      const seriesName = String(g.name || "").trim();
+      const bookUid = _shelfUidOfRow(x.r);
+      const covKey = String(x.r._cover_key || "");
+      const covUrl = String(x.r._cover_remote_url || x.r._cover_url || "");
+      if (!seriesName) return;
+      try {
+        const res = await api("/api/books/series_cover", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(clearIt
+            ? { series_name: seriesName, clear: true }
+            : { series_name: seriesName, book_uid: bookUid, cover_key: covKey, cover_url: covUrl }),
+        });
+        if (!state.config) state.config = {};
+        state.config.series_cover_overrides = res.series_cover_overrides || {};
+        g.customCoverUid = clearIt ? "" : bookUid;
+        renderShelfSeriesDrawerContent();
+        renderBookshelfWall(true);
+        showToast(clearIt ? `已還原「${seriesName}」為預設系列封面` : `⭐ 已將本冊設為「${seriesName}」系列代表封面（電腦＋手機同步）`);
+      } catch (e) {
+        showToast("設定系列封面失敗：" + e.message, true);
+      }
+    };
+
     function renderShelfSeriesDrawerContent() {
       const g = state._drawerGroupObj;
       if (!g) return;
@@ -14935,6 +15081,9 @@
         return String(a.r["書名"] || "").localeCompare(String(b.r["書名"] || ""), "zh-Hant-TW", { numeric: true });
       });
       state._drawerItems = sortedItems;
+      const covOvMap = (state.config && state.config.series_cover_overrides) || {};
+      const activeOvObj = covOvMap[g.name] || null;
+      const activeRepUid = (activeOvObj && typeof activeOvObj === "object") ? String(activeOvObj.book_uid || "") : String(activeOvObj || "");
       const ssmGrid = document.getElementById("ssm-grid");
       ssmGrid.classList.toggle("safe-blur", Boolean(state.shelfSafeMode));
       const gapBanner = (g.missingVols && g.missingVols.length)
@@ -14949,6 +15098,11 @@
         const doneBadgeD = isRowCompletedBookJs(x.r) ? `<span class="shelf-cov-done" title="完結卷／單行本(全)">🏁 完結</span>` : "";
         const signBadgeD = isRowSignedBookJs(x.r, x.bookCat === "doujin") ? `<span class="shelf-cov-signed" title="簽名書收藏">✍️ 簽名</span>` : "";
         const brStackD = (doneBadgeD || signBadgeD) ? `<div class="shelf-cov-br">${doneBadgeD}${signBadgeD}</div>` : "";
+        const rowUid = _shelfUidOfRow(x.r);
+        const isRep = Boolean(activeRepUid && rowUid && activeRepUid === rowUid);
+        const repBtnHtml = (x.r._cover_url || isRep)
+          ? `<button type="button" class="ssm-set-cov-btn ${isRep ? "is-rep" : ""}" onclick="event.stopPropagation();setShelfSeriesCover(${i}, ${isRep ? "true" : "false"})">${isRep ? "⭐ 系列代表（點此取消）" : "⭐ 設為系列封面"}</button>`
+          : "";
         return `
           <div class="shelf-card ${x.attrs.loan ? "is-lent" : ""} ${x.sensitive ? "is-sensitive" : ""}" onclick="document.getElementById('shelf-series-modal').classList.remove('open');openEditBookModal('purchased', -1, state._drawerItems[${i}].r)">
             <div class="shelf-cov" style="background:${pStyle.grad};">
@@ -14962,6 +15116,7 @@
             <div class="shelf-meta">
               <div class="shelf-title" title="${esc(x.r["書名"] || "")}">${esc(dispD.text)}</div>
               <div class="shelf-sub">${esc(x.r["購買日期"] || "未記購買日")}${x.attrs.location ? "｜🗄️" + esc(x.attrs.location) : ""}</div>
+              ${repBtnHtml}
             </div>
           </div>
         `;
