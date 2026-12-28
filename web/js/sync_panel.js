@@ -69,6 +69,7 @@
         <button type="button" id="btn-sp-save-bak-cfg" class="btn btn-sm btn-primary">💾 儲存備份設定</button>
       </div>
 
+      <div id="sp-drive-status" style="font-size:0.83rem;margin-bottom:8px;"></div>
       <div id="sp-backups-list" style="font-size:0.83rem;color:var(--muted);margin-bottom:10px;"></div>
       <div id="sp-jobs-box" style="font-size:0.83rem;color:var(--muted);"></div>
     `;
@@ -119,6 +120,23 @@
         document.getElementById("sp-bak-local-keep").value = c.local_keep_count || 7;
         document.getElementById("sp-bak-drive-keep").value = c.drive_keep_count || 30;
         document.getElementById("sp-bak-encrypt").checked = Boolean(c.encrypt_enabled);
+        const drvBox = document.getElementById("sp-drive-status");
+        if (drvBox) {
+          if (c.last_drive_error) {
+            const isPerm = /DriveApp|權限|permission/i.test(c.last_drive_error);
+            const hint = isPerm
+              ? "（請至 Apps Script 編輯器上方下拉選單選擇 <code>authorizeDriveBackup</code> → 點「▶ 執行」允許雲端硬碟權限，再重新部署一次新版本即可！）"
+              : "";
+            drvBox.innerHTML = `<div style="padding:8px 10px;border-radius:8px;border:1px solid rgba(245,158,11,0.5);background:rgba(245,158,11,0.12);">⚠️ <strong>Google Drive 上傳提醒：</strong>${_esc(c.last_drive_error)} ${hint}</div>`;
+          } else if (c.last_drive_file_id) {
+            const openBtn = c.last_drive_folder_url
+              ? ` <a href="${_esc(c.last_drive_folder_url)}" target="_blank" rel="noopener" class="btn btn-sm" style="margin-left:8px;text-decoration:none;">📂 開啟 Google Drive 備份資料夾</a>`
+              : "";
+            drvBox.innerHTML = `<div style="padding:8px 10px;border-radius:8px;border:1px solid rgba(16,185,129,0.45);background:rgba(16,185,129,0.1);">✅ <strong>Google Drive 雲端備份正常</strong>（最新上傳：<code>${_esc(c.last_backup_filename || "")}</code>・${_esc(c.last_backup_at || "")}）${openBtn}</div>`;
+          } else {
+            drvBox.innerHTML = "";
+          }
+        }
         const listEl = document.getElementById("sp-backups-list");
         const list = bakRes.local_backups || [];
         if (!list.length) {

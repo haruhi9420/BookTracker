@@ -1,8 +1,8 @@
 # 📚 BookTracker 追書小幫手
 
-![Version](https://img.shields.io/badge/version-v4.14.0-blue?style=flat-square)
-![GAS](https://img.shields.io/badge/Google%20Apps%20Script-v4.14.0-16a34a?style=flat-square)
-![Extension](https://img.shields.io/badge/Browser%20Extension-v4.14.0-f59e0b?style=flat-square)
+![Version](https://img.shields.io/badge/version-v4.15.0-blue?style=flat-square)
+![GAS](https://img.shields.io/badge/Google%20Apps%20Script-v4.15.0-16a34a?style=flat-square)
+![Extension](https://img.shields.io/badge/Browser%20Extension-v4.15.0-f59e0b?style=flat-square)
 ![CI](https://github.com/haruhi9420/BookTracker/actions/workflows/ci.yml/badge.svg)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square)
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0ea5e9?style=flat-square)
@@ -22,6 +22,10 @@
 - **不錯過任何新刊與特裝版**：5 執行緒並發彙整台灣 **10 大書源**（含墊腳石與 BOOK☆WALKER 電子新書比對），並將 **博客來直爬＋Discord 速報＋瀏覽器伴侶套件** 整併為單一書源；已追系列自動鎏金／淡紫置頂，搭配大字立體日曆磚、過舊書籍自動隱藏與發售倒數提醒。
 - **逛書店不再買重複**：手機瀏覽器開啟專屬頁面（`?page=mobile`）即可 **0 消耗離線掃碼／跳字模糊查書**，毫秒告訴你「這集買過了沒、收在哪一層書櫃、還缺哪幾集」，支援實體／電子雙幣購物籃結帳。
 - **精品級視覺化藏書書架牆**：永久本機 WebP 封面圖庫，支援 **套書卡片（集數升降冪智慧排序＋自由指定系列代表封面）⇄ 單冊展開 ⇄ 實體書櫃地圖** 三視角、**手動自訂書架分類（電腦與手機同步）**、全分類右下角 `✍️ 簽名`／`🏁 完結` 徽章與 `🙈 安全模式` 模糊保護。
+- **🧭 系列關係中心與資料健康檢查（`v4.15.0`）**：
+  - **實體＋BOOK☆WALKER 一鍵合併為 `實體+電子` ＋ Tombstone 永久防重墓碑**：合併後保留主書並自動將吸收來源指紋寫入 SQLite `source_links`（標記墓碑），日後再匯入書櫃／訂單時自動略過，徹底杜絕重複收錄。
+  - **作品群組（`AB 作品群組` ＋ 外傳／短篇集／畫集類型）**：將本篇與外傳歸入同一作品群組，保留各自書名且自動排除本篇斷集誤報。
+  - **決策紀錄（`record_id + title_hash`）與資料健康檢查**：已一致化確認之書籍不再重複浮出（除非日後異動書名才重新提醒）；一覽全庫健康分數、未合併重複載體、缺系統ID 與安全歸檔清理 `config.legacy.json`。
 - **v4.14.0 全新 API 化底層架構與雲端安全升級**：
   - **SQLite WAL 正規化資料庫 ＋ `config.json` 極致瘦身**：同人社團、分類覆寫、系列關係與決策紀錄全數獨立建表並常駐記憶體索引（`<1 ms` 查重），`config.json` 由近 1 MB 瘦身至 ~6 KB（僅放純設定），同時開啟多個哈密瓜／虎之穴社團頁流暢不卡頓。
   - **統一規則引擎（`core/rules/`）＋ 外附同人爬蟲（`scrapers/doujin/`）**：書名、外傳、商業社、創作者與分流規則由 `/api/rules/manifest` 統一派發給前端與擴充套件（`common.js`）；哈密瓜／虎之穴解析器外附於 `scrapers/doujin/`，改版免重包 EXE。
@@ -36,11 +40,11 @@
 ## 🚀 5 分鐘快速開始（全新使用者）
 
 ### 步驟 1：下載並解壓縮程式
-前往右側 **[Releases](../../releases)** 下載最新版 `BookTracker_v4.14.0_Windows.zip`，解壓縮至任一資料夾（例如 `D:\BookTracker\`），免安裝 Python。
+前往右側 **[Releases](../../releases)** 下載最新版 `BookTracker_v4.15.0_Windows.zip`，解壓縮至任一資料夾（例如 `D:\BookTracker\`），免安裝 Python。
 
 ### 步驟 2：建立空白 Google 試算表並部署 Apps Script（一次設定）
 1. 在你的 Google 雲端硬碟新建一份 **全新空白 Google 試算表**（免手動建立任何分頁，系統連線後會自動建立標準 28 欄工作表、獨立 `同人社團` 分頁與隱藏鎖定備份分頁）。
-2. 點選上方選單 **擴充功能（Extensions）→ Apps Script**，將資料夾內 `gas/Code.gs`（`v4.14.0`）全部貼上並按 `Ctrl + S` 儲存。
+2. 點選上方選單 **擴充功能（Extensions）→ Apps Script**，將資料夾內 `gas/Code.gs`（`v4.15.0`）全部貼上並按 `Ctrl + S` 儲存。
 3. 點右上角 **部署（Deploy）→ 新增部署作業（New deployment）** → 類型選 **網頁應用程式（Web app）**：
    - 執行身分（Execute as）：**我（Me）**
    - 誰可以存取（Who has access）：**所有人（Anyone）**

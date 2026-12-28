@@ -161,3 +161,103 @@ class SeriesRepository:
         with db_transaction(db_key) as conn:
             rows = conn.execute("SELECT * FROM series_groups ORDER BY group_name COLLATE NOCASE").fetchall()
             return [dict(r) for r in rows]
+
+    def set_series_relation(
+        self,
+        series_name: str,
+        *,
+        group_id: str = "",
+        relation_type: str = "main",
+        sort_order: int = 0,
+    ) -> Dict[str, Any]:
+        sname = str(series_name or "").strip()
+        sk = sname.lower()
+        if not sk:
+            raise ValueError("系列名稱不可為空")
+        valid_rel = ("main", "spinoff", "prequel", "short", "artbook", "manga_adapt", "other")
+        rel = str(relation_type or "main").strip().lower()
+        if rel not in valid_rel:
+            rel = "other"
+        db_key = self._resolved()
+        now = datetime.now().isoformat(timespec="seconds")
+        with db_transaction(db_key) as conn:
+            conn.execute(
+                """
+                INSERT INTO series_relations (series_key, series_name, group_id, relation_type, sort_order, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(series_key) DO UPDATE SET
+                    series_name = excluded.series_name,
+                    group_id = excluded.group_id,
+                    relation_type = excluded.relation_type,
+                    sort_order = excluded.sort_order,
+                    updated_at = excluded.updated_at
+                """,
+                (sk, sname, str(group_id or ""), rel, int(sort_order or 0), now),
+            )
+        return {
+            "series_key": sk,
+            "series_name": sname,
+            "group_id": str(group_id or ""),
+            "relation_type": rel,
+            "sort_order": int(sort_order or 0),
+        }
+
+    def list_relations(self, group_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        db_key = self._resolved()
+        with db_transaction(db_key) as conn:
+            if group_id is not None:
+                rows = conn.execute(
+                    "SELECT * FROM series_relations WHERE group_id = ? ORDER BY sort_order ASC, series_name COLLATE NOCASE",
+                    (str(group_id),),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM series_relations ORDER BY group_id, sort_order ASC, series_name COLLATE NOCASE"
+                ).fetchall()
+            return [dict(r) for r in rows]
+
+    def list_groups_with_members(self) -> List[Dict[str, Any]]:
+        groups = self.list_groups()
+        rels = self.list_relations()
+        by_gid: Dict[str, List[Dict[str, Any]]] = {}
+        for r in rels:
+            gid = str(r.get("group_id") or "")
+            if gid:
+                by_gid.setdefault(gid, []).append(r)
+        out: List[Dict[str, Any]] = []
+        for g in groups:
+            item = dict(g)
+            item["members"] = by_gid.get(str(g["group_id"]), [])
+            out.append(item)
+        return out
+
+    def delete_group(self, group_id: str) -> Dict[str, Any]:
+        gid = str(group_id or "").strip()
+        if not gid:
+            return {"deleted": False, "group_name": "", "released_series": []}
+        db_key = self._resolved()
+        now = datetime.now().isoformat(timespec="seconds")
+        with db_transaction(db_key) as conn:
+            row = conn.execute("SELECT group_name FROM series_groups WHERE group_id = ?", (gid,)).fetchone()
+            if not row:
+                return {"deleted": False, "group_name": "", "released_series": []}
+            gname = str(row["group_name"])
+            rel_rows = conn.execute(
+                "SELECT series_name FROM series_relations WHERE group_id = ?", (gid,)
+            ).fetchall()
+            released = [str(r["series_name"]) for r in rel_rows]
+            conn.execute(
+                "UPDATE series_relations SET group_id = '', relation_type = 'main', sort_order = 0, updated_at = ? WHERE group_id = ?",
+                (now, gid),
+            )
+            conn.execute("DELETE FROM series_groups WHERE group_id = ?", (gid,))
+        return {"deleted": True, "group_id": gid, "group_name": gname, "released_series": released}
+
+    def get_non_main_series_keys(self) -> set[str]:
+        """回傳已標記為外傳／短篇集／畫集等非本篇之系列鍵，供斷集警報排除不干擾本篇。"""
+        db_key = self._resolved()
+        with db_transaction(db_key) as conn:
+            rows = conn.execute(
+                "SELECT series_key FROM series_relations WHERE relation_type != 'main' AND relation_type != ''"
+            ).fetchall()
+            return {str(r["series_key"]).lower() for r in rows}

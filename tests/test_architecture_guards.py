@@ -66,6 +66,9 @@ def _scan_undefined_runtime_names(py_file: Path) -> list[tuple[int, str]]:
                 for x in ast.walk(sub.target):
                     if isinstance(x, ast.Name):
                         t.add(x.id)
+            elif isinstance(sub, ast.Lambda):
+                for a in sub.args.args:
+                    t.add(a.arg)
         return t
 
     errs: list[tuple[int, str]] = []
@@ -132,14 +135,14 @@ def test_guard_routes_no_direct_gas_sheet_mutations():
 
 
 def test_guard_all_component_versions_aligned():
-    assert app_mod.APP_VERSION == "4.14.0"
-    assert app_mod.REQUIRED_GAS_VERSION == "4.14.0"
+    assert app_mod.APP_VERSION == "4.15.0"
+    assert app_mod.REQUIRED_GAS_VERSION == "4.15.0"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     assert f"v{app_mod.APP_VERSION}" in html
 
     manifest = json.loads((ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "4.14.0"
+    assert manifest["version"] == "4.15.0"
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     assert f'const GAS_VERSION = "{app_mod.REQUIRED_GAS_VERSION}";' in gas_src

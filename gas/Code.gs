@@ -11,7 +11,7 @@
  * 2. 右上角「部署」->「管理部署作業」-> 鉛筆編輯 -> 版本選「新版本」->「部署」（原 /exec 網址不變！）。
  */
 
-const GAS_VERSION = "4.14.0";
+const GAS_VERSION = "4.15.0";
 const API_TOKEN = "";
 // （選填）若需啟用 Google Custom Search API 作為最後一層搜尋備援，請填入 API Key 與搜尋引擎 ID（留空即不啟用）
 const GOOGLE_CSE_API_KEY = "";
@@ -6222,6 +6222,17 @@ function pruneDriveBackups_(folder, keepCount) {
 }
 
 
+/**
+ * v4.15.0：公開授權入口函式（於 Apps Script 編輯器上方下拉選單選擇「authorizeDriveBackup」點「▶ 執行」即可完成 Google Drive 授權並建立資料夾）
+ */
+function authorizeDriveBackup() {
+  const folder = getOrCreateBackupFolder_("BookTracker_Backups");
+  const url = folder.getUrl();
+  Logger.log("✅ Google Drive 備份授權完成！資料夾網址：" + url);
+  return { ok: true, folder_name: folder.getName(), folder_id: folder.getId(), folder_url: url };
+}
+
+
 function driveBackupList_(folderName) {
   const folder = getOrCreateBackupFolder_(folderName);
   const items = [];
@@ -6238,7 +6249,7 @@ function driveBackupList_(folderName) {
     });
   }
   items.sort(function (a, b) { return String(b.created_at).localeCompare(String(a.created_at)); });
-  return { folder_name: folder.getName(), count: items.length, files: items };
+  return { folder_name: folder.getName(), folder_id: folder.getId(), folder_url: folder.getUrl(), count: items.length, files: items };
 }
 
 
@@ -6261,6 +6272,8 @@ function driveBackupUpload_(body) {
     file_id: created.getId(),
     filename: created.getName(),
     size_bytes: created.getSize(),
+    folder_id: folder.getId(),
+    folder_url: folder.getUrl(),
     pruned_drive: pruned
   };
 }
@@ -6318,6 +6331,8 @@ function driveBackupFinalize_(body) {
     file_id: created.getId(),
     filename: created.getName(),
     size_bytes: created.getSize(),
+    folder_id: folder.getId(),
+    folder_url: folder.getUrl(),
     chunks_merged: totalChunks,
     pruned_drive: pruned
   };

@@ -45,6 +45,8 @@ def api_backup_status():
             "folder_name": str(db_cfg.get("folder_name") or "BookTracker_Backups"),
             "last_backup_at": str(db_cfg.get("last_backup_at") or ""),
             "last_drive_file_id": str(db_cfg.get("last_drive_file_id") or ""),
+            "last_drive_folder_url": str(db_cfg.get("last_drive_folder_url") or ""),
+            "last_drive_error": str(db_cfg.get("last_drive_error") or ""),
             "last_backup_filename": str(db_cfg.get("last_backup_filename") or ""),
         },
         "local_backups": local_list,
@@ -95,20 +97,40 @@ def api_backup_db_now():
         return jsonify(res), 400
 
     drive_info = res.get("drive") or {}
-    save_config({
-        "drive_backup": {
-            "last_backup_at": res.get("created_at", ""),
-            "last_backup_filename": res.get("filename", ""),
-            "last_drive_file_id": str(drive_info.get("file_id") or ""),
-        }
-    })
+    drive_ok = bool(drive_info.get("uploaded"))
+    drive_err = "" if drive_ok else str(drive_info.get("error") or "")
+    drive_folder_url = str(drive_info.get("folder_url") or "")
+    patch_bak = {
+        "last_backup_at": res.get("created_at", ""),
+        "last_backup_filename": res.get("filename", ""),
+        "last_drive_file_id": str(drive_info.get("file_id") or ""),
+        "last_drive_error": drive_err,
+    }
+    if drive_folder_url:
+        patch_bak["last_drive_folder_url"] = drive_folder_url
+    save_config({"drive_backup": patch_bak})
+
     enc_tag = "（已加密）" if res.get("encrypted") else ""
-    drv_tag = " ＋ 已上傳 Google Drive" if drive_info.get("uploaded") else "（僅本機留存）"
-    _logger().success(
-        "SYNC",
-        "sync.backup.done",
-        f"已完成精簡 DB 快照 {res['filename']}（{res['size_bytes'] / 1024:.1f} KB{enc_tag}{drv_tag}）",
-    )
+    if drive_ok:
+        _logger().success(
+            "SYNC",
+            "sync.backup.done",
+            f"已完成精簡 DB 快照 {res['filename']}（{res['size_bytes'] / 1024:.1f} KB{enc_tag} ＋ 已上傳 Google Drive）",
+            details=drive_folder_url,
+        )
+    elif upload_to_drive and drive_err:
+        _logger().warn(
+            "SYNC",
+            "sync.backup.drive_warn",
+            f"本機精簡快照 {res['filename']} 已完成（{res['size_bytes'] / 1024:.1f} KB{enc_tag}），但 Google Drive 上傳未成功",
+            details=drive_err,
+        )
+    else:
+        _logger().success(
+            "SYNC",
+            "sync.backup.done",
+            f"已完成本機精簡 DB 快照 {res['filename']}（{res['size_bytes'] / 1024:.1f} KB{enc_tag}）",
+        )
     return jsonify(res)
 
 

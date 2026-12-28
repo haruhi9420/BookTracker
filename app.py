@@ -143,10 +143,10 @@ from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible, is_gas_
 from core.tray import start_system_tray
 from routes import register_blueprints
 
-APP_VERSION = "4.14.0"
+APP_VERSION = "4.15.0"
 # 嚴格所需最新雲端 GAS 版號（獨立於 APP_VERSION：僅在 gas/Code.gs 實際有改動時才進版；
 # 兩端各自維持最新代號即可安全放行，不強迫未改 Code.gs 時也要同版號重貼！）
-REQUIRED_GAS_VERSION = "4.14.0"
+REQUIRED_GAS_VERSION = "4.15.0"
 
 # 背景長任務狀態（例如批量補齊舊書資訊）
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -6495,12 +6495,23 @@ def create_app() -> Flask:
 
     @app.route("/api/sheet/normalize_candidates", methods=["GET"])
     def api_sheet_normalize_candidates():
-        """v3.0.3 / v4.1.0：取得已購買（及可選待購）書名／集數一致化整理的自動相似分群與全書清單（自動排除已標記整理完畢的群組）。"""
+        """v3.0.3 / v4.1.0 / v4.15.0：取得書名／集數一致化整理群組（自動排除已標記群組與決策雜湊未變動之書籍）。"""
         include_wl = request.args.get("include_wishlist", "1") != "0"
         cfg = load_config()
         state = storage.get_kv("sheet_state", {}) or {}
         ignored = list(cfg.get("normalized_ignored_groups") or [])
-        res = find_similar_book_groups(state, include_wishlist=include_wl, ignored_groups=ignored)
+        norm_hashes: Dict[str, str] = {}
+        try:
+            from core.db.repositories.decisions_repo import DecisionsRepository
+            norm_hashes = DecisionsRepository().get_normalized_book_hashes()
+        except Exception:
+            pass
+        res = find_similar_book_groups(
+            state,
+            include_wishlist=include_wl,
+            ignored_groups=ignored,
+            normalized_book_hashes=norm_hashes,
+        )
         return jsonify({
             "ok": True,
             **res,
@@ -6848,6 +6859,19 @@ def create_app() -> Flask:
                             rows[hit_i]["系列名"] = upd["series_name"]
                         if "completed_book" in upd:
                             rows[hit_i]["完結"] = upd["completed_book"]
+                        # v4.15.0：自動寫入決策紀錄（record_id + title_hash），避免已整理過書籍下次重複浮出
+                        try:
+                            rid_norm = str(rows[hit_i].get("系統ID") or "").strip()
+                            if rid_norm:
+                                from core.db.repositories.decisions_repo import DecisionsRepository
+                                DecisionsRepository().mark_book_normalized(
+                                    rid_norm,
+                                    upd["title"],
+                                    upd.get("series_name") or str(rows[hit_i].get("系列名") or ""),
+                                    upd.get("volume_label") or "",
+                                )
+                        except Exception:
+                            pass
 
             latest_rev = upd_res.get("revision") or del_res.get("revision")
             if latest_rev:
@@ -9120,12 +9144,29 @@ def create_app() -> Flask:
         source_kind = str(data.get("source_kind") or "doujin").strip().lower()
         is_bw_import = (source_kind == "bookwalker")
         bg_cover_jobs: List[tuple] = []
+        tombstone_skipped = 0
+        try:
+            from core.db.repositories.source_links_repo import SourceLinksRepository
+            _tomb_repo = SourceLinksRepository()
+        except Exception:
+            _tomb_repo = None
         for raw in items[:150]:
             if not isinstance(raw, dict):
                 continue
             title = str(raw.get("title") or "").strip()
             if not title:
                 continue
+            # v4.15.0：Tombstone 來源指紋永久防重——曾於雙版本合併吸收之 BOOK☆WALKER／書店來源絕不再重複收錄
+            if _tomb_repo is not None:
+                hit_lk = _tomb_repo.find_match_for_book({
+                    "title": title,
+                    "url": str(raw.get("url") or "").strip(),
+                    "isbn": str(raw.get("isbn") or "").strip(),
+                    "product_id": str(raw.get("product_id") or "").strip(),
+                })
+                if hit_lk and hit_lk.get("is_tombstone"):
+                    tombstone_skipped += 1
+                    continue
             comm_ov = cfg.get("commercial_imprint_overrides") or []
             raw_circle = clean_circle_name(raw.get("circle_name") or raw.get("circle") or "")
             pub_raw = clean_circle_name(raw.get("publisher") or "")
@@ -9275,6 +9316,20 @@ def create_app() -> Flask:
             storage.set_kv("doujin_works_cache", next_w)
 
         if not payload_books:
+            if tombstone_skipped > 0:
+                logger.info(
+                    "SERIES",
+                    "import.tombstone_skip",
+                    f"已依雙版本合併防重墓碑自動略過 {tombstone_skipped} 本曾合併刪除之重複來源",
+                )
+                return jsonify({
+                    "ok": True,
+                    "added": 0,
+                    "upgraded_dual": 0,
+                    "skipped": tombstone_skipped,
+                    "tombstone_skipped": tombstone_skipped,
+                    "message": f"已依合併防重墓碑自動略過 {tombstone_skipped} 本重複來源",
+                })
             return jsonify({"ok": False, "error": "清單中無有效書名"}), 400
 
         gas = get_gas()

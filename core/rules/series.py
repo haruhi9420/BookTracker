@@ -8,6 +8,8 @@ from typing import Any, Dict, Tuple
 
 from core.normalizer import make_series_key, parse_book_title, resolve_series_alias
 
+normalize_series_key = make_series_key
+
 # 外傳／衍生作辨識關鍵字（同時匯出給前端、擴充套件與手機端）
 RELATION_TYPE_PATTERNS: Tuple[Tuple[str, str, re.Pattern], ...] = (
     ("spinoff", "外傳", re.compile(r"(?:外傳|外伝|番外|spin[\-\s]?off|side\s*story|another\s*story|if\s*篇|if\s*故事|after\s*the\s*end|新約|創約)", re.I)),

@@ -711,6 +711,17 @@ def detect_volume_gaps(
         if ks:
             status_lookup[ks] = str(v or "").strip().lower()
 
+    non_main_sks: set[str] = set()
+    try:
+        from core.db.repositories.series_repo import SeriesRepository
+        for sk_raw in SeriesRepository().get_non_main_series_keys():
+            non_main_sks.add(sk_raw)
+            mk = make_series_key(sk_raw)
+            if mk:
+                non_main_sks.add(mk)
+    except Exception:
+        pass
+
     def _add(title: str, vols: List[int], pub: str, bucket: str, explicit_series: str = ""):
         if not title or not vols:
             return
@@ -719,6 +730,9 @@ def detect_volume_gaps(
         canon_name = resolve_series_alias(base_name, series_aliases)
         sk = make_series_key(canon_name) if (explicit_series or canon_name != p.series_name) else p.series_key
         if not sk or len(sk) < 2:
+            return
+        # v4.15.0：已在「作品群組」標記為外傳／短篇集／畫集等非本篇系列者，不干擾本篇斷集警報
+        if sk in non_main_sks or (canon_name or base_name).lower() in non_main_sks:
             return
         rec = series_data.setdefault(
             sk,
@@ -1139,6 +1153,7 @@ def find_similar_book_groups(
     sheet_state: Optional[Dict[str, Any]],
     include_wishlist: bool = True,
     ignored_groups: Optional[List[Dict[str, Any]]] = None,
+    normalized_book_hashes: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """
     v3.0.3 / v4.1.0：掃描「已購買清單(新)」（並可選一併納入「實體／電子待購買清單」），
@@ -1365,6 +1380,27 @@ def find_similar_book_groups(
             prev_dup = int(ig_rec.get("dup_count") or 0)
             # 若使用者已標記為「已整理完成」，直接跳過；除非後續出現「新的重複錄入」才重新提醒
             if not (has_dups and dup_cnt > prev_dup):
+                skipped_ignored_count += 1
+                continue
+
+        # v4.15.0：決策紀錄（record_id + title_hash）過濾——整組書籍皆已確認一致化且未異動書名時不再重複出現
+        if normalized_book_hashes and not has_dups and books_in_grp:
+            from core.db.repositories.decisions_repo import DecisionsRepository
+            all_confirmed = True
+            for b in books_in_grp:
+                rid = str(b.get("record_id") or "").strip()
+                if not rid or rid not in normalized_book_hashes:
+                    all_confirmed = False
+                    break
+                cur_h = DecisionsRepository.compute_title_hash(
+                    b.get("orig_title") or "",
+                    b.get("orig_series") or "",
+                    b.get("orig_vol") or "",
+                )
+                if normalized_book_hashes.get(rid) != cur_h:
+                    all_confirmed = False
+                    break
+            if all_confirmed:
                 skipped_ignored_count += 1
                 continue
 

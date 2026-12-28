@@ -200,6 +200,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "folder_name": "BookTracker_Backups",
         "last_backup_at": "",
         "last_drive_file_id": "",
+        "last_drive_folder_url": "",
+        "last_drive_error": "",
         "last_backup_filename": "",
     },
 }
