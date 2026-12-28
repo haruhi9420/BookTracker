@@ -1,17 +1,17 @@
 /**
- * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v4.13.0）
+ * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v4.14.0）
  * ============================================================
- * v4.13.0 升級重點（作者／繪師分離 27 欄＋同人社團獨立分頁＋繪師↔社團關聯＋手機端同步升級）：
- * 1. 三張主書單正式擴充為標準 27 欄（新增 AA 欄「繪師」），`_BookTracker手機精簡索引` 同步收錄繪師欄位，100% 向後相容既有 A–Z 欄。
- * 2. 新增公開可見的「同人社團」工作表（啟用新刊通知、社團名稱、關聯繪師／作者、Melonbooks ID、虎之穴 ID、簽名本關注、Pixiv、X(Twitter)、官網、備註、最後巡檢時間、社團ID），支援與電腦端雙向同步並供手機端即時顯示關聯社團徽章。
- * 3. 手機端編輯／手動錄入／查書／書架／待購全面支援「繪師」欄位、一鍵「⇄ 作者／繪師互換」與關聯社團顯示。
+ * v4.14.0 升級重點（第 0 階段一次到位：28 欄作品群組＋全隱藏鎖定備份表＋500 萬格配額監控＋Google Drive 每日分塊備份）：
+ * 1. 三張主書單正式擴充為標準 28 欄（新增 AB 欄「作品群組」），追蹤系列與行動書架索引同步支援作品群組，100% 向後相容既有 A–AA 欄。
+ * 2. 預建並隱藏鎖定 7 張備份／延伸分頁：簽名收藏（v4.14 先隱藏、v5.0 啟用顯示）、_簽名收藏_私密、_分類覆寫、_系列關係、_決策紀錄、_來源指紋、_人物主檔，全面納入分頁保護鎖。
+ * 3. 新增 get_sheet_quota 計算 500 萬儲存格配額使用率，以及 DriveApp 分塊備份接收器（BookTracker_Backups 自動留存最新 30 份）。
  *
  * 更新部署方式：
  * 1. 全選貼上覆蓋 Code.gs 並按 Ctrl+S 儲存。
  * 2. 右上角「部署」->「管理部署作業」-> 鉛筆編輯 -> 版本選「新版本」->「部署」（原 /exec 網址不變！）。
  */
 
-const GAS_VERSION = "4.13.0";
+const GAS_VERSION = "4.14.0";
 const API_TOKEN = "";
 // （選填）若需啟用 Google Custom Search API 作為最後一層搜尋備援，請填入 API Key 與搜尋引擎 ID（留空即不啟用）
 const GOOGLE_CSE_API_KEY = "";
@@ -48,6 +48,13 @@ const SHEET_EBOOK_WISHLIST = "電子書待購買清單";
 const SHEET_PURCHASED = "已購買清單(新)";
 const SHEET_TRACKED = "追蹤系列";
 const SHEET_DOUJIN_CIRCLES = "同人社團";
+const SHEET_SIGNATURES_PUBLIC = "簽名收藏";
+const SHEET_SIGNATURES_PRIVATE = "_簽名收藏_私密";
+const SHEET_CATEGORY_OVERRIDES = "_分類覆寫";
+const SHEET_SERIES_RELATIONS = "_系列關係";
+const SHEET_DECISIONS = "_決策紀錄";
+const SHEET_SOURCE_LINKS = "_來源指紋";
+const SHEET_PERSONS = "_人物主檔";
 const SHEET_SETTINGS_BACKUP = "_BookTracker設定備份";
 const SHEET_SYNC_LOG = "_BookTracker同步日誌";
 const SHEET_CLOUD_ROLLBACK = "_BookTracker雲端回滾庫";
@@ -57,7 +64,14 @@ const HIDDEN_SYSTEM_SHEETS_ = {
   "_BookTracker設定備份": true,
   "_BookTracker同步日誌": true,
   "_BookTracker雲端回滾庫": true,
-  "_BookTracker手機精簡索引": true
+  "_BookTracker手機精簡索引": true,
+  "簽名收藏": true,
+  "_簽名收藏_私密": true,
+  "_分類覆寫": true,
+  "_系列關係": true,
+  "_決策紀錄": true,
+  "_來源指紋": true,
+  "_人物主檔": true
 };
 
 function isHiddenSystemSheet_(name) {
@@ -69,13 +83,13 @@ const LEGACY_BOUGHT_SHEET = "已購買";
 const LEGACY_MISSING_SHEET = "沒買待補，缺太多";
 const LEGACY_EXTRA_SHEET = "工作表9";
 
-// 標準 27 欄結構（A–AA：M 欄備註純個人文字，N–T 獨立屬性欄，U=ISBN，V=辨識鍵，W=系統ID，X=獨立系列名，Y=簽名書，Z=完結，AA=繪師）
+// 標準 28 欄結構（A–AB：M 欄備註純個人文字，N–T 獨立屬性欄，U=ISBN，V=辨識鍵，W=系統ID，X=獨立系列名，Y=簽名書，Z=完結，AA=繪師，AB=作品群組）
 const WISHLIST_HEADERS = [
   "已購買", "書名", "集數", "版本",
   "作者", "出版社", "出版日", "定價", "優惠價",
   "書店來源", "連結", "加入日期", "備註",
   "載體類型", "閱讀進度", "個人評分", "書櫃位置", "書況", "借閱狀態", "社團",
-  "ISBN", "辨識鍵", "系統ID", "系列名", "簽名書", "完結", "繪師"
+  "ISBN", "辨識鍵", "系統ID", "系列名", "簽名書", "完結", "繪師", "作品群組"
 ];
 
 const PURCHASED_HEADERS = [
@@ -83,12 +97,12 @@ const PURCHASED_HEADERS = [
   "作者", "出版社", "出版日", "定價", "優惠價",
   "書店來源", "連結", "加入日期", "備註",
   "載體類型", "閱讀進度", "個人評分", "書櫃位置", "書況", "借閱狀態", "社團",
-  "ISBN", "辨識鍵", "系統ID", "系列名", "簽名書", "完結", "繪師"
+  "ISBN", "辨識鍵", "系統ID", "系列名", "簽名書", "完結", "繪師", "作品群組"
 ];
 
 const TRACKED_HEADERS = [
   "啟用追蹤", "系列名", "目前最高集數", "追蹤來源",
-  "待買冊數", "已買冊數", "最新更新日", "備註", "已合併舊名稱"
+  "待買冊數", "已買冊數", "最新更新日", "備註", "已合併舊名稱", "作品群組"
 ];
 
 const DOUJIN_CIRCLES_HEADERS = [
@@ -96,6 +110,18 @@ const DOUJIN_CIRCLES_HEADERS = [
   "Melonbooks ID", "虎之穴 ID", "簽名本關注",
   "Pixiv", "X(Twitter)", "官網", "備註", "最後巡檢時間", "社團ID"
 ];
+
+const SIGNATURES_HEADERS = [
+  "簽名ID", "簽名物品", "物品類型", "簽名者", "身分", "簽名形式",
+  "上款", "取得管道", "活動名稱", "取得日期", "保存位置", "品況",
+  "關聯書籍ID", "購入價", "估值", "備註"
+];
+
+const CATEGORY_OVERRIDES_HEADERS = ["scope", "target_key", "value", "updated_at"];
+const SERIES_RELATIONS_HEADERS = ["series_key", "series_name", "group_name", "relation_type", "sort_order", "canonical_series_key", "tracking_status", "reviewed", "updated_at"];
+const DECISIONS_HEADERS = ["decision_key", "decision_type", "title_hash", "payload_json", "decided_at"];
+const SOURCE_LINKS_HEADERS = ["record_id", "source_type", "source_key", "source_url", "media_type", "is_tombstone", "merged_from_record_id", "created_at"];
+const PERSONS_HEADERS = ["person_id", "display_name", "roles_json", "aliases_json", "affiliation", "links_json", "note", "updated_at"];
 
 const SYNC_LOG_HEADERS = [
   "版本號", "時間", "來源", "op_id", "動作", "分頁", "系統ID", "書名", "變更JSON"
@@ -109,7 +135,7 @@ const MOBILE_INDEX_HEADERS = [
   "分類", "分頁", "系統ID", "辨識鍵", "書名", "集數", "版本",
   "作者", "出版社", "出版日", "購買日期", "定價", "優惠價",
   "載體類型", "閱讀進度", "個人評分", "書櫃位置", "書況", "借閱狀態", "社團",
-  "ISBN", "備註", "封面網址", "系列名", "書店來源", "簽名書", "完結", "繪師"
+  "ISBN", "備註", "封面網址", "系列名", "書店來源", "簽名書", "完結", "繪師", "作品群組"
 ];
 
 const COL_NOTE = 12;    // M 欄（純個人備註）
@@ -127,6 +153,7 @@ const COL_SERIES = 23;  // X 欄（v4.4.0 獨立系列名，與書名完全分�
 const COL_SIGNED = 24;  // Y 欄（v4.9.0 獨立簽名書專用欄："是" 或 ""）
 const COL_COMPLETED = 25; // Z 欄（v4.10.0 獨立完結標記專用欄："是" 或 ""）
 const COL_ILLUSTRATOR = 26; // AA 欄（v4.13.0 獨立繪師／插畫專用欄）
+const COL_WORK_GROUP = 27;  // AB 欄（v4.14.0 作品群組專用欄）
 
 function normalizeSignedJs_(raw) {
   if (raw === true || raw === 1) return "是";
@@ -882,6 +909,28 @@ function doPost(e) {
     if (action === "get_doujin_circles") {
       return jsonResponse_({ ok: true, result: { circles: readDoujinCirclesSheet_(SpreadsheetApp.getActiveSpreadsheet()) } });
     }
+    if (action === "get_sheet_quota") {
+      return jsonResponse_({ ok: true, result: getSheetQuota_() });
+    }
+    if (action === "drive_backup_list") {
+      return jsonResponse_({ ok: true, result: driveBackupList_(body.folder_name || "BookTracker_Backups") });
+    }
+    if (action === "drive_backup_upload") {
+      return jsonResponse_({ ok: true, result: driveBackupUpload_(body) });
+    }
+    if (action === "drive_backup_init") {
+      return jsonResponse_({ ok: true, result: driveBackupInit_(body) });
+    }
+    if (action === "drive_backup_chunk") {
+      return jsonResponse_({ ok: true, result: driveBackupChunk_(body) });
+    }
+    if (action === "drive_backup_finalize") {
+      return jsonResponse_({ ok: true, result: driveBackupFinalize_(body) });
+    }
+    if (action === "sync_hidden_table") {
+      const res = syncHiddenTable_(body.table_name || "", Array.isArray(body.rows) ? body.rows : []);
+      return jsonResponse_({ ok: true, result: res });
+    }
     if (action === "sort_sheets") {
       sortWishlistSheetByName_(SHEET_WISHLIST);
       sortWishlistSheetByName_(SHEET_EBOOK_WISHLIST);
@@ -1272,11 +1321,18 @@ function initStandardSheets_() {
   migrateSheetSchemaIfNeeded_(s1, WISHLIST_HEADERS, true);
   migrateSheetSchemaIfNeeded_(sE, WISHLIST_HEADERS, true);
   migrateSheetSchemaIfNeeded_(s2, PURCHASED_HEADERS, false);
-  // v4.0.0：同步建立 3 張隱藏保護系統分頁
+  // v4.0.0 / v4.14.0：同步建立所有隱藏保護系統與擴充備份分頁
   ensureHiddenSheet_(ss, SHEET_SYNC_LOG, SYNC_LOG_HEADERS);
   ensureHiddenSheet_(ss, SHEET_CLOUD_ROLLBACK, CLOUD_ROLLBACK_HEADERS);
   ensureHiddenSheet_(ss, SHEET_MOBILE_INDEX, MOBILE_INDEX_HEADERS);
-  // v4.13.0：若使用者原本已啟用分頁保護鎖，新建「同人社團」等分頁時一併自動上鎖
+  ensureHiddenSheet_(ss, SHEET_SIGNATURES_PUBLIC, SIGNATURES_HEADERS);
+  ensureHiddenSheet_(ss, SHEET_SIGNATURES_PRIVATE, SIGNATURES_HEADERS);
+  ensureHiddenSheet_(ss, SHEET_CATEGORY_OVERRIDES, CATEGORY_OVERRIDES_HEADERS);
+  ensureHiddenSheet_(ss, SHEET_SERIES_RELATIONS, SERIES_RELATIONS_HEADERS);
+  ensureHiddenSheet_(ss, SHEET_DECISIONS, DECISIONS_HEADERS);
+  ensureHiddenSheet_(ss, SHEET_SOURCE_LINKS, SOURCE_LINKS_HEADERS);
+  ensureHiddenSheet_(ss, SHEET_PERSONS, PERSONS_HEADERS);
+  // v4.13.0 / v4.14.0：若使用者原本已啟用分頁保護鎖，所有新建公開與隱藏分頁一併自動上鎖
   if (isSheetProtectionEnabled_()) {
     try { setSheetProtection_(true); } catch (_) {}
   }
@@ -1473,7 +1529,8 @@ function bookObjToWishlistRow_(b, defaultMedia) {
     String(b.series_name || b["系列名"] || "").trim() || extractSeriesNameGas_(b.title || ""),
     normalizeSignedJs_(b.signed_book !== undefined ? b.signed_book : (b["簽名書"] !== undefined ? b["簽名書"] : b.is_signed)),
     normalizeCompletedJs_(b.completed_book !== undefined ? b.completed_book : (b["完結"] !== undefined ? b["完結"] : b.is_completed)) || (isFinalVolumeTitleJs_(b.title || "") ? "是" : ""),
-    String(b.illustrator !== undefined ? b.illustrator : (b["繪師"] || "")).trim()
+    String(b.illustrator !== undefined ? b.illustrator : (b["繪師"] || "")).trim(),
+    String(b.work_group !== undefined ? b.work_group : (b["作品群組"] || "")).trim()
   ];
 }
 
@@ -1518,6 +1575,9 @@ function applyUpdatesToRow_(row, u, isWishlist) {
   }
   if (u.illustrator !== undefined) {
     r[COL_ILLUSTRATOR] = String(u.illustrator || "").trim();
+  }
+  if (u.work_group !== undefined) {
+    r[COL_WORK_GROUP] = String(u.work_group || "").trim();
   }
   return r;
 }
@@ -2531,7 +2591,8 @@ function restoreRowsToSheets_(items) {
         String(r["系列名"] || r.series_name || "").trim() || extractSeriesNameGas_(title),
         normalizeSignedJs_(r["簽名書"] !== undefined ? r["簽名書"] : (r.signed_book !== undefined ? r.signed_book : r.is_signed)),
         normalizeCompletedJs_(r["完結"] !== undefined ? r["完結"] : (r.completed_book !== undefined ? r.completed_book : r.is_completed)) || (isFinalVolumeTitleJs_(title) ? "是" : ""),
-        String(r["繪師"] !== undefined ? r["繪師"] : (r.illustrator || "")).trim()
+        String(r["繪師"] !== undefined ? r["繪師"] : (r.illustrator || "")).trim(),
+        String(r["作品群組"] !== undefined ? r["作品群組"] : (r.work_group || "")).trim()
       ]);
       restored++;
     }
@@ -3060,6 +3121,8 @@ function setSheetProtection_(enabled) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const targetNames = [
     SHEET_WISHLIST, SHEET_EBOOK_WISHLIST, SHEET_PURCHASED, SHEET_TRACKED, SHEET_DOUJIN_CIRCLES,
+    SHEET_SIGNATURES_PUBLIC, SHEET_SIGNATURES_PRIVATE,
+    SHEET_CATEGORY_OVERRIDES, SHEET_SERIES_RELATIONS, SHEET_DECISIONS, SHEET_SOURCE_LINKS, SHEET_PERSONS,
     SHEET_SETTINGS_BACKUP, SHEET_SYNC_LOG, SHEET_CLOUD_ROLLBACK, SHEET_MOBILE_INDEX
   ];
   const descPrefix = "[BookTracker保護鎖]";
@@ -3178,7 +3241,8 @@ function rebuildMobileIndexIfStale_(forceRebuild) {
         String(r[9] || "").trim(),
         normalizeSignedJs_(r[COL_SIGNED]),
         normalizeCompletedJs_(r[COL_COMPLETED]) || (isFinalVolumeTitleJs_(title) ? "是" : ""),
-        String(r[COL_ILLUSTRATOR] || "").trim()
+        String(r[COL_ILLUSTRATOR] || "").trim(),
+        String(r[COL_WORK_GROUP] || "").trim()
       ]);
     }
   }
@@ -3204,7 +3268,7 @@ function rebuildMobileIndexIfStale_(forceRebuild) {
         vals[i][1] ? normalizePublisherJs_(vals[i][1]) : "",
         "", vals[i][2] ? normalizeDateJs_(vals[i][2]) : "舊表紀錄",
         0, 0, "實體書", "", "", "", "", "", "", "", "舊表紀錄", coverMap[t] || "",
-        extractSeriesNameGas_(t), "", "", isFinalVolumeTitleJs_(t) ? "是" : "", ""
+        extractSeriesNameGas_(t), "", "", isFinalVolumeTitleJs_(t) ? "是" : "", "", ""
       ]);
     }
   }
@@ -3507,7 +3571,8 @@ function mergePurchasedBooks_(books) {
       String(b.series_name || b["系列名"] || "").trim() || extractSeriesNameGas_(title),
       normalizeSignedJs_(b.signed_book !== undefined ? b.signed_book : (b["簽名書"] !== undefined ? b["簽名書"] : b.is_signed)),
       normalizeCompletedJs_(b.completed_book !== undefined ? b.completed_book : (b["完結"] !== undefined ? b["完結"] : b.is_completed)) || (isFinalVolumeTitleJs_(title) ? "是" : ""),
-      String(b.illustrator !== undefined ? b.illustrator : (b["繪師"] || "")).trim()
+      String(b.illustrator !== undefined ? b.illustrator : (b["繪師"] || "")).trim(),
+      String(b.work_group !== undefined ? b.work_group : (b["作品群組"] || "")).trim()
     ];
     const hitIdx = (byKeyIdx[key] !== undefined) ? byKeyIdx[key]
       : ((baseK && byBaseIdx[baseK] !== undefined) ? byBaseIdx[baseK]
@@ -3536,6 +3601,7 @@ function mergePurchasedBooks_(books) {
       if (!cur[COL_SIGNED] && newRow[COL_SIGNED]) cur[COL_SIGNED] = newRow[COL_SIGNED];
       if (!cur[COL_COMPLETED] && newRow[COL_COMPLETED]) cur[COL_COMPLETED] = newRow[COL_COMPLETED];
       if (!cur[COL_ILLUSTRATOR] && newRow[COL_ILLUSTRATOR]) cur[COL_ILLUSTRATOR] = newRow[COL_ILLUSTRATOR];
+      if (!cur[COL_WORK_GROUP] && newRow[COL_WORK_GROUP]) cur[COL_WORK_GROUP] = newRow[COL_WORK_GROUP];
       cur[5] = normalizePublisherJs_(cur[5]);
       if (mergedM === "實體+電子" && prevM !== "實體+電子") {
         upgradedDual++;
@@ -3614,7 +3680,8 @@ function syncTrackedSeries_(seriesList) {
         existingPrefs[sName] = {
           enabled: oldVals[i][0] !== false && oldVals[i][0] !== "FALSE",
           note: stripTrackedNoteTagsJs_(oldVals[i][7] || ""),
-          merged: readCols >= 9 ? String(oldVals[i][8] || "").trim() : ""
+          merged: readCols >= 9 ? String(oldVals[i][8] || "").trim() : "",
+          work_group: readCols >= 10 ? String(oldVals[i][9] || "").trim() : ""
         };
       }
     }
@@ -3631,6 +3698,9 @@ function syncTrackedSeries_(seriesList) {
     const mergedStr = (s.merged_aliases_str !== undefined)
       ? String(s.merged_aliases_str || "").trim()
       : (Array.isArray(s.merged_aliases) ? s.merged_aliases.join("、") : (pref ? pref.merged : ""));
+    const workGroupStr = (s.work_group !== undefined)
+      ? String(s.work_group || "").trim()
+      : (pref ? pref.work_group : "");
     rows.push([
       enabled,
       s.series_name || "",
@@ -3640,7 +3710,8 @@ function syncTrackedSeries_(seriesList) {
       s.bought_count || 0,
       today,
       cleanNote,
-      mergedStr
+      mergedStr,
+      workGroupStr
     ]);
   }
 
@@ -4648,7 +4719,7 @@ function mobileQuickAddBook(bookObj, destMode) {
       const row = [
         false, t, vol, ed, author, cleanPub, cleanDate,
         cleanLp, cleanSp, store, url, today, note,
-        mediaType, "", "", "", "", "", circle, cleanIsbn, t, recId, seriesName, signedBook, completedBook, illustrator
+        mediaType, "", "", "", "", "", circle, cleanIsbn, t, recId, seriesName, signedBook, completedBook, illustrator, String(b.work_group || "").trim()
       ];
       sheet.appendRow(row);
       const lastR = sheet.getLastRow();
@@ -4667,7 +4738,7 @@ function mobileQuickAddBook(bookObj, destMode) {
     const pRow = [
       today, t, vol, ed, author, cleanPub, cleanDate,
       cleanLp, cleanSp, store, url, today, note,
-      mediaType, "", "", "", "", "", circle, cleanIsbn, t, recId, seriesName, signedBook, completedBook, illustrator
+      mediaType, "", "", "", "", "", circle, cleanIsbn, t, recId, seriesName, signedBook, completedBook, illustrator, String(b.work_group || "").trim()
     ];
     purchasedSheet.appendRow(pRow);
     apply23ColFormats_(purchasedSheet, purchasedSheet.getLastRow() - 1, true);
@@ -5206,7 +5277,7 @@ function buildMobileScannerHtml_() {
     "</head><body>",
     "<div class='card' style='padding:10px 11px 9px;'>",
     "<div style='display:flex;align-items:center;justify-content:space-between;gap:6px;'>",
-    "<div><h1>📚 BookTracker 行動書庫 v" + GAS_VERSION + "</h1><p class='sub' style='margin:0;'>⚡ 26 欄獨立書架・0 消耗查書・iOS/Android 行事曆・離線快取</p></div>",
+    "<div><h1>📚 BookTracker 行動書庫 v" + GAS_VERSION + "</h1><p class='sub' style='margin:0;'>⚡ 28 欄獨立書架・0 消耗查書・iOS/Android 行事曆・離線快取</p></div>",
     "<div style='display:flex;gap:4px;align-items:center;flex-shrink:0;'>",
     "<select id='m-style-sel' style='width:auto;margin:0;padding:4px 5px;font-size:.69rem;font-weight:700;border-radius:8px;' onchange='setMobileThemeStyle(this.value)' title='切換四大商業風格'><option value='eslite'>🏛️ 書店</option><option value='linear'>⬛ SaaS</option><option value='bookwalker'>🛍️ 書城</option><option value='gallery'>🌸 畫廊</option></select>",
     "<button type='button' id='m-theme-btn' class='btn btn-sm btn-gray' style='padding:5px 7px;font-size:.7rem;' onclick='toggleMobileTheme()'>☀️</button>",
@@ -6046,4 +6117,208 @@ function buildMobileScannerHtml_() {
     "}",
     "</script></body></html>"
   ].join("");
+}
+
+
+// ==================== v4.14.0：500 萬儲存格配額監控、隱藏鎖定表同步與 Google Drive 分塊備份 ====================
+
+function getSheetQuota_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheets = ss.getSheets();
+  const MAX_CELLS = 5000000;
+  let usedCells = 0;
+  const perSheet = [];
+  for (let i = 0; i < sheets.length; i++) {
+    const sh = sheets[i];
+    const rows = sh.getMaxRows();
+    const cols = sh.getMaxColumns();
+    const cells = rows * cols;
+    usedCells += cells;
+    perSheet.push({
+      name: sh.getName(),
+      hidden: sh.isSheetHidden(),
+      max_rows: rows,
+      max_cols: cols,
+      data_rows: Math.max(0, sh.getLastRow() - 1),
+      cells: cells
+    });
+  }
+  const usagePct = Math.round((usedCells * 10000.0) / MAX_CELLS) / 100.0;
+  return {
+    used_cells: usedCells,
+    max_cells: MAX_CELLS,
+    usage_pct: usagePct,
+    warning: usagePct >= 70.0,
+    critical: usagePct >= 85.0,
+    sheet_count: sheets.length,
+    per_sheet: perSheet
+  };
+}
+
+
+function syncHiddenTable_(tableName, rows) {
+  const tableMap = {
+    "category_overrides": { name: SHEET_CATEGORY_OVERRIDES, headers: CATEGORY_OVERRIDES_HEADERS },
+    "series_relations": { name: SHEET_SERIES_RELATIONS, headers: SERIES_RELATIONS_HEADERS },
+    "decisions": { name: SHEET_DECISIONS, headers: DECISIONS_HEADERS },
+    "source_links": { name: SHEET_SOURCE_LINKS, headers: SOURCE_LINKS_HEADERS },
+    "persons": { name: SHEET_PERSONS, headers: PERSONS_HEADERS },
+    "signatures_public": { name: SHEET_SIGNATURES_PUBLIC, headers: SIGNATURES_HEADERS },
+    "signatures_private": { name: SHEET_SIGNATURES_PRIVATE, headers: SIGNATURES_HEADERS }
+  };
+  const spec = tableMap[String(tableName || "").trim()];
+  if (!spec) throw new Error("不支援的隱藏備份分頁：" + tableName);
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sh = ensureHiddenSheet_(ss, spec.name, spec.headers);
+  const out = [];
+  for (let i = 0; i < rows.length; i++) {
+    const obj = rows[i] || {};
+    const line = [];
+    for (let c = 0; c < spec.headers.length; c++) {
+      const k = spec.headers[c];
+      const v = (obj[k] !== undefined && obj[k] !== null) ? obj[k] : "";
+      line.push(typeof v === "object" ? JSON.stringify(v) : String(v));
+    }
+    out.push(line);
+  }
+  safeRewriteSheetRows_(sh, spec.headers.length, out, false, false);
+  try { sh.hideSheet(); } catch (_) {}
+  if (isSheetProtectionEnabled_()) {
+    try { setSheetProtection_(true); } catch (_) {}
+  }
+  return { table_name: tableName, sheet_name: spec.name, rows: out.length };
+}
+
+
+function getOrCreateBackupFolder_(folderName) {
+  const fname = String(folderName || "BookTracker_Backups").trim() || "BookTracker_Backups";
+  const it = DriveApp.getFoldersByName(fname);
+  if (it.hasNext()) return it.next();
+  return DriveApp.createFolder(fname);
+}
+
+
+function pruneDriveBackups_(folder, keepCount) {
+  const keep = Math.max(1, parseInt(keepCount || 30, 10) || 30);
+  const files = [];
+  const it = folder.getFiles();
+  while (it.hasNext()) {
+    const f = it.next();
+    const nm = f.getName();
+    if (nm.indexOf("BookTracker_DB_") === 0) {
+      files.push({ file: f, name: nm, ts: f.getDateCreated().getTime() });
+    }
+  }
+  files.sort(function (a, b) { return a.ts - b.ts; });
+  const pruned = [];
+  while (files.length > keep) {
+    const oldest = files.shift();
+    try {
+      oldest.file.setTrashed(true);
+      pruned.push(oldest.name);
+    } catch (_) {}
+  }
+  return pruned;
+}
+
+
+function driveBackupList_(folderName) {
+  const folder = getOrCreateBackupFolder_(folderName);
+  const items = [];
+  const it = folder.getFiles();
+  while (it.hasNext()) {
+    const f = it.next();
+    const nm = f.getName();
+    if (nm.indexOf("BookTracker_DB_") !== 0) continue;
+    items.push({
+      file_id: f.getId(),
+      filename: nm,
+      size_bytes: f.getSize(),
+      created_at: Utilities.formatDate(f.getDateCreated(), Session.getScriptTimeZone(), "yyyy-MM-dd HH:mm:ss")
+    });
+  }
+  items.sort(function (a, b) { return String(b.created_at).localeCompare(String(a.created_at)); });
+  return { folder_name: folder.getName(), count: items.length, files: items };
+}
+
+
+function driveBackupUpload_(body) {
+  const folder = getOrCreateBackupFolder_(body.folder_name || "BookTracker_Backups");
+  const filename = String(body.filename || ("BookTracker_DB_" + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd") + ".db.zip")).trim();
+  const b64 = String(body.content_b64 || "");
+  if (!b64) throw new Error("缺少備份檔案內容");
+  const bytes = Utilities.base64Decode(b64);
+  const blob = Utilities.newBlob(bytes, "application/octet-stream", filename);
+  // 若同日已有同名檔，先移至垃圾桶避免重複堆疊
+  const dupIt = folder.getFilesByName(filename);
+  while (dupIt.hasNext()) {
+    try { dupIt.next().setTrashed(true); } catch (_) {}
+  }
+  const created = folder.createFile(blob);
+  const pruned = pruneDriveBackups_(folder, body.keep_count || 30);
+  return {
+    ok: true,
+    file_id: created.getId(),
+    filename: created.getName(),
+    size_bytes: created.getSize(),
+    pruned_drive: pruned
+  };
+}
+
+
+function _getChunkSubfolder_(parentFolder, uploadId, createIfMissing) {
+  const subName = ".bt_chunks_" + String(uploadId || "").replace(/[^A-Za-z0-9_\-]/g, "");
+  const it = parentFolder.getFoldersByName(subName);
+  if (it.hasNext()) return it.next();
+  return createIfMissing ? parentFolder.createFolder(subName) : null;
+}
+
+
+function driveBackupInit_(body) {
+  const folder = getOrCreateBackupFolder_(body.folder_name || "BookTracker_Backups");
+  const sub = _getChunkSubfolder_(folder, body.upload_id, true);
+  return { ok: true, upload_id: body.upload_id, temp_folder_id: sub.getId() };
+}
+
+
+function driveBackupChunk_(body) {
+  const folder = getOrCreateBackupFolder_(body.folder_name || "BookTracker_Backups");
+  const sub = _getChunkSubfolder_(folder, body.upload_id, true);
+  const idx = parseInt(body.chunk_index || 0, 10) || 0;
+  const bytes = Utilities.base64Decode(String(body.content_b64 || ""));
+  const cname = "chunk_" + ("0000" + idx).slice(-4) + ".bin";
+  sub.createFile(Utilities.newBlob(bytes, "application/octet-stream", cname));
+  return { ok: true, upload_id: body.upload_id, chunk_index: idx, bytes: bytes.length };
+}
+
+
+function driveBackupFinalize_(body) {
+  const folder = getOrCreateBackupFolder_(body.folder_name || "BookTracker_Backups");
+  const sub = _getChunkSubfolder_(folder, body.upload_id, false);
+  if (!sub) throw new Error("找不到分塊暫存目錄：" + body.upload_id);
+  const totalChunks = parseInt(body.total_chunks || 0, 10) || 0;
+  const merged = [];
+  for (let i = 0; i < totalChunks; i++) {
+    const cname = "chunk_" + ("0000" + i).slice(-4) + ".bin";
+    const it = sub.getFilesByName(cname);
+    if (!it.hasNext()) throw new Error("缺少分塊檔案：" + cname);
+    const chunkBytes = it.next().getBlob().getBytes();
+    for (let b = 0; b < chunkBytes.length; b++) merged.push(chunkBytes[b]);
+  }
+  const filename = String(body.filename || "BookTracker_DB.db.zip").trim();
+  const dupIt = folder.getFilesByName(filename);
+  while (dupIt.hasNext()) {
+    try { dupIt.next().setTrashed(true); } catch (_) {}
+  }
+  const created = folder.createFile(Utilities.newBlob(merged, "application/octet-stream", filename));
+  try { sub.setTrashed(true); } catch (_) {}
+  const pruned = pruneDriveBackups_(folder, body.keep_count || 30);
+  return {
+    ok: true,
+    file_id: created.getId(),
+    filename: created.getName(),
+    size_bytes: created.getSize(),
+    chunks_merged: totalChunks,
+    pruned_drive: pruned
+  };
 }

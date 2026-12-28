@@ -191,6 +191,17 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "enabled": True,
         "debounce_sec": 3,
     },
+    "drive_backup_password": "",
+    "drive_backup": {
+        "enabled": True,
+        "local_keep_count": 7,
+        "drive_keep_count": 30,
+        "encrypt_enabled": False,
+        "folder_name": "BookTracker_Backups",
+        "last_backup_at": "",
+        "last_drive_file_id": "",
+        "last_backup_filename": "",
+    },
 }
 
 _NESTED_DICT_KEYS = (
@@ -208,6 +219,7 @@ _NESTED_DICT_KEYS = (
     "local_first",
     "doujin_settings",
     "commercial_affix_settings",
+    "drive_backup",
 )
 
 
@@ -578,6 +590,8 @@ def get_sanitized_config(cfg: Dict[str, Any] | None = None) -> Dict[str, Any]:
         c["google_cse_api_key"] = "***REDACTED***"
     if c.get("google_cse_cx"):
         c["google_cse_cx"] = "***REDACTED***"
+    if c.get("drive_backup_password"):
+        c["drive_backup_password"] = "***REDACTED***"
     notif = c.get("notifications")
     if isinstance(notif, dict):
         if notif.get("discord_webhook_url"):

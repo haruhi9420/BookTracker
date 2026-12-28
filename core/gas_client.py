@@ -352,3 +352,85 @@ class GasClient:
             "reset_purchased_media",
             {"preserve_bookwalker": bool(preserve_bookwalker)},
         ).get("result", {})
+
+    # ── v4.14.0 試算表 500 萬格配額監控、隱藏鎖定表與 Google Drive 分塊備份 ──────────
+
+    def get_sheet_quota(self) -> Dict[str, Any]:
+        """v4.14.0：即時計算 Google 試算表所有分頁總儲存格數與 500 萬格上限佔比。"""
+        return self._post("get_sheet_quota", {}).get("result", {})
+
+    def drive_backup_list(self, folder_name: str = "BookTracker_Backups") -> Dict[str, Any]:
+        """v4.14.0：列出 Google Drive 備份資料夾內的歷史 SQLite 備份清單。"""
+        return self._post("drive_backup_list", {"folder_name": folder_name}).get("result", {})
+
+    def drive_backup_upload_file(
+        self,
+        file_path: Any,
+        *,
+        folder_name: str = "BookTracker_Backups",
+        keep_count: int = 30,
+        chunk_size_bytes: int = 3 * 1024 * 1024,
+    ) -> Dict[str, Any]:
+        """
+        v4.14.0：上傳本機精簡 SQLite 備份檔至 Google Drive（單檔超過 3 MB 自動採分塊上傳以相容 GAS 限制）。
+        """
+        import base64
+        from pathlib import Path
+        import uuid
+
+        fp = Path(file_path)
+        raw = fp.read_bytes()
+        total_size = len(raw)
+        if total_size <= chunk_size_bytes:
+            b64 = base64.b64encode(raw).decode("ascii")
+            return self._post(
+                "drive_backup_upload",
+                {
+                    "filename": fp.name,
+                    "folder_name": folder_name,
+                    "keep_count": int(keep_count or 30),
+                    "content_b64": b64,
+                    "total_bytes": total_size,
+                },
+            ).get("result", {})
+
+        # 分塊上傳協議：init → chunk(0..N-1) → finalize
+        upload_id = f"up_{uuid.uuid4().hex[:12]}"
+        total_chunks = (total_size + chunk_size_bytes - 1) // chunk_size_bytes
+        self._post(
+            "drive_backup_init",
+            {
+                "upload_id": upload_id,
+                "filename": fp.name,
+                "folder_name": folder_name,
+                "total_chunks": total_chunks,
+                "total_bytes": total_size,
+            },
+        )
+        for idx in range(total_chunks):
+            chunk = raw[idx * chunk_size_bytes : (idx + 1) * chunk_size_bytes]
+            self._post(
+                "drive_backup_chunk",
+                {
+                    "upload_id": upload_id,
+                    "chunk_index": idx,
+                    "content_b64": base64.b64encode(chunk).decode("ascii"),
+                },
+            )
+        return self._post(
+            "drive_backup_finalize",
+            {
+                "upload_id": upload_id,
+                "filename": fp.name,
+                "folder_name": folder_name,
+                "keep_count": int(keep_count or 30),
+                "total_chunks": total_chunks,
+            },
+        ).get("result", {})
+
+    def sync_hidden_table(self, table_name: str, rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """v4.14.0：將 SQLite 正規表同步至對應之 Google 試算表隱藏鎖定備份分頁。"""
+        return self._post(
+            "sync_hidden_table",
+            {"table_name": str(table_name or ""), "rows": rows or []},
+        ).get("result", {})

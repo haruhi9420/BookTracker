@@ -135,16 +135,18 @@ from core.scheduler import (
     register_windows_task,
     remove_windows_task,
 )
+from core.job_manager import get_job_manager
 from core.rules import RuleEngine
 from core.scraper_loader import get_doujin_scraper, load_doujin_scrapers, load_external_scrapers
 from core.storage import LocalStorage
 from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible, is_gas_version_exact_match
 from core.tray import start_system_tray
+from routes import register_blueprints
 
-APP_VERSION = "4.13.3"
+APP_VERSION = "4.14.0"
 # 嚴格所需最新雲端 GAS 版號（獨立於 APP_VERSION：僅在 gas/Code.gs 實際有改動時才進版；
 # 兩端各自維持最新代號即可安全放行，不強迫未改 Code.gs 時也要同版號重貼！）
-REQUIRED_GAS_VERSION = "4.13.0"
+REQUIRED_GAS_VERSION = "4.14.0"
 
 # 背景長任務狀態（例如批量補齊舊書資訊）
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -174,6 +176,18 @@ def create_app() -> Flask:
         cfg_loader=load_config,
         logger=logger,
         expected_gas_version=REQUIRED_GAS_VERSION,
+    )
+    job_manager = get_job_manager()
+    register_blueprints(
+        app,
+        {
+            "logger": logger,
+            "storage": storage,
+            "get_gas": get_gas,
+            "sync_engine": sync_engine,
+            "job_manager": job_manager,
+            "get_logs_dir": lambda: get_logs_dir(),
+        },
     )
 
     # ==================== v4.3.2 方案 A：嚴格 GAS 版本一致安全閘門（不符即鎖定所有表單改動） ====================
@@ -3223,8 +3237,8 @@ def create_app() -> Flask:
             state = gas.get_state()
             storage.set_kv("sheet_state", state)
             cfg_cur = load_config()
-            # v4.13.0：若試算表已有「同人社團」獨立分頁資料，雙向合併至本機 config（尊重在試算表直接勾選的新刊開關與別名）
-            cloud_circles = fresh_cloud.get("doujin_circles")
+            # v4.13.0 / v4.14.0：若試算表已有「同人社團」獨立分頁資料，雙向合併至本機 config（修正變數名稱對齊 state）
+            cloud_circles = state.get("doujin_circles") if isinstance(state, dict) else None
             if isinstance(cloud_circles, list) and cloud_circles:
                 try:
                     merged_dc, c_add, c_upd = merge_doujin_circle_records(
@@ -3463,8 +3477,8 @@ def create_app() -> Flask:
             else:
                 state = _enrich_state_rows_with_covers(_save_sheet_state_with_meta(fresh_cloud))
             cfg_cur = load_config()
-            # v4.13.0：若試算表已有「同人社團」獨立分頁資料，雙向合併至本機 config（尊重在試算表直接勾選的新刊開關與別名）
-            cloud_circles = fresh_cloud.get("doujin_circles")
+            # v4.13.0 / v4.14.0：若試算表已有「同人社團」獨立分頁資料，雙向合併至本機 config
+            cloud_circles = fresh_cloud.get("doujin_circles") if isinstance(fresh_cloud, dict) else None
             if isinstance(cloud_circles, list) and cloud_circles:
                 try:
                     merged_dc, c_add, c_upd = merge_doujin_circle_records(
@@ -5776,145 +5790,8 @@ def create_app() -> Flask:
         res = remove_windows_task(task_name=task_name, logger=logger)
         return jsonify(res), (200 if res.get("ok") else 400)
 
-    @app.route("/api/logs", methods=["GET"])
-    def api_get_logs():
-        level = request.args.get("level", "")
-        category = request.args.get("category", "")
-        module = request.args.get("module", "")
-        trace_id = request.args.get("trace_id", "")
-        keyword = request.args.get("keyword", "")
-        try:
-            limit = int(request.args.get("limit", "300"))
-        except Exception:
-            limit = 300
-        return jsonify({
-            "ok": True,
-            **logger.query(
-                level=level,
-                category=category,
-                module=module,
-                trace_id=trace_id,
-                keyword=keyword,
-                limit=limit,
-            ),
-        })
-
-    @app.route("/api/logs/ingest", methods=["POST"])
-    def api_logs_ingest():
-        """接收瀏覽器擴充套件或前端模組回報的結構化事件紀錄，統一納入 LOG 中心。"""
-        data = request.get_json(silent=True) or {}
-        items = data.get("entries") if isinstance(data.get("entries"), list) else [data]
-        written = 0
-        for item in items[:50]:
-            if not isinstance(item, dict):
-                continue
-            msg = str(item.get("message") or "").strip()
-            if not msg:
-                continue
-            logger.log(
-                str(item.get("level") or "INFO"),
-                str(item.get("module") or item.get("category") or "EXTENSION"),
-                str(item.get("action") or "extension.event"),
-                msg,
-                str(item.get("details") or ""),
-                trace_id=str(item.get("trace_id") or ""),
-                source=str(item.get("source") or data.get("source") or "browser_extension"),
-            )
-            written += 1
-        return jsonify({"ok": True, "written": written})
-
-    @app.route("/api/logs/archives", methods=["GET"])
-    def api_logs_archives():
-        return jsonify({"ok": True, **logger.list_archives()})
-
-    @app.route("/api/logs/archives/<path:filename>", methods=["GET"])
-    def api_logs_archive_search(filename: str):
-        level = request.args.get("level", "")
-        category = request.args.get("category", "")
-        keyword = request.args.get("keyword", "")
-        trace_id = request.args.get("trace_id", "")
-        try:
-            limit = int(request.args.get("limit", "300"))
-        except Exception:
-            limit = 300
-        res = logger.search_archive(
-            filename,
-            level=level,
-            category=category,
-            keyword=keyword,
-            trace_id=trace_id,
-            limit=limit,
-        )
-        return jsonify(res), (200 if res.get("ok") else 404)
-
-    @app.route("/api/logs/rotate_now", methods=["POST"])
-    def api_logs_rotate_now():
-        res = logger.rotate_now(reason="manual")
-        return jsonify(res)
-
-    @app.route("/api/logs/clear", methods=["POST"])
-    def api_clear_logs():
-        return jsonify({"ok": True, **logger.clear()})
-
-    @app.route("/api/logs/ack_errors", methods=["POST"])
-    def api_ack_log_errors():
-        """v3.0.2：將單筆或全部 ERROR 紀錄標記為已確認（關閉右上紅點高亮，保留歷史紀錄）。"""
-        data = request.get_json(silent=True) or {}
-        entry_id = None if data.get("all") else data.get("id")
-        ack_res = logger.ack_errors(entry_id=int(entry_id) if entry_id is not None else None)
-        return jsonify({"ok": True, **ack_res})
-
-    @app.route("/api/logs/config", methods=["GET", "POST"])
-    def api_logs_config():
-        if request.method == "GET":
-            return jsonify({"ok": True, "config": logger.get_config(), **logger.list_archives()})
-        data = request.get_json(force=True) or {}
-        updated = logger.update_config(
-            max_entries=data.get("max_entries"),
-            memory_hot_limit=data.get("memory_hot_limit"),
-            max_file_mb=data.get("max_file_mb"),
-            max_archive_total_mb=data.get("max_archive_total_mb"),
-            archive_overflow_policy=data.get("archive_overflow_policy"),
-        )
-        save_config({"logging": updated})
-        logger.success(
-            "SYSTEM",
-            "system.logs.config",
-            f"已更新 LOG 設定：熱快取 {updated['max_entries']} 筆｜單檔 {updated['max_file_mb']} MB｜封存總上限 {updated['max_archive_total_mb']} MB（{updated['archive_overflow_policy']}）",
-        )
-        return jsonify({"ok": True, "max_entries": updated["max_entries"], "config": updated, **logger.query(limit=200)})
-
-    @app.route("/api/rules/manifest", methods=["GET"])
-    def api_rules_manifest():
-        """輸出統一規則引擎 Manifest，供前端、瀏覽器擴充套件（common.js）與手機端同步使用。"""
-        cfg = load_config()
-        manifest = RuleEngine.export_manifest(cfg)
-        return jsonify({"ok": True, "manifest": manifest, "manifest_hash": manifest.get("manifest_hash", "")})
-
-    @app.route("/api/rules/evaluate", methods=["POST"])
-    def api_rules_evaluate():
-        """以統一規則引擎試算單筆書籍／同人資訊（書名解析、外傳判定、商業社判定、創作者分流、實體／電子分流）。"""
-        data = request.get_json(silent=True) or {}
-        cfg = load_config()
-        result = RuleEngine.evaluate(data, cfg=cfg)
-        return jsonify({"ok": True, "result": result})
-
-    @app.route("/api/scrapers/doujin", methods=["GET"])
-    def api_list_doujin_scrapers():
-        """列出外附 scrapers/doujin/*.py 同人爬蟲模組狀態與版號。"""
-        force = str(request.args.get("reload") or "").strip().lower() in ("1", "true", "yes")
-        items = [s.to_meta() for s in load_doujin_scrapers(force_reload=force)]
-        return jsonify({"ok": True, "scrapers": items})
-
-    @app.route("/api/logs/open_folder", methods=["POST"])
-    def api_open_logs_folder():
-        d = get_logs_dir()
-        try:
-            if os.name == "nt":
-                os.startfile(str(d))  # type: ignore[attr-defined]
-            return jsonify({"ok": True, "path": str(d)})
-        except Exception as exc:
-            return jsonify({"ok": False, "error": str(exc)}), 400
+    # /api/logs/*、/api/rules/manifest、/api/rules/evaluate、/api/scrapers/doujin、/api/jobs/*、/api/media/*、/api/backup/*
+    # 已於 v4.14.0 拆解至 routes/ 獨立 Blueprint 模組並透過 register_blueprints() 統一掛載。
 
     # ==================== 特別關注 / 黑名單 / 系列分流 / 條碼槍 / 統計 / 分享包 / Excel 備份（v3.0.0） ====================
     def _mutate_rule(section: str, data: Dict[str, Any]):
