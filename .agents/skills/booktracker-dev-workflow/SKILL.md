@@ -50,6 +50,12 @@ description: >-
    - 改動程式碼前確認需求與方案已獲使用者核准。
    - 打包 EXE 前必須檢查 `BookTracker.exe` 是否執行中；**嚴禁強制終止或自動啟動 `BookTracker.exe`**，若執行中須先請使用者手動關閉。
    - 僅於使用者明確要求時才 `git push` 或發布 GitHub Release。
+9. **版號嚴格進版規則（強制執行）**：
+   - **任何位置只要有實質程式碼修改，對應元件就「必須」同步進版號**，嚴禁改了程式碼卻沿用舊版號：
+     - 修改主程式（`app.py`、`core/`、`routes/`、`web/`）→ 必升 `app.py` 的 `APP_VERSION` 與 `web/index.html` 頁首版號；
+     - 修改瀏覽器擴充套件（`browser_extension/*`）→ 必升 `browser_extension/manifest.json` 的 `version`（並同步至 `dist/BookTracker/browser_extension/`，確保設定頁正確亮更新提醒）；
+     - 修改雲端腳本（`gas/Code.gs`）→ 必升 `GAS_VERSION` 與 `REQUIRED_GAS_VERSION`；
+     - 同步更新對應的版本對齊單元測試，確保 `pytest` 驗收時強制檢查版號一致。
 
 ---
 
@@ -57,10 +63,11 @@ description: >-
 
 ### 步驟 1：變更前落點與影響評估
 1. 對照 `01_目錄結構圖.md` 與 `03_關係表總表與各目錄關係表.md`，確定本次修改歸屬的 Blueprint、Repository、Rule 或 Scraper。
-2. 確認是否涉及：
+2. 確認是否涉及（**遵循紅線 #9：凡有改動必升對應元件版號**）：
+   - **主程式異動**：必升 `APP_VERSION` 與 `web/index.html` 頁首版號。
    - **SQLite Schema 異動**：須在 `core/db/migrations.py` 新增遞增版本遷移腳本（升級前自動備份舊 DB）。
-   - **GAS 契約異動**：僅在 `gas/Code.gs` 欄位或 action 實際變動時才升 `REQUIRED_GAS_VERSION`；新增隱藏分頁必呼叫 `hideSheet()` 並納入 `setSheetProtection_()`。
-   - **擴充套件異動**：同步更新 `browser_extension/manifest.json` 版號（獨立於 `APP_VERSION` 解綁判定）。
+   - **GAS 契約異動**：凡修改 `gas/Code.gs` 必升 `GAS_VERSION` 與 `REQUIRED_GAS_VERSION`；新增隱藏分頁必呼叫 `hideSheet()` 並納入 `setSheetProtection_()`。
+   - **擴充套件異動**：凡修改 `browser_extension/` 任一檔案，必升 `browser_extension/manifest.json` 版號並同步至 `dist/BookTracker/browser_extension/`（獨立於 `APP_VERSION` 解綁判定）。
 
 ### 步驟 2：依固定分層順序實作（由底向上）
 1. **規則層（`core/rules/`）**：實作純函式規則並補齊 `tests/test_rules_golden.py` 標準對照案例。
