@@ -115,7 +115,7 @@ def test_custom_categories_api_add_update_delete(tmp_path, monkeypatch):
 
 def test_extension_popup_simplified_and_versions_synced():
     manifest = json.loads((REPO_ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "4.13.2"
+    assert manifest["version"] == "4.13.3"
 
     popup_html = (REPO_ROOT / "browser_extension" / "popup.html").read_text(encoding="utf-8")
     for removed_id in ("btn-open-books-ln", "btn-open-books-mg", "btn-open-ui"):

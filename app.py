@@ -135,12 +135,13 @@ from core.scheduler import (
     register_windows_task,
     remove_windows_task,
 )
-from core.scraper_loader import load_external_scrapers
+from core.rules import RuleEngine
+from core.scraper_loader import get_doujin_scraper, load_doujin_scrapers, load_external_scrapers
 from core.storage import LocalStorage
 from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible, is_gas_version_exact_match
 from core.tray import start_system_tray
 
-APP_VERSION = "4.13.2"
+APP_VERSION = "4.13.3"
 # 嚴格所需最新雲端 GAS 版號（獨立於 APP_VERSION：僅在 gas/Code.gs 實際有改動時才進版；
 # 兩端各自維持最新代號即可安全放行，不強迫未改 Code.gs 時也要同版號重貼！）
 REQUIRED_GAS_VERSION = "4.13.0"
@@ -5779,12 +5780,77 @@ def create_app() -> Flask:
     def api_get_logs():
         level = request.args.get("level", "")
         category = request.args.get("category", "")
+        module = request.args.get("module", "")
+        trace_id = request.args.get("trace_id", "")
         keyword = request.args.get("keyword", "")
         try:
             limit = int(request.args.get("limit", "300"))
         except Exception:
             limit = 300
-        return jsonify({"ok": True, **logger.query(level=level, category=category, keyword=keyword, limit=limit)})
+        return jsonify({
+            "ok": True,
+            **logger.query(
+                level=level,
+                category=category,
+                module=module,
+                trace_id=trace_id,
+                keyword=keyword,
+                limit=limit,
+            ),
+        })
+
+    @app.route("/api/logs/ingest", methods=["POST"])
+    def api_logs_ingest():
+        """接收瀏覽器擴充套件或前端模組回報的結構化事件紀錄，統一納入 LOG 中心。"""
+        data = request.get_json(silent=True) or {}
+        items = data.get("entries") if isinstance(data.get("entries"), list) else [data]
+        written = 0
+        for item in items[:50]:
+            if not isinstance(item, dict):
+                continue
+            msg = str(item.get("message") or "").strip()
+            if not msg:
+                continue
+            logger.log(
+                str(item.get("level") or "INFO"),
+                str(item.get("module") or item.get("category") or "EXTENSION"),
+                str(item.get("action") or "extension.event"),
+                msg,
+                str(item.get("details") or ""),
+                trace_id=str(item.get("trace_id") or ""),
+                source=str(item.get("source") or data.get("source") or "browser_extension"),
+            )
+            written += 1
+        return jsonify({"ok": True, "written": written})
+
+    @app.route("/api/logs/archives", methods=["GET"])
+    def api_logs_archives():
+        return jsonify({"ok": True, **logger.list_archives()})
+
+    @app.route("/api/logs/archives/<path:filename>", methods=["GET"])
+    def api_logs_archive_search(filename: str):
+        level = request.args.get("level", "")
+        category = request.args.get("category", "")
+        keyword = request.args.get("keyword", "")
+        trace_id = request.args.get("trace_id", "")
+        try:
+            limit = int(request.args.get("limit", "300"))
+        except Exception:
+            limit = 300
+        res = logger.search_archive(
+            filename,
+            level=level,
+            category=category,
+            keyword=keyword,
+            trace_id=trace_id,
+            limit=limit,
+        )
+        return jsonify(res), (200 if res.get("ok") else 404)
+
+    @app.route("/api/logs/rotate_now", methods=["POST"])
+    def api_logs_rotate_now():
+        res = logger.rotate_now(reason="manual")
+        return jsonify(res)
 
     @app.route("/api/logs/clear", methods=["POST"])
     def api_clear_logs():
@@ -5798,13 +5864,47 @@ def create_app() -> Flask:
         ack_res = logger.ack_errors(entry_id=int(entry_id) if entry_id is not None else None)
         return jsonify({"ok": True, **ack_res})
 
-    @app.route("/api/logs/config", methods=["POST"])
+    @app.route("/api/logs/config", methods=["GET", "POST"])
     def api_logs_config():
+        if request.method == "GET":
+            return jsonify({"ok": True, "config": logger.get_config(), **logger.list_archives()})
         data = request.get_json(force=True) or {}
-        applied = logger.set_max_entries(data.get("max_entries", 1000))
-        save_config({"logging": {"max_entries": applied}})
-        logger.success("設定", "logs.max_entries", f"已將 LOG 紀錄上限調整為最新 {applied} 筆（超過自動裁切舊紀錄）")
-        return jsonify({"ok": True, "max_entries": applied, **logger.query(limit=200)})
+        updated = logger.update_config(
+            max_entries=data.get("max_entries"),
+            memory_hot_limit=data.get("memory_hot_limit"),
+            max_file_mb=data.get("max_file_mb"),
+            max_archive_total_mb=data.get("max_archive_total_mb"),
+            archive_overflow_policy=data.get("archive_overflow_policy"),
+        )
+        save_config({"logging": updated})
+        logger.success(
+            "SYSTEM",
+            "system.logs.config",
+            f"已更新 LOG 設定：熱快取 {updated['max_entries']} 筆｜單檔 {updated['max_file_mb']} MB｜封存總上限 {updated['max_archive_total_mb']} MB（{updated['archive_overflow_policy']}）",
+        )
+        return jsonify({"ok": True, "max_entries": updated["max_entries"], "config": updated, **logger.query(limit=200)})
+
+    @app.route("/api/rules/manifest", methods=["GET"])
+    def api_rules_manifest():
+        """輸出統一規則引擎 Manifest，供前端、瀏覽器擴充套件（common.js）與手機端同步使用。"""
+        cfg = load_config()
+        manifest = RuleEngine.export_manifest(cfg)
+        return jsonify({"ok": True, "manifest": manifest, "manifest_hash": manifest.get("manifest_hash", "")})
+
+    @app.route("/api/rules/evaluate", methods=["POST"])
+    def api_rules_evaluate():
+        """以統一規則引擎試算單筆書籍／同人資訊（書名解析、外傳判定、商業社判定、創作者分流、實體／電子分流）。"""
+        data = request.get_json(silent=True) or {}
+        cfg = load_config()
+        result = RuleEngine.evaluate(data, cfg=cfg)
+        return jsonify({"ok": True, "result": result})
+
+    @app.route("/api/scrapers/doujin", methods=["GET"])
+    def api_list_doujin_scrapers():
+        """列出外附 scrapers/doujin/*.py 同人爬蟲模組狀態與版號。"""
+        force = str(request.args.get("reload") or "").strip().lower() in ("1", "true", "yes")
+        items = [s.to_meta() for s in load_doujin_scrapers(force_reload=force)]
+        return jsonify({"ok": True, "scrapers": items})
 
     @app.route("/api/logs/open_folder", methods=["POST"])
     def api_open_logs_folder():
@@ -9440,131 +9540,20 @@ def create_app() -> Flask:
         })
 
     def _parse_store_detail_html_py(store_id: str, html: str, product_id: str = "") -> Dict[str, Any]:
-        """v4.4.1：於本機端使用 BeautifulSoup 精準解析哈密瓜／虎之穴商品詳情頁（嚴格區分 サークル名 vs 出版社／レーベル，只抓 .item-img 主圖）。"""
-        from bs4 import BeautifulSoup
-
-        soup = BeautifulSoup(html or "", "html.parser")
-        circle_name = ""
-        melon_circle_id = ""
-        tora_circle_id = ""
-        publisher = ""
-        label_name = ""
-        authors: List[str] = []
-        release_date = ""
-
-        if store_id == "melonbooks":
-            for tr in soup.select("table tr"):
-                th = tr.find("th")
-                td = tr.find("td")
-                if not th or not td:
-                    continue
-                th_t = th.get_text(" ", strip=True)
-                td_t = td.get_text(" ", strip=True)
-                if not th_t or not td_t:
-                    continue
-                if "サークル名" in th_t:
-                    a = td.find("a", href=re.compile(r"circle_id=\d+", re.I))
-                    if a:
-                        mc = re.search(r"circle_id=(\d+)", str(a.get("href") or ""), re.I)
-                        if mc:
-                            melon_circle_id = mc.group(1)
-                        circle_name = clean_circle_name(a.get_text(" ", strip=True))
-                    else:
-                        circle_name = clean_circle_name(td_t)
-                elif "出版社" in th_t:
-                    a = td.find("a")
-                    publisher = clean_circle_name(a.get_text(" ", strip=True) if a else td_t)
-                elif "レーベル" in th_t:
-                    a = td.find("a")
-                    label_name = clean_circle_name(a.get_text(" ", strip=True) if a else td_t)
-                elif "作家名" in th_t:
-                    a_links = td.find_all("a", href=re.compile(r"text_type=author", re.I))
-                    if a_links:
-                        for al in a_links:
-                            authors.extend(split_author_names(al.get_text(" ", strip=True)))
-                    else:
-                        authors.extend(split_author_names(td_t))
-                elif "発行日" in th_t and not release_date:
-                    md = re.search(r"(20\d{2}|19\d{2})[/\-年](\d{1,2})[/\-月](\d{1,2})", td_t)
-                    if md:
-                        release_date = f"{md.group(1)}-{int(md.group(2)):02d}-{int(md.group(3)):02d}"
-
-            comm_ov = (load_config() or {}).get("commercial_imprint_overrides") or []
-            is_commercial = ((not circle_name) and bool(publisher or label_name)) or is_commercial_imprint_name(circle_name, comm_ov)
-            final_pub = publisher or (label_name if is_commercial else "") or (circle_name if is_commercial else "")
-            cover_url = ""
-            # 嚴格優先抓 .item-img 商品主圖，絕不誤抓頁首／側欄其他商品縮圖
-            for img in soup.select(".item-img .slider figure img, .item-img figure img, .item-img img"):
-                src = str(img.get("src") or img.get("data-src") or "").strip()
-                if "resize_image.php" in src or "/packages/" in src:
-                    cu = sanitize_melonbooks_cover_url(src)
-                    if cu:
-                        cover_url = cu
-                        break
-            if not cover_url:
-                og = soup.find("meta", attrs={"property": "og:image"})
-                if og and og.get("content"):
-                    cover_url = sanitize_melonbooks_cover_url(str(og.get("content")))
-            return {
-                "is_commercial": is_commercial,
-                "circle_name": "" if is_commercial else circle_name,
-                "melon_circle_id": "" if is_commercial else melon_circle_id,
-                "publisher": final_pub,
-                "authors": split_author_names(authors),
-                "release_date": release_date,
-                "cover_url": cover_url,
-            }
-
-        # Toranoana
-        for tr in soup.select("table tr"):
-            cells = tr.find_all(["th", "td"])
-            if len(cells) < 2:
-                continue
-            th_t = cells[0].get_text(" ", strip=True)
-            td = cells[1]
-            td_t = td.get_text(" ", strip=True)
-            if "サークル" in th_t:
-                a = td.find("a", href=re.compile(r"/cot/circle/\d+", re.I))
-                if a:
-                    mc = re.search(r"/cot/circle/(\d+)", str(a.get("href") or ""), re.I)
-                    if mc:
-                        tora_circle_id = mc.group(1)
-                    circle_name = clean_circle_name(a.get_text(" ", strip=True))
-                else:
-                    circle_name = clean_circle_name(td_t)
-            elif any(k in th_t for k in ("出版社", "メーカー", "レーベル")):
-                if not publisher:
-                    publisher = clean_circle_name(td_t)
-            elif "作家" in th_t:
-                a_links = td.find_all("a")
-                if a_links:
-                    for al in a_links:
-                        authors.extend(split_author_names(al.get_text(" ", strip=True)))
-                else:
-                    authors.extend(split_author_names(td_t))
-            elif "発行日" in th_t and not release_date:
-                md = re.search(r"(20\d{2}|19\d{2})[/\-年](\d{1,2})[/\-月](\d{1,2})", td_t)
-                if md:
-                    release_date = f"{md.group(1)}-{int(md.group(2)):02d}-{int(md.group(3)):02d}"
+        """v4.13.3：委派外附 scrapers/doujin/<store>.py 熱抽換同人爬蟲模組解析商品詳情頁。"""
         comm_ov = (load_config() or {}).get("commercial_imprint_overrides") or []
-        is_commercial = ((not circle_name) and bool(publisher)) or is_commercial_imprint_name(circle_name, comm_ov)
-        if is_commercial and not publisher and circle_name:
-            publisher = circle_name
-        cover_url = ""
-        for img in soup.select(".product-detail-image img, .item-img img, img"):
-            src = str(img.get("src") or img.get("data-src") or "").strip()
-            if "ecdnimg.toranoana.jp" in src:
-                cover_url = sanitize_melonbooks_cover_url(src)
-                if cover_url:
-                    break
+        scraper = get_doujin_scraper(store_id)
+        if scraper is not None:
+            return scraper.parse_detail_html(html, product_id=product_id, commercial_overrides=comm_ov)
         return {
-            "is_commercial": is_commercial,
-            "circle_name": "" if is_commercial else circle_name,
-            "tora_circle_id": "" if is_commercial else tora_circle_id,
-            "publisher": publisher,
-            "authors": split_author_names(authors),
-            "release_date": release_date,
-            "cover_url": cover_url,
+            "store_id": store_id,
+            "product_id": product_id,
+            "is_commercial": False,
+            "circle_name": "",
+            "publisher": "",
+            "authors": [],
+            "release_date": "",
+            "cover_url": "",
         }
 
     def _sweep_offline_circles_and_imprints(
@@ -10059,58 +10048,12 @@ def create_app() -> Flask:
         return jsonify({"ok": True, "audit": snap})
 
     def _lookup_melon_circle_meta_py(circle_name: str, melon_circle_id: str = "") -> Dict[str, Any]:
-        """
-        v4.4.3：透過哈密瓜社團搜尋（text_type=circle）與社團主頁反查繪師、melon_circle_id、Pixiv／X／官網，
-        專門補齊「舊商品頁 404 下架」或「單本商品頁漏填作家名」的空白繪師社團！
-        """
-        from collections import Counter
-        from urllib.parse import quote
-        from bs4 import BeautifulSoup
-
-        cname = clean_circle_name(circle_name)
-        cid = re.sub(r"[^\d]", "", str(melon_circle_id or ""))
-        if not cname and not cid:
+        """v4.13.3：委派外附 scrapers/doujin/melonbooks.py 反查社團繪師、circle_id、社群連結與作品清單。"""
+        scraper = get_doujin_scraper("melonbooks")
+        if scraper is None:
             return {}
         hdrs = _build_cover_request_headers("https://www.melonbooks.co.jp/", "https://www.melonbooks.co.jp/")
-        hdrs["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
-
-        if not cid and cname:
-            try:
-                search_url = (
-                    "https://www.melonbooks.co.jp/search/search.php"
-                    f"?mode=search&search_disp=&category_id=0&text_type=circle&name={quote(cname)}"
-                )
-                rs = requests.get(search_url, headers=hdrs, timeout=14, allow_redirects=True)
-                if rs.status_code == 200 and rs.text:
-                    soup = BeautifulSoup(rs.text, "html.parser")
-                    want_k = normalize_doujin_key(cname)
-                    exact_counts: Counter = Counter()
-                    for a in soup.select('a[href*="circle_id="]'):
-                        m_id = re.search(r"circle_id=(\d+)", str(a.get("href") or ""), re.I)
-                        if not m_id:
-                            continue
-                        a_txt = clean_circle_name(a.get_text(" ", strip=True))
-                        if normalize_doujin_key(a_txt) == want_k:
-                            exact_counts[m_id.group(1)] += 1
-                    if exact_counts:
-                        cid = exact_counts.most_common(1)[0][0]
-            except Exception:
-                pass
-
-        if not cid:
-            return {}
-
-        try:
-            c_url = f"https://www.melonbooks.co.jp/circle/index.php?circle_id={cid}"
-            rc = requests.get(c_url, headers=hdrs, timeout=14, allow_redirects=True)
-            if rc.status_code == 200 and rc.text:
-                parsed = parse_melon_circle_profile_html(rc.text, circle_id=cid)
-                parsed["circle_name"] = cname
-                parsed["works"] = parse_melon_circle_works_html(rc.text)
-                return parsed
-        except Exception:
-            pass
-        return {"melon_circle_id": cid, "circle_name": cname, "authors": [], "works": []}
+        return scraper.lookup_circle_meta(circle_name, circle_id=melon_circle_id, headers=hdrs, timeout=14)
 
     def _apply_resolved_circle_authors_batch(resolved_list: List[Dict[str, Any]], *, defer_sync: bool = True) -> Tuple[int, int]:
         """將階段 2 反查到的社團繪師／連結寫回 config.json，並順手回補同社團空白作者書籍。回傳 (circles_filled, books_filled)。"""

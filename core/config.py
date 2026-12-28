@@ -132,7 +132,11 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "win_task_name": "BookTracker每日抓書",
     },
     "logging": {
-        "max_entries": 1000,
+        "max_entries": 2000,
+        "memory_hot_limit": 2000,
+        "max_file_mb": 50,
+        "max_archive_total_mb": 500,
+        "archive_overflow_policy": "prune_oldest",
     },
     "vip_watch": {
         "series": [],

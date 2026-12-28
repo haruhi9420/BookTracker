@@ -6,54 +6,24 @@
   if (window.__btToraInit) return;
   window.__btToraInit = true;
 
-  function api(path, method, body) {
-    return new Promise((resolve) => {
-      chrome.runtime.sendMessage({ type: "api_call", path, method, body }, (res) => {
-        resolve(res || { ok: false, error: "擴充套件無回應" });
-      });
+  const BT = window.BTCommon || {};
+  const api = BT.api || ((path, method, body) => new Promise((resolve) => {
+    chrome.runtime.sendMessage({ type: "api_call", path, method, body }, (res) => {
+      resolve(res || { ok: false, error: "擴充套件無回應" });
     });
-  }
-  function notifyActivity() {
+  }));
+  const notifyActivity = BT.notifyActivity || (() => {
     try { chrome.runtime.sendMessage({ type: "store_activity" }); } catch (_) {}
-  }
+  });
   notifyActivity();
 
-  function esc(s) {
-    return String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  }
-  function textOf(el) {
-    return el ? String(el.textContent || "").replace(/\s+/g, " ").trim() : "";
-  }
-  function parseYen(raw) {
-    const m = String(raw || "").replace(/,/g, "").match(/(\d{2,6})/);
-    return m ? parseInt(m[1], 10) : "";
-  }
-  function parseDateJp(raw) {
-    const m = String(raw || "").match(/(20\d{2}|19\d{2})[\/\-年](\d{1,2})[\/\-月](\d{1,2})/);
-    if (!m) return "";
-    return `${m[1]}-${String(m[2]).padStart(2, "0")}-${String(m[3]).padStart(2, "0")}`;
-  }
-  function isCancelledStatus(raw) {
-    return /(?:キャンセル|注文取消|取消済|取消し|取り消し|返品|無効)/i.test(String(raw || ""));
-  }
-  function cleanCircleName(raw) {
-    let s = String(raw || "").replace(/[\u00a0\u3000]+/g, " ").replace(/\s+/g, " ").trim();
-    for (let i = 0; i < 3; i++) {
-      const nxt = s
-        .replace(/\s*[(（\[]\s*(?:作品[数數]|登録[数數]|商品[数數]|該当)\s*[:：]?\s*\d+\s*(?:件|冊|点|作品)?\s*[)）\]]\s*$/i, "")
-        .replace(/\s*[(（\[]\s*\d+\s*(?:作品|件|冊|点)\s*[)）\]]\s*$/i, "")
-        .replace(/\s*作品[数數]\s*[:：]\s*\d+\s*$/i, "")
-        .trim();
-      if (nxt === s) break;
-      s = nxt;
-    }
-    return s;
-  }
-  function isCommercialImprintName(raw) {
-    const s = cleanCircleName(raw);
-    if (!s) return false;
-    return /(?:文庫(?:[A-Za-z0-9Ｊ・\-\s]*)$|コミックス|\bCOMICS?\b|(?:ノベルズ|ノベルス|ノベル)$|^MFC(?:\s|$|・)|(?:キューン|フォワード|ピクシブ)シリーズ$|カドカワBOOKS|MFブックス|PASH!ブックス|メロンブックス|melonbooks|とらのあな|toranoana|KADOKAWA|角川書店|富士見書房|SBクリエイティブ|講談社|集英社|小学館|芳文社|一迅社|秋田書店|白泉社|双葉社|竹書房|ワニマガジン|WANIMAGAZINE|コアマガジン|ジーオーティー|キルタイムコミュニケーション|文苑堂|茜新社|三和出版|富士美出版|エンジェル出版|フランス書院|スクウェア・エニックス|オーバーラップ|ホビージャパン)/i.test(s);
-  }
+  const esc = BT.esc || ((s) => String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])));
+  const textOf = BT.textOf || ((el) => (el ? String(el.textContent || "").replace(/\s+/g, " ").trim() : ""));
+  const parseYen = BT.parseYen || ((raw) => { const m = String(raw || "").replace(/,/g, "").match(/(\d{2,6})/); return m ? parseInt(m[1], 10) : ""; });
+  const parseDateJp = BT.parseDateJp || ((raw) => { const m = String(raw || "").match(/(20\d{2}|19\d{2})[\/\-年](\d{1,2})[\/\-月](\d{1,2})/); return m ? `${m[1]}-${String(m[2]).padStart(2, "0")}-${String(m[3]).padStart(2, "0")}` : ""; });
+  const isCancelledStatus = BT.isCancelledStatus || ((raw) => /(?:キャンセル|注文取消|取消済|取消し|取り消し|返品|無効)/i.test(String(raw || "")));
+  const cleanCircleName = BT.cleanCircleName || ((raw) => String(raw || "").trim());
+  const isCommercialImprintName = BT.isCommercialImprintName || (() => false);
   function pickRealToraImg(container) {
     const imgs = container ? [...container.querySelectorAll("img")] : [];
     for (const img of imgs) {

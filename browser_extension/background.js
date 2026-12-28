@@ -176,9 +176,69 @@ function cleanCircleNameBg(raw) {
   return s;
 }
 
+let _rulesManifestCache = null;
+let _rulesManifestLastSyncTs = 0;
+
+function _normalizeDoujinKeyBg(raw) {
+  return cleanCircleNameBg(raw)
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[\s\u3000・·\-－_＿:：~～!！?？,，.。()（）\[\]【】「」『』/／\\]+/g, "");
+}
+
+async function syncRulesManifestBg(force = false) {
+  const now = Date.now();
+  if (!force && _rulesManifestCache && (now - _rulesManifestLastSyncTs) < 15 * 60 * 1000) {
+    return _rulesManifestCache;
+  }
+  try {
+    const res = await callLocalApi("/api/rules/manifest", "GET");
+    if (res && res.ok && res.manifest) {
+      _rulesManifestCache = res.manifest;
+      _rulesManifestLastSyncTs = now;
+      await chrome.storage.local.set({ bt_rules_manifest: res.manifest }).catch(() => null);
+      return _rulesManifestCache;
+    }
+  } catch (_) {}
+  if (!_rulesManifestCache) {
+    try {
+      const st = await chrome.storage.local.get(["bt_rules_manifest"]);
+      if (st && st.bt_rules_manifest) _rulesManifestCache = st.bt_rules_manifest;
+    } catch (_) {}
+  }
+  return _rulesManifestCache;
+}
+
+function reportExtensionLogBg(level, action, message, details = "") {
+  return callLocalApi("/api/logs/ingest", "POST", {
+    source: "browser_extension",
+    module: "EXTENSION",
+    level: String(level || "INFO").toUpperCase(),
+    action: String(action || "extension.event"),
+    message: String(message || ""),
+    details: String(details || ""),
+  }).catch(() => null);
+}
+
 function isCommercialImprintNameBg(raw) {
   const s = cleanCircleNameBg(raw);
   if (!s) return false;
+  const d = (_rulesManifestCache && _rulesManifestCache.doujin) || null;
+  if (d) {
+    const k = _normalizeDoujinKeyBg(s);
+    const allExact = []
+      .concat(Array.isArray(d.commercial_brands) ? d.commercial_brands : [])
+      .concat(Array.isArray(d.commercial_imprint_overrides) ? d.commercial_imprint_overrides : []);
+    if (allExact.some((b) => _normalizeDoujinKeyBg(b) === k)) return true;
+    if (Array.isArray(d.commercial_imprint_regexes) && d.commercial_imprint_regexes.length) {
+      for (const pat of d.commercial_imprint_regexes) {
+        try {
+          if (new RegExp(String(pat), "i").test(s)) return true;
+        } catch (_) {}
+      }
+      return false;
+    }
+  }
   return /(?:文庫(?:[A-Za-z0-9Ｊ・\-\s]*)$|コミックス|\bCOMICS?\b|(?:ノベルズ|ノベルス|ノベル)$|^MFC(?:\s|$|・)|(?:キューン|フォワード|ピクシブ)シリーズ$|カドカワBOOKS|MFブックス|PASH!ブックス|メロンブックス|melonbooks|とらのあな|toranoana|KADOKAWA|角川書店|富士見書房|SBクリエイティブ|講談社|集英社|小学館|芳文社|一迅社|秋田書店|白泉社|双葉社|竹書房|ワニマガジン|WANIMAGAZINE|コアマガジン|ジーオーティー|キルタイムコミュニケーション|文苑堂|茜新社|三和出版|富士美出版|エンジェル出版|フランス書院|スクウェア・エニックス|オーバーラップ|ホビージャパン)/i.test(s);
 }
 
@@ -1101,19 +1161,22 @@ async function runBooksComBackgroundPipeline() {
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.alarms.create("bt_doujin_idle_crawl", { periodInMinutes: 2 });
-  // v4.4.7：每次安裝或按「↻ 重新載入」時立刻主動向本機 BookTracker 報到版本號，免開書店頁即可自動轉綠燈驗證！
+  // v4.4.7 / v4.13.3：每次安裝或按「↻ 重新載入」時立刻主動報到版本號並同步規則 Manifest
   callLocalApi("/api/doujin/ping", "GET").catch(() => null);
+  syncRulesManifestBg(true).catch(() => null);
 });
 
 chrome.runtime.onStartup.addListener(() => {
   chrome.alarms.create("bt_doujin_idle_crawl", { periodInMinutes: 2 });
   callLocalApi("/api/doujin/ping", "GET").catch(() => null);
+  syncRulesManifestBg(false).catch(() => null);
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === "bt_doujin_idle_crawl") {
-    // v4.8.0 / v4.12.3：例行喚醒順便報到版本號、巡檢同人社團，並依「先列表批發→後單頁補完」管線同步博客來新書
+    // v4.8.0 / v4.12.3 / v4.13.3：例行喚醒順便報到版本號、同步規則 Manifest、巡檢同人社團與博客來新書
     callLocalApi("/api/doujin/ping", "GET").catch(() => null);
+    syncRulesManifestBg(false).catch(() => null);
     runOneIdleCrawlStep();
     runBooksComBackgroundPipeline().catch(() => null);
   } else if (alarm.name === "bt_audit_keepalive") {
@@ -1125,6 +1188,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg !== "object") return false;
   if (msg.type === "store_activity") {
     lastStoreActivityTs = Date.now();
+    sendResponse({ ok: true });
+    return false;
+  }
+  if (msg.type === "get_rules_manifest") {
+    syncRulesManifestBg(Boolean(msg.force))
+      .then((manifest) => sendResponse({ ok: Boolean(manifest), manifest: manifest || null }))
+      .catch((err) => sendResponse({ ok: false, error: String(err) }));
+    return true;
+  }
+  if (msg.type === "report_log") {
+    reportExtensionLogBg(msg.level, msg.action, msg.message, msg.details);
     sendResponse({ ok: true });
     return false;
   }

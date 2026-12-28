@@ -274,7 +274,7 @@ def test_v413_flask_api_whitelist_swap_links_and_migration(tmp_path, monkeypatch
     for tok in ("v4.13.0", "creator-migration-details", "swapCreatorRoleRow", "dj-subpanel-creators", "toggleDoujinNotify", "cfg-dj-window-preset"):
         assert tok in html_src, f"web/index.html missing: {tok}"
     manifest = json.loads((repo / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "4.13.2"
+    assert manifest["version"] == "4.13.3"
 
 
 def test_save_config_windows_lock_retry_and_api_json_errors(tmp_path, monkeypatch):
