@@ -1,0 +1,113 @@
+---
+name: booktracker-dev-workflow
+description: >-
+  BookTracker (v4.14 → v4.15 → v5.0+) architecture and development workflow skill.
+  Use this skill whenever developing, refactoring, debugging, adding scrapers,
+  modifying rules/sync/logging/SQLite/GAS/browser extension, running verification,
+  or packaging BookTracker.exe in the BookTracker repository.
+---
+
+# BookTracker 開發流程與架構規範 Skill
+
+本 Skill 定義 `BookTracker` 自 `v4.14` 邁向 `v5.0` 全方位收藏資訊庫的**標準開發程序、架構紅線、驗證方法與打包發布紀律**。
+
+## 必讀設計文件（按需載入，節省上下文）
+
+在著手任何結構調整、新增資料表、改動同步邏輯或新增 API 前，先依任務性質查閱對應設計文件：
+
+- 目錄與模組歸屬：[01_目錄結構圖.md](../../../docs/architecture/01_目錄結構圖.md)
+- 核心系統與同步流程：[02_系統流程圖.md](../../../docs/architecture/02_系統流程圖.md)
+- 跨層依賴與各目錄關係：[03_關係表總表與各目錄關係表.md](../../../docs/architecture/03_關係表總表與各目錄關係表.md)
+- 資料表／試算表／API 字典：[04_資料字典表.md](../../../docs/architecture/04_資料字典表.md)
+- 分階段里程碑與驗收清單：[stage_runbook.md](./references/stage_runbook.md)
+
+---
+
+## 八條不可違反的架構紅線（Hard Guardrails）
+
+1. **單向依賴、禁止繞道**：
+   - 所有雲端寫入一律經由 `core/sync_engine.py`（`CloudWriteGateway`），嚴禁在 `routes/` 或其他 `core/` 模組直呼 `gas.*` 寫入方法（由靜態測試守門）。
+   - 所有業務規則（書名、系列、外傳、防重指紋、分流、商業社、創作者、前後綴）唯一真相源為 `core/rules/`，前端／擴充套件／手機端改讀 `/api/rules/manifest` 或雲端規則快照，禁止各自手寫重複規則常數。
+2. **設定與資料嚴格分離**：
+   - `config.json` 僅放純設定與本機密鑰（約 5 KB）；所有業務與狀態資料存 SQLite 正規化表（WAL 模式 ＋ `schema_version`）。
+   - `config.legacy.json` 嚴格唯讀保留作為雙軌備份，絕不雙寫。
+3. **不可變 ID ＋ 完整保留 8 道回滾防線**：
+   - 跨表關聯一律使用 `系統ID`（`record_id`）、`circle_id`、`person_id`、`signature_id`，改書名或改名永不脫鉤。
+   - 任何破壞性／覆寫性操作必先留存本機 `undo_snapshots` 與雲端 `_BookTracker雲端回滾庫`；雲端寫入必帶 `op_id` 冪等檢查；拉取雲端前必先推完佇列（Flush-Before-Pull）且雲端拉回資料標記 `source=cloud` 防迴圈。
+4. **高併發非阻塞原則**：
+   - API 寫入完成 SQLite 交易並排入寫入閘道後**立即回應**，絕不在 HTTP handler 卡等 GAS 回應。
+   - 高頻讀取（如 `/api/doujin/match`）優先命中 `MemoryIndex` 常駐快取（版本號異動才重建）。
+   - 背景長任務統一由 `core/job_manager.py` 調度，禁止再新增臨時裸 `threading.Thread`。
+5. **全動作模組化 LOG ＋ 大小封存**：
+   - 強制使用標準 12 模組枚舉與 `<模組>.<實體>.<動詞>` 動作代碼，背景鏈延續同一 `trace_id`。
+   - 單檔上限預設 `50 MB`、封存總量預設 `500 MB`（壓縮 `.zip` 存 `logs/archive/`），記憶體僅常駐最新 2,000 筆熱紀錄；**LOG 與封存檔絕不上傳 Google 試算表**。
+6. **外掛爬蟲熱抽換**：
+   - 商業書店放 `scrapers/*.py`，同人／收藏站點放 `scrapers/doujin/*.py`，打包時複製於 `BookTracker.exe` 同層，改版免重包 EXE。
+7. **隱私實體隔離與 100% 去識別化**：
+   - `visibility=private`（🔒 不可公開）簽名強制分流至隱藏鎖定分頁 `_簽名收藏_私密` 與本機隔離目錄 `data/media/collection_private/`；「🛡️ 公開展示模式」與乾淨分享包強制排除私密資料與密鑰。
+   - 程式碼、測試、文件、截圖與 Git 提交一律 **100% 去識別化**，嚴禁出現個人書名、社團名、Token 或私人網址。
+8. **安全作業與打包紀律**：
+   - 改動程式碼前確認需求與方案已獲使用者核准。
+   - 打包 EXE 前必須檢查 `BookTracker.exe` 是否執行中；**嚴禁強制終止或自動啟動 `BookTracker.exe`**，若執行中須先請使用者手動關閉。
+   - 僅於使用者明確要求時才 `git push` 或發布 GitHub Release。
+
+---
+
+## 標準 6 步開發作業流程
+
+### 步驟 1：變更前落點與影響評估
+1. 對照 `01_目錄結構圖.md` 與 `03_關係表總表與各目錄關係表.md`，確定本次修改歸屬的 Blueprint、Repository、Rule 或 Scraper。
+2. 確認是否涉及：
+   - **SQLite Schema 異動**：須在 `core/db/migrations.py` 新增遞增版本遷移腳本（升級前自動備份舊 DB）。
+   - **GAS 契約異動**：僅在 `gas/Code.gs` 欄位或 action 實際變動時才升 `REQUIRED_GAS_VERSION`；新增隱藏分頁必呼叫 `hideSheet()` 並納入 `setSheetProtection_()`。
+   - **擴充套件異動**：同步更新 `browser_extension/manifest.json` 版號（獨立於 `APP_VERSION` 解綁判定）。
+
+### 步驟 2：依固定分層順序實作（由底向上）
+1. **規則層（`core/rules/`）**：實作純函式規則並補齊 `tests/test_rules_golden.py` 標準對照案例。
+2. **資料層（`core/db/`）**：補齊 Migration、Repository 方法與 `MemoryIndex` 版本失效觸發點。
+3. **核心服務與外掛（`core/`、`scrapers/`）**：寫入雲端走 `CloudWriteGateway`、長任務走 `JobManager`、動作寫標準模組 LOG。
+4. **路由層（`routes/`）**：掛入對應 Blueprint，套用統一審計裝飾器與 JSON 錯誤處理，禁止繼續往 `app.py` 堆業務邏輯。
+5. **前端與擴充套件（`web/js/`、`browser_extension/`）**：新功能寫入獨立 `web/js/*.js`（零編譯原生 JS）；擴充套件透過 `common.js` 讀取 `/api/rules/manifest`、經 `background.js` 佇列發送請求並透過 `/api/logs/ingest` 回報異常。
+6. **雲端腳本（`gas/Code.gs`）**：若涉及 GAS 變更，同步維護電腦端 API、手機端網頁（`getMobileHtml_`）與回滾／變更日誌。
+
+### 步驟 3：多層自動化驗證（缺一不可）
+1. **Python 單元、整合與架構守門測試**：
+   ```powershell
+   c:\Users\User\Documents\Antigravity\BookTracker\.venv\Scripts\python.exe -m pytest c:\Users\User\Documents\Antigravity\BookTracker\tests -q
+   ```
+2. **真實 V8 JavaScript 語法檢查**（無需 Node，使用無頭 Chrome/Edge V8 檢查 `browser_extension/*.js`、`web/js/*.js`、`gas/Code.gs`）：
+   ```powershell
+   c:\Users\User\Documents\Antigravity\BookTracker\.venv\Scripts\python.exe c:\Users\User\Documents\Antigravity\BookTracker\.agents\skills\booktracker-dev-workflow\scripts\verify_v8_js.py
+   ```
+3. **DOM／介面實測**：凡新增或修改書店解析器／重要 UI，透過瀏覽器驗證實際 DOM 結構與淺色／深色主題可讀性。
+
+### 步驟 4：本機提交與去識別化稽核
+1. 檢查 `git diff` 確認無硬編碼個人資料、無 `config.json` 或 `data/` 被誤加入版控。
+2. 依功能小步提交本地 Git commit；若長期暫緩推送 GitHub，可另存一份 `git bundle` 離線備份檔至專案外安全路徑。
+
+### 步驟 5：本機打包 `BookTracker.exe`
+1. 先檢查執行狀態：
+   ```powershell
+   Get-Process -Name BookTracker -ErrorAction SilentlyContinue | Select-Object Id, ProcessName, Path
+   ```
+2. 若仍在執行，**先請使用者手動關閉**並等待確認，絕不執行 `Stop-Process` 或 `taskkill`。
+3. 確認已關閉後執行打包並驗證輸出與既有資料保留：
+   ```powershell
+   c:\Users\User\Documents\Antigravity\BookTracker\.venv\Scripts\python.exe c:\Users\User\Documents\Antigravity\BookTracker\build_exe.py
+   ```
+
+### 步驟 6：更新文件與發布 GitHub（僅於使用者明確指示時）
+1. 同步更新 `README.md`、`docs/使用說明書.md`、`docs/BookTracker_使用說明書.pdf`、`gas/SETUP.md`、`browser_extension/README.md`。
+2. 推送至 `origin/main` 並確認 GitHub Actions CI 全綠後，再打包 Windows Release ZIP 並建立／更新 GitHub Release。
+
+---
+
+## 常見開發情境速查
+
+| 情境 | 標準作法 |
+|---|---|
+| **新增商業／同人書店爬蟲** | 商業放 `scrapers/<store>.py`、同人放 `scrapers/doujin/<site>.py`（繼承 `DoujinScraperBase`）→ 補解析單元測試 → `build_exe.py` 自動隨附，改版免重包 EXE。 |
+| **新增業務規則** | 寫入 `core/rules/<domain>.py` → 輸出至 `export_manifest()` → 補 Golden Test → 前端與套件自動吃新規則。 |
+| **新增 SQLite 資料表與雲端備份分頁** | `04_資料字典表.md` 補定義 → `core/db/migrations.py` 加版本遷移 → 新增 `repositories/<name>_repo.py` → 寫入經 `CloudWriteGateway` → `gas/Code.gs` 補隱藏鎖定分頁。 |
+| **新增背景長任務** | 註冊至 `core/job_manager.py`（設定互斥資源鎖與進度回報）→ 路由透過 `/api/jobs/*` 查詢／暫停 → 全程沿用 `trace_id` 寫 LOG。 |
+| **新增收藏館大類（如簽名／周邊）** | 以 `persons` 人物主檔為樞紐 → 實拍圖分流至 `media_vault` 的 `collection_public/` 與 `collection_private/` → UI 實作「🛡️ 公開展示模式」濾除私密項。 |
