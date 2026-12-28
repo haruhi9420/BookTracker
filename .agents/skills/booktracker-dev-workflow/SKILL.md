@@ -52,7 +52,7 @@ description: >-
    - 僅於使用者明確要求時才 `git push` 或發布 GitHub Release。
 9. **版號嚴格進版規則（強制執行）**：
    - **任何位置只要有實質程式碼修改，對應元件就「必須」同步進版號**，嚴禁改了程式碼卻沿用舊版號：
-     - 修改主程式（`app.py`、`core/`、`routes/`、`web/`）→ 必升 `app.py` 的 `APP_VERSION` 與 `web/index.html` 頁首版號；
+     - 修改主程式或爬蟲（`app.py`、`core/`、`routes/`、`web/`、`scrapers/`）→ 必升 `app.py` 的 `APP_VERSION` 與 `web/index.html` 頁首版號（若為外掛爬蟲改動亦同步更新該模組 `SCRAPER_VERSION`／版號標註）；
      - 修改瀏覽器擴充套件（`browser_extension/*`）→ 必升 `browser_extension/manifest.json` 的 `version`（並同步至 `dist/BookTracker/browser_extension/`，確保設定頁正確亮更新提醒）；
      - 修改雲端腳本（`gas/Code.gs`）→ 必升 `GAS_VERSION` 與 `REQUIRED_GAS_VERSION`；
      - 同步更新對應的版本對齊單元測試，確保 `pytest` 驗收時強制檢查版號一致。
