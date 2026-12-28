@@ -5,46 +5,34 @@ from __future__ import annotations
 import json
 import sqlite3
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
+from core.db.connection import get_db_path
+from core.db.memory_index import get_memory_index
+from core.db.migrations import ensure_db_migrated
 from core.paths import get_data_dir
 
 
 class LocalStorage:
     def __init__(self, db_path: Optional[str] = None):
-        self.db_path = db_path or str(get_data_dir() / "booktracker.db")
+        if db_path:
+            self.db_path = str(get_db_path(db_path))
+        else:
+            d = get_data_dir()
+            d.mkdir(parents=True, exist_ok=True)
+            self.db_path = str(d / "booktracker.db")
+        self._resolved_key = str(Path(self.db_path).resolve())
         self._init_db()
 
     def _conn(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=15.0)
+        conn = sqlite3.connect(self.db_path, timeout=20.0)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA busy_timeout = 15000")
+        conn.execute("PRAGMA busy_timeout = 20000")
         return conn
 
     def _init_db(self) -> None:
-        with self._conn() as conn:
-            conn.execute("PRAGMA journal_mode = WAL")
-            conn.execute("PRAGMA synchronous = NORMAL")
-            conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS kv_cache (
-                    key TEXT PRIMARY KEY,
-                    value_json TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS dismissed_books (
-                    book_key TEXT PRIMARY KEY,
-                    title TEXT,
-                    dismissed_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS enrich_cache (
-                    book_key TEXT PRIMARY KEY,
-                    metadata_json TEXT NOT NULL,
-                    found INTEGER NOT NULL DEFAULT 0,
-                    updated_at TEXT NOT NULL
-                );
-                """
-            )
+        ensure_db_migrated(self.db_path)
 
     def set_kv(self, key: str, value: Any) -> None:
         now = datetime.now().isoformat(timespec="seconds")
@@ -53,8 +41,24 @@ class LocalStorage:
                 "INSERT OR REPLACE INTO kv_cache (key, value_json, updated_at) VALUES (?, ?, ?)",
                 (key, json.dumps(value, ensure_ascii=False), now),
             )
+        if key == "sheet_state" and isinstance(value, dict):
+            get_memory_index().set_sheet_state(self._resolved_key, value)
 
     def get_kv(self, key: str, default: Any = None) -> Any:
+        if key == "sheet_state":
+            def _load_ss() -> Dict[str, Any]:
+                with self._conn() as conn:
+                    row = conn.execute("SELECT value_json FROM kv_cache WHERE key = 'sheet_state'").fetchone()
+                    if not row:
+                        return {}
+                    try:
+                        val = json.loads(row["value_json"])
+                        return val if isinstance(val, dict) else {}
+                    except Exception:
+                        return {}
+
+            cached = get_memory_index().get_sheet_state(self._resolved_key, _load_ss)
+            return cached if cached else default
         with self._conn() as conn:
             row = conn.execute("SELECT value_json FROM kv_cache WHERE key = ?", (key,)).fetchone()
             if not row:

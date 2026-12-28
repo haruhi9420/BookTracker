@@ -346,7 +346,9 @@ def test_v440_commercial_vs_doujin_import_and_store_audit(tmp_path, monkeypatch)
     imp_data = r_imp.get_json()
     assert imp_data["ok"] is True and imp_data["added"] == 2
 
-    cfg_after_imp = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    from core.config import load_config as _load_cfg_v440
+
+    cfg_after_imp = _load_cfg_v440()
     circle_names = [c["circle_name"] for c in cfg_after_imp.get("doujin_circles", [])]
     assert "測試真社團" in circle_names
     assert "コアマガジン" not in circle_names
@@ -385,7 +387,7 @@ def test_v440_commercial_vs_doujin_import_and_store_audit(tmp_path, monkeypatch)
     assert fixed_row["出版社"] == "ワニマガジン社"
     assert fixed_row["版本"] == "普通版"
 
-    cfg_after_fix = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    cfg_after_fix = _load_cfg_v440()
     assert all(c["circle_name"] != "ワニマガジン社" for c in cfg_after_fix.get("doujin_circles", []))
 
 

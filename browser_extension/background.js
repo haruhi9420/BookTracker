@@ -31,7 +31,32 @@ function getExtVersionBg() {
   }
 }
 
-async function callLocalApi(path, method = "GET", body = null) {
+const MAX_CONCURRENT_LOCAL_API = 3;
+let _activeLocalApiCount = 0;
+const _localApiWaitQueue = [];
+
+function _runWithLocalApiSlot(taskFn) {
+  return new Promise((resolve, reject) => {
+    const startTask = () => {
+      _activeLocalApiCount += 1;
+      Promise.resolve()
+        .then(taskFn)
+        .then(resolve, reject)
+        .finally(() => {
+          _activeLocalApiCount = Math.max(0, _activeLocalApiCount - 1);
+          const next = _localApiWaitQueue.shift();
+          if (next) next();
+        });
+    };
+    if (_activeLocalApiCount < MAX_CONCURRENT_LOCAL_API) {
+      startTask();
+    } else {
+      _localApiWaitQueue.push(startTask);
+    }
+  });
+}
+
+async function _fetchLocalApiOnce(path, method = "GET", body = null, timeoutMs = 15000) {
   const base = await getApiBase();
   const opts = { method, headers: {} };
   const extVer = getExtVersionBg();
@@ -40,19 +65,101 @@ async function callLocalApi(path, method = "GET", body = null) {
     opts.headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(body);
   }
-  const resp = await fetch(`${base}${path}`, opts);
-  const text = await resp.text();
-  let json = {};
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  opts.signal = ctrl.signal;
   try {
-    json = JSON.parse(text || "{}");
-  } catch (_) {
-    json = { ok: false, error: `HTTP ${resp.status}` };
+    const resp = await fetch(`${base}${path}`, opts);
+    const text = await resp.text();
+    let json = {};
+    try {
+      json = JSON.parse(text || "{}");
+    } catch (_) {
+      json = { ok: false, error: `HTTP ${resp.status}` };
+    }
+    if (!resp.ok && json.ok !== false) {
+      json.ok = false;
+      json.error = json.error || `HTTP ${resp.status}`;
+    }
+    json._httpStatus = resp.status;
+    return json;
+  } finally {
+    clearTimeout(timer);
   }
-  if (!resp.ok && json.ok !== false) {
-    json.ok = false;
-    json.error = json.error || `HTTP ${resp.status}`;
+}
+
+// 1 秒微批次合併器：多社團分頁同時開啟時，將背景自動收錄的 /api/doujin/works/ingest 合併為 1 筆請求
+let _ingestBatchTimer = null;
+let _ingestBatchCircles = [];
+let _ingestBatchWorks = [];
+let _ingestBatchResolvers = [];
+
+function _enqueueCoalescedIngest(body) {
+  return new Promise((resolve) => {
+    if (Array.isArray(body.circles)) _ingestBatchCircles.push(...body.circles);
+    if (Array.isArray(body.works)) _ingestBatchWorks.push(...body.works);
+    _ingestBatchResolvers.push(resolve);
+    if (_ingestBatchTimer) return;
+    _ingestBatchTimer = setTimeout(async () => {
+      _ingestBatchTimer = null;
+      const circles = _ingestBatchCircles;
+      const works = _ingestBatchWorks;
+      const resolvers = _ingestBatchResolvers;
+      _ingestBatchCircles = [];
+      _ingestBatchWorks = [];
+      _ingestBatchResolvers = [];
+      let res;
+      try {
+        res = await callLocalApi("/api/doujin/works/ingest", "POST", {
+          source: "manual_browse",
+          circles,
+          works,
+          _coalesced: true,
+        });
+      } catch (err) {
+        res = { ok: false, error: String(err && err.message || err) };
+      }
+      resolvers.forEach((fn) => {
+        try { fn(res); } catch (_) {}
+      });
+    }, 1000);
+  });
+}
+
+async function callLocalApi(path, method = "GET", body = null) {
+  const isCoalesceableIngest = (
+    method === "POST"
+    && path === "/api/doujin/works/ingest"
+    && body
+    && !body._coalesced
+    && !body.sync_sheet_now
+    && String(body.source || "manual_browse") === "manual_browse"
+  );
+  if (isCoalesceableIngest) {
+    return _enqueueCoalescedIngest(body);
   }
-  return json;
+  const cleanBody = (body && body._coalesced) ? { ...body, _coalesced: undefined } : body;
+  const maxAttempts = method === "GET" || path === "/api/doujin/match" || path === "/api/doujin/works/ingest" ? 3 : 2;
+  let lastErr = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const res = await _runWithLocalApiSlot(() => _fetchLocalApiOnce(path, method, cleanBody, 15000));
+      const st = Number(res._httpStatus || 200);
+      delete res._httpStatus;
+      if (st >= 500 && attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 350 * Math.pow(2, attempt - 1)));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 350 * Math.pow(2, attempt - 1)));
+        continue;
+      }
+    }
+  }
+  throw lastErr || new Error("本機 BookTracker 連線逾時");
 }
 
 function cleanCircleNameBg(raw) {

@@ -474,13 +474,15 @@
     banner.querySelector('[data-act="save-circle-now"]').addEventListener("click", async (e) => {
       const btn = e.currentTarget;
       btn.disabled = true;
-      msgEl.textContent = "⏳ 正在收錄並同步試算表「同人社團」分頁...";
-      const res = await api("/api/doujin/circles", "POST", { ...circleObj, sync_sheet_now: true });
+      msgEl.textContent = "⏳ 正在寫入本機並排入背景同步試算表...";
+      const res = await api("/api/doujin/circles", "POST", { ...circleObj, sync_sheet_now: true, async_sync: true });
       if (res && res.ok) {
         markRegistered();
         msgEl.textContent = res.sheet_synced
           ? `✅ 已收錄並立即同步試算表！（總計 ${res.total_circles || ""} 個社團）`
-          : "✅ 已收錄本機社團表（若需同步雲端請確認 GAS 連線）";
+          : (res.queued_for_sync
+            ? `✅ 已秒收錄本機並排入背景同步試算表！（總計 ${res.total_circles || ""} 個社團）`
+            : "✅ 已收錄本機社團表（若需同步雲端請確認 GAS 連線）");
       } else {
         msgEl.textContent = `❌ ${(res && res.error) || "收錄失敗"}`;
       }
@@ -683,17 +685,20 @@
         return;
       }
       batchBtn.disabled = true;
-      msgEl.textContent = `⏳ 正在批次收錄 ${merged.length} 個社團並同步 Google 試算表「同人社團」分頁...`;
+      msgEl.textContent = `⏳ 正在批次收錄 ${merged.length} 個社團並排入背景同步試算表...`;
       const res = await api("/api/doujin/works/ingest", "POST", {
         source: "manual_browse",
         sync_sheet_now: true,
+        async_sync: true,
         circles: merged,
         works: [],
       });
       if (res && res.ok) {
         const syncNote = res.sheet_synced
           ? "☁️ 已同步試算表"
-          : (res.sheet_sync_error ? `⚠️ 試算表同步失敗：${res.sheet_sync_error}` : "已存本機");
+          : (res.queued_for_sync
+            ? "☁️ 已排入寫入閘道背景同步"
+            : (res.sheet_sync_error ? `⚠️ 試算表同步失敗：${res.sheet_sync_error}` : "已存本機"));
         msgEl.textContent = `✅ 完成！新增 ${res.circles_added || 0} 個・更新 ${res.circles_updated || 0} 個（社團庫共 ${res.total_circles || merged.length} 個｜${syncNote}）`;
         banner.className = "bt-ext-banner st-owned";
       } else {

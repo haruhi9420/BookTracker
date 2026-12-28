@@ -18,7 +18,7 @@ def build() -> None:
     # 若已有使用者設定檔與資料夾，打包前先暫存備份避免被覆蓋（若上次中斷則保留既有備份）
     backup_dir = ROOT / "build" / "_user_preserve"
     backup_dir.mkdir(parents=True, exist_ok=True)
-    preserve_names = ("config.json", "config.json.bak", "data", "logs", "BookTracker_使用說明書.pdf", "使用說明書.md", "docs_images")
+    preserve_names = ("config.json", "config.json.bak", "config.legacy.json", "data", "logs", "BookTracker_使用說明書.pdf", "使用說明書.md", "docs_images")
     for item_name in preserve_names:
         p = DIST_DIR / item_name
         if p.exists():

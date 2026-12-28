@@ -16,10 +16,12 @@ import uuid
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from core.db.repositories.sync_queue_repo import SyncQueueRepository
 from core.gas_client import GasClient, GasClientError
 from core.storage import LocalStorage
 
 MIN_SYNC_GAS_VERSION = (4, 0, 0)
+CIRCUIT_BREAKER_THRESHOLD = 3
 
 
 def parse_version_tuple(ver_str: str) -> Tuple[int, int, int]:
@@ -143,12 +145,82 @@ class LocalFirstSyncEngine:
         self._last_sync_at: str = ""
         self._cloud_gas_version: str = ""
         self._consecutive_failures: int = 0
+        self._breaker_open: bool = False
+        self._queue_repo = SyncQueueRepository(storage.db_path)
 
     def get_outbox(self) -> List[Dict[str, Any]]:
         return list(self.storage.get_kv("sync_outbox") or [])
 
     def has_pending(self) -> bool:
         return bool(self.get_outbox())
+
+    def has_any_gateway_pending(self) -> bool:
+        return bool(self.get_outbox() or self._queue_repo.list_pending())
+
+    def get_channel_counts(self) -> Dict[str, int]:
+        counts = self._queue_repo.count_by_channel()
+        books_cnt = len(self.get_outbox())
+        if books_cnt:
+            counts["books"] = counts.get("books", 0) + books_cnt
+        return counts
+
+    def reset_breaker(self, *, auto_flush: bool = True) -> Dict[str, Any]:
+        """手動重置斷路器並恢復雲端寫入閘道重試。"""
+        with self._lock:
+            self._breaker_open = False
+            self._consecutive_failures = 0
+            self._last_error = ""
+            if self.has_any_gateway_pending():
+                self._state = "pending"
+                if auto_flush and not self._flushing:
+                    self._schedule_timer_locked(delay=0.3)
+            else:
+                self._state = "synced"
+        if self.logger:
+            self.logger.info("同步", "sync.gateway.breaker_reset", "🔄 已手動重置雲端寫入閘道斷路器並恢復重試")
+        return self.get_status()
+
+    def enqueue_snapshot(
+        self,
+        *,
+        channel: str,
+        payload: Optional[Dict[str, Any]] = None,
+        priority: int = 3,
+        coalesce_key: str = "",
+        delay_sec: float = 15.0,
+        immediate: bool = False,
+        source: str = "desktop",
+        reason: str = "",
+        trace_id: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """
+        v4.14.0 統一雲端寫入閘道（CloudWriteGateway）快照入列：
+        - 防迴圈：source == "cloud" 絕不觸發反向推送！
+        - 同類快照摺疊：同 (channel, coalesce_key) 多次變更自動合併為最新一筆。
+        - 持久化存於 SQLite cloud_write_queue，斷網或重開機自動續傳。
+        """
+        if str(source or "desktop").strip().lower() == "cloud":
+            return None
+        ckey = coalesce_key or f"{channel}_latest"
+        body = dict(payload or {})
+        if reason:
+            body["reason"] = reason
+        rec = self._queue_repo.enqueue(
+            channel=channel,
+            payload=body,
+            priority=priority,
+            coalesce_key=ckey,
+            trace_id=trace_id,
+        )
+        with self._lock:
+            if not self._breaker_open:
+                if self._state == "synced":
+                    self._state = "pending"
+                eff_delay = 0.25 if immediate else max(1.0, float(delay_sec))
+                # 若已有更早到期的定時器，僅在 immediate 時縮短
+                if immediate or self._timer is None:
+                    self._schedule_timer_locked(delay=eff_delay)
+        return rec
 
     def is_flushing(self) -> bool:
         with self._lock:
@@ -243,12 +315,20 @@ class LocalFirstSyncEngine:
             self._last_error = ""
         if self._flushing:
             state = "syncing"
+        elif self._breaker_open:
+            state = "circuit_open"
         elif outbox and state == "synced":
             state = "pending"
+        channel_counts = self.get_channel_counts()
+        gateway_pending_total = sum(channel_counts.values())
         return {
             "enabled": self.is_enabled(),
             "state": "upgrade_required" if (cloud_ver and not matched) else state,
             "pending_count": len(outbox),
+            "gateway_pending_total": gateway_pending_total,
+            "channels": channel_counts,
+            "breaker_open": bool(self._breaker_open),
+            "consecutive_failures": int(self._consecutive_failures),
             "missing_count": len(missing),
             "missing_rows": missing[:30],
             "cloud_gas_version": cloud_ver,
@@ -476,10 +556,20 @@ class LocalFirstSyncEngine:
             if self._flushing:
                 return {"ok": True, "busy": True, "status": self.get_status()}
             ops = self.get_outbox()
-            if not ops:
+            gw_ops = self._queue_repo.list_pending()
+            if not ops and not gw_ops:
                 self._state = "synced"
                 return {"ok": True, "pushed": 0, "status": self.get_status()}
             self._flushing = True
+
+        # 若無書單 ops 但有其他通道快照（同人社團、設定備份、追蹤、封面），透過單一 Worker 串行推送
+        if not ops and gw_ops:
+            try:
+                res_gw = self._drain_gateway_channels_locked_worker(gw_ops)
+                return res_gw
+            finally:
+                with self._lock:
+                    self._flushing = False
 
         try:
             gas = self.gas_factory()
@@ -635,12 +725,18 @@ class LocalFirstSyncEngine:
             with self._lock:
                 still_rem = self.get_outbox()
                 self._consecutive_failures = 0
+                self._breaker_open = False
                 self._last_sync_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 self._last_error = ("部分項目失敗：" + "；".join(failed_errors[:2])) if failed_errors else ""
                 self._state = "pending" if still_rem else "synced"
                 if still_rem:
                     # 仍有剩餘切塊佇列：若部分失敗改拉長至 8 秒，否則 1.5 秒後續推下一批
                     self._schedule_timer_locked(delay=(8.0 if failed_ops else 1.5))
+
+            # 書單推完後，若其他通道（社團／設定備份等）也有排隊快照，同一 Worker 順手串行送完
+            gw_after = self._queue_repo.list_pending()
+            if not still_rem and gw_after:
+                self._drain_gateway_channels_locked_worker(gw_after)
 
             pushed = max(int(res.get("applied") or 0), len(ok_ids))
             if self.logger and pushed > 0:
@@ -661,13 +757,123 @@ class LocalFirstSyncEngine:
                 self._consecutive_failures = min(self._consecutive_failures + 1, 6)
                 self._state = "offline"
                 self._last_error = str(exc)
-                # 指數退避自動重試（10s -> 20s -> 40s -> 60s），絕不狂撞雲端鎖也不必手動重按
-                backoff_sec = min(60.0, 10.0 * (2 ** (self._consecutive_failures - 1)))
-                if self.get_outbox():
+                if self._consecutive_failures >= CIRCUIT_BREAKER_THRESHOLD:
+                    self._breaker_open = True
+                    self._state = "circuit_open"
+                backoff_sec = min(60.0, 5.0 * (3 ** max(0, self._consecutive_failures - 1)))
+                if self.get_outbox() and not self._breaker_open:
                     self._schedule_timer_locked(delay=backoff_sec)
             if self.logger:
-                self.logger.warn("同步", "sync.flush.offline", f"雲端暫時無法連線，已安全暫存於本機 SQLite（待上傳 {len(ops)} 筆，{int(backoff_sec)}s 後自動重試）：{exc}")
-            return {"ok": False, "offline": True, "error": str(exc), "status": self.get_status()}
+                hint = (
+                    "已觸發斷路器暫停自動推送（可於同步面板一鍵重試）"
+                    if self._breaker_open
+                    else f"{int(backoff_sec)}s 後自動重試"
+                )
+                self.logger.warn("同步", "sync.flush.offline", f"雲端暫時無法連線，已安全暫存於本機 SQLite（待上傳 {len(ops)} 筆，{hint}）：{exc}")
+            return {"ok": False, "offline": True, "breaker_open": bool(self._breaker_open), "error": str(exc), "status": self.get_status()}
         finally:
             with self._lock:
                 self._flushing = False
+
+    def _drain_gateway_channels_locked_worker(self, gw_ops: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """單一寫入 Worker 串行處理非書單通道（同人社團、設定備份、追蹤系列、封面索引），嚴防互搶 GAS DocumentLock。"""
+        from core.config import export_portable_rules
+
+        gas = self.gas_factory()
+        if not gas.is_configured():
+            return {"ok": False, "pushed": 0, "error": "尚未設定 Google Apps Script 網址", "status": self.get_status()}
+
+        ok_ids: List[str] = []
+        failed_ids: List[str] = []
+        last_err = ""
+
+        for item in gw_ops:
+            oid = str(item.get("op_id") or "")
+            ch = str(item.get("channel") or "").strip().lower()
+            payload = item.get("payload") or {}
+            reason = str(payload.get("reason") or ch)
+            try:
+                if ch == "doujin_circles":
+                    cfg_latest = self.cfg_loader() or {}
+                    circles = list(cfg_latest.get("doujin_circles") or [])
+                    gas.sync_doujin_circles(circles)
+                    ok_ids.append(oid)
+                    if self.logger:
+                        self.logger.info(
+                            "同人",
+                            "doujin.circles.auto_sync",
+                            f"☁️ 寫入閘道已回寫「同人社團」試算表分頁（{reason}）：共 {len(circles)} 個社團",
+                        )
+                elif ch == "settings_backup":
+                    cfg_latest = self.cfg_loader() or {}
+                    gas.save_settings_backup(export_portable_rules(cfg_latest))
+                    ok_ids.append(oid)
+                elif ch == "tracked_series":
+                    series_list = payload.get("series_list") or []
+                    gas.sync_tracked_series(series_list)
+                    ok_ids.append(oid)
+                elif ch == "cover_urls":
+                    entries = payload.get("entries") or []
+                    if entries:
+                        gas.update_cover_urls(entries)
+                    ok_ids.append(oid)
+                else:
+                    ok_ids.append(oid)
+            except Exception as exc:
+                failed_ids.append(oid)
+                last_err = str(exc)
+                if self.logger:
+                    self.logger.warn(
+                        "同步",
+                        "sync.gateway.channel_fail",
+                        f"⚠️ 寫入閘道推送通道 [{ch}] 失敗（{reason}）：{exc}",
+                    )
+                break
+
+        if ok_ids:
+            self._queue_repo.delete_ops(ok_ids)
+        if failed_ids:
+            self._queue_repo.mark_retry(failed_ids)
+            with self._lock:
+                self._consecutive_failures = min(self._consecutive_failures + 1, 6)
+                self._last_error = last_err
+                if self._consecutive_failures >= CIRCUIT_BREAKER_THRESHOLD:
+                    self._breaker_open = True
+                    self._state = "circuit_open"
+                else:
+                    self._state = "offline"
+                    backoff_sec = min(45.0, 5.0 * (3 ** max(0, self._consecutive_failures - 1)))
+                    self._schedule_timer_locked(delay=backoff_sec)
+            return {"ok": False, "pushed": len(ok_ids), "error": last_err, "breaker_open": bool(self._breaker_open), "status": self.get_status()}
+
+        with self._lock:
+            self._consecutive_failures = 0
+            self._breaker_open = False
+            self._last_sync_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            self._last_error = ""
+            rem_any = self.has_any_gateway_pending()
+            self._state = "pending" if rem_any else "synced"
+            if rem_any:
+                self._schedule_timer_locked(delay=1.5)
+        return {"ok": True, "pushed": len(ok_ids), "status": self.get_status()}
+
+    def flush_channel_now(self, channel: str, *, wait_timeout: float = 10.0) -> Tuple[bool, str]:
+        """供手動即時同步或退出前沖刷使用：等待單一 Worker 空閒後立即沖刷指定通道。"""
+        self.wait_until_idle(timeout_sec=wait_timeout)
+        with self._lock:
+            if self._flushing:
+                return False, "同步閘道忙碌中"
+            gw_ops = self._queue_repo.list_pending(channel=channel)
+            if not gw_ops:
+                return True, ""
+            self._flushing = True
+        try:
+            res = self._drain_gateway_channels_locked_worker(gw_ops)
+            return bool(res.get("ok")), str(res.get("error") or "")
+        finally:
+            with self._lock:
+                self._flushing = False
+
+
+# v4.14.0 統一雲端寫入閘道正式別名
+CloudWriteGateway = LocalFirstSyncEngine

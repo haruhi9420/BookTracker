@@ -1080,13 +1080,15 @@ def match_doujin_item(
     sheet_state: Optional[Dict[str, Any]],
     circles_cfg: Optional[List[Dict[str, Any]]] = None,
     doujin_settings: Optional[Dict[str, Any]] = None,
+    *,
+    precomputed_index: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     供 Chrome/Edge 本機擴充套件在 Melonbooks／Toranoana 商品頁或社團頁即時比對本機書庫：
     1. 本書是否已購買／在待購清單
     2. 該社團或作者是否已收集過「任一本作品」（簽名本收集提示功能！）
     """
-    idx = _collect_sheet_doujin_index(sheet_state)
+    idx = precomputed_index if precomputed_index is not None else _collect_sheet_doujin_index(sheet_state)
     settings = doujin_settings or {}
     notify_any = bool(settings.get("notify_any_owned_circle_author", True))
 

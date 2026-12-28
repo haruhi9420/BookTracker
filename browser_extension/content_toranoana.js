@@ -358,13 +358,15 @@
     banner.querySelector('[data-act="save-circle-now"]').addEventListener("click", async (e) => {
       const btn = e.currentTarget;
       btn.disabled = true;
-      msgEl.textContent = "⏳ 正在收錄並同步試算表「同人社團」分頁...";
-      const res = await api("/api/doujin/circles", "POST", { ...circleObj, sync_sheet_now: true });
+      msgEl.textContent = "⏳ 正在寫入本機並排入背景同步試算表...";
+      const res = await api("/api/doujin/circles", "POST", { ...circleObj, sync_sheet_now: true, async_sync: true });
       if (res && res.ok) {
         markRegistered();
         msgEl.textContent = res.sheet_synced
           ? `✅ 已收錄並立即同步試算表！（總計 ${res.total_circles || ""} 個社團）`
-          : "✅ 已收錄本機社團表（若需同步雲端請確認 GAS 連線）";
+          : (res.queued_for_sync
+            ? `✅ 已秒收錄本機並排入背景同步試算表！（總計 ${res.total_circles || ""} 個社團）`
+            : "✅ 已收錄本機社團表（若需同步雲端請確認 GAS 連線）");
       } else {
         msgEl.textContent = `❌ ${(res && res.error) || "收錄失敗"}`;
       }

@@ -65,7 +65,9 @@ from core.cover_vault import (
     save_cover_from_url,
     save_cover_from_url_or_page,
 )
+from core.db.memory_index import get_memory_index
 from core.doujin import (
+    _collect_sheet_doujin_index,
     build_creator_circle_index,
     build_creators_overview,
     build_doujin_catalog,
@@ -7529,6 +7531,13 @@ def create_app() -> Flask:
         res = sync_engine.flush_now()
         return jsonify(res), (200 if res.get("ok") else 400)
 
+    @app.route("/api/sync/reset_breaker", methods=["POST"])
+    def api_sync_reset_breaker():
+        """v4.14.0：手動重置雲端寫入閘道斷路器並恢復待上傳佇列重試。"""
+        data = request.get_json(silent=True) or {}
+        st = sync_engine.reset_breaker(auto_flush=bool(data.get("auto_flush", True)))
+        return jsonify({"ok": True, "sync": st})
+
     @app.route("/api/sync/missing_resolve", methods=["POST"])
     def api_sync_missing_resolve():
         """處理雲端異常消失列：action='confirm_delete' 確認刪除；action='restore' 一鍵從本機主庫補回雲端。"""
@@ -8642,62 +8651,33 @@ def create_app() -> Flask:
             return jsonify({"ok": False, "error": f"無法開啟資料夾：{exc}"}), 500
 
     # ==================== v4.1.0 同人社團 ↔ 作者管理・簽名本提醒・Chrome/Edge 擴充套件 API ====================
-    # v4.13.1：統一收口 doujin_circles 雲端「同人社團」分頁回寫（支援立即回寫與 20 秒防抖合併，絕不漏推）
-    _circles_sync_lock = threading.Lock()
-    _circles_sync_state: Dict[str, Any] = {
-        "timer": None,
-        "dirty": False,
-        "reason": "",
-        "in_flight": False,
-    }
-
+    # v4.14.0：統一交由 CloudWriteGateway (sync_engine) 單一寫入 Worker 排程回寫，徹底杜絕多執行緒互搶 GAS DocumentLock
     def _push_doujin_circles_to_sheet_now(
         *,
         reason: str = "",
         also_backup_rules: bool = True,
         log_success: bool = True,
     ) -> Tuple[bool, str]:
-        """立即將最新本機 config.json 的 doujin_circles 寫回 Google 試算表公開分頁「同人社團」。"""
-        with _circles_sync_lock:
-            tmr = _circles_sync_state.get("timer")
-            if tmr is not None:
-                try:
-                    tmr.cancel()
-                except Exception:
-                    pass
-                _circles_sync_state["timer"] = None
-            _circles_sync_state["dirty"] = False
-            _circles_sync_state["in_flight"] = True
-        try:
-            g = get_gas()
-            if not g.is_configured():
-                return False, ""
-            cfg_latest = load_config()
-            c_list = list(cfg_latest.get("doujin_circles") or [])
-            g.sync_doujin_circles(c_list)
-            if also_backup_rules:
-                try:
-                    g.save_settings_backup(export_portable_rules(cfg_latest))
-                except Exception:
-                    pass
-            if log_success:
-                r_tag = f"（{reason}）" if reason else ""
-                logger.info(
-                    "同人",
-                    "doujin.circles.auto_sync",
-                    f"☁️ 已自動回寫「同人社團」試算表分頁{r_tag}：共 {len(c_list)} 個社團",
-                )
-            return True, ""
-        except Exception as exc:
-            logger.warn(
-                "同人",
-                "doujin.circles.auto_sync.warn",
-                f"⚠️ 自動回寫「同人社團」試算表分頁失敗（{reason or '同步'}）：{exc}",
+        """立即經由單一雲端寫入閘道將 doujin_circles 寫回 Google 試算表公開分頁「同人社團」。"""
+        sync_engine.enqueue_snapshot(
+            channel="doujin_circles",
+            priority=1,
+            coalesce_key="doujin_circles_latest",
+            immediate=False,
+            delay_sec=30.0,
+            reason=reason or "同步同人社團",
+        )
+        ok, err = sync_engine.flush_channel_now("doujin_circles")
+        if ok and also_backup_rules:
+            sync_engine.enqueue_snapshot(
+                channel="settings_backup",
+                priority=3,
+                coalesce_key="settings_backup_latest",
+                delay_sec=5.0,
+                immediate=False,
+                reason=reason or "備份規則快照",
             )
-            return False, str(exc)
-        finally:
-            with _circles_sync_lock:
-                _circles_sync_state["in_flight"] = False
+        return ok, err
 
     def _schedule_doujin_circles_sheet_sync(
         *,
@@ -8706,50 +8686,34 @@ def create_app() -> Flask:
         reason: str = "",
         also_backup_rules: bool = True,
     ) -> None:
-        """排程或立即背景將 doujin_circles 回寫試算表「同人社團」分頁（防抖合併連續瀏覽／批次校正）。"""
-        if immediate:
-            threading.Thread(
-                target=_push_doujin_circles_to_sheet_now,
-                kwargs={"reason": reason, "also_backup_rules": also_backup_rules, "log_success": True},
-                daemon=True,
-            ).start()
-            return
-
-        def _run_debounced() -> None:
-            with _circles_sync_lock:
-                r_cur = str(_circles_sync_state.get("reason") or reason or "自動防抖回寫")
-            _push_doujin_circles_to_sheet_now(
-                reason=r_cur,
-                also_backup_rules=also_backup_rules,
-                log_success=True,
+        """透過 CloudWriteGateway 排程（或立即背景）將 doujin_circles 回寫試算表「同人社團」分頁。"""
+        sync_engine.enqueue_snapshot(
+            channel="doujin_circles",
+            priority=(1 if immediate else 3),
+            coalesce_key="doujin_circles_latest",
+            delay_sec=delay_sec,
+            immediate=immediate,
+            reason=reason or "自動防抖回寫",
+        )
+        if also_backup_rules:
+            sync_engine.enqueue_snapshot(
+                channel="settings_backup",
+                priority=3,
+                coalesce_key="settings_backup_latest",
+                delay_sec=max(5.0, float(delay_sec)),
+                immediate=False,
+                reason=reason or "備份規則快照",
             )
 
-        with _circles_sync_lock:
-            old_tmr = _circles_sync_state.get("timer")
-            if old_tmr is not None:
-                try:
-                    old_tmr.cancel()
-                except Exception:
-                    pass
-            _circles_sync_state["dirty"] = True
-            if reason:
-                _circles_sync_state["reason"] = reason
-            tmr = threading.Timer(max(1.0, float(delay_sec)), _run_debounced)
-            tmr.daemon = True
-            _circles_sync_state["timer"] = tmr
-            tmr.start()
-
     def _flush_pending_doujin_circles_sync(wait: bool = False) -> bool:
-        """若尚有待回寫的社團防抖計時器，立即沖刷推上試算表「同人社團」分頁。"""
-        with _circles_sync_lock:
-            has_dirty = bool(_circles_sync_state.get("dirty") or _circles_sync_state.get("timer") is not None)
-            reason = str(_circles_sync_state.get("reason") or "批次作業結束自動沖刷")
-        if not has_dirty:
+        """若 CloudWriteGateway 尚有待回寫的社團快照，立即沖刷推上試算表「同人社團」分頁。"""
+        counts = sync_engine.get_channel_counts()
+        if not counts.get("doujin_circles"):
             return False
         if wait:
-            ok, _ = _push_doujin_circles_to_sheet_now(reason=reason, also_backup_rules=True, log_success=True)
+            ok, _ = sync_engine.flush_channel_now("doujin_circles")
             return ok
-        _schedule_doujin_circles_sheet_sync(immediate=True, reason=reason, also_backup_rules=True)
+        _schedule_doujin_circles_sheet_sync(immediate=True, reason="批次作業結束自動沖刷", also_backup_rules=False)
         return True
 
     @app.route("/api/doujin/ping", methods=["GET"])
@@ -8869,6 +8833,7 @@ def create_app() -> Flask:
         incoming = data.get("circles") if isinstance(data.get("circles"), list) else [data]
         is_manual_edit = bool(data.get("manual_edit", False)) or action == "edit"
         sync_sheet_now = is_manual_edit or bool(data.get("sync_sheet_now", False))
+        async_sync = bool(data.get("async_sync", False))
         merged, added, updated = merge_doujin_circle_records(
             cur,
             incoming,
@@ -8878,30 +8843,30 @@ def create_app() -> Flask:
         saved = save_config({"doujin_circles": merged})
         sheet_synced = False
         sheet_sync_error = ""
-        if sync_sheet_now:
+        queued_for_sync = False
+        if sync_sheet_now and not async_sync:
             sheet_synced, sheet_sync_error = _push_doujin_circles_to_sheet_now(
                 reason=("手動編輯社團" if is_manual_edit else "擴充套件手動收錄社團"),
-                also_backup_rules=False,
+                also_backup_rules=True,
                 log_success=False,
             )
-            def _bg_backup_only(snap_cfg=dict(saved)):
-                try:
-                    g2 = get_gas()
-                    if g2.is_configured():
-                        g2.save_settings_backup(export_portable_rules(snap_cfg))
-                except Exception:
-                    pass
-            threading.Thread(target=_bg_backup_only, daemon=True).start()
         else:
-            _schedule_doujin_circles_sheet_sync(immediate=True, reason="更新社團對應表")
-        logger.success("同人", "doujin.circle.upsert", f"同人社團對應表已更新（新增 {added}・更新 {updated}・共 {len(merged)} 個社團{'・已同步試算表' if sheet_synced else ''}）")
+            _schedule_doujin_circles_sheet_sync(
+                immediate=True,
+                reason=("擴充套件即時入列社團" if async_sync else "更新社團對應表"),
+                also_backup_rules=True,
+            )
+            queued_for_sync = True
+        logger.success("同人", "doujin.circle.upsert", f"同人社團對應表已更新（新增 {added}・更新 {updated}・共 {len(merged)} 個社團{'・已同步試算表' if sheet_synced else ('・已排隊背景同步' if queued_for_sync else '')}）")
         return jsonify({
             "ok": True,
             "added": added,
             "updated": updated,
             "total_circles": len(merged),
             "sheet_synced": sheet_synced,
+            "queued_for_sync": queued_for_sync,
             "sheet_sync_error": sheet_sync_error,
+            "sync_status": sync_engine.get_status(),
             "doujin_circles": saved.get("doujin_circles") or [],
         })
 
@@ -8947,15 +8912,15 @@ def create_app() -> Flask:
                         cleaned_l.append(s_x)
                 cur[list_k] = cleaned_l[:80]
         saved = save_config({"doujin_settings": cur})
-        # 同步不含密鑰的個人規則快照至試算表隱藏設定備份，讓手機端自動同步最新前後綴隱藏規則！
-        def _sync_rules_for_mobile(snap_cfg=dict(saved)):
-            try:
-                g = get_gas()
-                if g.is_configured():
-                    g.save_settings_backup(export_portable_rules(snap_cfg))
-            except Exception:
-                pass
-        threading.Thread(target=_sync_rules_for_mobile, daemon=True).start()
+        # 透過統一雲端寫入閘道同步不含密鑰的個人規則快照，讓手機端自動同步最新前後綴隱藏規則
+        sync_engine.enqueue_snapshot(
+            channel="settings_backup",
+            priority=3,
+            coalesce_key="settings_backup_latest",
+            delay_sec=3.0,
+            immediate=False,
+            reason="更新同人設定",
+        )
         logger.success(
             "同人",
             "doujin.settings.save",
@@ -8965,16 +8930,24 @@ def create_app() -> Flask:
 
     @app.route("/api/doujin/match", methods=["POST"])
     def api_doujin_match():
-        """供 Chrome/Edge 本機擴充套件在哈密瓜／虎之穴頁面即時查詢是否已購買／待購／曾買過該社團或作者任一本。"""
+        """供 Chrome/Edge 本機擴充套件在哈密瓜／虎之穴頁面即時查詢（v4.14.0 走 MemoryIndex 常駐快取，毫秒回應）。"""
         data = request.get_json(force=True) or {}
         cfg = load_config()
         state = storage.get_kv("sheet_state") or {}
         circles = cfg.get("doujin_circles") or []
         d_settings = cfg.get("doujin_settings") or {}
+        sheet_idx = get_memory_index().get_doujin_sheet_index(
+            storage._resolved_key,
+            state,
+            _collect_sheet_doujin_index,
+        )
         if isinstance(data.get("items"), list):
-            results = [match_doujin_item(it, state, circles, d_settings) for it in data["items"][:80]]
+            results = [
+                match_doujin_item(it, state, circles, d_settings, precomputed_index=sheet_idx)
+                for it in data["items"][:80]
+            ]
             return jsonify({"ok": True, "results": results})
-        res = match_doujin_item(data, state, circles, d_settings)
+        res = match_doujin_item(data, state, circles, d_settings, precomputed_index=sheet_idx)
         return jsonify(res)
 
     @app.route("/api/doujin/works/ingest", methods=["POST"])
@@ -8990,7 +8963,9 @@ def create_app() -> Flask:
         comm_ov = list(cfg.get("commercial_imprint_overrides") or [])
         sheet_synced = False
         sheet_sync_error = ""
+        queued_for_sync = False
         sync_sheet_now = bool(data.get("sync_sheet_now", False))
+        async_sync = bool(data.get("async_sync", False))
         if in_circles:
             valid_in_circles = [
                 c for c in in_circles
@@ -9000,22 +8975,26 @@ def create_app() -> Flask:
                 merged_c, added_c, updated_c = merge_doujin_circle_records(circles_now, valid_in_circles)
                 save_config({"doujin_circles": merged_c})
                 circles_now = merged_c
-                if sync_sheet_now:
+                if sync_sheet_now and not async_sync:
                     sheet_synced, sheet_sync_error = _push_doujin_circles_to_sheet_now(
                         reason="擴充套件手動／批次收錄社團",
-                        also_backup_rules=False,
+                        also_backup_rules=True,
                         log_success=True,
                     )
-                    threading.Thread(
-                        target=lambda: get_gas().save_settings_backup(export_portable_rules(load_config())) if get_gas().is_configured() else None,
-                        daemon=True,
-                    ).start()
+                elif sync_sheet_now and async_sync:
+                    _schedule_doujin_circles_sheet_sync(
+                        immediate=True,
+                        reason="擴充套件非阻塞批次收錄社團",
+                        also_backup_rules=True,
+                    )
+                    queued_for_sync = True
                 elif added_c > 0 or updated_c > 0:
                     _schedule_doujin_circles_sheet_sync(
                         immediate=False,
                         delay_sec=20.0,
                         reason="逛頁自動收錄社團",
                     )
+                    queued_for_sync = True
         added_w = 0
         new_alerts: List[Dict[str, Any]] = []
         if in_works:
@@ -9069,7 +9048,9 @@ def create_app() -> Flask:
             "circles_updated": updated_c,
             "total_circles": len(circles_now),
             "sheet_synced": sheet_synced,
+            "queued_for_sync": queued_for_sync,
             "sheet_sync_error": sheet_sync_error,
+            "sync_status": sync_engine.get_status(),
             "works_added": added_w,
             "new_releases_count": len(new_alerts),
             "new_releases": new_alerts[:20],
@@ -13253,7 +13234,7 @@ def main() -> None:
     try:
         from waitress import serve
 
-        serve(app, host=bind_host, port=port, threads=8)
+        serve(app, host=bind_host, port=port, threads=20)
     except ImportError:
         app.run(host=bind_host, port=port, debug=False, use_reloader=False)
 

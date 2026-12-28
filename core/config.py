@@ -220,9 +220,68 @@ def _merge_config_dict(base: Dict[str, Any], incoming: Dict[str, Any]) -> Dict[s
     return base
 
 
-def load_config() -> Dict[str, Any]:
+def _hydrate_migrated_data_from_sqlite(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """自 SQLite 正規表（經 MemoryIndex 快取）回填已遷移之資料型欄位，維持 API 100% 向下相容。"""
+    try:
+        from core.db.repositories.circles_repo import CirclesRepository
+        from core.db.repositories.decisions_repo import DecisionsRepository
+        from core.db.repositories.overrides_repo import SCOPE_MAP, OverridesRepository
+        from core.db.repositories.series_repo import SeriesRepository
+
+        cfg["doujin_circles"] = CirclesRepository().get_all()
+        ov_repo = OverridesRepository()
+        for cfg_k, scope in SCOPE_MAP.items():
+            cfg[cfg_k] = ov_repo.get_scope_dict(scope)
+        ser_repo = SeriesRepository()
+        cfg["series_aliases"] = ser_repo.get_aliases()
+        cfg["series_statuses"] = ser_repo.get_statuses()
+        cfg["reviewed_series"] = ser_repo.get_reviewed_series()
+        dec_repo = DecisionsRepository()
+        cfg["normalized_ignored_groups"] = dec_repo.get_normalized_ignored_groups()
+        cfg["ignored_similar_pairs"] = dec_repo.get_ignored_similar_pairs()
+    except Exception:
+        pass
+    return cfg
+
+
+def _persist_migrated_keys_to_sqlite(incoming_keys: set, merged: Dict[str, Any]) -> None:
+    """僅將本次實際變更的資料型欄位寫入對應 SQLite 正規表（毫秒級，不鎖 config.json）。"""
+    from core.db.repositories.circles_repo import CirclesRepository
+    from core.db.repositories.decisions_repo import DecisionsRepository
+    from core.db.repositories.overrides_repo import SCOPE_MAP, OverridesRepository
+    from core.db.repositories.series_repo import SeriesRepository
+
+    if "doujin_circles" in incoming_keys:
+        CirclesRepository().replace_all(merged.get("doujin_circles") or [])
+    ov_repo = None
+    for cfg_k, scope in SCOPE_MAP.items():
+        if cfg_k in incoming_keys:
+            if ov_repo is None:
+                ov_repo = OverridesRepository()
+            ov_repo.replace_scope_dict(scope, merged.get(cfg_k) or {})
+    if incoming_keys & {"series_aliases", "series_statuses", "reviewed_series"}:
+        ser_repo = SeriesRepository()
+        if "series_aliases" in incoming_keys:
+            ser_repo.replace_aliases(merged.get("series_aliases") or {})
+        if "series_statuses" in incoming_keys:
+            ser_repo.replace_statuses(merged.get("series_statuses") or {})
+        if "reviewed_series" in incoming_keys:
+            ser_repo.replace_reviewed_series(merged.get("reviewed_series") or {})
+    if incoming_keys & {"normalized_ignored_groups", "ignored_similar_pairs"}:
+        dec_repo = DecisionsRepository()
+        if "normalized_ignored_groups" in incoming_keys:
+            dec_repo.replace_normalized_ignored_groups(merged.get("normalized_ignored_groups") or [])
+        if "ignored_similar_pairs" in incoming_keys:
+            dec_repo.replace_ignored_similar_pairs(merged.get("ignored_similar_pairs") or {})
+
+
+def load_settings_only() -> Dict[str, Any]:
+    """僅讀取純設定檔 config.json（約 5 KB，不含 SQLite 資料型欄位）。"""
     with _CONFIG_IO_LOCK:
         path = get_config_path()
+        from core.db.legacy_migrator import MIGRATED_CONFIG_DATA_KEYS, migrate_legacy_config_to_sqlite
+
+        migrate_legacy_config_to_sqlite(path)
         bak_path = path.with_suffix(".json.bak")
         cfg = json.loads(json.dumps(DEFAULT_CONFIG))
         loaded = False
@@ -233,12 +292,11 @@ def load_config() -> Dict[str, Any]:
                     user_cfg = json.loads(candidate.read_text(encoding="utf-8"))
                     if isinstance(user_cfg, dict):
                         raw_user_cfg = user_cfg
-                        _merge_config_dict(cfg, user_cfg)
+                        _merge_config_dict(cfg, {k: v for k, v in user_cfg.items() if k not in MIGRATED_CONFIG_DATA_KEYS})
                         loaded = True
                         break
                 except Exception:
                     continue
-        # 升級保護：若舊版 config.json 尚未設定 scan_mode，一律切換為安全預設「confirm（手動確認）」
         raw_bs = raw_user_cfg.get("barcode_scanner") if isinstance(raw_user_cfg, dict) else None
         bs = cfg.setdefault("barcode_scanner", {})
         if not isinstance(raw_bs, dict) or raw_bs.get("scan_mode") not in ("confirm", "auto", "test"):
@@ -246,7 +304,6 @@ def load_config() -> Dict[str, Any]:
             bs["auto_transfer_on_scan"] = False
         else:
             bs["auto_transfer_on_scan"] = (bs["scan_mode"] == "auto")
-        # 確保新增的官網來源自動補入既有 config.json 的 store_priority 尾端（不影響使用者原有排序）
         sp = cfg.get("store_priority")
         if isinstance(sp, list):
             for st_name in DEFAULT_CONFIG["store_priority"]:
@@ -257,23 +314,38 @@ def load_config() -> Dict[str, Any]:
         return cfg
 
 
+def load_config() -> Dict[str, Any]:
+    with _CONFIG_IO_LOCK:
+        cfg = load_settings_only()
+        return _hydrate_migrated_data_from_sqlite(cfg)
+
+
 def save_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
     with _CONFIG_IO_LOCK:
         return _save_config_locked(cfg)
 
 
 def _save_config_locked(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    from core.db.legacy_migrator import MIGRATED_CONFIG_DATA_KEYS, migrate_legacy_config_to_sqlite
+
     path = get_config_path()
+    migrate_legacy_config_to_sqlite(path)
     bak_path = path.with_suffix(".json.bak")
     tmp_path = path.with_suffix(".json.tmp")
+    migrated_key_set = set(MIGRATED_CONFIG_DATA_KEYS)
+    incoming_keys = set(cfg.keys()) if isinstance(cfg, dict) else set()
+    incoming_migrated_keys = incoming_keys & migrated_key_set
+    has_pure_setting_updates = bool(incoming_keys - migrated_key_set)
+
     merged = json.loads(json.dumps(DEFAULT_CONFIG))
     if path.exists():
         try:
             existing = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(existing, dict):
-                _merge_config_dict(merged, existing)
+                _merge_config_dict(merged, {k: v for k, v in existing.items() if k not in migrated_key_set})
         except Exception:
             pass
+    _hydrate_migrated_data_from_sqlite(merged)
     _merge_config_dict(merged, cfg)
 
     # 保持 barcode_scanner.scan_mode 與 auto_transfer_on_scan 一致
@@ -442,39 +514,46 @@ def _save_config_locked(cfg: Dict[str, Any]) -> Dict[str, Any]:
         if not isinstance(bl.get(bk), list):
             bl[bk] = []
 
-    serialized = json.dumps(merged, ensure_ascii=False, indent=2)
-    unique_tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.tmp")
-    unique_tmp.write_text(serialized, encoding="utf-8")
-    if path.exists():
-        try:
-            bak_path.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
-        except Exception:
-            pass
-    # Windows 防毒／背景執行緒短暫檔案鎖定重試（最多 8 次），若仍遭鎖定則回退安全覆寫絕不噴 500
-    replaced = False
-    for attempt in range(8):
-        try:
-            unique_tmp.replace(path)
-            replaced = True
-            break
-        except PermissionError:
-            time.sleep(0.06 * (attempt + 1))
-        except OSError:
-            time.sleep(0.06 * (attempt + 1))
-    if not replaced:
-        try:
-            path.write_text(serialized, encoding="utf-8")
-        finally:
+    # 1. 將已搬遷之資料型欄位寫入對應 SQLite 正規表（毫秒級，不碰 config.json）
+    if incoming_migrated_keys:
+        _persist_migrated_keys_to_sqlite(incoming_migrated_keys, merged)
+
+    # 2. 僅在有純設定更新或 config.json 尚未建立時才寫入瘦身後的純設定檔（~5 KB）
+    if has_pure_setting_updates or not path.exists():
+        slim_to_disk = {k: v for k, v in merged.items() if k not in migrated_key_set}
+        serialized = json.dumps(slim_to_disk, ensure_ascii=False, indent=2)
+        unique_tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+        unique_tmp.write_text(serialized, encoding="utf-8")
+        if path.exists():
             try:
-                unique_tmp.unlink(missing_ok=True)
+                bak_path.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
             except Exception:
                 pass
-    # 順手清理舊版殘留的固定檔名 config.json.tmp
-    try:
-        if tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
-    except Exception:
-        pass
+        # Windows 防毒／背景執行緒短暫檔案鎖定重試（最多 8 次），若仍遭鎖定則回退安全覆寫絕不噴 500
+        replaced = False
+        for attempt in range(8):
+            try:
+                unique_tmp.replace(path)
+                replaced = True
+                break
+            except PermissionError:
+                time.sleep(0.06 * (attempt + 1))
+            except OSError:
+                time.sleep(0.06 * (attempt + 1))
+        if not replaced:
+            try:
+                path.write_text(serialized, encoding="utf-8")
+            finally:
+                try:
+                    unique_tmp.unlink(missing_ok=True)
+                except Exception:
+                    pass
+        # 順手清理舊版殘留的固定檔名 config.json.tmp
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
+        except Exception:
+            pass
     return merged
 
 
