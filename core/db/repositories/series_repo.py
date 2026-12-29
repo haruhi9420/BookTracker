@@ -174,7 +174,8 @@ class SeriesRepository:
         sk = sname.lower()
         if not sk:
             raise ValueError("系列名稱不可為空")
-        valid_rel = ("main", "spinoff", "prequel", "short", "artbook", "manga_adapt", "other")
+        from core.rules.series import RELATION_TYPE_LABELS
+        valid_rel = tuple(RELATION_TYPE_LABELS.keys())
         rel = str(relation_type or "main").strip().lower()
         if rel not in valid_rel:
             rel = "other"

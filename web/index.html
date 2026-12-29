@@ -3674,7 +3674,7 @@
       <div class="header-top-row">
         <div class="brand" style="margin-bottom:0;">
           📚 BookTracker 追書小幫手
-          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v5.0.8</span>
+          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v5.0.9</span>
         </div>
         <div class="header-actions" style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
           <select id="sel-theme-style" class="theme-style-sel" onchange="setThemeStyle(this.value, true)" title="自由切換 4 套商業級網站視覺風格（自動記憶）">
@@ -5717,7 +5717,7 @@
             <button type="button" id="btn-nb-apply-fmt" class="btn btn-sm btn-primary">⚡ 一鍵套用至全部</button>
           </div>
           <div style="font-size:0.76rem;color:var(--muted);">
-            💡 提示：每列「<strong>新集數</strong>／<strong>新版本</strong>／<strong>新書名</strong>」皆可逐筆微調，並可直接勾選 <strong>🏁 完結</strong>（寫入獨立第 26 欄 <code>Z 完結</code>，步驟 3 亦可最後修正或取消並自動連動追蹤系列為 🏆 已完結）；若發現重複錄入，可點右側 <strong>🗑️ 刪除</strong> 標記。
+            💡 提示：每列「<strong>新集數</strong>／<strong>新版本</strong>／<strong>新書名</strong>」皆可逐筆微調，並可直接勾選 <strong>🏁 完結</strong>（寫入獨立第 26 欄 <code>Z 完結</code>，步驟 3 亦可最後修正或取消並自動連動追蹤系列為 🏆 已完結）；若發現其中混有續作／前作／外傳，點右側 <strong>🧭 拆出群組</strong> 可立即歸入下方系列關係中心同作品群組並從本排抽離；重複錄入可點 <strong>🗑️ 刪除</strong>。
           </div>
         </div>
 
@@ -13021,11 +13021,17 @@
         }).join("");
         const grpBorder = g.has_duplicates ? "rgba(248,113,113,0.65)" : (g.has_split ? "rgba(245,158,11,0.55)" : "var(--border)");
         const grpBadgeCls = g.has_duplicates ? "badge-warn-solid" : (g.has_split ? "badge-amber" : "badge-blue");
+        const wgBadge = g.work_group
+          ? `<button type="button" class="badge badge-purple" style="cursor:pointer;border:1px solid rgba(168,85,247,0.45);" onclick="jumpToSeriesHubFromNormalize('${esc(g.work_group).replace(/'/g, "\\'")}')" title="已歸入系列關係中心作品群組，點擊跳轉檢視">🧭 群組：${esc(g.work_group)}（${esc(g.relation_label || "本篇")}）</button>`
+          : (g.relation_type && g.relation_type !== "main"
+            ? `<span class="badge badge-purple" title="由規則引擎識別之獨立續作／前作／外傳，已自動與本篇分排">🧭 ${esc(g.relation_label)}</span>`
+            : "");
         return `
           <div data-nb-grp="${gi}" style="padding:10px 12px;border-radius:10px;border:1px solid ${grpBorder};background:var(--surface-inset);">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                 <span class="badge ${grpBadgeCls}">${esc(g.reason)}</span>
+                ${wgBadge}
                 <strong style="color:var(--text);">建議主名：${esc(g.suggested_series)}</strong>
                 <span style="font-size:0.77rem;color:var(--muted);">（共 ${g.book_count} 本：已購 ${g.purchased_count}・待購 ${g.wishlist_count}）</span>
               </div>
@@ -13281,8 +13287,9 @@
             <button type="button" class="nb-comp-btn ${r.new_completed ? "is-on" : ""}" ${isDel ? "disabled" : ""} title="${r.new_completed ? "已標記為完結卷（點此取消）" : "點此標記為最後一集／完結卷（寫入第 26 欄 Z 完結）"}" onclick="toggleNbRowCompleted(${i})">${r.new_completed ? "🏁 已完結" : "☐ 完結"}</button>
           </td>
           <td style="text-align:center;">
-            <div style="display:flex;gap:4px;justify-content:center;align-items:center;">
+            <div style="display:flex;gap:4px;justify-content:center;align-items:center;flex-wrap:wrap;">
               <button type="button" class="btn btn-sm" style="padding:4px 7px;" ${isDel ? "disabled" : ""} title="依主系列名與目前集數重組此列書名" onclick="rebuildNbSingleRow(${i})">↻</button>
+              <button type="button" class="btn btn-sm" style="padding:4px 7px;font-size:0.74rem;white-space:nowrap;" ${isDel ? "disabled" : ""} title="將此列（及同原系列之續作／前作／外傳）從本排抽離，並於下方系列關係中心設為同作品群組" onclick="splitNbRowToWorkGroup(${i})">🧭 拆出群組</button>
               <button type="button" class="btn btn-sm ${isDel ? "btn-warn" : "btn-danger"}" style="padding:4px 8px;font-size:0.76rem;white-space:nowrap;" title="${isDel ? "取消此列的刪除標記" : "標記為預定刪除（步驟 3 最終確認後才執行）"}" onclick="toggleNbRowDelete(${i})">${isDel ? "↩️ 取消" : "🗑️ 刪除"}</button>
             </div>
           </td>
@@ -13358,6 +13365,67 @@
         showToast(`↩️ 已取消刪除標記：《${row.orig_title}》`);
       }
       renderNbPreviewTable();
+    };
+
+    window.jumpToSeriesHubFromNormalize = (groupName) => {
+      document.getElementById("normalize-books-modal")?.classList.remove("open");
+      if (typeof switchTab === "function") switchTab("settings");
+      setTimeout(() => {
+        const card = document.getElementById("cfg-sec-series-hub");
+        if (card) card.scrollIntoView({ behavior: "smooth", block: "start" });
+        if (typeof window.refreshSeriesHub === "function") window.refreshSeriesHub();
+        if (groupName) showToast(`🧭 已跳轉至系列關係中心（作品群組：${groupName}）`);
+      }, 120);
+    };
+
+    window.splitNbRowToWorkGroup = async (i) => {
+      const row = nbWizard.draftRows[i];
+      if (!row || row.mark_delete) return;
+      const origB = nbWizard.byUid[row.uid] || {};
+      const master = (document.getElementById("nb-master-series")?.value || "").trim() || (origB.group_label || "");
+      const subDefault = String(origB.parsed_series || origB.orig_series || row.orig_title || "").trim();
+      const groupName = prompt(
+        `🧭 將續作／前作／外傳拆出並設為「同作品群組」\n\n步驟 1／2：請確認「作品群組名稱」（將寫入 AB 作品群組欄）：`,
+        master || subDefault
+      );
+      if (!groupName || !groupName.trim()) return;
+      const subSeries = prompt(
+        `步驟 2／2：請確認要拆出獨立的子系列名稱（此子系列將保留原名，不跟著改成「${master}」）：`,
+        subDefault
+      );
+      if (!subSeries || !subSeries.trim()) return;
+      const gClean = groupName.trim();
+      const subClean = subSeries.trim();
+      const members = [];
+      if (master && master !== subClean) {
+        members.push({ series_name: master, relation_type: "main" });
+      }
+      members.push({ series_name: subClean, relation_type: "" });
+      try {
+        await api("/api/series/group", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ group_name: gClean, members, apply_to_books: true }),
+        });
+        // 立刻將屬於該拆出子系列的書籍從目前步驟 2 清單抽離，避免誤洗書名
+        const removed = [];
+        nbWizard.draftRows = nbWizard.draftRows.filter(r => {
+          const b = nbWizard.byUid[r.uid] || {};
+          const bSer = String(b.parsed_series || b.orig_series || "").trim();
+          const hit = (r.uid === row.uid) || (bSer && bSer === subClean);
+          if (hit) {
+            removed.push(r.uid);
+            nbWizard.selectedUids.delete(r.uid);
+          }
+          return !hit;
+        });
+        renderNbPreviewTable();
+        _nbUpdateSelBadge();
+        if (typeof window.refreshSeriesHub === "function") window.refreshSeriesHub();
+        showToast(`🧭 已將「${subClean}」（${removed.length} 本）拆出並歸入作品群組「${gClean}」，日後書名一致化不再與本篇混排！`);
+      } catch (e) {
+        showToast("拆出作品群組失敗：" + e.message, true);
+      }
     };
 
     window.rebuildNbSingleRow = (i) => {

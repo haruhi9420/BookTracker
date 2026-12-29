@@ -156,7 +156,7 @@ from core.tray import start_system_tray
 from routes import register_blueprints
 from routes.lookup import get_books_ext_search_relay
 
-APP_VERSION = "5.0.8"
+APP_VERSION = "5.0.9"
 # 嚴格所需最新雲端 GAS 版號（獨立於 APP_VERSION：僅在 gas/Code.gs 實際有改動時才進版；
 # 兩端各自維持最新代號即可安全放行，不強迫未改 Code.gs 時也要同版號重貼！）
 REQUIRED_GAS_VERSION = "5.0.6"
@@ -6793,15 +6793,25 @@ def create_app() -> Flask:
 
     @app.route("/api/sheet/normalize_candidates", methods=["GET"])
     def api_sheet_normalize_candidates():
-        """v3.0.3 / v4.1.0 / v4.15.0：取得書名／集數一致化整理群組（自動排除已標記群組與決策雜湊未變動之書籍）。"""
+        """v3.0.3 / v4.1.0 / v4.15.0 / v5.0.9：取得書名／集數一致化整理群組（聯動系列關係中心作品群組、決策紀錄與續作／前作／外傳規則）。"""
         include_wl = request.args.get("include_wishlist", "1") != "0"
         cfg = load_config()
         state = storage.get_kv("sheet_state", {}) or {}
         ignored = list(cfg.get("normalized_ignored_groups") or [])
         norm_hashes: Dict[str, str] = {}
+        series_groups_list: List[Dict[str, Any]] = []
+        separated_pairs: set[str] = set()
         try:
             from core.db.repositories.decisions_repo import DecisionsRepository
-            norm_hashes = DecisionsRepository().get_normalized_book_hashes()
+            from core.db.repositories.series_repo import SeriesRepository
+            dec_repo = DecisionsRepository()
+            norm_hashes = dec_repo.get_normalized_book_hashes()
+            series_groups_list = SeriesRepository().list_groups_with_members()
+            for d in dec_repo.list_decisions():
+                if str(d.get("decision_type") or "") in ("series_distinct", "series_franchise"):
+                    dk = str(d.get("decision_key") or "").strip()
+                    if dk:
+                        separated_pairs.add(dk)
         except Exception:
             pass
         res = find_similar_book_groups(
@@ -6809,6 +6819,8 @@ def create_app() -> Flask:
             include_wishlist=include_wl,
             ignored_groups=ignored,
             normalized_book_hashes=norm_hashes,
+            series_groups=series_groups_list,
+            separated_pair_keys=separated_pairs,
         )
         return jsonify({
             "ok": True,

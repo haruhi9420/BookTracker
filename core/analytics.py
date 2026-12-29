@@ -1193,6 +1193,8 @@ def find_similar_book_groups(
     include_wishlist: bool = True,
     ignored_groups: Optional[List[Dict[str, Any]]] = None,
     normalized_book_hashes: Optional[Dict[str, str]] = None,
+    series_groups: Optional[List[Dict[str, Any]]] = None,
+    separated_pair_keys: Optional[set[str]] = None,
 ) -> Dict[str, Any]:
     """
     v3.0.3 / v4.1.0：掃描「已購買清單(新)」（並可選一併納入「實體／電子待購買清單」），
@@ -1313,6 +1315,54 @@ def find_similar_book_groups(
         if ra != rb:
             parent[rb] = ra
 
+    # v5.0.9：與「🧭 系列關係中心」雙向聯動——建立作品群組成員索引與防誤併集合
+    from core.rules.series import detect_relation_type, extract_arc_signature
+
+    sk_group_info: Dict[str, Dict[str, Any]] = {}
+    group_member_sks: Dict[str, set[str]] = defaultdict(set)
+    for grp in (series_groups or []):
+        if not isinstance(grp, dict):
+            continue
+        gid = str(grp.get("group_id") or "").strip()
+        gname = str(grp.get("group_name") or "").strip()
+        for m in (grp.get("members") or []):
+            if not isinstance(m, dict):
+                continue
+            msk = make_series_key(str(m.get("series_name") or m.get("series_key") or ""))
+            if not msk:
+                continue
+            rel_code = str(m.get("relation_type") or "").strip() or detect_relation_type(str(m.get("series_name") or ""))[0]
+            sk_group_info[msk] = {
+                "group_id": gid,
+                "group_name": gname,
+                "relation_type": rel_code,
+                "series_name": str(m.get("series_name") or "").strip(),
+            }
+            if gid:
+                group_member_sks[gid].add(msk)
+
+    sep_pairs = set(separated_pair_keys or set())
+
+    def _pair_is_separated(sk_a: str, sk_b: str) -> bool:
+        # 1. 同作品群組內已明確拆分為不同子系列（例：本篇 vs 2年級篇／外傳）→ 強制各自成排！
+        ga = sk_group_info.get(sk_a)
+        gb = sk_group_info.get(sk_b)
+        if ga and gb and ga.get("group_id") and ga.get("group_id") == gb.get("group_id") and sk_a != sk_b:
+            return True
+        # 2. 決策紀錄已標記 series_distinct / series_franchise
+        la = sk_label.get(sk_a, sk_a)
+        lb = sk_label.get(sk_b, sk_b)
+        pk_label = "pair:" + "|".join(sorted((la.lower(), lb.lower())))
+        pk_key = "pair:" + "|".join(sorted((sk_a.lower(), sk_b.lower())))
+        if pk_label in sep_pairs or pk_key in sep_pairs:
+            return True
+        # 3. 統一規則引擎偵測到不同篇別／續作／前作／外傳簽章（例：本篇 vs 2年級篇 vs 3年級篇 vs 外傳）
+        arc_a = extract_arc_signature(la)
+        arc_b = extract_arc_signature(lb)
+        if arc_a != arc_b:
+            return True
+        return False
+
     # 預先計算正規化純字元鍵以快速偵測前綴包含／高相似度
     norm_map = {sk: re.sub(r"[\s\-_:：~～・．.、，,！!？?（）()\[\]【】〈〉《》「」『』]+", "", sk).lower() for sk in sk_list}
     for i in range(len(sk_list)):
@@ -1338,7 +1388,7 @@ def find_similar_book_groups(
                 matched_chars = sum(b.size for b in sm.get_matching_blocks())
                 if ratio >= 0.66 or (len(short_n) >= 4 and (matched_chars / len(short_n)) >= 0.78):
                     similar = True
-            if similar:
+            if similar and not _pair_is_separated(ka, kb):
                 _union(ka, kb)
 
     # 彙整每個連通元件（同步幫 all_books 每本書附上所屬 group_key / group_dup_count，供關鍵字搜尋頁與步驟 3 直接標記已整理！）
@@ -1451,6 +1501,24 @@ def find_similar_book_groups(
         elif has_fmt_mix:
             reasons.append(f"集數／書名格式不一致（{non_std_cnt} 本可規格化）")
         reason = "・".join(reasons)
+
+        # v5.0.9：補齊所屬作品群組與續作／前作／外傳類型標籤供書名一致化卡片顯示聯動徽章
+        from core.rules.series import RELATION_TYPE_LABELS
+        wg_info = None
+        for msk in members:
+            if msk in sk_group_info:
+                wg_info = sk_group_info[msk]
+                break
+        if wg_info:
+            rel_code = str(wg_info.get("relation_type") or "main")
+            rel_label = RELATION_TYPE_LABELS.get(rel_code, "本篇")
+            wg_name = str(wg_info.get("group_name") or "")
+            wg_id = str(wg_info.get("group_id") or "")
+        else:
+            rel_code, rel_label = detect_relation_type(suggested_series)
+            wg_name = ""
+            wg_id = ""
+
         groups.append({
             "group_id": f"grp_{len(groups) + 1}",
             "group_key": group_key,
@@ -1463,6 +1531,10 @@ def find_similar_book_groups(
             "book_count": len(books_in_grp),
             "purchased_count": sum(1 for b in books_in_grp if b["sheet_type"] == "purchased"),
             "wishlist_count": sum(1 for b in books_in_grp if b["sheet_type"] != "purchased"),
+            "work_group": wg_name,
+            "work_group_id": wg_id,
+            "relation_type": rel_code,
+            "relation_label": rel_label,
             "books": books_in_grp,
         })
 

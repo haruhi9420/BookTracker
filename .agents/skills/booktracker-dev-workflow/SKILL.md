@@ -42,8 +42,9 @@ description: >-
    - 強制使用標準 12 模組枚舉與 `<模組>.<實體>.<動詞>` 動作代碼，背景鏈延續同一 `trace_id`。
    - **批次作業 LOG 強制逐筆明細（v5.0.3 硬規則）**：凡批次下載封面、滴灌補圖、統一補齊、匯入或同步等批次作業，**必須**於 `details` 詳列每一筆失敗項目的「書名、來源、ISBN／網址與確切失敗原因」；已有／略過項目採「總數＋折疊明細」；進入低頻冷卻退避的歷史失敗項目仍須於每次執行 LOG **誠實回報未修復數**，直至修復或由使用者明確設為永久跳過，嚴禁只報總數不報明細或報喜不報憂。
    - 單檔上限預設 `50 MB`、封存總量預設 `500 MB`（壓縮 `.zip` 存 `logs/archive/`），記憶體僅常駐最新 2,000 筆熱紀錄；**LOG 與封存檔絕不上傳 Google 試算表**。
-6. **外掛爬蟲熱抽換**：
+6. **外掛爬蟲熱抽換 ＋ 監控真實來源原則**：
    - 商業書店放 `scrapers/*.py`，同人／收藏站點放 `scrapers/doujin/*.py`，打包時複製於 `BookTracker.exe` 同層，改版免重包 EXE。
+   - **監控真實來源原則（v5.0.6 硬規則）**：書源狀態監控只有真的從該目標站點（直連或瀏覽器伴侶套件代抓該站）取得資料時才亮綠燈（`warning: ""`）；若皆無法取得，必須誠實回傳告警維持監控有效，**嚴禁拿其他書店資料冒充補位掩蓋告警**。
 7. **隱私實體隔離與 100% 去識別化**：
    - `visibility=private`（🔒 不可公開）簽名強制分流至隱藏鎖定分頁 `_簽名收藏_私密` 與本機隔離目錄 `data/media/collection_private/`；「🛡️ 公開展示模式」與乾淨分享包強制排除私密資料與密鑰。
    - 程式碼、測試、文件、截圖與 Git 提交一律 **100% 去識別化**，嚴禁出現個人書名、社團名、Token 或私人網址。
@@ -63,16 +64,18 @@ description: >-
     - **自動化強制守門**：所有跨層契約與資料字典完整性均由 `tests/test_architecture_guards.py` 於每次 `pytest` 自動驗證，任何未對應名詞或漏登錄於字典表的項目皆會直接讓測試失敗、禁止進入提交與打包。
     - **7 大變動連動節點全檢核（Ripple-Effect Matrix）**：修改任何功能、欄位、資料表、寫入路由、匯入入口、隱私資料、外掛套件或前端 UI 區塊時，必須逐項核對 `docs/architecture/03_關係表總表與各目錄關係表.md` 的〈全系統 7 大變動連動節點矩陣〉（包含 Excel 匯出欄位、乾淨分享包排除、`_SHEET_MUTATING_PATHS` 版本閘門、Tombstone 墓碑查重與 `.quick-jump-bar` 快速導航連動），嚴禁只改單點遺漏連動！
 11. **擴表／新分頁首次啟動自動雲端同步紀律（Auto Cloud Sync on Schema Expansion）**：
-    - **只要經過使用者核准新增或升級任一 SQLite 資料表或雲端試算表分頁**（例如 `創作人主檔`、`_人物外部ID`、`簽名收藏`、`_簽名收藏_私密`、`同人社團` 等），**必須在程式啟動後（且雲端 GAS 版本核對通過時）自動在背景完成首次雲端寫入與備份**（透過 `collection_cloud_synced_schema_v` 等版本戳判定，確保第一次重啟即自動建立並同步資料），且後續每次異動自動防抖同步至雲端。
+    - **只要經過使用者核准新增或升級任一 SQLite 資料表或雲端試算表分頁**（例如 `創作人主檔`、`_人物外部ID`、`簽名收藏`、`_簽名收藏_私密`、`同人社團` 等），**必須在程式啟動後（且雲端 GAS 版本核對通過時）自動在背景完成首次雲端寫入與備份**（透過 `collection_cloud_synced_schema_v` 等版本戳判定，確保第一次重啟即自動建立並同步資料），且後續每次異動自動同步至雲端。
+    - **一律走 `CloudWriteGateway` 通道**：上述首次同步與後續防抖自動同步，**必須全部透過 `CloudWriteGateway`（如 P3 `hidden_table` 通道）入列排程、同表折疊與失敗退避重試**，嚴禁另開獨立 `threading.Timer` 繞道直呼 `gas.*`；對應重型／整表 GAS action 必納入 `core/gas_client.py` `_HEAVY_WRITE_ACTIONS`（`120s` 逾時且停重試防疊鎖），且 GAS 單表同步一律使用單頁輕量鎖 `ensureSingleSheetProtected_(sh)`（禁止重掃全表 `setSheetProtection_(true)`）。
     - **嚴禁**在新增或擴充表單後，把初次同步藏在手動按鈕裡讓使用者自行尋找點擊，等同沒有雲端備份！
 
 ---
 
 ## 標準 6 步開發作業流程
 
-### 步驟 1：變更前落點與影響評估
+### 步驟 1：變更前落點、影響評估與反向消費端盤點
 1. 對照 `01_目錄結構圖.md`、`03_關係表總表與各目錄關係表.md` 與 `04_資料字典表.md`，確定本次修改歸屬的 Blueprint、Repository、Rule 或 Scraper，並**核對將使用的全部契約名詞（`op`、`updates` 鍵、GAS `action`、分頁名、API 路徑）**；若有新增名詞，同步規劃寫入 `04_資料字典表.md`。
-2. 確認是否涉及（**遵循紅線 #9：凡有改動必升對應元件版號**）：
+2. **反向關聯消費端盤點（Reverse Consumer Check，強制執行）**：凡新增或修改任一核心領域資料／規則（如系列關係、作品群組、決策紀錄、創作者、簽名、封面佔位、書源），寫程式前**必須反向盤點全系統所有會讀取、聚類、篩選或展示該資料的既有入口**（例如：動系列關係必連查「書名一致化聚類 `find_similar_book_groups`」、「斷集偵測」、「書架套書卡片」、「追蹤系列」與「手機端」），並將新建立的雙向連動補進 `02_系統流程圖.md` 與 `03_關係表總表與各目錄關係表.md`。
+3. 確認是否涉及（**遵循紅線 #9：凡有改動必升對應元件版號**）：
    - **主程式異動**：必升 `APP_VERSION` 與 `web/index.html` 頁首版號。
    - **SQLite Schema 異動**：須在 `core/db/migrations.py` 新增遞增版本遷移腳本（升級前自動備份舊 DB）。
    - **GAS 契約異動**：凡修改 `gas/Code.gs` 必升 `GAS_VERSION` 與 `REQUIRED_GAS_VERSION`；新增隱藏分頁必呼叫 `hideSheet()` 並納入 `setSheetProtection_()`。
@@ -84,7 +87,7 @@ description: >-
 3. **核心服務與外掛（`core/`、`scrapers/`）**：寫入雲端走 `CloudWriteGateway`、長任務走 `JobManager`、動作寫標準模組 LOG。
 4. **路由層（`routes/`）**：掛入對應 Blueprint，套用統一審計裝飾器與 JSON 錯誤處理，禁止繼續往 `app.py` 堆業務邏輯。
 5. **前端與擴充套件（`web/js/`、`browser_extension/`）**：新功能寫入獨立 `web/js/*.js`（零編譯原生 JS）；擴充套件透過 `common.js` 讀取 `/api/rules/manifest`、經 `background.js` 佇列發送請求並透過 `/api/logs/ingest` 回報異常。
-6. **雲端腳本（`gas/Code.gs`）**：若涉及 GAS 變更，同步維護電腦端 API、手機端網頁（`getMobileHtml_`）與回滾／變更日誌。
+6. **雲端腳本與手機端（`mobile_src/` → `scripts/build_gas.py` → `gas/Code.gs`）**：修改手機端一律改 `mobile_src/` 再執行 `python scripts/build_gas.py` 編譯寫入 `gas/Code.gs`（禁止手改編譯區塊，由 `test_guard_mobile_src_synced_with_gas_code_gs` 守門）；跨端（前端／手機／擴充套件 ↔ Python／GAS）呼叫實作後，**必須逐一實證比對目標函式的參數名稱、參數順序與列舉值**（如 `destMode`、中文分頁名、`updates` 鍵）並補自動化契約測試。
 
 ### 步驟 3：多層自動化驗證（缺一不可）
 1. **Python 單元、整合與架構守門測試**：
@@ -101,8 +104,9 @@ description: >-
 1. 檢查 `git diff` 確認無硬編碼個人資料、無 `config.json` 或 `data/` 被誤加入版控。
 2. 依功能小步提交本地 Git commit；若長期暫緩推送 GitHub，可另存一份 `git bundle` 離線備份檔至專案外安全路徑。
 
-### 步驟 5：本機打包 `BookTracker.exe`
-1. 先檢查執行狀態：
+### 步驟 5：本機打包 `BookTracker.exe`（打包前一律先徵詢使用者確認）
+1. **打包前先確認**：除非當回合使用者已明確要求打包，否則修改與驗證完成後**先向使用者回報結果並徵詢確認**，經核准再執行打包（即使 `BookTracker.exe` 當下未執行亦同）。
+2. 檢查執行狀態：
    ```powershell
    Get-Process -Name BookTracker -ErrorAction SilentlyContinue | Select-Object Id, ProcessName, Path
    ```
