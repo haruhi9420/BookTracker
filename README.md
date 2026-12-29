@@ -1,8 +1,8 @@
 # 📚 BookTracker 追書小幫手
 
-![Version](https://img.shields.io/badge/version-v5.0.3-blue?style=flat-square)
-![GAS](https://img.shields.io/badge/Google%20Apps%20Script-v5.0.2-16a34a?style=flat-square)
-![Extension](https://img.shields.io/badge/Browser%20Extension-v5.0.2-f59e0b?style=flat-square)
+![Version](https://img.shields.io/badge/version-v5.0.6-blue?style=flat-square)
+![GAS](https://img.shields.io/badge/Google%20Apps%20Script-v5.0.5-16a34a?style=flat-square)
+![Extension](https://img.shields.io/badge/Browser%20Extension-v5.0.5-f59e0b?style=flat-square)
 ![CI](https://github.com/haruhi9420/BookTracker/actions/workflows/ci.yml/badge.svg)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square)
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0ea5e9?style=flat-square)
@@ -22,11 +22,11 @@
 - **不錯過任何新刊與特裝版**：5 執行緒並發彙整台灣 **10 大書源**（含墊腳石與 BOOK☆WALKER 電子新書比對），並將 **博客來直爬＋Discord 速報＋瀏覽器伴侶套件** 整併為單一書源；已追系列自動鎏金／淡紫置頂，搭配大字立體日曆磚、過舊書籍自動隱藏與發售倒數提醒。
 - **逛書店不再買重複**：手機瀏覽器開啟專屬頁面（`?page=mobile`）即可 **0 消耗離線掃碼／跳字模糊查書**，毫秒告訴你「這集買過了沒、收在哪一層書櫃、還缺哪幾集」，支援實體／電子雙幣購物籃結帳。
 - **精品級視覺化藏書書架牆**：永久本機 WebP 封面圖庫，支援 **套書卡片（集數升降冪智慧排序＋自由指定系列代表封面）⇄ 單冊展開 ⇄ 實體書櫃地圖** 三視角、**手動自訂書架分類（電腦與手機同步）**、全分類右下角 `✍️ 簽名`／`🏁 完結` 徽章與 `🙈 安全模式` 模糊保護。
-- **👤 創作人共通樞紐 ＋ ✍️ 簽名收藏館（`v5.0.0–v5.0.2` 全方位收藏資訊庫）**：
+- **👤 創作人共通樞紐 ＋ ✍️ 簽名收藏館（`v5.0.0–v5.0.6` 全方位收藏資訊庫）**：
   - **創作人共通樞紐（`persons` ＋ `person_aliases` ＋ 獨立外部 ID 表 `person_external_ids`）**：內建 **10 大身分**＋自訂身分，支援試算表同步後自動增量匯入全書庫作者／繪師、排除名單管理與全站點擊姓名直達 **一站式三區作品展示牆**；首次重啟自動建立並同步公開保護分頁 **`創作人主檔`** 與隱藏鎖定 **`_人物外部ID`**。
-  - **✍️ 簽名收藏館（公開／私密實體隔離 ＋ 🛡️ 公開展示模式）**：支援多人聯簽、實拍圖上傳、既有簽名書一鍵轉換；**`🌐 可公開`** 與 **`🔒 不可公開`** 簽名於本機圖庫（`collection_public/` vs `collection_private/`）與試算表分頁（公開鎖定 `簽名收藏` vs 隱藏鎖定 `_簽名收藏_私密`）實體隔離，切換公開／私密時自動搬移實拍圖；開啟 **🛡️ 公開展示模式** 一鍵隱藏私密紀錄、筆數、上款與私密實拍圖。
-  - **🖼️ 全書店／出版社日文封面補位 ＋ 背景自動換台版監測（`v5.0.2`）**：無台版封面的書籍（含 6 大出版社官網與全部網路書店）自動以日文版封面補位，背景持續監測原商品頁與台灣網路書店（0–180 天每 24h、180–210 天每 7 天、**滿 210 天自動停止巡檢**），一旦有台版圖立即自動覆寫書架與手機封面（絕對尊重手動鎖定封面）。
-  - **🧩 擴充套件全多本列表頁方案 A 小字標記（`v5.0.2`）**：哈密瓜／虎之穴搜尋頁、排行榜、新刊、繪師頁與社團頁走雙層 `MemoryIndex` 毫秒批次唯讀比對，於卡片底部以精簡小字顯示 `✅ 已購`／`🛒 待購`、`繪:N ✍M`（含簽名紅底防重複警告）與 `社:N`（0 本隱藏不佔版面）。
+  - **✍️ 簽名收藏館（公開／私密實體隔離 ＋ 🛡️ 公開展示模式 ＋ 📱 手機端 1B PIN 隱私鎖）**：電腦端與手機端皆預設公開展示模式；手機端全新 **「✨ 收藏」** 分頁（`v5.0.5`）完整支援 **👤 創作人關聯** 與 **✍️ 簽名收藏**（2B 文字＋徽章畫廊預設 ＋ 2A 單創作者自選實拍圖本機快取），透過自訂 4～8 位 PIN 碼（GAS 僅存 SHA-256 雜湊）即時於記憶體檢視私密簽名，鎖定或關頁立即清空、絕不落盤 `localStorage`。
+  - **🖼️ 全書店／出版社日文封面補位強化 ＋ 背景自動換台版監測（`v5.0.2 / v5.0.6`）**：搶先預告無 ISBN 新書會自動從誠品同系列舊集數借得日文原書名、優先以「原書名＋集數」查 NDL／openBD 精準單集日版封面、空快取改 24 小時 TTL 不再鎖死；背景持續監測原商品頁與台灣網路書店（0–180 天每 24h、180–210 天每 7 天、**滿 210 天自動停止巡檢**），一旦有台版圖立即自動升級替換。
+  - **🌐 跨書店 7 源反查強化 ＋ 套件代搜博客來／代抓台灣角川三層備援（`v5.0.4 / v5.0.6`）**：手機端支援台灣 IP 直連誠品 API 與日本 openBD、東立書號直查與博客來捷徑；電腦端條碼查書可委由在線擴充套件代搜博客來，且台灣角川官網遇 CloudFront 403 時自動依序退回「瀏覽器伴侶套件代抓 → 誠品 API 台灣角川預購補位」。
 - **🧭 系列關係中心與資料健康檢查（`v4.15.0`）**：
   - **實體＋BOOK☆WALKER 一鍵合併為 `實體+電子` ＋ Tombstone 永久防重墓碑**：合併後保留主書並自動將吸收來源指紋寫入 SQLite `source_links`（標記墓碑），日後再匯入書櫃／訂單時自動略過，徹底杜絕重複收錄。
   - **作品群組（`AB 作品群組` ＋ 外傳／短篇集／畫集類型）**：將本篇與外傳歸入同一作品群組，保留各自書名且自動排除本篇斷集誤報。
@@ -45,11 +45,11 @@
 ## 🚀 5 分鐘快速開始（全新使用者）
 
 ### 步驟 1：下載並解壓縮程式
-前往右側 **[Releases](../../releases)** 下載最新版 `BookTracker_v5.0.3_Windows.zip`，解壓縮至任一資料夾（例如 `D:\BookTracker\`），免安裝 Python。
+前往右側 **[Releases](../../releases)** 下載最新版 `BookTracker_v5.0.6_Windows.zip`，解壓縮至任一資料夾（例如 `D:\BookTracker\`），免安裝 Python。
 
 ### 步驟 2：建立空白 Google 試算表並部署 Apps Script（一次設定）
 1. 在你的 Google 雲端硬碟新建一份 **全新空白 Google 試算表**（免手動建立任何分頁，系統連線後會自動建立標準 28 欄工作表、獨立公開分頁 `同人社團`、`簽名收藏`、`創作人主檔`，以及 `_人物外部ID` 等隱藏鎖定備份分頁）。
-2. 點選上方選單 **擴充功能（Extensions）→ Apps Script**，將資料夾內 `gas/Code.gs`（`v5.0.2`）全部貼上並按 `Ctrl + S` 儲存。
+2. 點選上方選單 **擴充功能（Extensions）→ Apps Script**，將資料夾內 `gas/Code.gs`（`v5.0.5`）全部貼上並按 `Ctrl + S` 儲存。
 3. 點右上角 **部署（Deploy）→ 新增部署作業（New deployment）** → 類型選 **網頁應用程式（Web app）**：
    - 執行身分（Execute as）：**我（Me）**
    - 誰可以存取（Who has access）：**所有人（Anyone）**
@@ -73,18 +73,18 @@ flowchart LR
     subgraph Sources["📚 10 大書源・條碼槍・6 大站點伴侶套件"]
         S1["誠品・金石堂・墊腳石・東立(含小說行事曆)<br/>角川・青文・尖端・長鴻・台灣東販官網<br/>(5 執行緒並發・可熱修 scrapers/)"]
         S2["博客來單一整合書源<br/>直爬 ＋ Discord 唯讀 Bot（選配）<br/>＋ 套件背景兩階段「先列表批發→後選項A單頁」"]
-        S3["USB-COM / HID 條碼槍<br/>＋ Chrome / Edge 伴侶套件 (v5.0.2)<br/>(6 大站點查重・多本列表頁方案A小字標記・繪師ID綁定)"]
+        S3["USB-COM / HID 條碼槍<br/>＋ Chrome / Edge 伴侶套件 (v5.0.5)<br/>(6 大站點查重・博客來代搜・角川403代抓・方案A小字標記)"]
     end
 
-    subgraph Core["⚡ BookTracker.exe v5.0.3（Local-First・SQLite WAL・全方位收藏資訊庫）"]
+    subgraph Core["⚡ BookTracker.exe v5.0.6（Local-First・SQLite WAL・全方位收藏資訊庫）"]
         C1["SQLite WAL 正規化主庫 (Schema v2・MemoryIndex <1ms)<br/>CloudWriteGateway 寫入閘道・規則#11 擴表首次自動同步"]
         C2["標準 28 欄 (A–AB)・🧭 系列關係中心 (合併墓碑/作品群組)<br/>👤 創作人共通樞紐・✍️ 簽名收藏館 (公開/私密實體隔離)"]
-        C3["三區永久 WebP 圖庫・日文封面 210 天背景換台版監測<br/>50MB/500MB LOG 封存・Google Drive 每日加密備份"]
+        C3["三區永久 WebP 圖庫・日文封面單集補位與 210 天背景換台版<br/>50MB/500MB LOG 封存・Google Drive 每日加密備份"]
     end
 
-    subgraph Cloud["☁️ 個人 Google 試算表（Apps Script v5.0.2）"]
+    subgraph Cloud["☁️ 個人 Google 試算表（Apps Script v5.0.5）"]
         G1["3 張標準 28 欄主書單＋追蹤系列＋同人社團＋簽名收藏＋創作人主檔<br/>＋隱藏鎖定備份表 (_簽名收藏_私密/_人物外部ID等)＋Drive 分塊備份"]
-        G2["📱 行動 5 分頁全功能 App (?page=mobile)<br/>4 大商業主題・縮圖壓縮＋LRU 封面快取・0 消耗查書"]
+        G2["📱 行動 5 分頁模組化 App (?page=mobile)<br/>書架／查書／待購／✨收藏(1B PIN私密鎖)／更多・Bottom Sheet"]
     end
 
     S1 --> C1
@@ -174,17 +174,19 @@ python build_exe.py
 BookTracker/
 ├── app.py                   # Flask / Waitress 本機伺服器（系統匣常駐・Local-First 引擎・排程與 API）
 ├── build_exe.py             # PyInstaller 打包腳本（一併封裝 scrapers/、scrapers/doujin/、gas/、browser_extension/）
-├── routes/                  # Flask Blueprint 模組化路由（logs、rules、jobs、media、backup、series、collection）
+├── routes/                  # Flask Blueprint 模組化路由（logs、rules、jobs、media、backup、series、collection、lookup）
 ├── core/
 │   ├── rules/               # 統一規則引擎 Single Source of Truth（8 支純函式規則模組 ＋ /api/rules/manifest）
 │   ├── db/                  # SQLite WAL 正規化資料庫（Schema v2・migrations・MemoryIndex・7 個領域 Repository）
 │   └── ...                  # sync_engine（CloudWriteGateway）、logger（50MB/500MB 封存）、job_manager、media_vault、export_service、cover_resolver 等
-├── browser_extension/       # Chrome / Edge Manifest V3 伴侶擴充套件（v5.0.2：6 大站點・方案 A 多本小字標記・繪師 ID 綁定）
+├── mobile_src/              # 手機端模組化原始碼（index.html、styles.css、state.js、views/*.js），由 scripts/build_gas.py 編譯進 Code.gs
+├── scripts/                 # 建置輔助腳本（build_gas.py 單檔編譯與同步守門）
+├── browser_extension/       # Chrome / Edge Manifest V3 伴侶擴充套件（v5.0.5：6 大站點・博客來代搜・台灣角川 403 代抓・方案 A 小字標記）
 ├── scrapers/                # 11 個商業書店外掛爬蟲 ＋ scrapers/doujin/（哈密瓜・虎之穴熱抽換爬蟲，免重包 .exe）
-├── gas/                     # Google Apps Script 橋接腳本（Code.gs v5.0.2）與部署教學（SETUP.md）
+├── gas/                     # Google Apps Script 橋接腳本（Code.gs v5.0.5）與部署教學（SETUP.md）
 ├── web/                     # 電腦端 4 大商業主題介面（index.html ＋ web/js/ 獨立功能模組）
 ├── docs/                    # 完整圖文使用說明書（使用說明書.md ＋ PDF）、架構設計四件套（architecture/）與去識別化截圖
-└── tests/                   # 171 項自動化測試與 15 項架構／資料字典／路由與連動守門測試（GitHub Actions CI 驗證）
+└── tests/                   # 181 項自動化測試與 16 項架構／資料字典／路由與 mobile_src 同步守門測試（GitHub Actions CI 驗證）
 ```
 
 ---
@@ -192,6 +194,15 @@ BookTracker/
 <details>
 <summary>📜 展開檢視版本更新紀錄（Changelog）</summary>
 
+- **v5.0.6（2026-12-30，免重貼 GAS・維持 GAS v5.0.5；伴侶擴充套件升至 v5.0.5）**：
+  - **🖼️ 日文版封面補圖強化（A＋B＋C）**：搶先預告無 ISBN 新書會自動從誠品同系列舊集數借得日文原名（絕不誤借舊集台版封面）；有日文原名時優先以「原書名＋集數」查 NDL／openBD 精準取得該集日版單行本封面，再退回 AniList（含繁中漢字友善比對）；查無封面空快取改採 24 小時 TTL 不再永久鎖死。
+  - **🛡️ 台灣角川官網 403 三層穩定備援**：`scrapers/kadokawa_official.py`（`v1.1.0`）遇 CloudFront/WAF 403 時不再硬撞，立即透過統一中繼（`routes/lookup.py` `KadokawaExtFetchRelay`）退回線上 **瀏覽器伴侶擴充套件（`v5.0.5`）** 以真實 Chrome Session 代抓；若套件離線或受阻再自動優雅降級由 **誠品 API** 篩選台灣角川最新預購補位。
+- **v5.0.5（2026-12-29，需同步更新 GAS v5.0.5；伴侶擴充套件維持 v5.0.4）**：
+  - **📱 手機端模組化重構 ＋ App 級介面美化**：將手機端拆分為 `mobile_src/` 模組並由 `scripts/build_gas.py` 單檔編譯進 `gas/Code.gs`（附自動同步守門測試）；升級單列頂部導覽、黃金 5 格毛玻璃底部導覽（`🖼️ 書架 / 🔍 查書 / 🛒 待購 / ✨ 收藏 / 📊 更多`）與統一 Bottom Sheet 抽屜。
+  - **✨ 手機端全新「收藏」分頁（👤 創作人關聯 ＋ ✍️ 簽名收藏 1B PIN 隱私鎖 ＋ 2B/2A 實拍圖快取）**：點擊全站任一創作者膠囊開啟三區統計抽屜；預設公開模式，輸入自訂 4～8 位 PIN 碼（GAS 僅存 SHA-256 雜湊）可即時於記憶體查閱私密簽名（關頁或鎖定立即清空、絕不落盤）；公開簽名預設 2B 文字＋徽章畫廊並支援 2A 單創作者自選實拍圖 IndexedDB 快取。
+- **v5.0.4（2026-12-29，同步更新 GAS v5.0.4 與伴侶擴充套件 v5.0.4）**：
+  - **🔍 手機端 7 大書源與台灣 IP 直連修復**：手機端新增台灣 IP 瀏覽器直連誠品 Athena API 與日本 openBD、修復金石堂／讀冊生活新版 DOM／國圖 `&ensp;`／誠品美式日期與東立書號直查，附即時來源診斷列與博客來一鍵查詢。
+  - **🧩 方案 B 電腦端條碼查書「博客來套件即時中繼」**：新增 `routes/lookup.py`（`BooksExtSearchRelay`）與擴充套件代搜解析，電腦端掃碼查書可自動透過在線 Chrome Session 代搜博客來（離線零延遲跳過）。
 - **v5.0.3（2026-12-29，免重貼 GAS・維持 GAS v5.0.2 與伴侶擴充套件 v5.0.2）**：
   - **🔧 根治「統一補齊中心」卡住「準備中...」＋ 全面統一背景長任務與寫入閘道**：徹底移除 `app.py` 殘留舊 `JOBS` 字典與被遮蔽重複路由；「統一補齊中心」與「作者／繪師批次重查精靈」全面改走統一 `core/job_manager.py`（`/api/jobs/*`）與 `CloudWriteGateway`（標準 `batch_patch` 精準回寫補齊欄位，100% 保留 28 欄既有資料並留存 `undo_snapshots` 還原點、預設略過同人誌）。
   - **⚠️ 批次作業 LOG 強制逐筆明細 ＋ 封面下載失敗與永久跳過管理（`routes/media.py`）**：背景新書封面、商業書滴灌補圖與統一補齊全面記錄每一筆失敗的書名、來源、ISBN／網址與確切原因；連續失敗自動低頻退避（24h → 3 天 → 14 天，換新網址自動解凍）且退避期間仍誠實回報未修復數；於「表單管理 → 統一補齊中心」正下方併入「⚠️ 封面下載失敗與永久跳過管理」面板（一鍵永久跳過／恢復重試／單筆或批次立即重試）。
