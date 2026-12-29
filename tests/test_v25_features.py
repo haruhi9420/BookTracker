@@ -535,13 +535,16 @@ def test_v260_config_persistence_three_modes_and_revert_delete(monkeypatch, tmp_
             return {"wishlist": [], "ebook_wishlist": [], "purchased": [], "tracked": []}
 
     monkeypatch.setattr(app_mod, "GasClient", lambda *a, **kw: _FakeGas())
-    monkeypatch.setattr(app_mod, "threading", type("_NoBg", (), {
+    _no_bg_26 = type("_NoBg", (), {
         "Thread": staticmethod(lambda target=None, daemon=True, **kw: type("_T", (), {"start": lambda self: None})()),
         "Lock": __import__("threading").Lock,
         "RLock": __import__("threading").RLock,
         "Event": __import__("threading").Event,
         "Timer": __import__("threading").Timer,
-    }))
+    })
+    monkeypatch.setattr(app_mod, "threading", _no_bg_26)
+    import core.job_manager as jm_mod_26
+    monkeypatch.setattr(jm_mod_26, "threading", _no_bg_26)
 
     flask_app = app_mod.create_app()
     client = flask_app.test_client()
@@ -749,13 +752,16 @@ def test_v270_edit_move_lend_release_webhook_and_update_check(monkeypatch, tmp_p
             return {"wishlist": [], "ebook_wishlist": [], "purchased": [], "tracked": []}
 
     monkeypatch.setattr(app_mod, "GasClient", lambda *a, **kw: _FakeGas27())
-    monkeypatch.setattr(app_mod, "threading", type("_NoBg27", (), {
+    _no_bg_27 = type("_NoBg27", (), {
         "Thread": staticmethod(lambda target=None, daemon=True, **kw: type("_T", (), {"start": lambda self: None})()),
         "Lock": __import__("threading").Lock,
         "RLock": __import__("threading").RLock,
         "Event": __import__("threading").Event,
         "Timer": __import__("threading").Timer,
-    }))
+    })
+    monkeypatch.setattr(app_mod, "threading", _no_bg_27)
+    import core.job_manager as jm_mod_27
+    monkeypatch.setattr(jm_mod_27, "threading", _no_bg_27)
 
     flask_app = app_mod.create_app()
     client = flask_app.test_client()
@@ -1357,7 +1363,7 @@ def test_v302_all_features(tmp_path, monkeypatch):
     monkeypatch.setattr(log_mod, "_GLOBAL_LOGGER", log_mod.ActionLogger(logs_dir=tmp_path / "logs"))
 
     # 1. 檢查版本與 GAS Code.gs 包含 v3.0.2+ 全部新功能
-    assert app_mod.APP_VERSION == "5.0.11"
+    assert app_mod.APP_VERSION == "5.0.12"
     gas_text = (Path(__file__).resolve().parents[1] / "gas" / "Code.gs").read_text(encoding="utf-8")
     for token in (
         f'const GAS_VERSION = "{app_mod.REQUIRED_GAS_VERSION}"',
@@ -1779,7 +1785,7 @@ def test_v304_normalize_duplicate_delete_and_single_row_safety(tmp_path, monkeyp
     assert 'id="nb-del-warning-box"' in html_src
     assert 'id="chk-nb-confirm-delete"' in html_src
     assert "toggleNbRowDelete" in html_src
-    assert app_mod.APP_VERSION == "5.0.11"
+    assert app_mod.APP_VERSION == "5.0.12"
 
 
 def test_v305_atomic_undo_reconcile_and_safe_rewrite(tmp_path, monkeypatch):

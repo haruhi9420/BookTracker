@@ -158,7 +158,7 @@ from core.tray import start_system_tray
 from routes import register_blueprints
 from routes.lookup import get_books_ext_search_relay
 
-APP_VERSION = "5.0.11"
+APP_VERSION = "5.0.12"
 # 嚴格所需最新雲端 GAS 版號（獨立於 APP_VERSION：僅在 gas/Code.gs 實際有改動時才進版；
 # 兩端各自維持最新代號即可安全放行，不強迫未改 Code.gs 時也要同版號重貼！）
 REQUIRED_GAS_VERSION = "5.0.6"
@@ -596,52 +596,53 @@ def create_app() -> Flask:
                 else:
                     logger.info("MEDIA", "media.cover_vault.newbooks_cached", msg, details=details_txt)
 
-        threading.Thread(target=_worker, daemon=True).start()
+        job_manager.submit(
+            kind="cache_newbook_covers",
+            label="背景下載新書封面",
+            fn=lambda _h: _worker(),
+            lock_key="cache_newbook_covers",
+            module="MEDIA",
+        )
 
     def _sync_mobile_newbooks_async(books_list: List[Dict[str, Any]], cfg_obj: Dict[str, Any], state_obj: Dict[str, Any]) -> None:
-        """將特別關注／追蹤續集／當月前 80 本新書與預算摘要同步至雲端供手機 App 顯示（完成寫入 LOG）。"""
-        def _worker():
-            t0 = time.monotonic()
-            try:
-                gas = get_gas()
-                if not gas.is_configured():
-                    return
-                if state_obj.get("version") and not is_gas_version_exact_match(str(state_obj.get("version")), REQUIRED_GAS_VERSION):
-                    return
-                # 優先排序：特別關注 > 追蹤續集 > 近期出版
-                ranked = sorted(
-                    [b for b in books_list if not b.get("is_blacklisted")],
-                    key=lambda x: (0 if x.get("is_vip") else (1 if x.get("is_tracked") else 2), str(x.get("publish_date") or "9999")),
-                )[:80]
-                slim = [
-                    {
-                        "title": b.get("title", ""),
-                        "volume": b.get("volume_label", ""),
-                        "edition": b.get("edition", "普通版"),
-                        "author": b.get("author", ""),
-                        "publisher": b.get("publisher", ""),
-                        "publish_date": b.get("publish_date", ""),
-                        "list_price": b.get("list_price") or "",
-                        "sale_price": b.get("sale_price") or "",
-                        "isbn": b.get("isbn", ""),
-                        "store": b.get("store", ""),
-                        "url": b.get("url", ""),
-                        "image_url": b.get("image_url", ""),
-                        "is_vip": bool(b.get("is_vip")),
-                        "is_tracked": bool(b.get("is_tracked")),
-                    }
-                    for b in ranked
-                ]
-                gas.sync_mobile_newbooks({
-                    "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
-                    "newbooks": slim,
-                    "budget": {"monthly_limit": int(cfg_obj.get("monthly_budget_limit") or 0)},
-                })
-                logger.info("同步", "mobile.newbooks_sync.done", f"📱 背景手機新書快照同步完成：已同步 {len(slim)} 本（{time.monotonic() - t0:.1f}s）")
-            except Exception as exc:
-                logger.warn("同步", "mobile.newbooks_sync.warn", f"📱 背景手機新書快照同步失敗：{exc}")
-
-        threading.Thread(target=_worker, daemon=True).start()
+        """將特別關注／追蹤續集／當月前 80 本新書與預算摘要經由 CloudWriteGateway（P4 mobile_newbooks）同步至雲端供手機 App 顯示。"""
+        gas = get_gas()
+        if not gas.is_configured():
+            return
+        if state_obj.get("version") and not is_gas_version_exact_match(str(state_obj.get("version")), REQUIRED_GAS_VERSION):
+            return
+        # 優先排序：特別關注 > 追蹤續集 > 近期出版
+        ranked = sorted(
+            [b for b in books_list if not b.get("is_blacklisted")],
+            key=lambda x: (0 if x.get("is_vip") else (1 if x.get("is_tracked") else 2), str(x.get("publish_date") or "9999")),
+        )[:80]
+        slim = [
+            {
+                "title": b.get("title", ""),
+                "volume": b.get("volume_label", ""),
+                "edition": b.get("edition", "普通版"),
+                "author": b.get("author", ""),
+                "publisher": b.get("publisher", ""),
+                "publish_date": b.get("publish_date", ""),
+                "list_price": b.get("list_price") or "",
+                "sale_price": b.get("sale_price") or "",
+                "isbn": b.get("isbn", ""),
+                "store": b.get("store", ""),
+                "url": b.get("url", ""),
+                "image_url": b.get("image_url", ""),
+                "is_vip": bool(b.get("is_vip")),
+                "is_tracked": bool(b.get("is_tracked")),
+            }
+            for b in ranked
+        ]
+        sync_engine.enqueue_mobile_newbooks(
+            {
+                "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                "newbooks": slim,
+                "budget": {"monthly_limit": int(cfg_obj.get("monthly_budget_limit") or 0)},
+            },
+            reason="fetch_books",
+        )
 
     _DOUJIN_STORE_HINT_RE = re.compile(r"(?:melonbooks|toranoana|メロンブックス|とらのあな|哈密瓜|虎之穴|會場|comiket|\bff\d+|\bcwt\d+)", re.IGNORECASE)
 
@@ -1734,6 +1735,16 @@ def create_app() -> Flask:
             logger.warn("試算表", "sheet.state.fallback", f"即時讀取 Google 試算表失敗，暫改用本機快取：{exc}")
             return storage.get_kv("sheet_state", {}) or {}
 
+    def _schedule_bg_sheet_refresh(reason: str = "legacy_fallback") -> None:
+        """v5.0.12：統一透過 JobManager 排程背景雲端狀態重讀（同 lock_key 互斥防重疊）。"""
+        job_manager.submit(
+            kind="sheet_refresh_safe",
+            label=f"背景同步雲端表單（{reason}）",
+            fn=lambda _h: refresh_sheet_state_safe(),
+            lock_key="sheet_refresh_safe",
+            module="SYNC",
+        )
+
     def ensure_sheet_state_fresh(max_check_age_sec: float = 30.0, force_check: bool = False) -> tuple:
         """
         v3.0.2 / v4.3.3：零背景輪詢、按需檢查雲端版本戳（sheet_revision）＋ 先推再拉防呆保護。
@@ -2235,9 +2246,15 @@ def create_app() -> Flask:
         if books_dicts and not zero_wipe_protected:
             _cache_newbook_covers_async(books_dicts)
             _sync_mobile_newbooks_async(books_dicts, cfg, state)
-        # v4.0.0：自動刷新後溫和觸發每日滴灌補舊書（每日 1 次，背景執行不阻塞）
+        # v4.0.0：自動刷新後溫和觸發每日滴灌補舊書（每日 1 次，經由 JobManager 背景執行不阻塞）
         if trigger in ("startup_auto", "in_app_timer", "win_task") and (cfg.get("drip_backfill") or {}).get("enabled", True):
-            threading.Thread(target=lambda: run_daily_drip_backfill(force=False), daemon=True).start()
+            job_manager.submit(
+                kind="daily_drip_backfill",
+                label="每日商業書滴灌補封面",
+                fn=lambda _h: run_daily_drip_backfill(force=False),
+                lock_key="drip_backfill",
+                module="MEDIA",
+            )
         summary_lines = [f"{r['store_name']}: {r['count']}筆({r['status']})" for r in store_reports]
         logger.success(
             "抓書",
@@ -3541,7 +3558,7 @@ def create_app() -> Flask:
                         moved["ISBN"] = isbn
                     state.setdefault("purchased", []).append(moved)
                     storage.set_kv("sheet_state", state)
-                    threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
+                    _schedule_bg_sheet_refresh()
 
                     if play_snd:
                         play_scan_sound("success")
@@ -4369,7 +4386,7 @@ def create_app() -> Flask:
                 else:
                     state.setdefault("ebook_wishlist", []).append(wl_row)
             storage.set_kv("sheet_state", state)
-            threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
+            _schedule_bg_sheet_refresh()
 
             if scan_id:
                 barcode_scanner.patch_scan_result(
@@ -4512,7 +4529,7 @@ def create_app() -> Flask:
                     restore_rows=[{"sheet_type": sheet_type, "row": deleted_row_snap}],
                 )
                 undo_id = u_rec["id"]
-            threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
+            _schedule_bg_sheet_refresh()
 
             sheet_label = res.get("sheet") or sheet_type
             logger.warn("試算表", "sheet.delete_book", f"已從「{sheet_label}」精準移除單筆：《{title or book_key}》（可透過還原中心救回）")
@@ -4574,23 +4591,17 @@ def create_app() -> Flask:
             if new_book_key:
                 cov_map[new_book_key] = resolved_img
             storage.set_kv("sheet_state", state_obj)
-
-            def _sync_cov_bg():
-                try:
-                    g = get_gas()
-                    if g.is_configured():
-                        g.update_cover_urls([{
-                            "record_id": record_id,
-                            "book_key": new_book_key,
-                            "isbn": n_new_isbn,
-                            "title": new_title,
-                            "cover_url": resolved_img,
-                        }])
-                        logger.info("封面", "cover.cloud_index.done", f"☁️ 背景封面索引已回寫雲端試算表：《{new_title or new_ckey}》")
-                except Exception as exc:
-                    logger.warn("封面", "cover.cloud_index.warn", f"☁️ 背景封面索引回寫失敗：《{new_title or new_ckey}》({exc})")
-
-            threading.Thread(target=_sync_cov_bg, daemon=True).start()
+            if get_gas().is_configured():
+                sync_engine.enqueue_cover_urls(
+                    [{
+                        "record_id": record_id,
+                        "book_key": new_book_key,
+                        "isbn": n_new_isbn,
+                        "title": new_title,
+                        "cover_url": resolved_img,
+                    }],
+                    reason="book_update_cover",
+                )
 
         # 1. 商品連結有更新：優先直接從新商品頁擷取主封面並覆蓋本機 WebP
         if url_changed and n_url.startswith(("http://", "https://")):
@@ -4936,7 +4947,7 @@ def create_app() -> Flask:
                 new_isbn=new_isbn_val,
                 new_url=new_url_val,
             )
-            threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
+            _schedule_bg_sheet_refresh()
             logger.success("試算表", "sheet.update_book", f"已更新書籍資料：《{new_title_val or book_key}》")
             return jsonify({
                 "ok": True,
@@ -5055,7 +5066,7 @@ def create_app() -> Flask:
                     "updates": {"loan_status": orig_loan_snap, "note": orig_note_snap} if is_v4_cloud else {"note": orig_note_snap},
                 }],
             )
-            threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
+            _schedule_bg_sheet_refresh()
             action_desc = f"借出給「{borrower}」（{lend_date}）" if borrower else "已標記歸還"
             logger.success("試算表", "sheet.lend_book", f"借閱紀錄更新：《{title or book_key}》{action_desc}")
             return jsonify({"ok": True, "loan_status": loan_col_val, "note": new_note, "borrower": borrower, "lend_date": lend_date})
@@ -5204,7 +5215,7 @@ def create_app() -> Flask:
                         "rules.series_target.set",
                         f"已同步釘選系列《{series_val}》後續一律改走「{'實體待購' if to_sheet == 'physical' else '電子書待購'}」",
                     )
-            threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
+            _schedule_bg_sheet_refresh()
             dest_label = res.get("destination") or ("電子書待購買清單" if to_sheet == "ebook" else "待購買清單")
             logger.success("試算表", "sheet.move_wishlist", f"已將《{title or book_key}》移至「{dest_label}」")
             resp_payload = {"ok": True, "result": res, "destination": dest_label}
@@ -5410,12 +5421,7 @@ def create_app() -> Flask:
                 "series_category_overrides": saved_cfg.get("series_category_overrides") or {},
             }
             if apply_series_category and get_gas().is_configured():
-                def _push_cat_rules_bg(snap_cfg=saved_cfg):
-                    try:
-                        get_gas().save_settings_backup(export_portable_rules(snap_cfg))
-                    except Exception:
-                        pass
-                threading.Thread(target=_push_cat_rules_bg, daemon=True).start()
+                sync_engine.enqueue_settings_backup(reason="batch_category_override")
 
         if _can_use_local_first(state, explicit=bool(data.get("local_first"))):
             _save_sheet_state_with_meta(state)
@@ -5457,7 +5463,7 @@ def create_app() -> Flask:
                     summary=sample_names + ("…" if len(revert_updates) > 3 else ""),
                     revert_updates=revert_updates,
                 )
-            threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
+            _schedule_bg_sheet_refresh()
             logger.success("試算表", "sheet.batch_update", f"批次更新完成：{res.get('updated', len(gas_items))} 本書籍")
             return jsonify({"ok": True, "result": res, "updated": res.get("updated", len(gas_items)), **updated_cfg_ov})
         except GasClientError as exc:
@@ -5571,7 +5577,7 @@ def create_app() -> Flask:
                     if sn:
                         ov_map[sn] = to_sheet
                 saved_overrides = save_config({"series_target_overrides": ov_map}).get("series_target_overrides")
-            threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
+            _schedule_bg_sheet_refresh()
             dest_label = res.get("destination") or ("電子書待購買清單" if to_sheet == "ebook" else "待購買清單")
             logger.success("試算表", "sheet.batch_move_wishlist", f"已批次搬移 {res.get('moved', len(items))} 本至「{dest_label}」")
             out_p = {"ok": True, "result": res, "moved": res.get("moved", len(items)), "destination": dest_label}
@@ -6139,15 +6145,46 @@ def create_app() -> Flask:
 
     @app.route("/api/sheet/tracked/update", methods=["POST"])
     def api_sheet_tracked_update():
-        """更新追蹤系列的啟用／停追狀態並同步到試算表。"""
+        """更新追蹤系列的啟用／停追狀態並同步到試算表（v5.0.12：支援 Local-First 毫秒存檔 ＋ CloudWriteGateway P3 摺疊推送）。"""
         data = request.get_json(force=True) or {}
         series_list = data.get("series_list") or []
+        state = storage.get_kv("sheet_state") or {}
+        today_str_tu = datetime.now().strftime("%Y-%m-%d")
+        if isinstance(series_list, list) and series_list:
+            state["tracked"] = [
+                {
+                    "啟用追蹤": bool(t.get("enabled", True)),
+                    "系列名": t.get("series_name") or "",
+                    "目前最高集數": t.get("max_volume_label") or "",
+                    "追蹤來源": t.get("sources") or "",
+                    "待買冊數": int(t.get("wishlist_count") or 0),
+                    "已買冊數": int(t.get("bought_count") or 0),
+                    "最新更新日": today_str_tu,
+                    "備註": t.get("note") or "",
+                    "已合併舊名稱": t.get("merged_aliases_str") or "",
+                    "作品群組": t.get("work_group") or "",
+                }
+                for t in series_list
+                if isinstance(t, dict)
+            ]
+        if _can_use_local_first(state, explicit=bool(data.get("local_first"))):
+            _save_sheet_state_with_meta(state)
+            if get_gas().is_configured():
+                sync_engine.enqueue_tracked_series(series_list, reason="tracked_toggle", delay_sec=4.0)
+            logger.success("BOOKS", "tracked.update.local", f"⚡ 本機即時儲存 {len(series_list)} 筆追蹤系列開關變更（排隊同步雲端）")
+            return jsonify({
+                "ok": True,
+                "local_first": True,
+                "result": {"total_series": len(series_list)},
+                "sync_status": sync_engine.get_status(),
+            })
         try:
             res = get_gas().sync_tracked_series(series_list)
-            logger.success("試算表", "tracked.update.done", f"已儲存 {len(series_list)} 筆追蹤系列開關變更至試算表")
+            _save_sheet_state_with_meta(state)
+            logger.success("BOOKS", "tracked.update.done", f"已儲存 {len(series_list)} 筆追蹤系列開關變更至試算表")
             return jsonify({"ok": True, "result": res})
         except GasClientError as exc:
-            logger.error("試算表", "tracked.update.error", f"儲存追蹤系列開關失敗：{exc}")
+            logger.error("BOOKS", "tracked.update.error", f"儲存追蹤系列開關失敗：{exc}")
             return jsonify({"ok": False, "error": str(exc)}), 400
 
     # （v5.0.3：已移除舊「未購買」一次性轉檔端點與被遮蔽的舊 /api/jobs/* 路由；所有背景長任務統一由 core/job_manager.py 與 routes/jobs.py 管理）
@@ -6607,7 +6644,7 @@ def create_app() -> Flask:
                                 kept.append(x)
                         state[lf] = kept
                 storage.set_kv("sheet_state", state)
-                threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
+                _schedule_bg_sheet_refresh()
                 if scan_id:
                     barcode_scanner.patch_scan_result(
                         scan_id,
@@ -6744,7 +6781,7 @@ def create_app() -> Flask:
                     "系統ID": rec_id,
                 })
                 storage.set_kv("sheet_state", state)
-                threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
+                _schedule_bg_sheet_refresh()
                 logger.success("條碼槍", "barcode.commit_wishlist", f"核對後加入「{dest_label}」：《{item.title}》（ISBN {item.isbn}）")
                 return jsonify({"ok": True, "result": res, "book": payload, "destination": dest_label})
 
@@ -6816,7 +6853,7 @@ def create_app() -> Flask:
             res = gas.merge_purchased([payload])
             _local_merge_purchased_rows(state, [payload], today_str)
             storage.set_kv("sheet_state", state)
-            threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
+            _schedule_bg_sheet_refresh()
             logger.success("條碼槍", "barcode.commit_new", f"核對後錄入「{kind_label}」：《{item.title}》（ISBN {item.isbn}）")
             return jsonify({"ok": True, "result": res, "book": payload, "destination": kind_label})
         except GasClientError as exc:
@@ -7249,18 +7286,39 @@ def create_app() -> Flask:
         pre_rev = int(state.get("revision") or 0)
         field_map = {"purchased": "purchased", "physical": "wishlist", "ebook": "ebook_wishlist"}
 
-        # 預先於寫入前擷取完整原始 15 欄與修改前原值，供成功後寫入「♻️ 操作還原中心」
+        # 預先於寫入前擷取完整原始欄位與修改前原值，供成功後寫入「♻️ 操作還原中心」與 Local-First 佇列
         snap_restore_rows: List[Dict[str, Any]] = []
         snap_revert_updates: List[Dict[str, Any]] = []
         pre_del_indices: Dict[str, set] = {"purchased": set(), "physical": set(), "ebook": set()}
+        lf_delete_ops: List[Dict[str, Any]] = []
+        all_deletes_have_rid = True
         for dspec in gas_delete_items:
             st_k = dspec["sheet_type"]
             rows = state.get(field_map[st_k]) or []
             hit_d = _find_local_row_idx(rows, st_k, dspec, pre_del_indices[st_k])
             if hit_d >= 0:
                 pre_del_indices[st_k].add(hit_d)
-                snap_restore_rows.append({"sheet_type": st_k, "row": dict(rows[hit_d])})
+                r_del = dict(rows[hit_d])
+                snap_restore_rows.append({"sheet_type": st_k, "row": r_del})
+                rid_d = str(r_del.get("系統ID") or "").strip()
+                if not rid_d:
+                    all_deletes_have_rid = False
+                lf_delete_ops.append({
+                    "op": "delete",
+                    "sheet_type": st_k,
+                    "record_id": rid_d,
+                    "book_key": str(r_del.get("辨識鍵") or dspec.get("book_key") or r_del.get("書名") or "").strip(),
+                    "title": str(r_del.get("書名") or dspec.get("orig_title") or "").strip(),
+                    "orig_title": str(r_del.get("書名") or dspec.get("orig_title") or "").strip(),
+                    "orig_isbn": normalize_isbn(str(r_del.get("ISBN") or dspec.get("orig_isbn") or "")),
+                    "rollback_row": r_del,
+                    "single_only": True,
+                })
+            else:
+                all_deletes_have_rid = False
+
         pre_upd_indices: Dict[str, set] = {k: set(v) for k, v in pre_del_indices.items()}
+        lf_patch_items: List[Dict[str, Any]] = []
         for pspec in local_patches:
             st_k = pspec["sheet_type"]
             rows = state.get(field_map[st_k]) or []
@@ -7271,6 +7329,7 @@ def create_app() -> Flask:
                 upd = pspec["updates"]
                 if not pspec.get("_explicit_completed") and normalize_completed_flag(r_orig.get("完結")) == "是":
                     upd["completed_book"] = "是"
+                rid_u = str(r_orig.get("系統ID") or "").strip()
                 rev_u_norm: Dict[str, Any] = {
                     "title": str(r_orig.get("書名") or pspec.get("orig_title") or ""),
                     "volume_label": str(r_orig.get("集數") or ""),
@@ -7282,28 +7341,43 @@ def create_app() -> Flask:
                     rev_u_norm["completed_book"] = normalize_completed_flag(r_orig.get("完結"))
                 snap_revert_updates.append({
                     "sheet_type": st_k,
+                    "record_id": rid_u,
                     "book_key": upd["book_key"],
                     "orig_title": upd["title"],
                     "orig_isbn": normalize_isbn(str(r_orig.get("ISBN") or pspec.get("orig_isbn") or "")),
                     "updates": rev_u_norm,
                 })
+                lf_patch_items.append({
+                    "sheet_type": st_k,
+                    "record_id": rid_u,
+                    "book_key": str(r_orig.get("辨識鍵") or pspec.get("book_key") or "").strip(),
+                    "orig_title": str(r_orig.get("書名") or pspec.get("orig_title") or "").strip(),
+                    "orig_isbn": normalize_isbn(str(r_orig.get("ISBN") or pspec.get("orig_isbn") or "")),
+                    "updates": dict(upd),
+                })
+
+        # v5.0.12：全面升級 Local-First 毫秒回存 ＋ CloudWriteGateway 摺疊推送（若含無系統ID 舊列刪除則自動安全降級走單次原子同步）
+        use_lf_norm = _can_use_local_first(state, explicit=bool(data.get("local_first"))) and (
+            (not gas_delete_items) or all_deletes_have_rid
+        )
 
         try:
             gas = get_gas()
-            del_res: Dict[str, Any] = {"deleted": 0}
-            upd_res: Dict[str, Any] = {"updated": 0}
+            del_res: Dict[str, Any] = {"deleted": len(lf_delete_ops) if use_lf_norm else 0}
+            upd_res: Dict[str, Any] = {"updated": len(lf_patch_items) if use_lf_norm else 0}
 
-            if gas_delete_items and gas_items:
-                # v3.0.5 單次原子合併：同一次 HTTP 完成刪除＋改名，徹底杜絕半套狀態
-                combo_res = gas.batch_normalize_and_delete(gas_items, gas_delete_items) or {}
-                upd_res = {"updated": combo_res.get("updated", len(gas_items)), "revision": combo_res.get("revision")}
-                del_res = {"deleted": combo_res.get("deleted", len(gas_delete_items)), "revision": combo_res.get("revision")}
-            elif gas_delete_items:
-                del_res = gas.batch_delete_books(gas_delete_items) or {"deleted": 0}
-            elif gas_items:
-                upd_res = gas.batch_update_books(gas_items) or {"updated": 0}
+            if not use_lf_norm:
+                if gas_delete_items and gas_items:
+                    # v3.0.5 單次原子合併：同一次 HTTP 完成刪除＋改名，徹底杜絕半套狀態
+                    combo_res = gas.batch_normalize_and_delete(gas_items, gas_delete_items) or {}
+                    upd_res = {"updated": combo_res.get("updated", len(gas_items)), "revision": combo_res.get("revision")}
+                    del_res = {"deleted": combo_res.get("deleted", len(gas_delete_items)), "revision": combo_res.get("revision")}
+                elif gas_delete_items:
+                    del_res = gas.batch_delete_books(gas_delete_items) or {"deleted": 0}
+                elif gas_items:
+                    upd_res = gas.batch_update_books(gas_items) or {"updated": 0}
 
-            # 立即更新本機 sheet_state 快取（同樣先精準刪除、再套用更新）
+            # 立即更新本機 sheet_state 快取（先精準刪除、再套用更新）
             if gas_delete_items:
                 for st_k, dset in pre_del_indices.items():
                     if dset:
@@ -7367,10 +7441,21 @@ def create_app() -> Flask:
                 )
                 undo_id = u_rec["id"]
 
+            if use_lf_norm:
+                for del_op in lf_delete_ops:
+                    sync_engine.enqueue(del_op)
+                if lf_patch_items:
+                    sync_engine.enqueue({
+                        "op": "batch_patch",
+                        "sheet_type": "mixed",
+                        "items": lf_patch_items,
+                        "orig_title": f"書名一致化 {len(lf_patch_items)} 本",
+                    })
+
             # v5.0.10 方案 B：已全面廢除 series_aliases，不再保留舊別名轉換規則
             cleaned_aliases: List[str] = []
 
-            # v4.12.4：若本批整理勾選「連動將追蹤系列設為 🏆 已完結」，寫入 series_statuses 並背景備份至雲端（手機同步）
+            # v4.12.4 / v5.0.12：若本批整理勾選「連動將追蹤系列設為 🏆 已完結」，寫入 series_statuses 並統一經 CloudWriteGateway P3 推送
             marked_series_done = ""
             if mark_series_completed:
                 target_sn = completed_series_name
@@ -7386,12 +7471,7 @@ def create_app() -> Flask:
                         next_statuses[target_sn] = "completed"
                         cfg = save_config({"series_statuses": next_statuses})
                         if gas.is_configured():
-                            def _bg_sync_done_st(sc=cfg):
-                                try:
-                                    get_gas().save_settings_backup(export_portable_rules(sc))
-                                except Exception:
-                                    pass
-                            threading.Thread(target=_bg_sync_done_st, daemon=True).start()
+                            sync_engine.enqueue_settings_backup(reason="normalize_series_completed", delay_sec=5.0)
                     marked_series_done = target_sn
 
             # 重新彙整追蹤系列並同步更新本機 state["tracked"]（立即清除 0 本舊追蹤列）與雲端試算表
@@ -7409,23 +7489,34 @@ def create_app() -> Flask:
                     "最新更新日": today_str_n,
                     "備註": t.get("note") or "",
                     "已合併舊名稱": t.get("merged_aliases_str") or "",
+                    "作品群組": t.get("work_group") or "",
                 }
                 for t in (idx.get("tracked_list") or [])
             ]
             _save_sheet_state_with_meta(state)
             tracked_synced = False
             if sync_tracked and gas.is_configured():
-                try:
-                    t_res = gas.sync_tracked_series(idx["tracked_list"])
-                    if isinstance(t_res, dict) and t_res.get("revision"):
-                        state["revision"] = t_res["revision"]
-                        _save_sheet_state_with_meta(state)
+                if use_lf_norm:
+                    sync_engine.enqueue_tracked_series(idx["tracked_list"], reason="normalize_books", delay_sec=5.0)
                     tracked_synced = True
-                except GasClientError as exc:
-                    logger.warn("試算表", "sheet.normalize.sync_tracked_warn", f"書名一致化成功，但同步追蹤系列失敗：{exc}")
+                else:
+                    try:
+                        t_res = gas.sync_tracked_series(idx["tracked_list"])
+                        if isinstance(t_res, dict) and t_res.get("revision"):
+                            state["revision"] = t_res["revision"]
+                            _save_sheet_state_with_meta(state)
+                        tracked_synced = True
+                    except GasClientError as exc:
+                        logger.warn("SERIES", "sheet.normalize.sync_tracked_warn", f"書名一致化成功，但同步追蹤系列失敗：{exc}")
 
-            if gas_delete_items:
-                threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
+            if (not use_lf_norm) and gas_delete_items:
+                job_manager.submit(
+                    kind="sheet_refresh_post_normalize",
+                    label="整理精靈刪除後重讀雲端狀態",
+                    fn=lambda _h: refresh_sheet_state_safe(),
+                    lock_key="sheet_refresh_safe",
+                    module="SYNC",
+                )
 
             updated_cnt = int(upd_res.get("updated", len(gas_items))) if gas_items else 0
             deleted_cnt = int(del_res.get("deleted", len(gas_delete_items))) if gas_delete_items else 0
@@ -7433,16 +7524,19 @@ def create_app() -> Flask:
             detail_parts = []
             if del_titles:
                 detail_parts.append("永久刪除：" + "、".join(del_titles[:10]))
-            if cleaned_aliases:
-                detail_parts.append("清除別名：" + "｜".join(cleaned_aliases[:10]))
             logger.success(
-                "試算表",
-                "sheet.normalize_books.done",
-                f"書名／集數整理完成：更新 {updated_cnt} 本、刪除 {deleted_cnt} 本、清除 {len(cleaned_aliases)} 條冗餘別名，追蹤系列現為 {len(idx['tracked_list'])} 個",
+                "SERIES",
+                "sheet.normalize_books.local" if use_lf_norm else "sheet.normalize_books.done",
+                (
+                    f"⚡ 書名一致化本機秒存完成（排隊同步雲端）：更新 {updated_cnt} 本、刪除 {deleted_cnt} 本，追蹤系列現為 {len(idx['tracked_list'])} 個"
+                    if use_lf_norm
+                    else f"書名／集數整理完成：更新 {updated_cnt} 本、刪除 {deleted_cnt} 本，追蹤系列現為 {len(idx['tracked_list'])} 個"
+                ),
                 "\n".join(detail_parts),
             )
             return jsonify({
                 "ok": True,
+                "local_first": use_lf_norm,
                 "updated": updated_cnt,
                 "deleted": deleted_cnt,
                 "undo_id": undo_id,
@@ -7453,6 +7547,7 @@ def create_app() -> Flask:
                 "tracked_count": len(idx["tracked_list"]),
                 "tracked_synced": tracked_synced,
                 "tracked_summary": idx["tracked_list"],
+                "sync_status": sync_engine.get_status(),
             })
         except GasClientError as exc:
             reconcile = _reconcile_after_write_error(get_gas(), pre_rev, "整理精靈寫入")
@@ -7506,6 +7601,94 @@ def create_app() -> Flask:
         revert_moves = list(target.get("revert_moves") or [])
         if not (restore_rows or revert_updates or revert_moves):
             return jsonify({"ok": False, "error": "此紀錄沒有可還原的項目"}), 400
+        state = storage.get_kv("sheet_state") or {}
+        # v5.0.12：純欄位／搬移還原（無列補回）改走 Local-First 毫秒還原 ＋ CloudWriteGateway；含列補回保留同步確保順序安全
+        if (not restore_rows) and _can_use_local_first(state, explicit=bool(data.get("local_first"))):
+            fmap_u = {"purchased": "purchased", "physical": "wishlist", "ebook": "ebook_wishlist"}
+            col_map_u = {
+                "purchased_date": "購買日期", "title": "書名", "volume_label": "集數", "edition": "版本",
+                "author": "作者", "illustrator": "繪師", "publisher": "出版社", "publish_date": "出版日",
+                "list_price": "定價", "sale_price": "優惠價", "store": "書店來源", "url": "連結",
+                "note": "備註", "media_type": "載體類型", "read_status": "閱讀進度", "rating": "個人評分",
+                "location": "書櫃位置", "condition": "書況", "loan_status": "借閱狀態", "circle": "社團",
+                "isbn": "ISBN", "book_key": "辨識鍵", "series_name": "系列名", "signed_book": "簽名書",
+                "completed_book": "完結", "work_group": "作品群組",
+            }
+            reverted_upd_cnt = 0
+            if revert_updates:
+                for ru in revert_updates:
+                    st_k = str(ru.get("sheet_type") or "purchased").lower()
+                    rows = state.get(fmap_u.get(st_k, "purchased")) or []
+                    rid_r = str(ru.get("record_id") or "").strip()
+                    bk_r = str(ru.get("book_key") or "").strip()
+                    ot_r = str(ru.get("orig_title") or "").strip()
+                    oi_r = normalize_isbn(str(ru.get("orig_isbn") or ""))
+                    for row_obj in rows:
+                        if (
+                            (rid_r and str(row_obj.get("系統ID") or "").strip() == rid_r)
+                            or (bk_r and str(row_obj.get("辨識鍵") or row_obj.get("書名") or "").strip() == bk_r)
+                            or (oi_r and normalize_isbn(str(row_obj.get("ISBN") or "")) == oi_r)
+                            or (ot_r and str(row_obj.get("書名") or "").strip() == ot_r)
+                        ):
+                            for k_u, v_u in (ru.get("updates") or {}).items():
+                                if k_u in col_map_u:
+                                    row_obj[col_map_u[k_u]] = v_u
+                            break
+                    reverted_upd_cnt += 1
+                sync_engine.enqueue({
+                    "op": "batch_patch",
+                    "sheet_type": "mixed",
+                    "items": revert_updates,
+                    "orig_title": f"還原欄位 {len(revert_updates)} 本",
+                })
+            reverted_mv_cnt = 0
+            for mv in revert_moves:
+                mv_items = mv.get("items") or []
+                if not mv_items:
+                    continue
+                fs = str(mv.get("from_sheet") or "physical").lower()
+                ts = str(mv.get("to_sheet") or "ebook").lower()
+                src_f = fmap_u.get(fs, "wishlist")
+                dst_f = fmap_u.get(ts, "ebook_wishlist")
+                src_rows = list(state.get(src_f) or [])
+                dst_rows = list(state.get(dst_f) or [])
+                for mi in mv_items:
+                    bk_m = str(mi.get("book_key") or mi.get("title") or "").strip()
+                    ot_m = str(mi.get("orig_title") or mi.get("title") or "").strip()
+                    for idx_m, row_m in enumerate(src_rows):
+                        if (bk_m and str(row_m.get("辨識鍵") or row_m.get("書名") or "").strip() == bk_m) or (ot_m and str(row_m.get("書名") or "").strip() == ot_m):
+                            moved_r = src_rows.pop(idx_m)
+                            moved_r["載體類型"] = "電子書" if ts == "ebook" else "實體書"
+                            dst_rows.append(moved_r)
+                            reverted_mv_cnt += 1
+                            break
+                state[src_f] = src_rows
+                state[dst_f] = dst_rows
+                sync_engine.enqueue({
+                    "op": "move",
+                    "from_sheet": fs,
+                    "to_sheet": ts,
+                    "items": mv_items,
+                })
+            target["restored"] = True
+            target["restored_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            storage.set_kv("sheet_undo_history", hist)
+            _save_sheet_state_with_meta(state)
+            logger.success(
+                "BOOKS",
+                "sheet.undo_restore.local",
+                f"⚡ 本機秒還原「{target.get('label', '')}」：還原欄位 {reverted_upd_cnt} 本、搬回分頁 {reverted_mv_cnt} 本（排隊同步雲端）",
+            )
+            return jsonify({
+                "ok": True,
+                "local_first": True,
+                "restored": 0,
+                "reverted_updates": reverted_upd_cnt,
+                "reverted_moves": reverted_mv_cnt,
+                "label": target.get("label", ""),
+                "sync_status": sync_engine.get_status(),
+            })
+
         ok_f, err_f = _ensure_outbox_flushed_for_heavy_op("操作還原中心一鍵還原")
         if not ok_f:
             return jsonify({"ok": False, "pending_flush_failed": True, "error": err_f}), 409
@@ -7781,7 +7964,13 @@ def create_app() -> Flask:
         health = storage.get_scraper_health()
         bot_cached = storage.get_kv("bot_jpy_rate_cache") or {}
         if bot_cached.get("date") != datetime.now().strftime("%Y-%m-%d"):
-            threading.Thread(target=lambda: fetch_bot_jpy_rate(force=False), daemon=True).start()
+            job_manager.submit(
+                kind="fetch_bot_jpy_rate",
+                label="更新台銀日圓牌告匯率",
+                fn=lambda _h: fetch_bot_jpy_rate(force=False),
+                lock_key="bot_jpy_rate",
+                module="SYSTEM",
+            )
         return jsonify({
             "ok": True,
             "stats": stats,
@@ -7991,7 +8180,7 @@ def create_app() -> Flask:
                 items = [{"sheet_type": m.get("sheet_type", "purchased"), "row": m.get("row") or {}} for m in missing]
                 res = get_gas().restore_rows(items)
                 sync_engine.clear_missing_rows()
-                threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
+                _schedule_bg_sheet_refresh()
                 logger.success("同步", "sync.missing.restored", f"已將 {res.get('restored', len(items))} 筆雲端異常消失書籍一鍵補回試算表！")
                 return jsonify({"ok": True, "action": "restore", "restored": res.get("restored", len(items))})
             except GasClientError as exc:
@@ -8036,7 +8225,7 @@ def create_app() -> Flask:
             return jsonify({"ok": False, "error": "無效的回滾列號"}), 400
         try:
             res = get_gas().restore_cloud_rollback(row_num)
-            threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
+            _schedule_bg_sheet_refresh()
             logger.success("試算表", "sheet.cloud_rollback.restore", f"已從雲端回滾庫還原《{res.get('title', '')}》至「{res.get('sheet', '')}」")
             return jsonify({"ok": True, "result": res})
         except GasClientError as exc:
@@ -8139,12 +8328,7 @@ def create_app() -> Flask:
                 sov[s] = cat
         saved = save_config({"book_category_overrides": ov, "series_category_overrides": sov})
         if get_gas().is_configured():
-            def _bg_sync_ov(sc=saved):
-                try:
-                    get_gas().save_settings_backup(export_portable_rules(sc))
-                except Exception:
-                    pass
-            threading.Thread(target=_bg_sync_ov, daemon=True).start()
+            sync_engine.enqueue_settings_backup(reason="category_override")
         return jsonify({
             "ok": True,
             "book_category_overrides": saved.get("book_category_overrides") or {},
@@ -8293,12 +8477,7 @@ def create_app() -> Flask:
             "series_category_overrides": s_ov,
         })
         if get_gas().is_configured():
-            def _bg_sync_csc(sc=saved):
-                try:
-                    get_gas().save_settings_backup(export_portable_rules(sc))
-                except Exception:
-                    pass
-            threading.Thread(target=_bg_sync_csc, daemon=True).start()
+            sync_engine.enqueue_settings_backup(reason="custom_categories")
         return jsonify({
             "ok": True,
             "custom_shelf_categories": saved.get("custom_shelf_categories") or [],
@@ -8334,12 +8513,7 @@ def create_app() -> Flask:
             logger.success("書架", "books.series_cover.set", f"⭐ 已設定《{series_name}》系列代表封面")
         saved = save_config({"series_cover_overrides": sco})
         if get_gas().is_configured():
-            def _bg_sync_sco(sc=saved):
-                try:
-                    get_gas().save_settings_backup(export_portable_rules(sc))
-                except Exception:
-                    pass
-            threading.Thread(target=_bg_sync_sco, daemon=True).start()
+            sync_engine.enqueue_settings_backup(reason="series_cover")
         return jsonify({
             "ok": True,
             "series_cover_overrides": saved.get("series_cover_overrides") or {},
@@ -8422,23 +8596,17 @@ def create_app() -> Flask:
             if book_key:
                 cov_map[book_key] = resolved_img_url
             storage.set_kv("sheet_state", state)
-
-            def _sync_cov():
-                try:
-                    g = get_gas()
-                    if g.is_configured():
-                        g.update_cover_urls([{
-                            "record_id": record_id,
-                            "book_key": book_key,
-                            "isbn": isbn,
-                            "title": title,
-                            "cover_url": resolved_img_url,
-                        }])
-                        logger.info("封面", "cover.override.cloud_done", f"☁️ 手動封面網址已背景同步至雲端試算表：《{title or ckey}》")
-                except Exception as exc:
-                    logger.warn("封面", "cover.override.cloud_warn", f"☁️ 手動封面雲端同步失敗：《{title or ckey}》({exc})")
-
-            threading.Thread(target=_sync_cov, daemon=True).start()
+            if get_gas().is_configured():
+                sync_engine.enqueue_cover_urls(
+                    [{
+                        "record_id": record_id,
+                        "book_key": book_key,
+                        "isbn": isbn,
+                        "title": title,
+                        "cover_url": resolved_img_url,
+                    }],
+                    reason="cover_override",
+                )
 
         logger.success("封面", "cover.override.done", f"🖼️ 已手動修正《{title or ckey}》封面圖並永久鎖定（{ckey}.webp）")
         return jsonify({
@@ -8533,7 +8701,18 @@ def create_app() -> Flask:
             return total_upd
 
         if async_push:
-            threading.Thread(target=_do_push, daemon=True).start()
+            if get_gas().is_configured():
+                sl_all = [
+                    {
+                        "record_id": x["record_id"],
+                        "book_key": x["book_key"],
+                        "isbn": x["isbn"],
+                        "title": x["title"],
+                        "cover_url": x["cover_url"],
+                    }
+                    for x in clean_items
+                ]
+                sync_engine.enqueue_cover_urls(sl_all, reason="cover_batch")
             return len(clean_items)
         return _do_push()
 
@@ -9771,13 +9950,18 @@ def create_app() -> Flask:
                         fail_c += 1
                     time.sleep(0.08)
                 if cloud_push:
-                    _record_and_push_cover_urls(cloud_push, async_push=False)
+                    _record_and_push_cover_urls(cloud_push, async_push=True)
                 logger.info(
                     "封面",
                     "import.covers_bg.done",
                     f"🖼️ 擴充套件匯入背景封面下載完成（{time.monotonic() - t_c:.1f}s）：成功 {ok_c} 張、略過手動鎖定 {skipped_custom_c} 張、失敗 {fail_c} 張",
                 )
-            threading.Thread(target=_run_import_covers, daemon=True).start()
+            job_manager.submit(
+                kind="import_order_covers",
+                label="下載訂單匯入封面",
+                fn=lambda _h: _run_import_covers(),
+                module="MEDIA",
+            )
 
         if circles_to_merge:
             merged_c, c_add_imp, c_upd_imp = merge_doujin_circle_records(cfg.get("doujin_circles") or [], circles_to_merge)
@@ -9857,7 +10041,7 @@ def create_app() -> Flask:
                 added_cnt = int(res.get("added", 0))
                 upgraded_cnt = 0
                 skipped_cnt = int(res.get("skipped", 0))
-            threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
+            _schedule_bg_sheet_refresh()
             label_src = "BOOK☆WALKER 電子書" if is_bw_import else "同人書"
             up_note = f"、升級 {upgraded_cnt} 本為「📦+📱 實體+電子」雙版本" if upgraded_cnt > 0 else ""
             logger.success("同人" if not is_bw_import else "匯入", "doujin.import_orders", f"已從擴充套件匯入{label_src}至「{dest}」：新增 {added_cnt} 本{up_note}（略過重複 {skipped_cnt} 本）")
@@ -10372,7 +10556,7 @@ def create_app() -> Flask:
                             fail_n += 1
                         time.sleep(0.06)
                     if cloud_covs:
-                        _record_and_push_cover_urls(cloud_covs, async_push=False)
+                        _record_and_push_cover_urls(cloud_covs, async_push=True)
                     if ok_n > 0:
                         _bump_local_data_seq()
                     logger.info(
@@ -10380,7 +10564,12 @@ def create_app() -> Flask:
                         "doujin.audit_covers.done",
                         f"🖼️ 哈密瓜／虎之穴校正背景重抓無遮罩封面完成（{time.monotonic() - t0:.1f}s）：成功 {ok_n} 張、失敗 {fail_n} 張",
                     )
-                threading.Thread(target=_bg_audit_covers, daemon=True).start()
+                job_manager.submit(
+                    kind="doujin_audit_covers",
+                    label="重抓同人無遮罩封面",
+                    fn=lambda _h: _bg_audit_covers(),
+                    module="MEDIA",
+                )
 
         if gas_patch_items or fixed_covers > 0 or removed_circles > 0 or circles_to_upsert or circles_cleaned:
             _bump_local_data_seq()
@@ -10657,7 +10846,13 @@ def create_app() -> Flask:
         if not targets and not has_blank_circles and not has_missing_dj_covers:
             _flush_pending_doujin_circles_sync(wait=False)
             if sweep_res["updated"] and _can_use_local_first(state_cur):
-                threading.Thread(target=sync_engine.flush_now, daemon=True).start()
+                job_manager.submit(
+                    kind="sync_flush_bg",
+                    label="同人校正後推送雲端",
+                    fn=lambda _h: sync_engine.flush_now(),
+                    lock_key="sync_flush_bg",
+                    module="SYNC",
+                )
             if audit_mode == "covers_only":
                 msg_only = "✅ 目前所有同人／社團書籍皆已有本機封面圖，無缺圖項目需要反查！"
             elif sweep_res["updated"] or sweep_res["removed_circles"] or sweep_res["merged_circles"]:
@@ -11051,9 +11246,21 @@ def create_app() -> Flask:
                 logger.success("同人", "doujin.local_audit.done", msg_done)
                 _flush_pending_doujin_circles_sync(wait=False)
                 if sync_engine.has_pending():
-                    threading.Thread(target=sync_engine.flush_now, daemon=True).start()
+                    job_manager.submit(
+                        kind="sync_flush_bg",
+                        label="同人校正後推送雲端",
+                        fn=lambda _h: sync_engine.flush_now(),
+                        lock_key="sync_flush_bg",
+                        module="SYNC",
+                    )
 
-        threading.Thread(target=_audit_worker, daemon=True).start()
+        job_manager.submit(
+            kind="doujin_local_audit",
+            label="同人本機背景校正",
+            fn=lambda _h: _audit_worker(),
+            lock_key="doujin_local_audit",
+            module="DOUJIN",
+        )
         with local_audit_lock:
             snap = dict(local_audit_state)
         return jsonify({"ok": True, "started": True, "mode": audit_mode, "sweep": sweep_res, "audit": snap})
@@ -11157,36 +11364,39 @@ def create_app() -> Flask:
                 "matched": public_matched,
                 "deleted": 0,
             })
-        ok_f, err_f = _ensure_outbox_flushed_for_heavy_op("剔除同人取消訂單書籍")
-        if not ok_f:
-            return jsonify({"ok": False, "pending_flush_failed": True, "error": err_f}), 409
-
-        del_payload = [
-            {
-                "sheet_type": m["sheet_type"],
-                "record_id": m["record_id"],
-                "book_key": m["book_key"],
-                "title": m["title"],
-                "isbn": m["isbn"],
-                "row_num": m["row_num"],
-                "orig_date": m["orig_date"],
-                "orig_price": m["orig_price"],
-                "orig_note": m["orig_note"],
-                "single_only": True,
-            }
-            for m in matched_entries
-        ]
         gas = get_gas()
-        if gas.is_configured():
-            try:
-                res = gas.batch_delete_books(del_payload)
-                if isinstance(res, dict) and res.get("revision"):
-                    state["revision"] = res["revision"]
-            except GasClientError as exc:
-                logger.error("同人", "doujin.purge_cancelled.fail", f"剔除已匯入取消書失敗：{exc}")
-                return jsonify({"ok": False, "error": str(exc)}), 400
+        use_lf_purge = _can_use_local_first(state, explicit=bool(data.get("local_first"))) and all(
+            bool(m.get("record_id")) for m in matched_entries
+        )
+        if not use_lf_purge:
+            ok_f, err_f = _ensure_outbox_flushed_for_heavy_op("剔除同人取消訂單書籍")
+            if not ok_f:
+                return jsonify({"ok": False, "pending_flush_failed": True, "error": err_f}), 409
+            del_payload = [
+                {
+                    "sheet_type": m["sheet_type"],
+                    "record_id": m["record_id"],
+                    "book_key": m["book_key"],
+                    "title": m["title"],
+                    "isbn": m["isbn"],
+                    "row_num": m["row_num"],
+                    "orig_date": m["orig_date"],
+                    "orig_price": m["orig_price"],
+                    "orig_note": m["orig_note"],
+                    "single_only": True,
+                }
+                for m in matched_entries
+            ]
+            if gas.is_configured():
+                try:
+                    res = gas.batch_delete_books(del_payload)
+                    if isinstance(res, dict) and res.get("revision"):
+                        state["revision"] = res["revision"]
+                except GasClientError as exc:
+                    logger.error("DOUJIN", "doujin.purge_cancelled.fail", f"剔除已匯入取消書失敗：{exc}")
+                    return jsonify({"ok": False, "error": str(exc)}), 400
 
-        # 立即更新本機快取並寫入「操作還原中心」完整 23 欄快照（可一鍵救回）
+        # 立即更新本機快取並寫入「操作還原中心」完整快照（可一鍵救回）
         for list_field, idxs in matched_indices.items():
             if not idxs:
                 continue
@@ -11199,15 +11409,40 @@ def create_app() -> Flask:
             summary="、".join(f"《{m['title']}》" for m in matched_entries[:5]) + (f" 等 {len(matched_entries)} 本" if len(matched_entries) > 5 else ""),
             restore_rows=[{"sheet_type": m["sheet_type"], "row": m["_row_snap"]} for m in matched_entries],
         )
-        if gas.is_configured():
-            threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
-        logger.warn("同人", "doujin.purge_cancelled.done", f"已精準剔除 {len(matched_entries)} 筆誤匯入之同人取消訂單書籍（還原點：{undo_rec['id']}）")
+        if use_lf_purge:
+            for m in matched_entries:
+                sync_engine.enqueue({
+                    "op": "delete",
+                    "sheet_type": m["sheet_type"],
+                    "record_id": m["record_id"],
+                    "book_key": m["book_key"],
+                    "title": m["title"],
+                    "orig_title": m["title"],
+                    "orig_isbn": m["isbn"],
+                    "rollback_row": m["_row_snap"],
+                    "single_only": True,
+                })
+        elif gas.is_configured():
+            job_manager.submit(
+                kind="sheet_refresh_post_purge",
+                label="剔除同人取消書後重讀雲端狀態",
+                fn=lambda _h: refresh_sheet_state_safe(),
+                lock_key="sheet_refresh_safe",
+                module="SYNC",
+            )
+        logger.warn(
+            "DOUJIN",
+            "doujin.purge_cancelled.local" if use_lf_purge else "doujin.purge_cancelled.done",
+            f"{'⚡ 本機秒剔除' if use_lf_purge else '已精準剔除'} {len(matched_entries)} 筆誤匯入之同人取消訂單書籍（還原點：{undo_rec['id']}）",
+        )
         return jsonify({
             "ok": True,
+            "local_first": use_lf_purge,
             "matched_count": len(public_matched),
             "deleted": len(matched_entries),
             "undo_id": undo_rec["id"],
             "matched": public_matched,
+            "sync_status": sync_engine.get_status(),
         })
 
     @app.route("/api/doujin/crawl_queue", methods=["GET"])
@@ -12588,7 +12823,12 @@ def create_app() -> Flask:
             _save_sheet_state_with_meta(state)
             if img_url:
                 ckey = cover_key_for_book(isbn=bi.isbn, book_key=bi.book_key, title=bi.title, record_id=rec_id)
-                threading.Thread(target=lambda u=img_url, ck=ckey: save_cover_from_url(u, ck, overwrite=False), daemon=True).start()
+                job_manager.submit(
+                    kind="cover_fetch_ext_add",
+                    label=f"下載封面《{bi.title}》",
+                    fn=lambda _h, u=img_url, ck=ckey: save_cover_from_url(u, ck, overwrite=False),
+                    module="MEDIA",
+                )
             logger.success("試算表", "books.ext_quick_add", f"🧩 套件一鍵入庫（{dest_label}）：《{bi.title}》")
             return jsonify({
                 "ok": True,
@@ -12643,12 +12883,7 @@ def create_app() -> Flask:
             cs["hidden_title_suffixes"] = clean_s
         saved = save_config({"commercial_affix_settings": cs})
         if get_gas().is_configured():
-            def _bg_sync_comm_affix(sc=saved):
-                try:
-                    get_gas().save_settings_backup(export_portable_rules(sc))
-                except Exception:
-                    pass
-            threading.Thread(target=_bg_sync_comm_affix, daemon=True).start()
+            sync_engine.enqueue_settings_backup(reason="commercial_affix_settings")
         logger.success(
             "設定",
             "books.affix.settings",
@@ -12848,12 +13083,7 @@ def create_app() -> Flask:
             ]
             _save_sheet_state_with_meta(st_obj)
             if get_gas().is_configured():
-                def _bg_sync_t(tl=list(tracked_list)):
-                    try:
-                        get_gas().sync_tracked_series(tl)
-                    except Exception:
-                        pass
-                threading.Thread(target=_bg_sync_t, daemon=True).start()
+                sync_engine.enqueue_tracked_series(list(tracked_list), reason="affix_commit_strip")
             return len(tracked_list)
 
         if _can_use_local_first(state, explicit=bool(data.get("local_first"))):
@@ -12901,7 +13131,7 @@ def create_app() -> Flask:
                     summary=sample + ("…" if len(revert_updates) > 3 else ""),
                     revert_updates=revert_updates,
                 )
-            threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
+            _schedule_bg_sheet_refresh()
             logger.success("試算表", "books.affix.commit_strip", f"✂️ 批次刪除商業書前後綴完成：{res.get('updated', len(gas_items))} 本（追蹤系列現為 {tracked_cnt} 個）")
             return jsonify({"ok": True, "updated": res.get("updated", len(gas_items)), "tracked_count": tracked_cnt, "result": res})
         except GasClientError as exc:
@@ -13355,7 +13585,7 @@ loadQ();
                     else:
                         tgt = "ebook" if is_eb_dest else ("physical" if dest == "physical" else "auto")
                         gas.add_books([b_obj], target_sheet=tgt)
-                    threading.Thread(target=refresh_sheet_state_safe, daemon=True).start()
+                    _schedule_bg_sheet_refresh()
                 except GasClientError as exc:
                     return jsonify({"ok": False, "error": str(exc)}), 400
 
@@ -13448,16 +13678,19 @@ loadQ();
             }), 409
         if drip_status.get("running"):
             return jsonify({"ok": False, "busy": True, "error": "商業書補封面正在背景執行中，請稍候完成或先按暫停"}), 409
-        threading.Thread(
-            target=lambda: run_daily_drip_backfill(
+        job_manager.submit(
+            kind="drip_backfill",
+            label=("高速商業書補封面" if unlimited else "商業書滴灌補封面"),
+            fn=lambda _h: run_daily_drip_backfill(
                 force=True,
                 max_override=max_n,
                 unlimited=unlimited,
                 mode=mode,
                 ignore_cooldown=ignore_cd,
             ),
-            daemon=True,
-        ).start()
+            lock_key="drip_backfill",
+            module="MEDIA",
+        )
         msg = (
             "⚡ 已啟動 4 執行緒高速商業書補封面（無上限・自動略過同人本與手動鎖定封面・每 10 張即時刷新書架）"
             if unlimited

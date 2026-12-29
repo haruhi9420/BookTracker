@@ -180,7 +180,7 @@ def test_guard_heavy_write_actions_and_gas_single_sheet_protection():
 
 
 def test_guard_all_component_versions_aligned():
-    assert app_mod.APP_VERSION == "5.0.11"
+    assert app_mod.APP_VERSION == "5.0.12"
     assert app_mod.REQUIRED_GAS_VERSION == "5.0.6"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
@@ -549,5 +549,59 @@ def test_guard_no_dead_ms_helpers_and_valid_series_hub_jump_targets():
         m = re.search(rf"window\.{fn_name}\s*=\s*\([^)]*\)\s*=>\s*\{{([\s\S]{{0,1200}}?)\n\s*\}};", html)
         assert m, f"找不到 {fn_name}"
         assert "bt-v415-series-hub-card" in m.group(1), f"{fn_name} 未指向真實系列關係中心卡片 bt-v415-series-hub-card"
+
+
+def test_guard_app_py_no_unapproved_direct_gas_writes_or_bare_threads():
+    """
+    v5.0.12 永久封口守門（方案三）：
+    1. app.py 與 routes/*.py 嚴禁出現任何裸 threading.Thread(，且 create_app() 內嚴禁出現 threading.Timer(。
+    2. app.py 嚴禁新增背景直呼 GAS 寫入（sync_mobile_newbooks / sync_hidden_table 須為 0；
+       save_settings_backup / update_cover_urls / sync_tracked_series 嚴格鎖定於核准之手動維護／舊版回退白名單）。
+    3. 04_資料字典表.md 須登錄全部 CloudWriteGateway 通道名稱。
+    """
+    app_src = (ROOT / "app.py").read_text(encoding="utf-8")
+
+    # 1. 全路由層零裸 threading.Thread(
+    bare_threads_app = re.findall(r"threading\.Thread\s*\(", app_src)
+    assert not bare_threads_app, f"app.py 嚴禁出現裸 threading.Thread(（請統一交由 core/job_manager.py）：共 {len(bare_threads_app)} 處"
+
+    for fp in sorted((ROOT / "routes").glob("*.py")):
+        rsrc = fp.read_text(encoding="utf-8")
+        assert not re.search(r"threading\.(Thread|Timer)\s*\(", rsrc), (
+            f"routes/{fp.name} 嚴禁出現裸 threading.Thread/Timer("
+        )
+
+    # create_app() 函式體內不得偷開 threading.Timer(（僅允許檔案尾端 main() 啟動延遲排程）
+    main_idx = app_src.index("\ndef main(")
+    create_app_body = app_src[:main_idx]
+    assert not re.search(r"threading\.Timer\s*\(", create_app_body), (
+        "app.py create_app() 內嚴禁私開 threading.Timer(，請一律經由 CloudWriteGateway 或 JobManager！"
+    )
+
+    # 2. 嚴格鎖定 app.py 內允許直呼 GAS 背景寫入方法的上限（禁止再新增任何繞道）
+    assert len(re.findall(r"\.sync_mobile_newbooks\s*\(", app_src)) == 0, (
+        "app.py 禁止直呼 sync_mobile_newbooks()，請一律使用 sync_engine.enqueue_mobile_newbooks()"
+    )
+    assert len(re.findall(r"\.sync_hidden_table\s*\(", app_src)) == 0, (
+        "app.py 禁止直呼 sync_hidden_table()，請一律使用 CloudWriteGateway hidden_table 通道"
+    )
+    # 僅允許 _record_and_push_cover_urls 內 async_push=False（供手動 /api/covers/push_to_cloud 按鈕）1 處
+    assert len(re.findall(r"\.update_cover_urls\s*\(", app_src)) <= 1, (
+        "app.py 新增了未核准的直呼 update_cover_urls()，背景封面推送請一律使用 sync_engine.enqueue_cover_urls()"
+    )
+    # 僅允許手動雲端備份按鈕 (/api/settings/cloud_backup) 與手動同步同人社團 (/api/doujin/sync_circles_sheet) 共 2 處
+    assert len(re.findall(r"\.save_settings_backup\s*\(", app_src)) <= 2, (
+        "app.py 新增了未核准的直呼 save_settings_backup()，背景規則備份請一律使用 sync_engine.enqueue_settings_backup()"
+    )
+    # 僅允許手動重建 (/api/sheet/tracked/rebuild) 與非 LF 舊版回退 (tracked/update, normalize_books) 共 3 處
+    assert len(re.findall(r"\.sync_tracked_series\s*\(", app_src)) <= 3, (
+        "app.py 新增了未核准的直呼 sync_tracked_series()，背景追蹤同步請一律使用 sync_engine.enqueue_tracked_series()"
+    )
+
+    # 3. 驗證 04_資料字典表.md 已登錄最新 CloudWriteGateway 通道名稱
+    dict_src = (ROOT / "docs" / "architecture" / "04_資料字典表.md").read_text(encoding="utf-8")
+    for ch in ("settings_backup", "tracked_series", "doujin_circles", "hidden_table", "cover_urls", "mobile_newbooks"):
+        assert f"`{ch}`" in dict_src, f"04_資料字典表.md 漏登錄 CloudWriteGateway 通道：`{ch}`"
+
 
 

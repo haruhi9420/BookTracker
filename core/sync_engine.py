@@ -252,6 +252,115 @@ class LocalFirstSyncEngine:
             trace_id=trace_id,
         )
 
+    def enqueue_settings_backup(
+        self,
+        *,
+        reason: str = "settings_backup",
+        delay_sec: float = 5.0,
+        immediate: bool = False,
+        source: str = "desktop",
+        trace_id: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """v5.0.12：統一將規則／分類／封面覆寫備份納入 CloudWriteGateway P3 佇列（自動摺疊為最新快照）。"""
+        return self.enqueue_snapshot(
+            channel="settings_backup",
+            payload={},
+            priority=3,
+            coalesce_key="settings_backup_latest",
+            delay_sec=delay_sec,
+            immediate=immediate,
+            source=source,
+            reason=reason,
+            trace_id=trace_id,
+        )
+
+    def enqueue_tracked_series(
+        self,
+        series_list: List[Dict[str, Any]],
+        *,
+        reason: str = "tracked_series",
+        delay_sec: float = 4.0,
+        immediate: bool = False,
+        source: str = "desktop",
+        trace_id: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """v5.0.12：統一將追蹤系列整表快照納入 CloudWriteGateway P3 佇列（連續操作自動摺疊為最後一次）。"""
+        return self.enqueue_snapshot(
+            channel="tracked_series",
+            payload={"series_list": list(series_list or [])},
+            priority=3,
+            coalesce_key="tracked_series_latest",
+            delay_sec=delay_sec,
+            immediate=immediate,
+            source=source,
+            reason=reason,
+            trace_id=trace_id,
+        )
+
+    def enqueue_cover_urls(
+        self,
+        entries: List[Dict[str, Any]],
+        *,
+        reason: str = "cover_urls",
+        delay_sec: float = 5.0,
+        immediate: bool = False,
+        source: str = "desktop",
+        trace_id: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """v5.0.12：統一將手機精簡索引封面網址更新納入 CloudWriteGateway P4 佇列（合併未送出項目、防搶鎖）。"""
+        clean_in = [dict(x) for x in (entries or []) if isinstance(x, dict) and str(x.get("cover_url") or "").strip()]
+        if not clean_in:
+            return None
+        merged_by_sig: Dict[str, Dict[str, Any]] = {}
+        try:
+            for pend in self._queue_repo.list_pending(channel="cover_urls"):
+                for old_e in ((pend.get("payload") or {}).get("entries") or []):
+                    if isinstance(old_e, dict):
+                        sig = str(old_e.get("record_id") or old_e.get("isbn") or old_e.get("book_key") or old_e.get("title") or "").strip()
+                        if sig:
+                            merged_by_sig[sig] = dict(old_e)
+        except Exception:
+            pass
+        for e in clean_in:
+            sig = str(e.get("record_id") or e.get("isbn") or e.get("book_key") or e.get("title") or "").strip()
+            if sig:
+                merged_by_sig[sig] = e
+        merged_entries = list(merged_by_sig.values()) if merged_by_sig else clean_in
+        return self.enqueue_snapshot(
+            channel="cover_urls",
+            payload={"entries": merged_entries},
+            priority=4,
+            coalesce_key="cover_urls_batch",
+            delay_sec=delay_sec,
+            immediate=immediate,
+            source=source,
+            reason=reason,
+            trace_id=trace_id,
+        )
+
+    def enqueue_mobile_newbooks(
+        self,
+        snapshot_payload: Dict[str, Any],
+        *,
+        reason: str = "mobile_newbooks",
+        delay_sec: float = 4.0,
+        immediate: bool = False,
+        source: str = "desktop",
+        trace_id: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """v5.0.12：統一將手機端新書快照同步納入 CloudWriteGateway P4 佇列（最新快照自動摺疊）。"""
+        return self.enqueue_snapshot(
+            channel="mobile_newbooks",
+            payload={"snapshot": dict(snapshot_payload or {})},
+            priority=4,
+            coalesce_key="mobile_newbooks_latest",
+            delay_sec=delay_sec,
+            immediate=immediate,
+            source=source,
+            reason=reason,
+            trace_id=trace_id,
+        )
+
     def is_flushing(self) -> bool:
         with self._lock:
             return bool(self._flushing)
@@ -875,12 +984,38 @@ class LocalFirstSyncEngine:
                     ok_ids.append(oid)
                 elif ch == "tracked_series":
                     series_list = payload.get("series_list") or []
-                    gas.sync_tracked_series(series_list)
+                    t_res = gas.sync_tracked_series(series_list)
+                    if isinstance(t_res, dict) and t_res.get("revision"):
+                        st_cur = self.storage.get_kv("sheet_state")
+                        if isinstance(st_cur, dict):
+                            st_cur["revision"] = t_res["revision"]
+                            self.storage.set_kv("sheet_state", st_cur)
                     ok_ids.append(oid)
                 elif ch == "cover_urls":
                     entries = payload.get("entries") or []
-                    if entries:
-                        gas.update_cover_urls(entries)
+                    total_upd = 0
+                    for i_c in range(0, len(entries), 250):
+                        sl = entries[i_c:i_c + 250]
+                        if sl:
+                            r_c = gas.update_cover_urls(sl) or {}
+                            total_upd += int(r_c.get("updated") or 0)
+                    if self.logger and entries:
+                        self.logger.info(
+                            "MEDIA",
+                            "cover.cloud_push.done",
+                            f"☁️ 寫入閘道已同步 {total_upd} 張封面網址至雲端手機精簡索引（共送出 {len(entries)} 筆｜{reason}）",
+                        )
+                    ok_ids.append(oid)
+                elif ch == "mobile_newbooks":
+                    snap = payload.get("snapshot") or {}
+                    if snap:
+                        gas.sync_mobile_newbooks(snap)
+                        if self.logger:
+                            self.logger.info(
+                                "SYNC",
+                                "mobile.newbooks_sync.done",
+                                f"📱 寫入閘道已完成手機新書快照同步：共 {len(snap.get('newbooks') or [])} 本",
+                            )
                     ok_ids.append(oid)
                 elif ch == "hidden_table":
                     tname = str(payload.get("table_name") or "").strip()

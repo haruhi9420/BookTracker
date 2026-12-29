@@ -1,6 +1,6 @@
 # 📚 BookTracker 追書小幫手
 
-![Version](https://img.shields.io/badge/version-v5.0.11-blue?style=flat-square)
+![Version](https://img.shields.io/badge/version-v5.0.12-blue?style=flat-square)
 ![GAS](https://img.shields.io/badge/Google%20Apps%20Script-v5.0.6-16a34a?style=flat-square)
 ![Extension](https://img.shields.io/badge/Browser%20Extension-v5.0.5-f59e0b?style=flat-square)
 ![CI](https://github.com/haruhi9420/BookTracker/actions/workflows/ci.yml/badge.svg)
@@ -45,7 +45,7 @@
 ## 🚀 5 分鐘快速開始（全新使用者）
 
 ### 步驟 1：下載並解壓縮程式
-前往右側 **[Releases](../../releases)** 下載最新版 `BookTracker_v5.0.11_Windows.zip`，解壓縮至任一資料夾（例如 `D:\BookTracker\`），免安裝 Python。
+前往右側 **[Releases](../../releases)** 下載最新版 `BookTracker_v5.0.12_Windows.zip`，解壓縮至任一資料夾（例如 `D:\BookTracker\`），免安裝 Python。
 
 ### 步驟 2：建立空白 Google 試算表並部署 Apps Script（一次設定）
 1. 在你的 Google 雲端硬碟新建一份 **全新空白 Google 試算表**（免手動建立任何分頁，系統連線後會自動建立標準 28 欄工作表、獨立公開分頁 `同人社團`、`簽名收藏`、`創作人主檔`，以及 `_人物外部ID` 等隱藏鎖定備份分頁）。
@@ -186,7 +186,7 @@ BookTracker/
 ├── gas/                     # Google Apps Script 橋接腳本（Code.gs v5.0.6）與部署教學（SETUP.md）
 ├── web/                     # 電腦端 4 大商業主題介面（index.html ＋ web/js/ 獨立功能模組）
 ├── docs/                    # 完整圖文使用說明書（使用說明書.md ＋ PDF）、架構設計四件套（architecture/）與去識別化截圖
-└── tests/                   # 187 項自動化測試與 17 項架構／資料字典／路由與寫入閘道守門測試（GitHub Actions CI 驗證）
+└── tests/                   # 197 項自動化測試與 18 項架構／資料字典／路由與寫入閘道守門測試（GitHub Actions CI 驗證）
 ```
 
 ---
@@ -194,6 +194,10 @@ BookTracker/
 <details>
 <summary>📜 展開檢視版本更新紀錄（Changelog）</summary>
 
+- **v5.0.12（2026-12-30，免重貼 GAS 與擴充套件・維持 GAS v5.0.6 與伴侶套件 v5.0.5）**：
+  - **⚡ 統一書名／追蹤狀態／取消書剔除／還原中心全面 Local-First 秒存**：`POST /api/sheet/normalize_books`、`/api/sheet/tracked/update`、`/api/sheet/undo_restore`（欄位／搬移還原）與 `/api/doujin/purge_cancelled` 全面升級為先寫 SQLite ＋ `undo_snapshots` ＋ `decisions` 並排入 `CloudWriteGateway` 背景批次寫回，整理精靈回存由 15～45 秒驟降至 **< 0.2 秒**，前端不再卡等 `loadCachedBooks` 立即重繪最新整理清單。
+  - **🚦 全系統雲端寫入與背景執行緒 100% 收斂（`app.py` 裸 `threading.Thread(` 全面歸零）**：擴充 `CloudWriteGateway` 完整涵蓋 P3 `settings_backup`／`tracked_series` 與 P4 `cover_urls`（自動合併多筆去重批次）／`mobile_newbooks`（手機新書快照）；將 `app.py` 殘留全部背景直打 GAS 與 36 處裸 `threading.Thread(` 全數收攏至 `CloudWriteGateway` 與 `core/job_manager.py`（互斥鎖＋`trace_id`＋統一 LOG）。
+  - **🛡️ 永久靜態架構守門封口（`app.py` ＋ `routes/*.py`）**：於 `tests/test_architecture_guards.py` 新增 `test_guard_app_py_no_unapproved_direct_gas_writes_or_bare_threads`，永久強制 `app.py` 與 `routes/*.py` 零裸 `threading.Thread(` 且僅放行明確核准之維護操作／舊版 GAS 回退，徹底杜絕未來任何繞道回流。
 - **v5.0.11（2026-12-30，免重貼 GAS 與擴充套件・維持 GAS v5.0.6 與伴侶套件 v5.0.5）**：
   - **🔍 修復書名一致化手動搜尋 ＋ 雙系列 OR 精準聯查**：以統一 `fuzzySearchMatchJs()` 取代已移除的舊 `_msFuzzyMatch`（支援空白跳字、NFKC 去空白／全半形括號比對與 `|` OR 多系列查詢），系列關係中心點 **`🧹 統一書名`** 立即帶出兩邊系列的全部書籍。
   - **🧭 修正「系列關係中心」跳轉目標 ＋ 追蹤系列表格升級**：修正兩處 `jumpToSeriesHub*` 改為精準捲動至 `#tab-tracked` 下方的 `#bt-v415-series-hub-card`（並補齊靜態架構守門測試）；移除追蹤系列每列冗餘 `🧹 查一致化` 按鈕，將空殼「已合併舊名稱」／`🧩 已合併` 升級為 **`🧭 所屬作品群組`** 欄位與 **`🧭 已歸群組 (N)`** 篩選膠囊。
