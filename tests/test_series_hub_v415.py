@@ -214,3 +214,24 @@ def test_health_check_cleanup_legacy_and_drive_backup_ux(tmp_path, monkeypatch):
     assert 'const GAS_VERSION = "4.15.0";' in gas_src
     assert "function authorizeDriveBackup()" in gas_src
     assert "folder_url: folder.getUrl()" in gas_src
+
+
+def test_sync_engine_normalizes_legacy_op_type_for_outbox_self_heal(tmp_path):
+    """v4.15.1 回歸測試：outbox 中殘留的 op_type='update'/'delete' 必自動自癒轉為標準 op 並折疊為 batch_patch。"""
+    from core.sync_engine import LocalFirstSyncEngine
+
+    st = LocalStorage(db_path=str(tmp_path / "heal.db"))
+    eng = LocalFirstSyncEngine(storage=st, gas_factory=lambda: None, cfg_loader=lambda: {})
+    legacy_ops = [
+        {"op_id": "op_1", "op_type": "update", "sheet_type": "purchased", "record_id": "r1", "updates": {"work_group": "G"}},
+        {"op_id": "op_2", "op_type": "update", "sheet_type": "purchased", "record_id": "r2", "updates": {"work_group": "G"}},
+        {"op_id": "op_3", "op_type": "delete", "sheet_type": "purchased", "record_id": "r3", "isbn": "9781234567890"},
+    ]
+    send_ops, covered = eng._coalesce_ops_slice(legacy_ops)
+    assert len(send_ops) == 2
+    assert send_ops[0]["op"] == "batch_patch"
+    assert len(send_ops[0]["items"]) == 2
+    assert send_ops[1]["op"] == "delete"
+    assert send_ops[1]["orig_isbn"] == "9781234567890"
+    assert covered[0] == ["op_1", "op_2"]
+

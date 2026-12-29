@@ -31,7 +31,7 @@ from core.sync_engine import LocalFirstSyncEngine
 
 
 def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
-    assert app_mod.APP_VERSION == "4.15.0"
+    assert app_mod.APP_VERSION == "4.15.1"
     assert app_mod.REQUIRED_GAS_VERSION == "4.15.0"
     gas_text = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     assert 'const GAS_VERSION = "4.15.0";' in gas_text
@@ -44,7 +44,7 @@ def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
     assert manifest["version"] == "4.15.0"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert "v4.15.0" in html
+    assert "v4.15.1" in html
     assert "bt_gas_version_unlocked" in html
 
     # 測試 set_cloud_gas_version 單一真相源可立刻清除舊版鎖定狀態
@@ -947,7 +947,7 @@ def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, mo
     import app as app_mod_local
     import time as _time
 
-    assert app_mod_local.APP_VERSION == "4.15.0"
+    assert app_mod_local.APP_VERSION == "4.15.1"
     assert app_mod_local.REQUIRED_GAS_VERSION == "4.15.0"
     gs_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     assert 'const GAS_VERSION = "4.15.0";' in gs_src

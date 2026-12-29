@@ -143,7 +143,7 @@ from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible, is_gas_
 from core.tray import start_system_tray
 from routes import register_blueprints
 
-APP_VERSION = "4.15.0"
+APP_VERSION = "4.15.1"
 # 嚴格所需最新雲端 GAS 版號（獨立於 APP_VERSION：僅在 gas/Code.gs 實際有改動時才進版；
 # 兩端各自維持最新代號即可安全放行，不強迫未改 Code.gs 時也要同版號重貼！）
 REQUIRED_GAS_VERSION = "4.15.0"

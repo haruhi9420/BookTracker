@@ -351,6 +351,8 @@ class LocalFirstSyncEngine:
     ) -> Dict[str, Any]:
         """將單筆或已組裝好的欄位級變更放入 SQLite Outbox，並啟動防抖定時推送。"""
         op = dict(op_payload or {})
+        if not op.get("op") and (op.get("op_type") or op.get("type")):
+            op["op"] = str(op.get("op_type") or op.get("type") or "").strip().lower()
         if not op.get("op_id"):
             op["op_id"] = "op_" + uuid.uuid4().hex[:12]
         op.setdefault("queued_at", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
@@ -443,11 +445,15 @@ class LocalFirstSyncEngine:
         n = len(ops)
 
         def _normalize_op_compat(raw_op: Dict[str, Any]) -> Dict[str, Any]:
-            """v4.12.1 向下相容：將舊版 append_purchased / append_wishlist 自動轉為 GAS 標準 upsert，避免佇列卡死。"""
-            k_low = str(raw_op.get("op") or raw_op.get("type") or "").strip().lower()
+            """v4.12.1 / v4.15.1 向下相容與自癒：自動將 op_type 與舊版 append_* 轉為 GAS 標準 op，避免佇列卡死。"""
+            fixed = dict(raw_op or {})
+            k_low = str(fixed.get("op") or fixed.get("op_type") or fixed.get("type") or "").strip().lower()
+            if k_low and not fixed.get("op"):
+                fixed["op"] = k_low
+            if k_low == "delete" and not fixed.get("orig_isbn") and fixed.get("isbn"):
+                fixed["orig_isbn"] = fixed["isbn"]
             if k_low not in ("append_purchased", "append_wishlist"):
-                return raw_op
-            fixed = dict(raw_op)
+                return fixed
             fixed["op"] = "upsert"
             if k_low == "append_purchased":
                 fixed["sheet_type"] = "purchased"
@@ -476,7 +482,7 @@ class LocalFirstSyncEngine:
                 j = idx
                 hit_cap = False
                 while j < n:
-                    cur = ops[j] or {}
+                    cur = _normalize_op_compat(ops[j] or {})
                     ck = str(cur.get("op") or cur.get("type") or "").lower()
                     if ck not in patch_kinds:
                         break

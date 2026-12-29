@@ -402,10 +402,10 @@ def api_series_merge_dual():
         state[a_lfield] = absorb_list
     st.set_kv("sheet_state", state)
 
-    # 5. 透過統一寫入閘道（CloudWriteGateway）排入雲端更新與精準單列刪除
+    # 5. 透過統一寫入閘道（CloudWriteGateway）排入雲端更新與精準單列刪除（使用 GAS 標準 op 欄位＋雲端回滾快照）
     _enqueue_cloud_ops([
         {
-            "op_type": "update",
+            "op": "update",
             "sheet_type": k_stype,
             "record_id": keep_rid,
             "book_key": str(k_row.get("辨識鍵") or ""),
@@ -414,12 +414,14 @@ def api_series_merge_dual():
             "updates": updates,
         },
         {
-            "op_type": "delete",
+            "op": "delete",
             "sheet_type": a_stype,
             "record_id": absorb_rid,
             "book_key": str(a_before.get("辨識鍵") or ""),
             "title": str(a_before.get("書名") or ""),
-            "isbn": str(a_before.get("ISBN") or ""),
+            "orig_title": str(a_before.get("書名") or ""),
+            "orig_isbn": str(a_before.get("ISBN") or ""),
+            "rollback_row": a_before,
             "single_only": True,
         },
     ])
@@ -459,7 +461,7 @@ def _apply_work_group_to_books(
                 if str(row.get("作品群組") or "").strip() != group_name:
                     row["作品群組"] = group_name
                     ops.append({
-                        "op_type": "update",
+                        "op": "update",
                         "sheet_type": stype,
                         "record_id": str(row.get("系統ID") or ""),
                         "book_key": str(row.get("辨識鍵") or ""),
