@@ -245,7 +245,7 @@ def test_browser_extension_and_web_ui_v410_structure():
     ext_dir = ROOT / "browser_extension"
     manifest = json.loads((ext_dir / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["manifest_version"] == 3
-    assert manifest["version"] == "4.15.0"
+    assert manifest["version"] == "4.15.1"
     for fname in ("background.js", "content_melonbooks.js", "content_toranoana.js", "content_bookwalker.js", "content_tw_bookstores.js", "content_style.css", "popup.html", "popup.js", "README.md"):
         assert (ext_dir / fname).exists()
 

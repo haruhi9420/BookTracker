@@ -419,7 +419,7 @@ def test_v433_version_sync_and_guards_present():
     assert "Array.isArray(op.books)" in gas_src
     assert "Array.isArray(op.items)" in gas_src
     manifest = json.loads((ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "4.15.0"
+    assert manifest["version"] == "4.15.1"
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     assert "v4.15.1" in html
     assert 'addEventListener("beforeunload"' in html

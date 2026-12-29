@@ -453,7 +453,7 @@
       matched = chk.matched;
     } else {
       useLegacyFallback = true;
-      const cached = await api("/api/sheet/cached", "GET");
+      const cached = await api("/api/sheet/cached_state", "GET");
       if (cached && cached.ok && cached.state) {
         const wantPidSet = new Set(filteredCancelled.map((x) => x.product_id).filter(Boolean));
         const wantTitles = new Set(filteredCancelled.map((x) => _normSimple(x.title)).filter(Boolean));

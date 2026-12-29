@@ -142,7 +142,7 @@ def test_guard_all_component_versions_aligned():
     assert f"v{app_mod.APP_VERSION}" in html
 
     manifest = json.loads((ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "4.15.0"
+    assert manifest["version"] == "4.15.1"
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     assert f'const GAS_VERSION = "{app_mod.REQUIRED_GAS_VERSION}";' in gas_src
@@ -210,3 +210,134 @@ def test_preflight_books_no_fresh_cloud_nameerror_and_merges_circles(tmp_path, m
     # 同步驗證雲端同人社團已合併進本機設定／SQLite
     circles = cfg_mod.load_config().get("doujin_circles") or []
     assert any(c.get("circle_name") == "星屑測試社" for c in circles)
+
+
+# ==================== 紅線 #10：跨層契約名詞零缺漏與資料字典雙向守門 ====================
+
+def test_guard_gas_client_and_code_gs_actions_match_and_documented():
+    """守門：core/gas_client.py 所有 _post action 與 gas/Code.gs doPost 100% 雙向對齊，且全部登記於 04_資料字典表.md。"""
+    gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
+    client_src = (ROOT / "core" / "gas_client.py").read_text(encoding="utf-8")
+    dict_src = (ROOT / "docs" / "architecture" / "04_資料字典表.md").read_text(encoding="utf-8")
+
+    client_actions = set(re.findall(r'self\._post\(\s*"([a-zA-Z0-9_]+)"', client_src))
+    gas_actions = set(re.findall(r'action\s*===\s*"([a-zA-Z0-9_]+)"', gas_src))
+
+    assert client_actions == gas_actions, (
+        f"GAS action 契約不一致！client獨有={sorted(client_actions - gas_actions)}，"
+        f"Code.gs獨有={sorted(gas_actions - client_actions)}"
+    )
+    undocumented = sorted(a for a in client_actions if f"`{a}`" not in dict_src)
+    assert not undocumented, f"以下 GAS action 未登記於 docs/architecture/04_資料字典表.md：{undocumented}"
+
+
+def test_guard_outbox_enqueue_uses_canonical_op_key():
+    """守門：所有送入 sync_engine 的 Outbox 操作必使用標準鍵名 'op'（嚴禁 'op_type'），且值須為 GAS 支援之標準 op。"""
+    gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
+    gas_ops_pairs = re.findall(r'k\s*===\s*"([a-z_]+)"|kind\s*===\s*"([a-z_]+)"', gas_src)
+    valid_ops = {x for pair in gas_ops_pairs for x in pair if x}
+    assert {"update", "patch", "batch_patch", "upsert", "delete", "move", "transfer", "revert"} <= valid_ops
+
+    violations = []
+    scan_files = [ROOT / "app.py"] + sorted((ROOT / "routes").glob("*.py"))
+    for fp in scan_files:
+        src = fp.read_text(encoding="utf-8")
+        # 檢查直接 enqueue({...}) 與 _enqueue_cloud_ops([...]) 內的操作字典
+        for m in re.finditer(r'(?:enqueue|_enqueue_cloud_ops)\(\s*(?:\[\s*)?\{([\s\S]{0,450}?)\}', src):
+            blk = m.group(1)
+            ln = src[:m.start()].count("\n") + 1
+            op_m = re.search(r'"op"\s*:\s*"([^"]+)"', blk)
+            opt_m = re.search(r'"op_type"\s*:\s*"([^"]+)"', blk)
+            if opt_m and not op_m:
+                violations.append(f"{fp.relative_to(ROOT)}:{ln} 誤用 'op_type'（必須用標準鍵 'op'）")
+            elif op_m and op_m.group(1) not in valid_ops:
+                violations.append(f"{fp.relative_to(ROOT)}:{ln} 不支援的 op='{op_m.group(1)}'")
+    assert not violations, f"偵測到 Outbox op 契約違規：{violations}"
+
+
+def test_guard_updates_dict_keys_match_gas_apply_updates_and_dictionary():
+    """守門：app.py 與 routes/*.py 送出的 updates 英文鍵必須 100% 存在於 GAS applyUpdatesToRow_ 並登記於資料字典表。"""
+    gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
+    dict_src = (ROOT / "docs" / "architecture" / "04_資料字典表.md").read_text(encoding="utf-8")
+
+    m_upd = re.search(r"function applyUpdatesToRow_\(row, u, isWishlist\) \{([\s\S]*?)^\}", gas_src, re.M)
+    assert m_upd is not None
+    gas_upd_keys = set(re.findall(r"\bu\.([a-zA-Z0-9_]+)", m_upd.group(1)))
+
+    # 1. 所有 GAS 支援鍵都必須登記在資料字典表
+    undoc_upd = sorted(k for k in gas_upd_keys if f"`{k}`" not in dict_src)
+    assert not undoc_upd, f"以下 GAS updates 鍵未登記於 04_資料字典表.md：{undoc_upd}"
+
+    # 2. app.py 與 routes/*.py 所有 updates 字典鍵都必須存在於 GAS applyUpdatesToRow_
+    bad_keys = {}
+    for fp in [ROOT / "app.py"] + sorted((ROOT / "routes").glob("*.py")):
+        src = fp.read_text(encoding="utf-8")
+        for m in re.finditer(r'"updates"\s*:\s*\{([^}]{1,500})\}', src):
+            ln = src[:m.start()].count("\n") + 1
+            for km in re.finditer(r'"([a-zA-Z0-9_]+)"\s*:', m.group(1)):
+                k = km.group(1)
+                if k not in gas_upd_keys:
+                    bad_keys.setdefault(k, []).append(f"{fp.relative_to(ROOT)}:{ln}")
+        for m in re.finditer(r'updates\[\s*"([a-zA-Z0-9_]+)"\s*\]', src):
+            k = m.group(1)
+            if k not in gas_upd_keys:
+                ln = src[:m.start()].count("\n") + 1
+                bad_keys.setdefault(k, []).append(f"{fp.relative_to(ROOT)}:{ln}")
+    assert not bad_keys, f"偵測到 GAS applyUpdatesToRow_ 不支援的 updates 鍵：{bad_keys}"
+
+
+def test_guard_frontend_and_extension_api_routes_exist():
+    """守門：前端 web/index.html、web/js/*.js 與 browser_extension/*.js 呼叫的 /api/* 路徑必須真實存在於 Flask 路由中。"""
+    flask_routes = set()
+    for fp in [ROOT / "app.py"] + sorted((ROOT / "routes").glob("*.py")):
+        src = fp.read_text(encoding="utf-8")
+        for m in re.finditer(r'\.route\(\s*"(/api/[^"]+)"', src):
+            flask_routes.add(re.sub(r"<[^>]+>", "<VAR>", m.group(1)))
+
+    missing = {}
+    js_files = [ROOT / "web" / "index.html"] + sorted((ROOT / "web" / "js").glob("*.js")) + sorted((ROOT / "browser_extension").glob("*.js"))
+    for fp in js_files:
+        src = fp.read_text(encoding="utf-8")
+        for m in re.finditer(r'["\'`](/api/[a-zA-Z0-9_/\-\$\{\}]+)', src):
+            raw = m.group(1).split("?")[0].rstrip("/")
+            # 過濾尾端附帶動態 query 範本字串如 /api/fx/bot_jpy${force ? ...}
+            raw = re.sub(r"\$\{[^}]*$", "", raw)
+            norm = re.sub(r"\$\{[^}]+\}", "<VAR>", raw)
+            if norm in flask_routes:
+                continue
+            if any(norm.startswith(r.split("<VAR>")[0]) and "<VAR>" in r for r in flask_routes):
+                continue
+            missing.setdefault(norm, []).append(fp.name)
+    assert not missing, f"前端／擴充套件呼叫了不存在的 API 路徑：{missing}"
+
+
+def test_guard_data_dictionary_completeness():
+    """守門：所有 SQLite 資料表、GAS 分頁常數、config.json 鍵與 routes/*.py 端點皆必須 100% 登記於 04_資料字典表.md。"""
+    dict_src = (ROOT / "docs" / "architecture" / "04_資料字典表.md").read_text(encoding="utf-8")
+
+    # 1. SQLite 資料表
+    mig_src = (ROOT / "core" / "db" / "migrations.py").read_text(encoding="utf-8")
+    sql_tables = sorted(set(re.findall(r"CREATE TABLE IF NOT EXISTS\s+([a-zA-Z0-9_]+)", mig_src)))
+    miss_sql = [t for t in sql_tables if f"`{t}`" not in dict_src]
+    assert not miss_sql, f"SQLite 資料表未登記於 04_資料字典表.md：{miss_sql}"
+
+    # 2. GAS 工作表常數（含所有公開與隱藏分頁）
+    gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
+    gas_sheets = sorted(set(re.findall(r'const SHEET_[A-Z0-9_]+\s*=\s*"([^"]+)"', gas_src)))
+    miss_sheets = [s for s in gas_sheets if f"`{s}`" not in dict_src]
+    assert not miss_sheets, f"GAS 分頁名稱未與 04_資料字典表.md 一致：{miss_sheets}"
+
+    # 3. config.json 全部頂層鍵
+    miss_cfg = [k for k in sorted(cfg_mod.DEFAULT_CONFIG.keys()) if f"`{k}`" not in dict_src]
+    assert not miss_cfg, f"config.json 鍵名未登記於 04_資料字典表.md：{miss_cfg}"
+
+    # 4. routes/*.py 全部 REST 端點
+    miss_routes = []
+    for fp in sorted((ROOT / "routes").glob("*.py")):
+        src = fp.read_text(encoding="utf-8")
+        for m in re.finditer(r'\.route\(\s*"(/api/[^"]+)"', src):
+            path = m.group(1)
+            if path not in dict_src:
+                miss_routes.append(f"{fp.name}: {path}")
+    assert not miss_routes, f"routes/*.py 端點未登記於 04_資料字典表.md：{miss_routes}"
+

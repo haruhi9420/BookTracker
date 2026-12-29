@@ -23,7 +23,7 @@ description: >-
 
 ---
 
-## 八條不可違反的架構紅線（Hard Guardrails）
+## 十條不可違反的架構紅線（Hard Guardrails）
 
 1. **單向依賴、禁止繞道**：
    - 所有雲端寫入一律經由 `core/sync_engine.py`（`CloudWriteGateway`），嚴禁在 `routes/` 或其他 `core/` 模組直呼 `gas.*` 寫入方法（由靜態測試守門）。
@@ -56,13 +56,17 @@ description: >-
      - 修改瀏覽器擴充套件（`browser_extension/*`）→ 必升 `browser_extension/manifest.json` 的 `version`（並同步至 `dist/BookTracker/browser_extension/`，確保設定頁正確亮更新提醒）；
      - 修改雲端腳本（`gas/Code.gs`）→ 必升 `GAS_VERSION` 與 `REQUIRED_GAS_VERSION`；
      - 同步更新對應的版本對齊單元測試，確保 `pytest` 驗收時強制檢查版號一致。
+10. **契約名詞零缺漏與資料字典雙向強制守門（Canonical Contract & Data Dictionary Guard）**：
+    - 凡撰寫跨層呼叫——包含 **Outbox `op` 鍵與操作值**（必用 `"op"`，嚴禁 `"op_type"`）、**書籍 `updates` 英文鍵**（27 鍵對應 `applyUpdatesToRow_`）、**GAS `doPost` `action`**、**SQLite 資料表／欄位**、**Google 試算表公開與隱藏分頁名**、**`config.json` 鍵名**、**前後端／擴充套件 `/api/*` 路由**——**寫程式前必須先查閱 `docs/architecture/04_資料字典表.md` 使用完全一致的標準名詞**，嚴禁憑記憶手寫或自創別名。
+    - **名詞有使用就必須寫入資料字典表**：只要新增或調整任一資料表、欄位、設定鍵、GAS action、Outbox op、隱藏分頁或 REST API 端點，**必須在同一次提交內同步登錄於 `docs/architecture/04_資料字典表.md`**，供後續所有模組與開發者對照。
+    - **自動化強制守門**：所有跨層契約與資料字典完整性均由 `tests/test_architecture_guards.py` 於每次 `pytest` 自動驗證，任何未對應名詞或漏登錄於字典表的項目皆會直接讓測試失敗、禁止進入提交與打包。
 
 ---
 
 ## 標準 6 步開發作業流程
 
 ### 步驟 1：變更前落點與影響評估
-1. 對照 `01_目錄結構圖.md` 與 `03_關係表總表與各目錄關係表.md`，確定本次修改歸屬的 Blueprint、Repository、Rule 或 Scraper。
+1. 對照 `01_目錄結構圖.md`、`03_關係表總表與各目錄關係表.md` 與 `04_資料字典表.md`，確定本次修改歸屬的 Blueprint、Repository、Rule 或 Scraper，並**核對將使用的全部契約名詞（`op`、`updates` 鍵、GAS `action`、分頁名、API 路徑）**；若有新增名詞，同步規劃寫入 `04_資料字典表.md`。
 2. 確認是否涉及（**遵循紅線 #9：凡有改動必升對應元件版號**）：
    - **主程式異動**：必升 `APP_VERSION` 與 `web/index.html` 頁首版號。
    - **SQLite Schema 異動**：須在 `core/db/migrations.py` 新增遞增版本遷移腳本（升級前自動備份舊 DB）。
