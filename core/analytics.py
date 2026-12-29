@@ -899,7 +899,7 @@ def find_similar_series_pairs(
 
 
 def export_sheets_to_xlsx(sheet_state: Dict[str, Any], output_path: Path) -> Path:
-    """將 Google 試算表四大分頁（完整 23 欄獨立架構）匯出為排版美觀的本機 Excel (.xlsx) 離線備份檔。"""
+    """將 Google 試算表五大公開分頁（主書單標準 28 欄＋追蹤系列 10 欄＋同人社團 12 欄）匯出為本機 Excel (.xlsx) 離線備份檔。"""
     import openpyxl
     from openpyxl.styles import Font, PatternFill
 
@@ -911,25 +911,51 @@ def export_sheets_to_xlsx(sheet_state: Dict[str, Any], output_path: Path) -> Pat
         "已購買", "書名", "集數", "版本", "作者", "出版社", "出版日", "定價", "優惠價",
         "書店來源", "連結", "加入日期", "備註",
         "載體類型", "閱讀進度", "個人評分", "書櫃位置", "書況", "借閱狀態", "社團",
-        "ISBN", "辨識鍵", "系統ID", "系列名", "簽名書", "完結",
+        "ISBN", "辨識鍵", "系統ID", "系列名", "簽名書", "完結", "繪師", "作品群組",
     ]
     pur_headers = [
         "購買日期", "書名", "集數", "版本", "作者", "出版社", "出版日", "定價", "優惠價",
         "書店來源", "連結", "加入日期", "備註",
         "載體類型", "閱讀進度", "個人評分", "書櫃位置", "書況", "借閱狀態", "社團",
-        "ISBN", "辨識鍵", "系統ID", "系列名", "簽名書", "完結",
+        "ISBN", "辨識鍵", "系統ID", "系列名", "簽名書", "完結", "繪師", "作品群組",
     ]
+    tracked_headers = [
+        "啟用追蹤", "系列名", "目前最高集數", "追蹤來源",
+        "待買冊數", "已買冊數", "最新更新日", "備註", "已合併舊名稱", "作品群組",
+    ]
+    doujin_headers = [
+        "啟用新刊通知", "社團名稱", "關聯繪師／作者",
+        "Melonbooks ID", "虎之穴 ID", "簽名本關注",
+        "Pixiv", "X(Twitter)", "官網", "備註", "最後巡檢時間", "社團ID",
+    ]
+
+    doujin_rows = []
+    for c in (sheet_state.get("doujin_circles") or []):
+        if not isinstance(c, dict):
+            continue
+        auths = c.get("authors")
+        auth_str = " / ".join(str(x) for x in auths) if isinstance(auths, list) else str(c.get("關聯繪師／作者") or auths or "")
+        doujin_rows.append({
+            "啟用新刊通知": bool(c.get("notify_new_releases", c.get("啟用新刊通知", False))),
+            "社團名稱": str(c.get("circle_name") or c.get("社團名稱") or ""),
+            "關聯繪師／作者": auth_str,
+            "Melonbooks ID": str(c.get("melon_circle_id") or c.get("Melonbooks ID") or ""),
+            "虎之穴 ID": str(c.get("tora_circle_id") or c.get("虎之穴 ID") or ""),
+            "簽名本關注": bool(c.get("watch_signature", c.get("簽名本關注", True))),
+            "Pixiv": str(c.get("pixiv_url") or c.get("Pixiv") or ""),
+            "X(Twitter)": str(c.get("twitter_url") or c.get("X(Twitter)") or ""),
+            "官網": str(c.get("site_url") or c.get("官網") or ""),
+            "備註": str(c.get("note") or c.get("備註") or ""),
+            "最後巡檢時間": str(c.get("last_crawled_at") or c.get("最後巡檢時間") or ""),
+            "社團ID": str(c.get("id") or c.get("circle_id") or c.get("社團ID") or ""),
+        })
 
     specs = [
         ("待購買清單", sheet_state.get("wishlist") or [], wl_headers, "1E3A8A"),
         ("電子書待購買清單", sheet_state.get("ebook_wishlist") or [], wl_headers, "0F766E"),
         ("已購買清單(新)", sheet_state.get("purchased") or [], pur_headers, "14532D"),
-        (
-            "追蹤系列",
-            sheet_state.get("tracked") or [],
-            ["啟用追蹤", "系列名", "目前最高集數", "追蹤來源", "待買冊數", "已買冊數", "最新更新日", "備註", "已合併舊名稱"],
-            "4C1D95",
-        ),
+        ("追蹤系列", sheet_state.get("tracked") or [], tracked_headers, "4C1D95"),
+        ("同人社團", doujin_rows, doujin_headers, "831843"),
     ]
 
     header_font = Font(bold=True, color="FFFFFF")
@@ -974,12 +1000,20 @@ def export_sheets_to_xlsx(sheet_state: Dict[str, Any], output_path: Path) -> Pat
     return output_path
 
 
-_SHARE_EXCLUDE_TOP = {"config.json", "config.json.bak", "config.json.tmp", "data", "logs", "exports"}
+_SHARE_EXCLUDE_TOP = {
+    "config.json",
+    "config.json.bak",
+    "config.json.tmp",
+    "config.legacy.json",
+    "data",
+    "logs",
+    "exports",
+}
 
 
 def build_clean_share_zip(app_root: Path, output_zip: Path) -> Dict[str, Any]:
     """
-    打包「可安全分享給親友的乾淨 .zip 壓縮檔」，嚴格排除 config.json、data/、logs/、exports/ 與快取檔。
+    打包「可安全分享給親友的乾淨 .zip 壓縮檔」，嚴格排除 config.json、config.legacy.json、data/（含私密圖庫）、logs/、exports/ 與快取檔。
     """
     output_zip.parent.mkdir(parents=True, exist_ok=True)
     file_count = 0
@@ -988,7 +1022,12 @@ def build_clean_share_zip(app_root: Path, output_zip: Path) -> Dict[str, Any]:
     with zipfile.ZipFile(output_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for entry in sorted(app_root.iterdir()):
             name = entry.name
-            if name in _SHARE_EXCLUDE_TOP or name.endswith(".zip") or name == "__pycache__":
+            if (
+                name in _SHARE_EXCLUDE_TOP
+                or name.endswith((".zip", ".bak", ".tmp", ".legacy.json"))
+                or name.startswith("config.json.")
+                or name == "__pycache__"
+            ):
                 excluded_seen.append(name)
                 continue
             if entry.is_file():

@@ -60,6 +60,7 @@ description: >-
     - 凡撰寫跨層呼叫——包含 **Outbox `op` 鍵與操作值**（必用 `"op"`，嚴禁 `"op_type"`）、**書籍 `updates` 英文鍵**（27 鍵對應 `applyUpdatesToRow_`）、**GAS `doPost` `action`**、**SQLite 資料表／欄位**、**Google 試算表公開與隱藏分頁名**、**`config.json` 鍵名**、**前後端／擴充套件 `/api/*` 路由**——**寫程式前必須先查閱 `docs/architecture/04_資料字典表.md` 使用完全一致的標準名詞**，嚴禁憑記憶手寫或自創別名。
     - **名詞有使用就必須寫入資料字典表**：只要新增或調整任一資料表、欄位、設定鍵、GAS action、Outbox op、隱藏分頁或 REST API 端點，**必須在同一次提交內同步登錄於 `docs/architecture/04_資料字典表.md`**，供後續所有模組與開發者對照。
     - **自動化強制守門**：所有跨層契約與資料字典完整性均由 `tests/test_architecture_guards.py` 於每次 `pytest` 自動驗證，任何未對應名詞或漏登錄於字典表的項目皆會直接讓測試失敗、禁止進入提交與打包。
+    - **7 大變動連動節點全檢核（Ripple-Effect Matrix）**：修改任何功能、欄位、資料表、寫入路由、匯入入口、隱私資料、外掛套件或前端 UI 區塊時，必須逐項核對 `docs/architecture/03_關係表總表與各目錄關係表.md` 的〈全系統 7 大變動連動節點矩陣〉（包含 Excel 匯出欄位、乾淨分享包排除、`_SHEET_MUTATING_PATHS` 版本閘門、Tombstone 墓碑查重與 `.quick-jump-bar` 快速導航連動），嚴禁只改單點遺漏連動！
 
 ---
 

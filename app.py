@@ -143,7 +143,7 @@ from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible, is_gas_
 from core.tray import start_system_tray
 from routes import register_blueprints
 
-APP_VERSION = "4.15.1"
+APP_VERSION = "4.15.2"
 # 嚴格所需最新雲端 GAS 版號（獨立於 APP_VERSION：僅在 gas/Code.gs 實際有改動時才進版；
 # 兩端各自維持最新代號即可安全放行，不強迫未改 Code.gs 時也要同版號重貼！）
 REQUIRED_GAS_VERSION = "4.15.0"
@@ -227,6 +227,9 @@ def create_app() -> Flask:
         "/api/books/affix/commit_strip",
         "/api/beta/photo/confirm",
         "/api/config/cloud_backup",
+        "/api/series/merge_dual",
+        "/api/series/group",
+        "/api/series/decide",
     }
 
     def _get_known_cloud_gas_version(live_probe: bool = False) -> str:
@@ -249,7 +252,8 @@ def create_app() -> Flask:
 
     @app.before_request
     def _enforce_strict_gas_version_gate():
-        if request.method != "POST" or request.path not in _SHEET_MUTATING_PATHS:
+        is_mutating_series_del = (request.method == "DELETE" and request.path.startswith("/api/series/group/"))
+        if not is_mutating_series_del and (request.method != "POST" or request.path not in _SHEET_MUTATING_PATHS):
             return None
         # 唯讀預覽／測試模式不攔截
         body_peek = request.get_json(silent=True) or {}
@@ -3264,6 +3268,27 @@ def create_app() -> Flask:
                     pass
             index = _build_index_for_cfg(cfg_cur, state, legacy_now)
             checked = check_submit_conflicts(selected, index)
+            # v4.15.2：同步檢核雙版本合併防重墓碑（source_links），若安全書單中命中已合併來源立即標記衝突
+            try:
+                from core.db.repositories.source_links_repo import SourceLinksRepository
+                tomb_repo = SourceLinksRepository()
+                still_safe = []
+                for sb in checked.get("safe_books") or []:
+                    hit_lk = tomb_repo.find_match_for_book(sb)
+                    if hit_lk and hit_lk.get("is_tombstone"):
+                        checked["conflicts"].append({
+                            "title": sb.get("title") or "",
+                            "isbn": sb.get("isbn") or "",
+                            "status": "purchased",
+                            "match_type": "tombstone",
+                            "reason": f"🪦 已於雙版本合併吸收至主書（系統ID：{hit_lk.get('record_id')}），自動防重複收錄",
+                            "book": sb,
+                        })
+                    else:
+                        still_safe.append(sb)
+                checked["safe_books"] = still_safe
+            except Exception:
+                pass
             if checked["conflicts"]:
                 c_titles = "、".join(c.get("title", "")[:24] for c in checked["conflicts"][:5])
                 logger.warn(

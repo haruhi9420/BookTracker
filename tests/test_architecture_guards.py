@@ -135,7 +135,7 @@ def test_guard_routes_no_direct_gas_sheet_mutations():
 
 
 def test_guard_all_component_versions_aligned():
-    assert app_mod.APP_VERSION == "4.15.1"
+    assert app_mod.APP_VERSION == "4.15.2"
     assert app_mod.REQUIRED_GAS_VERSION == "4.15.0"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
@@ -340,4 +340,101 @@ def test_guard_data_dictionary_completeness():
             if path not in dict_src:
                 miss_routes.append(f"{fp.name}: {path}")
     assert not miss_routes, f"routes/*.py 端點未登記於 04_資料字典表.md：{miss_routes}"
+
+
+# ==================== 7 大變動連動節點自動化守門（Ripple-Effect Guards） ====================
+
+def test_guard_share_zip_excludes_all_secrets_and_legacy_config(tmp_path):
+    """節點 B/E 守門：乾淨分享包嚴格排除 config.json、config.legacy.json、data/（含私密圖庫）、logs/ 與 exports/。"""
+    import zipfile
+    from core.analytics import build_clean_share_zip
+
+    fake_root = tmp_path / "app"
+    fake_root.mkdir()
+    (fake_root / "README.md").write_text("demo", encoding="utf-8")
+    (fake_root / "config.json").write_text('{"gas_token":"secret"}', encoding="utf-8")
+    (fake_root / "config.legacy.json").write_text('{"gas_token":"old_secret"}', encoding="utf-8")
+    (fake_root / "config.json.bak").write_text('{"gas_token":"bak"}', encoding="utf-8")
+    (fake_root / "data" / "media" / "collection_private").mkdir(parents=True)
+    (fake_root / "data" / "media" / "collection_private" / "priv.webp").write_bytes(b"secret")
+    (fake_root / "logs").mkdir()
+    (fake_root / "logs" / "activity.log").write_text("log", encoding="utf-8")
+
+    out_zip = tmp_path / "share.zip"
+    build_clean_share_zip(fake_root, out_zip)
+    with zipfile.ZipFile(out_zip, "r") as zf:
+        names = zf.namelist()
+    assert any(n.endswith("README.md") for n in names)
+    for forbidden in ("config.json", "config.legacy.json", "config.json.bak", "collection_private", "activity.log"):
+        assert not any(forbidden in n for n in names), f"乾淨分享包外洩敏感檔：{forbidden} in {names}"
+
+
+def test_guard_excel_export_headers_match_gas_28_cols(tmp_path):
+    """節點 A 守門：離線 Excel 匯出之主書單／追蹤系列／同人社團表頭必須與 gas/Code.gs 100% 一致。"""
+    import openpyxl
+    from core.analytics import export_sheets_to_xlsx
+
+    gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
+
+    def _extract_js_arr(const_name: str) -> list[str]:
+        m = re.search(rf"const {const_name}\s*=\s*\[([\s\S]*?)\];", gas_src)
+        assert m, f"找不到 {const_name}"
+        return re.findall(r'"([^"]+)"', m.group(1))
+
+    gas_wl = _extract_js_arr("WISHLIST_HEADERS")
+    gas_pur = _extract_js_arr("PURCHASED_HEADERS")
+    gas_trk = _extract_js_arr("TRACKED_HEADERS")
+    gas_dj = _extract_js_arr("DOUJIN_CIRCLES_HEADERS")
+
+    out_xlsx = tmp_path / "export.xlsx"
+    export_sheets_to_xlsx(
+        {"wishlist": [], "ebook_wishlist": [], "purchased": [], "tracked": [], "doujin_circles": []},
+        out_xlsx,
+    )
+    wb = openpyxl.load_workbook(out_xlsx)
+    assert [c.value for c in wb["待購買清單"][1]] == gas_wl
+    assert [c.value for c in wb["電子書待購買清單"][1]] == gas_wl
+    assert [c.value for c in wb["已購買清單(新)"][1]] == gas_pur
+    assert [c.value for c in wb["追蹤系列"][1]] == gas_trk
+    assert [c.value for c in wb["同人社團"][1]] == gas_dj
+
+
+def test_guard_mutating_routes_in_version_gate():
+    """節點 C 守門：所有會寫入雲端試算表的系列關係中心路由皆必須納入 _SHEET_MUTATING_PATHS。"""
+    app_src = (ROOT / "app.py").read_text(encoding="utf-8")
+    for path in ("/api/series/merge_dual", "/api/series/group", "/api/series/decide"):
+        assert f'"{path}"' in app_src, f"雲端寫入路由 {path} 未納入 _SHEET_MUTATING_PATHS 安全閘門！"
+
+
+def test_guard_quick_jump_bars_cover_all_cards():
+    """節點 G 守門：#tab-settings 與 #tab-stats 的所有靜態與動態主卡片必有對應 .quick-jump-bar 快跳按鈕，且不指向空 ID。"""
+    html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    js_all = "\n".join(p.read_text(encoding="utf-8") for p in sorted((ROOT / "web" / "js").glob("*.js")))
+
+    for tab_id in ("tab-settings", "tab-stats"):
+        m_sec = re.search(rf'<section id="{tab_id}"[^>]*>([\s\S]*?)</section>', html)
+        assert m_sec, f"找不到 <section id='{tab_id}'>"
+        sec_html = m_sec.group(1)
+
+        # 擷取所有 quick-jump 目標 ID
+        jump_ids = re.findall(r"jumpToSec\('([^']+)'\)", sec_html)
+        assert jump_ids, f"{tab_id} 缺少 quick-jump-bar 按鈕"
+
+        # 擷取此分頁內靜態 <div class="card" id="...">（排除非卡片表單元素）
+        static_card_ids = re.findall(r'<div[^>]*class="[^"]*\bcard\b[^"]*"[^>]*id="([^"]+)"|<div[^>]*id="([^"]+)"[^>]*class="[^"]*\bcard\b[^"]*"', sec_html)
+        all_card_ids = {a or b for a, b in static_card_ids if (a or b)}
+
+        # 擷取 web/js/*.js 動態掛載至此 tab 的主卡片 ID
+        for m_js in re.finditer(rf'getElementById\("{tab_id}"\)[\s\S]{{0,350}}?card\.id\s*=\s*"([^"]+)"', js_all):
+            all_card_ids.add(m_js.group(1))
+
+        # 每個 jump ID 都必須對應到實際存在的靜態或動態元素 ID
+        all_dom_ids = set(re.findall(r'id="([^"]+)"', sec_html)) | all_card_ids
+        dangling = [jid for jid in jump_ids if jid not in all_dom_ids]
+        assert not dangling, f"{tab_id} 快速導航列指向不存在的元素 ID：{dangling}"
+
+        # 每個主卡片（含動態掛載卡片）都必須在快速導航列有對應快跳鈕
+        uncovered = sorted(cid for cid in all_card_ids if cid not in jump_ids)
+        assert not uncovered, f"{tab_id} 有主卡片未加入快速導航列（.quick-jump-bar）：{uncovered}"
+
 

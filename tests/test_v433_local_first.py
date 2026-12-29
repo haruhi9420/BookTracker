@@ -410,7 +410,7 @@ def test_v434_single_click_unlock_persists_across_all_tabs(tmp_path, monkeypatch
 
 def test_v433_version_sync_and_guards_present():
     """v4.12.4：嚴格檢查主程式、REQUIRED_GAS_VERSION、GAS、擴充套件、前端與預設 3 秒防抖、跨分頁廣播全數對齊。"""
-    assert app_mod.APP_VERSION == "4.15.1"
+    assert app_mod.APP_VERSION == "4.15.2"
     assert app_mod.REQUIRED_GAS_VERSION == "4.15.0"
     assert DEFAULT_CONFIG["local_first"]["debounce_sec"] == 3
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
@@ -421,6 +421,6 @@ def test_v433_version_sync_and_guards_present():
     manifest = json.loads((ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["version"] == "4.15.1"
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert "v4.15.1" in html
+    assert "v4.15.2" in html
     assert 'addEventListener("beforeunload"' in html
     assert "bt_gas_version_unlocked" in html
