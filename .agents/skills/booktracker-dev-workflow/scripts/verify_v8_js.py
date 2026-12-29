@@ -58,6 +58,19 @@ def collect_js_targets() -> dict[str, str]:
             if block.strip():
                 targets[f"web/index.html#script-{idx}"] = block
 
+    # 5. mobile_src/**/*.js（單檔＋合併作用域檢查，確保無重複 let/const 宣告）
+    mobile_dir = BOOKTRACKER_ROOT / "mobile_src"
+    if mobile_dir.exists():
+        combined_parts = []
+        for rel in ("state.js", "views/scan.js", "views/bookshelf.js", "views/wishlist.js", "views/collection.js", "views/more.js"):
+            mp = mobile_dir / rel
+            if mp.exists():
+                src = mp.read_text(encoding="utf-8")
+                targets[f"mobile_src/{rel}"] = src
+                combined_parts.append(src)
+        if combined_parts:
+            targets["mobile_src/<combined>"] = "\n\n".join(combined_parts)
+
     return targets
 
 

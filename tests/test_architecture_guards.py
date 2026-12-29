@@ -135,8 +135,8 @@ def test_guard_routes_no_direct_gas_sheet_mutations():
 
 
 def test_guard_all_component_versions_aligned():
-    assert app_mod.APP_VERSION == "5.0.4"
-    assert app_mod.REQUIRED_GAS_VERSION == "5.0.4"
+    assert app_mod.APP_VERSION == "5.0.5"
+    assert app_mod.REQUIRED_GAS_VERSION == "5.0.5"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     assert f"v{app_mod.APP_VERSION}" in html
@@ -147,6 +147,22 @@ def test_guard_all_component_versions_aligned():
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     assert f'const GAS_VERSION = "{app_mod.REQUIRED_GAS_VERSION}";' in gas_src
     assert re.search(r"const COL_WORK_GROUP\s*=\s*27;", gas_src)
+
+
+def test_guard_mobile_src_synced_with_gas_code_gs():
+    """守門（v5.0.5+）：確保 mobile_src/ 模組原始碼與 gas/Code.gs 編譯結果 100% 同步。"""
+    import importlib.util
+
+    build_script = ROOT / "scripts" / "build_gas.py"
+    assert build_script.exists(), "缺少 scripts/build_gas.py"
+    spec = importlib.util.spec_from_file_location("bt_build_gas", build_script)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(mod)
+
+    gas_text = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
+    rebuilt = mod.render_updated_gas(gas_text)
+    assert rebuilt == gas_text, "gas/Code.gs 與 mobile_src/ 不同步，請執行 python scripts/build_gas.py"
 
 
 def test_preflight_books_no_fresh_cloud_nameerror_and_merges_circles(tmp_path, monkeypatch):

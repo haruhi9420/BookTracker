@@ -1,0 +1,338 @@
+// =========================================================================
+// BookTracker Mobile v5.0.5 — views/collection.js
+// 全新「✨ 收藏」分頁：
+//   1. 👤 創作人關聯（商業書／同人誌／社團／公開與解鎖後私密簽名聚合）
+//   2. ✍️ 簽名收藏（2B 精緻文字＋徽章畫廊 + 2A 單創作者自選實拍圖本機快取）
+//   3. 點擊創作者膠囊開啟 Creator Relation Bottom Sheet（openCreatorSheet）
+// =========================================================================
+
+function _normCreatorKeyMob(s) {
+  return String(s || "").trim().toLowerCase().replace(/[\s\u3000・･\-_()（）【】\[\]]+/g, "");
+}
+
+function setMobileColSub(sub) {
+  _colSub = sub || "creators";
+  _colFilter = "all";
+  const bCr = document.getElementById("mcol-sub-creators");
+  const bSg = document.getElementById("mcol-sub-sigs");
+  if (bCr) bCr.classList.toggle("on", _colSub === "creators");
+  if (bSg) bSg.classList.toggle("on", _colSub === "signatures");
+  renderMobileCollection();
+}
+
+function setMobileColFilter(f) {
+  _colFilter = f || "all";
+  renderMobileCollection();
+}
+
+function _getAllVisibleSignaturesMob() {
+  const list = [];
+  (_pubSigsData || []).forEach(function (s) {
+    if (s) list.push(Object.assign({ visibility: "public" }, s));
+  });
+  if (_privUnlocked && Array.isArray(_privSigMem)) {
+    _privSigMem.forEach(function (s) {
+      if (s) list.push(Object.assign({ visibility: "private" }, s));
+    });
+  }
+  return list;
+}
+
+function _buildCreatorIndexMob() {
+  const map = {};
+  const aliasToKey = {};
+
+  function ensureCreator(name) {
+    const clean = String(name || "").trim();
+    if (!clean) return null;
+    const nk = _normCreatorKeyMob(clean);
+    if (!nk) return null;
+    const targetKey = aliasToKey[nk] || nk;
+    if (!map[targetKey]) {
+      map[targetKey] = {
+        key: targetKey, name: clean, roles: [], aliases: [], circles: [],
+        commercial: [], doujin: [], wishlist: [], signatures: []
+      };
+    }
+    aliasToKey[nk] = targetKey;
+    return map[targetKey];
+  }
+
+  (_personsData || []).forEach(function (p) {
+    if (!p || !p.display_name) return;
+    const rec = ensureCreator(p.display_name);
+    if (!rec) return;
+    (p.roles || []).forEach(function (r) { if (r && rec.roles.indexOf(r) < 0) rec.roles.push(r); });
+    (p.aliases || []).forEach(function (al) {
+      const a = String(al || "").trim();
+      if (!a) return;
+      if (rec.aliases.indexOf(a) < 0) rec.aliases.push(a);
+      const ank = _normCreatorKeyMob(a);
+      if (ank) aliasToKey[ank] = rec.key;
+    });
+  });
+
+  (_circlesData || []).forEach(function (c) {
+    if (!c || !c.circle_name) return;
+    const cname = String(c.circle_name).trim();
+    const authors = Array.isArray(c.authors) ? c.authors : splitCreatorNamesMob(c.authors);
+    authors.forEach(function (a) {
+      const rec = ensureCreator(a);
+      if (rec && rec.circles.indexOf(cname) < 0) rec.circles.push(cname);
+    });
+  });
+
+  (_purData || []).forEach(function (b) {
+    if (!b) return;
+    const isDj = classifyMobileCat(b, getBookAttrs(b)) === "doujin" || !!b.circle;
+    const names = splitCreatorNamesMob(b.author).concat(splitCreatorNamesMob(b.illustrator));
+    const seenBook = {};
+    names.forEach(function (nm) {
+      const rec = ensureCreator(nm);
+      if (!rec || seenBook[rec.key]) return;
+      seenBook[rec.key] = true;
+      if (isDj) rec.doujin.push(b);
+      else rec.commercial.push(b);
+      if (b.circle && rec.circles.indexOf(b.circle) < 0) rec.circles.push(b.circle);
+    });
+  });
+
+  (_wlData.physical || []).concat(_wlData.ebook || []).forEach(function (b) {
+    if (!b) return;
+    const names = splitCreatorNamesMob(b.author).concat(splitCreatorNamesMob(b.illustrator));
+    const seenBook = {};
+    names.forEach(function (nm) {
+      const rec = ensureCreator(nm);
+      if (!rec || seenBook[rec.key]) return;
+      seenBook[rec.key] = true;
+      rec.wishlist.push(b);
+    });
+  });
+
+  _getAllVisibleSignaturesMob().forEach(function (s) {
+    const names = splitCreatorNamesMob(s.signer);
+    const seenSig = {};
+    names.forEach(function (nm) {
+      const rec = ensureCreator(nm);
+      if (!rec || seenSig[rec.key]) return;
+      seenSig[rec.key] = true;
+      rec.signatures.push(s);
+    });
+  });
+
+  return { map: map, aliasToKey: aliasToKey };
+}
+
+function toggleSigCreatorPhotoOptIn(signerName) {
+  const nk = _normCreatorKeyMob(signerName);
+  if (!nk) return;
+  if (_sigPhotoOptIn[nk]) {
+    delete _sigPhotoOptIn[nk];
+    showToast("已關閉「" + signerName + "」的實拍圖快取顯示");
+  } else {
+    _sigPhotoOptIn[nk] = true;
+    showToast("📸 已為「" + signerName + "」開啟公開簽名實拍圖快取");
+  }
+  try { localStorage.setItem(SIG_PHOTO_OPTIN_KEY, JSON.stringify(_sigPhotoOptIn)); } catch (_) {}
+  renderMobileCollection();
+}
+
+function _renderSignatureCardMob(s) {
+  const isPriv = s.visibility === "private";
+  const nk = _normCreatorKeyMob(s.signer);
+  const photoOptIn = !isPriv && !!_sigPhotoOptIn[nk];
+  const pubThumb = !isPriv ? String(s.thumb_url || s.photo_url || "").trim() : "";
+
+  const badges = [];
+  if (isPriv) badges.push("<span class='tag' style='background:rgba(217,119,6,.18);color:#d97706;'>🔒 私密</span>");
+  if (s.item_type) badges.push("<span class='tag'>" + esc(s.item_type) + "</span>");
+  if (s.sig_type) badges.push("<span class='tag'>" + esc(s.sig_type) + "</span>");
+  if (s.dedication) badges.push("<span class='tag'>上款：" + esc(s.dedication) + "</span>");
+
+  const meta = [s.acquire_date, s.event_name, s.channel, s.storage_loc, s.condition].filter(Boolean).map(esc).join(" · ");
+  const signerPills = renderCreatorPillsMob(s.signer, "✍️");
+
+  let photoBlock = "";
+  if (!isPriv && pubThumb) {
+    if (photoOptIn) {
+      photoBlock = "<div style='margin-top:8px;'>" +
+        "<img data-sig-src='" + escAttr(pubThumb) + "' referrerpolicy='no-referrer' style='width:100%;max-height:180px;object-fit:contain;border-radius:10px;border:1px solid var(--m-border);' />" +
+        "<div style='text-align:right;margin-top:4px;'><button type='button' class='btn btn-gray btn-sm' onclick=\"toggleSigCreatorPhotoOptIn('" + escAttr(s.signer || "") + "')\">🙈 隱藏實拍圖</button></div></div>";
+    } else {
+      photoBlock = "<div style='margin-top:7px;'><button type='button' class='btn btn-gray btn-sm' onclick=\"toggleSigCreatorPhotoOptIn('" + escAttr(s.signer || "") + "')\">📸 載入此創作者實拍圖</button></div>";
+    }
+  }
+
+  return "<div class='sig-card" + (isPriv ? " priv" : "") + "'>" +
+    "<div style='display:flex;gap:5px;flex-wrap:wrap;margin-bottom:5px;'>" + badges.join("") + "</div>" +
+    "<div style='font-weight:800;font-size:.94rem;word-break:break-word;'>" + esc(s.item_title || "未命名簽名品") + "</div>" +
+    (signerPills ? "<div style='margin-top:5px;display:flex;flex-wrap:wrap;gap:4px;'>" + signerPills + "</div>" : "") +
+    (meta ? "<div class='meta' style='margin-top:5px;'>" + meta + "</div>" : "") +
+    (s.note ? "<div class='meta' style='margin-top:4px;font-style:italic;'>📝 " + esc(s.note) + "</div>" : "") +
+    photoBlock +
+    "</div>";
+}
+
+function renderMobileCollection() {
+  const host = document.getElementById("mcol-list");
+  const chipsEl = document.getElementById("mcol-filter-bar");
+  const sumEl = document.getElementById("mcol-summary");
+  if (!host) return;
+  updatePrivacyUiBadges();
+
+  const kw = String((document.getElementById("mcol-q") || {}).value || "").trim();
+
+  if (_colSub === "creators") {
+    if (chipsEl) {
+      chipsEl.innerHTML = [["all", "全部創作者"], ["signed", "✍️ 有簽名"], ["cross", "🌐 商業＋同人跨界"]].map(function (p) {
+        return "<button type='button' class='chip " + (_colFilter === p[0] ? "on" : "") + "' onclick=\"setMobileColFilter('" + p[0] + "')\">" + p[1] + "</button>";
+      }).join("");
+    }
+
+    const idxObj = _buildCreatorIndexMob();
+    let arr = Object.keys(idxObj.map).map(function (k) { return idxObj.map[k]; });
+    arr = arr.filter(function (c) {
+      if (_colFilter === "signed" && !c.signatures.length) return false;
+      if (_colFilter === "cross" && !(c.commercial.length > 0 && (c.doujin.length > 0 || c.circles.length > 0))) return false;
+      if (kw) {
+        const hay = [c.name].concat(c.aliases, c.circles, c.roles).join(" ");
+        if (!localFuzzyHit(kw, hay, "")) return false;
+      }
+      return true;
+    });
+
+    arr.sort(function (a, b) {
+      const sa = a.signatures.length * 10 + a.commercial.length + a.doujin.length;
+      const sb = b.signatures.length * 10 + b.commercial.length + b.doujin.length;
+      return sb - sa || a.name.localeCompare(b.name, "zh-Hant");
+    });
+
+    if (sumEl) {
+      sumEl.textContent = "共 " + arr.length + " 位創作者" + (_privUnlocked ? "（已合併 " + _privSigMem.length + " 筆私密簽名）" : "（🛡️ 公開模式）");
+    }
+
+    if (!arr.length) {
+      host.innerHTML = "<div class='card meta' style='text-align:center;padding:22px 12px;'>找不到符合條件的創作者紀錄。</div>";
+      return;
+    }
+
+    host.innerHTML = arr.slice(0, 100).map(function (c) {
+      const badges = [];
+      if (c.commercial.length) badges.push("<span class='tag'>📘 商業 " + c.commercial.length + "</span>");
+      if (c.doujin.length) badges.push("<span class='tag'>🎨 同人 " + c.doujin.length + "</span>");
+      if (c.signatures.length) badges.push("<span class='tag'>✍️ 簽名 " + c.signatures.length + "</span>");
+      if (c.wishlist.length) badges.push("<span class='tag'>🛒 待購 " + c.wishlist.length + "</span>");
+
+      return "<div class='card' style='cursor:pointer;' onclick=\"openCreatorSheet('" + escAttr(c.name) + "')\">" +
+        "<div class='row' style='justify-content:space-between;'><strong>👤 " + esc(c.name) + "</strong><span class='meta'>查看詳情 ›</span></div>" +
+        (c.circles.length ? "<div class='meta' style='margin-top:3px;'>🎪 社團：" + esc(c.circles.slice(0, 3).join("、")) + "</div>" : "") +
+        "<div style='display:flex;gap:5px;flex-wrap:wrap;margin-top:7px;'>" + badges.join("") + "</div></div>";
+    }).join("");
+    return;
+  }
+
+  // ✍️ 簽名收藏子頁
+  if (chipsEl) {
+    const fList = [["all", "全部簽名"], ["親筆簽名", "親筆簽名"], ["簽繪", "簽繪"], ["書籍", "書籍"], ["色紙", "色紙"]];
+    if (_privUnlocked) fList.push(["private", "🔒 僅私密"]);
+    chipsEl.innerHTML = fList.map(function (p) {
+      return "<button type='button' class='chip " + (_colFilter === p[0] ? "on" : "") + "' onclick=\"setMobileColFilter('" + escAttr(p[0]) + "')\">" + p[1] + "</button>";
+    }).join("");
+  }
+
+  const sigs = _getAllVisibleSignaturesMob().filter(function (s) {
+    if (_colFilter === "private" && s.visibility !== "private") return false;
+    if (_colFilter !== "all" && _colFilter !== "private") {
+      if (((s.sig_type || "") + " " + (s.item_type || "")).indexOf(_colFilter) < 0) return false;
+    }
+    if (kw) {
+      const hay = [s.item_title, s.signer, s.signer_role, s.event_name, s.channel, s.note, s.dedication].join(" ");
+      if (!localFuzzyHit(kw, hay, "")) return false;
+    }
+    return true;
+  });
+
+  if (sumEl) {
+    sumEl.textContent = "顯示 " + sigs.length + " 筆簽名" + (_privUnlocked ? "（含私密 " + _privSigMem.length + " 筆，僅存記憶體）" : "（🛡️ 公開模式，點右側按鈕可輸入 PIN 解鎖私密）");
+  }
+
+  if (!sigs.length) {
+    host.innerHTML = "<div class='card meta' style='text-align:center;padding:22px 12px;'>" +
+      (_privUnlocked ? "目前沒有符合條件的簽名收藏紀錄。" : "目前沒有公開簽名紀錄；若要查看私密簽名，請點「🛡️ 公開」輸入 PIN 碼解鎖。") + "</div>";
+    return;
+  }
+
+  host.innerHTML = sigs.slice(0, 100).map(function (s) { return _renderSignatureCardMob(s); }).join("");
+  host.querySelectorAll("img[data-sig-src]").forEach(function (imgEl) {
+    const u = imgEl.getAttribute("data-sig-src");
+    if (u) loadCoverIntoImg(imgEl, u);
+  });
+}
+
+function openCreatorSheet(creatorName) {
+  const clean = String(creatorName || "").trim();
+  if (!clean) return;
+  const idxObj = _buildCreatorIndexMob();
+  const nk = _normCreatorKeyMob(clean);
+  const c = idxObj.map[idxObj.aliasToKey[nk] || nk];
+  if (!c) {
+    openSheet("👤 " + clean, "<div class='meta' style='padding:14px 0;text-align:center;'>目前書庫與簽名收藏中查無此創作者的關聯紀錄。</div>");
+    return;
+  }
+
+  let body = "";
+  if (c.roles.length || c.aliases.length || c.circles.length) {
+    body += "<div class='card' style='padding:10px 12px;'>";
+    if (c.roles.length) body += "<div style='margin-bottom:4px;display:flex;gap:4px;flex-wrap:wrap;'>" + c.roles.map(function (r) { return "<span class='tag'>" + esc(r) + "</span>"; }).join("") + "</div>";
+    if (c.aliases.length) body += "<div class='meta'>別名：" + esc(c.aliases.join("、")) + "</div>";
+    if (c.circles.length) body += "<div class='meta' style='margin-top:3px;'>🎪 關聯社團：" + esc(c.circles.join("、")) + "</div>";
+    body += "</div>";
+  }
+
+  body += "<div class='stat-grid' style='margin-bottom:12px;'>" +
+    "<div class='stat-tile'><div class='stat-val'>" + c.commercial.length + "</div><div class='stat-lbl'>📘 商業書</div></div>" +
+    "<div class='stat-tile'><div class='stat-val'>" + c.doujin.length + "</div><div class='stat-lbl'>🎨 同人誌</div></div>" +
+    "<div class='stat-tile'><div class='stat-val'>" + c.signatures.length + "</div><div class='stat-lbl'>✍️ 簽名收藏</div></div>" +
+    "</div>";
+
+  if (c.signatures.length) {
+    body += "<div style='font-weight:800;font-size:.82rem;margin:8px 2px;'>✍️ 簽名收藏（" + c.signatures.length + "）</div>";
+    c.signatures.forEach(function (s) { body += _renderSignatureCardMob(s); });
+  } else if (!_privUnlocked && _hasPrivatePin) {
+    body += "<div class='card' style='padding:9px 12px;'><div class='row' style='justify-content:space-between;align-items:center;'>" +
+      "<span class='meta'>尚無公開簽名（可解鎖私密檢查是否收過）</span>" +
+      "<button type='button' class='btn btn-amber btn-sm' onclick='toggleMobilePrivacy()'>🔓 PIN 解鎖</button></div></div>";
+  }
+
+  if (c.commercial.length) {
+    body += "<div style='font-weight:800;font-size:.82rem;margin:8px 2px;'>📘 已購商業書（" + c.commercial.length + "）</div><div class='card' style='padding:8px 12px;'>" +
+      c.commercial.slice(0, 25).map(function (b) {
+        return "<div style='padding:5px 0;border-bottom:1px solid var(--m-border);font-size:.82rem;'>" + esc(formatMobileDisplayTitle(b).text) +
+          (b.publisher ? " <span class='meta'>(" + esc(b.publisher) + ")</span>" : "") + "</div>";
+      }).join("") + "</div>";
+  }
+
+  if (c.doujin.length) {
+    body += "<div style='font-weight:800;font-size:.82rem;margin:8px 2px;'>🎨 已購同人誌（" + c.doujin.length + "）</div><div class='card' style='padding:8px 12px;'>" +
+      c.doujin.slice(0, 25).map(function (b) {
+        return "<div style='padding:5px 0;border-bottom:1px solid var(--m-border);font-size:.82rem;'>" + esc(formatMobileDisplayTitle(b).text) +
+          (b.circle ? " <span class='meta'>[" + esc(b.circle) + "]</span>" : "") + "</div>";
+      }).join("") + "</div>";
+  }
+
+  if (c.wishlist.length) {
+    body += "<div style='font-weight:800;font-size:.82rem;margin:8px 2px;'>🛒 待購清單（" + c.wishlist.length + "）</div><div class='card' style='padding:8px 12px;'>" +
+      c.wishlist.slice(0, 15).map(function (b) {
+        return "<div style='padding:5px 0;border-bottom:1px solid var(--m-border);font-size:.82rem;'>" + esc(formatMobileDisplayTitle(b).text) + "</div>";
+      }).join("") + "</div>";
+  }
+
+  openSheet("👤 " + c.name, body);
+  const sb = document.getElementById("m-sheet-body");
+  if (sb) {
+    sb.querySelectorAll("img[data-sig-src]").forEach(function (imgEl) {
+      const u = imgEl.getAttribute("data-sig-src");
+      if (u) loadCoverIntoImg(imgEl, u);
+    });
+  }
+}

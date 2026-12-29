@@ -1,0 +1,651 @@
+// BookTracker Mobile App v5.0.5 — 核心狀態、離線快取、IndexedDB 縮圖 LRU、私密 PIN 記憶體層與共用元件
+
+const OFFLINE_KEY = "bt_mobile_snap_v5";
+const SHELF_MODE_KEY = "bt_mobile_shelf_mode_v1";
+const DRAWER_SORT_KEY = "bt_mobile_drawer_sort_v1";
+const SIG_PHOTO_OPTIN_KEY = "bt_mob_sig_photo_optin_v1";
+const COV_SHOW_KEY = "bt_mobile_show_covers_v1";
+const CACHE_TTL_MS=30*60*1000;
+
+let _offlineSnap = null;
+let _purData = [];
+let _wlData = { physical: [], ebook: [] };
+let _trackedData = [];
+let _personsData = [];
+let _circlesData = [];
+let _pubSigsData = [];
+let _privSigMem = []; // 嚴格僅存記憶體，絕不寫入 localStorage，關頁或鎖定立即清空
+let _privUnlocked = false;
+let _hasPrivatePin = false;
+
+let _seriesStatuses = {};
+let _bookCatOv = {};
+let _seriesCatOv = {};
+let _customShelfCats = [];
+let _seriesCovOv = {};
+let _djAffixRules = { enabled: true, prefixes: ["【サイン本】", "【当選者用】"], suffixes: [] };
+let _commAffixRules = { enabled: true, prefixes: [], suffixes: [] };
+let _nbSnap = null;
+
+let _mTab = "scan";
+let _isSyncing = false;
+let _showCovers = (localStorage.getItem(COV_SHOW_KEY) !== "0");
+let _mSafeMode = (localStorage.getItem("bt_mobile_safe_blur_v1") === "1");
+let _shelfMode = localStorage.getItem(SHELF_MODE_KEY) || "series";
+let _drawerSort = localStorage.getItem(DRAWER_SORT_KEY) || "asc";
+let _purKind = "all";
+let _mShelfCat = "all";
+let _purLimit = 90;
+let _wlKind = "physical";
+let _wlRelMode = "released";
+let _basketMap = {};
+let _colSub = "creators";
+let _colFilter = "all";
+let _moreSub = "cal";
+let _sigPhotoOptIn = {};
+try { _sigPhotoOptIn = JSON.parse(localStorage.getItem(SIG_PHOTO_OPTIN_KEY) || "{}") || {}; } catch (_) {}
+
+// ==================== 共用工具 ====================
+function esc(s) {
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+function escAttr(s) {
+  return esc(s);
+}
+
+function setStatus(msg, kind) {
+  const el = document.getElementById("scan-msg");
+  if (!el) return;
+  el.textContent = String(msg || "");
+  el.style.color = kind === "err" ? "#ef4444" : (kind === "ok" ? "#16a34a" : "var(--m-link)");
+}
+
+function fmtDualCurrencyMob(sumNtd,sumJpy) {
+  const parts = [];
+  if (sumNtd > 0) parts.push("NT$" + Math.round(sumNtd).toLocaleString("zh-TW"));
+  if (sumJpy > 0) parts.push("¥" + Math.round(sumJpy).toLocaleString("zh-TW"));
+  return parts.length ? parts.join(" + ") : "NT$0";
+}
+
+function loadOfflineCache() {
+  try {
+    const raw = localStorage.getItem(OFFLINE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") {
+        delete parsed.signatures_private;
+        applySnapToMem(parsed);
+        updateOfflineBar();
+      }
+    }
+  } catch (_) {}
+}
+
+function _mTodayStr() {
+  const d = new Date();
+  return d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) + "-" + ("0" + d.getDate()).slice(-2);
+}
+
+function _normFuzzy(s) {
+  return String(s || "").normalize("NFKC").toLowerCase()
+    .replace(/[\s\u3000\-_:：～~・．.、，,！!？?（）()\[\]【】〈〉《》「」『』\/\\]+/g, "");
+}
+
+function showToast(msg, isErr) {
+  const el = document.getElementById("m-toast");
+  if (!el) return;
+  el.textContent = String(msg || "");
+  el.className = "m-toast show" + (isErr ? " err" : "");
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(function () { el.className = "m-toast"; }, isErr ? 3600 : 2400);
+}
+
+function openSheet(title, bodyHtml) {
+  const t = document.getElementById("m-sheet-title");
+  const b = document.getElementById("m-sheet-body");
+  const m = document.getElementById("m-sheet-mask");
+  if (t) t.textContent = String(title || "詳情");
+  if (b) b.innerHTML = bodyHtml || "";
+  if (m) m.classList.add("open");
+}
+
+function closeSheet() {
+  const m = document.getElementById("m-sheet-mask");
+  if (m) m.classList.remove("open");
+}
+
+function splitCreatorNamesMob(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return [];
+  return s.split(/[,，、\/／\n;；|｜]+/).map(function (x) {
+    return x.replace(/^(?:原作|原案|作者|著者|文|著|作畫|漫畫|繪者|繪師|插畫|插圖|圖|角色原案|人設|監修)\s*[:：／/]\s*/i, "").trim();
+  }).filter(Boolean);
+}
+
+function renderCreatorPillsMob(raw, icon) {
+  const parts = splitCreatorNamesMob(raw);
+  if (!parts.length) return "";
+  return parts.map(function (p) {
+    const safe = esc(p).replace(/'/g, "\\'");
+    return "<button type='button' class='creator-pill' onclick=\"event.stopPropagation();openCreatorSheet('" + safe + "')\">" + (icon || "👤") + " " + esc(p) + "</button>";
+  }).join("");
+}
+
+function isJpyBookMob(b) {
+  if (!b) return false;
+  if (String(b.circle || "").trim()) return true;
+  const hay = [b.store, b.url, b.publisher].join(" ").toLowerCase();
+  return /(?:melonbooks|toranoana|メロンブックス|とらのあな|哈密瓜|虎之穴|dlsite|booth\.pm|\.co\.jp\/)/.test(hay);
+}
+
+function fmtMobilePrice(b, val) {
+  const n = Number(String(val || "").replace(/[^\d]/g, ""));
+  if (!n || isNaN(n)) return "";
+  return (isJpyBookMob(b) ? "¥" : "NT$") + n.toLocaleString("zh-TW");
+}
+
+function seriesNameOf(b) {
+  if (!b) return "";
+  if (b.series_name) return String(b.series_name).trim();
+  let s = String(b.title || "").trim();
+  s = s.replace(/[\(\[（【][^)\]）】]*(?:限定|特裝|首刷|附錄|完結|END|完|全|\d+)[^)\]）】]*[\)\]）】]/gi, "");
+  s = s.replace(/\s*(?:第?\s*\d+(?:\.\d+)?\s*[集冊卷話]?)\s*$/g, "");
+  return s.trim() || String(b.title || "").trim();
+}
+
+function parseVolNumStrict(b) {
+  const raw = String((b && (b.volume || b.title)) || "");
+  const m = raw.match(/(?:^|[（(\[\s第])0*(\d{1,3}(?:\.\d+)?)(?:\s*[集冊卷話）)\]]|$)/);
+  return m ? parseFloat(m[1]) : 0;
+}
+
+function isMobileSignedBook(b) {
+  const s = String((b && b.signed_book) || "").trim();
+  return s === "是" || s.toLowerCase() === "true" || /サイン本|直筆サイン|簽名/.test(String((b && b.title) || ""));
+}
+
+function isMobileCompletedBook(b) {
+  const s = String((b && b.completed_book) || "").trim();
+  return s === "是" || s.toLowerCase() === "true";
+}
+
+function _matchAffixPattern(txt, pat, isPrefix) {
+  if (!pat) return null;
+  const escRe = pat.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^\\s【】\\[\\]]*");
+  try {
+    const re = new RegExp(isPrefix ? ("^\\s*" + escRe + "\\s*") : ("\\s*" + escRe + "\\s*$"), "i");
+    return re.test(txt) ? re : null;
+  } catch (_) { return null; }
+}
+
+function formatMobileDisplayTitle(b) {
+  let t = String((b && b.title) || "").trim();
+  const isDj = !!(b && (b.circle || /同人/.test(String(b.edition || ""))));
+  const rules = isDj ? _djAffixRules : _commAffixRules;
+  let isSigned = isMobileSignedBook(b);
+  if (rules && rules.enabled) {
+    (rules.prefixes || []).forEach(function (p) {
+      const re = _matchAffixPattern(t, p, true);
+      if (re) { if (/サイン|簽名/.test(p)) isSigned = true; t = t.replace(re, "").trim(); }
+    });
+    (rules.suffixes || []).forEach(function (p) {
+      const re = _matchAffixPattern(t, p, false);
+      if (re) { if (/サイン|簽名/.test(p)) isSigned = true; t = t.replace(re, "").trim(); }
+    });
+  }
+  return { text: t || String((b && b.title) || ""), isSigned: isSigned };
+}
+
+function getBookAttrs(x) {
+  const mt = String((x && x.media_type) || "").trim();
+  const isDual = (mt === "實體+電子" || mt === "雙版本");
+  const isEbook = isDual || mt === "電子書" || /bookwalker/i.test(String((x && x.store) || ""));
+  const isPhys = isDual || !isEbook;
+  return {
+    isDual: isDual,
+    isEbook: isEbook,
+    isPhys: isPhys,
+    loc: String((x && x.location) || "").trim(),
+    read: String((x && x.read_status) || "").trim(),
+    loan: String((x && x.loan_status) || "").trim(),
+    circle: String((x && x.circle) || "").trim()
+  };
+}
+
+function parseMobileNoteCat(note) {
+  const m = String(note || "").match(/\[分類:([^\[\]\r\n]+)\]/);
+  if (!m) return "";
+  const v = m[1].trim();
+  if (v === "輕小說" || v === "小說") return "novel";
+  if (v === "漫畫") return "manga";
+  if (v === "同人本" || v === "同人") return "doujin";
+  return v;
+}
+
+function applyMobileNoteCat(note, cat) {
+  const cleaned = String(note || "").replace(/\s*\[分類:[^\[\]\r\n]+\]\s*/g, " ").trim();
+  if (!cat) return cleaned;
+  const label = cat === "novel" ? "輕小說" : (cat === "manga" ? "漫畫" : (cat === "doujin" ? "同人本" : cat));
+  return (cleaned ? cleaned + " " : "") + "[分類:" + label + "]";
+}
+
+function formatMobileDoujinTitle(b) {
+  return formatMobileDisplayTitle(b);
+}
+
+function _parseMobCabinetTier(loc) {
+  const s = String(loc || "").trim();
+  const m = s.match(/^([^-－_/／\s]+)[-\s_]*(\d+)?/);
+  return { cabinet: m ? m[1] : (s || "未設定書櫃"), tier: m && m[2] ? parseInt(m[2], 10) : 0 };
+}
+
+function preloadMobileCovers() {
+  const list = (_purData || []).filter(function (b) { return b && b.cover_url; }).slice(0, 40);
+  list.forEach(function (b) { idbGetCover(b.cover_url); });
+  showToast("🖼️ 已預載常用封面快取");
+}
+
+function toggleMobileTheme() {
+  return toggleMobileDarkLight();
+}
+
+function classifyMobileCat(x, t) {
+  const noteCat = parseMobileNoteCat(x && x.note);
+  if (noteCat) return noteCat;
+  const ovk = String(x.record_id || x.book_key || x.title || "");
+  if (ovk && _bookCatOv[ovk]) return _bookCatOv[ovk];
+  const sn = seriesNameOf(x);
+  if (sn && _seriesCatOv[sn]) return _seriesCatOv[sn];
+  if ((t && t.circle) || /同人/i.test(String(x.edition || ""))) return "doujin";
+  if (/輕小說|小說|文庫|novel/i.test([x.title, x.edition, x.note].join(" "))) return "novel";
+  return "manga";
+}
+
+function isMobileSensitive(x, cat) {
+  if (cat === "doujin") return true;
+  return /(?:\(限\)|（限）|限制級|R18|R-18|18禁|成人|melonbooks|toranoana|哈密瓜|虎之穴)/i.test([x.title, x.edition, x.note, x.store, x.url].join(" "));
+}
+
+function localFuzzyHit(qRaw, haystack, isbnVal) {
+  const ql = String(qRaw || "").trim();
+  if (!ql) return true;
+  const qd = ql.toLowerCase().replace(/[^0-9x]/g, "");
+  if ((qd.length === 13 || qd.length === 10) && isbnVal) {
+    if (String(isbnVal).toLowerCase().replace(/[^0-9x]/g, "") === qd) return true;
+  }
+  const qn = _normFuzzy(ql);
+  const hn = _normFuzzy(haystack);
+  if (!qn) return true;
+  if (hn.indexOf(qn) >= 0) return true;
+  const toks = ql.toLowerCase().split(/\s+/).filter(Boolean);
+  if (toks.length >= 2) {
+    return toks.every(function (tk) { return hn.indexOf(_normFuzzy(tk)) >= 0; });
+  }
+  return false;
+}
+
+// ==================== IndexedDB 封面與簽名縮圖 LRU 快取 ====================
+const IDB_NAME = "bt_mobile_covers_v2";
+const IDB_STORE = "covers";
+let _idbPromise = null;
+const _memCovCache = {};
+const _inflightCov = {};
+
+function openCovDb() {
+  if (_idbPromise) return _idbPromise;
+  _idbPromise = new Promise(function (resolve) {
+    try {
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = function (ev) {
+        const db = ev.target.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) {
+          db.createObjectStore(IDB_STORE, { keyPath: "k" });
+        }
+      };
+      req.onsuccess = function () { resolve(req.result); };
+      req.onerror = function () { resolve(null); };
+    } catch (_) { resolve(null); }
+  });
+  return _idbPromise;
+}
+
+async function idbGetCover(k) {
+  if (_memCovCache[k]) return _memCovCache[k];
+  const db = await openCovDb();
+  if (!db) return "";
+  return new Promise(function (resolve) {
+    try {
+      const tx = db.transaction(IDB_STORE, "readonly");
+      const r = tx.objectStore(IDB_STORE).get(k);
+      r.onsuccess = function () {
+        const v = r.result && r.result.v;
+        if (v) _memCovCache[k] = v;
+        resolve(v || "");
+      };
+      r.onerror = function () { resolve(""); };
+    } catch (_) { resolve(""); }
+  });
+}
+
+async function idbPutCover(k, dataUrl) {
+  _memCovCache[k] = dataUrl;
+  const db = await openCovDb();
+  if (!db) return;
+  try {
+    const tx = db.transaction(IDB_STORE, "readwrite");
+    tx.objectStore(IDB_STORE).put({ k: k, v: dataUrl, ts: Date.now() });
+  } catch (_) {}
+}
+
+function compressDataUrlCanvas(dataUrl, maxW) {
+  return new Promise(function (resolve) {
+    const img = new Image();
+    img.onload = function () {
+      try {
+        let w = img.width, h = img.height;
+        if (w > maxW) { h = Math.round(h * (maxW / w)); w = maxW; }
+        const cv = document.createElement("canvas");
+        cv.width = w; cv.height = h;
+        cv.getContext("2d").drawImage(img, 0, 0, w, h);
+        const out = cv.toDataURL("image/webp", 0.78);
+        resolve(out && out.indexOf("data:image/") === 0 ? out : dataUrl);
+      } catch (_) { resolve(dataUrl); }
+    };
+    img.onerror = function () { resolve(dataUrl); };
+    img.src = dataUrl;
+  });
+}
+
+function _compressDataUrlToThumb(dataUrl, maxW) {
+  return compressDataUrlCanvas(dataUrl, maxW || 260);
+}
+
+function _proxyFetchAndCache(imgEl, url, ck) {
+  if (_inflightCov[ck]) return;
+  _inflightCov[ck] = true;
+  google.script.run.withSuccessHandler(function (r) {
+    delete _inflightCov[ck];
+    if (r && r.ok && r.data_url) {
+      compressDataUrlCanvas(r.data_url, 260).then(function (slim) {
+        idbPutCover(ck, slim);
+        imgEl.onerror = null;
+        imgEl.src = slim;
+      });
+    }
+  }).withFailureHandler(function () { delete _inflightCov[ck]; }).mobileProxyCover(url);
+}
+
+function loadCoverIntoImg(imgEl, url, cacheKey) {
+  if (!imgEl || !url) return;
+  const ck = cacheKey || url;
+  idbGetCover(ck).then(function (cached) {
+    if (cached) { imgEl.src = cached; return; }
+    imgEl.referrerPolicy = "no-referrer";
+    imgEl.src = url;
+    imgEl.onerror = function () { _proxyFetchAndCache(imgEl, url, ck); };
+  });
+}
+
+// ==================== 快照同步與主題設定 ====================
+function applySnapToMem(snap) {
+  if (!snap || typeof snap !== "object") return;
+  _offlineSnap = snap;
+  _purData = Array.isArray(snap.purchased) ? snap.purchased : [];
+  _wlData = {
+    physical: Array.isArray(snap.physical) ? snap.physical : [],
+    ebook: Array.isArray(snap.ebook) ? snap.ebook : []
+  };
+  _trackedData = Array.isArray(snap.tracked) ? snap.tracked : [];
+  _personsData = Array.isArray(snap.persons) ? snap.persons : [];
+  _circlesData = Array.isArray(snap.doujin_circles) ? snap.doujin_circles : [];
+  _pubSigsData = Array.isArray(snap.signatures_public) ? snap.signatures_public : [];
+  _hasPrivatePin = !!snap.has_private_pin;
+  _seriesStatuses = snap.series_statuses || {};
+  _bookCatOv = snap.book_category_overrides || {};
+  _seriesCatOv = snap.series_category_overrides || {};
+  _customShelfCats = Array.isArray(snap.custom_shelf_categories) ? snap.custom_shelf_categories : [];
+  _seriesCovOv = snap.series_cover_overrides || {};
+  if (snap.doujin_affix_rules) _djAffixRules = snap.doujin_affix_rules;
+  if (snap.commercial_affix_rules) _commAffixRules = snap.commercial_affix_rules;
+  _nbSnap = snap.newbooks_snap || null;
+}
+
+function saveOfflineSnap(snap) {
+  if (!snap) return;
+  snap.synced_ts = Date.now();
+  // 雙重保險：確保任何私密簽名絕不會被存進 localStorage
+  delete snap.signatures_private;
+  applySnapToMem(snap);
+  try { localStorage.setItem(OFFLINE_KEY, JSON.stringify(snap)); } catch (_) {}
+  updateOfflineBar();
+}
+
+function persistMemSnap(newRev) {
+  if (!_offlineSnap) return;
+  _offlineSnap.purchased = _purData;
+  _offlineSnap.physical = _wlData.physical;
+  _offlineSnap.ebook = _wlData.ebook;
+  if (newRev) _offlineSnap.revision = newRev;
+  saveOfflineSnap(_offlineSnap);
+}
+
+function updateOfflineBar(customMsg) {
+  const dot = document.getElementById("m-sync-dot");
+  const bar = document.getElementById("m-offline-bar");
+  if (dot) {
+    dot.className = "m-sync-dot" + (_isSyncing ? " busy" : (!navigator.onLine ? " off" : ""));
+  }
+  if (bar) {
+    if (customMsg) { bar.textContent = customMsg; return; }
+    if (!_offlineSnap) { bar.textContent = "尚未同步書單"; return; }
+    bar.textContent = "已購 " + _purData.length + "・待購 " + (_wlData.physical.length + _wlData.ebook.length) + "・v#" + (_offlineSnap.revision || 1);
+  }
+}
+
+function syncOfflineCache(forceFull, onDone, showNotify) {
+  if (_isSyncing) return;
+  _isSyncing = true;
+  updateOfflineBar("⏳ 同步雲端中...");
+  const localRev = (_offlineSnap && _offlineSnap.revision) ? _offlineSnap.revision : 0;
+  google.script.run.withSuccessHandler(function (r) {
+    _isSyncing = false;
+    if (r && r.ok && r.unchanged) {
+      if (_offlineSnap) {
+        _offlineSnap.synced_ts = Date.now();
+        try { localStorage.setItem(OFFLINE_KEY, JSON.stringify(_offlineSnap)); } catch (_) {}
+      }
+      updateOfflineBar();
+      if (typeof onDone === "function") onDone(true);
+      if (showNotify) showToast("✅ 雲端無新變動（v#" + (r.revision || localRev) + "），沿用離線快取！");
+      return;
+    }
+    if (r && r.ok) {
+      saveOfflineSnap(r);
+      if (_mTab === "pur") renderMobilePurchased();
+      if (_mTab === "wl") renderMobileWishlists();
+      if (_mTab === "col") renderMobileCollection();
+      if (_mTab === "more") renderMobileMore();
+      if (typeof onDone === "function") onDone(true);
+      if (showNotify) showToast("✅ 已同步書單（已購 " + _purData.length + "・公開簽名 " + _pubSigsData.length + "）");
+    } else {
+      updateOfflineBar("⚠️ 同步失敗");
+      if (typeof onDone === "function") onDone(false);
+    }
+  }).withFailureHandler(function () {
+    _isSyncing = false;
+    updateOfflineBar(_offlineSnap ? "✈️ 離線快查模式" : "❌ 連線失敗");
+    if (typeof onDone === "function") onDone(false);
+  }).mobileCheckAndSync(localRev, !!forceFull);
+}
+
+// ==================== 1B 隱私開關（PIN 即時解鎖私密簽名，絕不落盤） ====================
+function updatePrivacyUiBadges() {
+  const txt = _privUnlocked ? ("🔒 私密(" + _privSigMem.length + ")") : "🛡️ 公開";
+  const topBtn = document.getElementById("m-priv-pill");
+  if (topBtn) {
+    topBtn.textContent = txt;
+    topBtn.className = "m-icon-btn" + (_privUnlocked ? " priv-on" : "");
+  }
+  const colBtn = document.getElementById("mcol-priv-btn");
+  if (colBtn) {
+    colBtn.textContent = txt;
+    colBtn.className = "btn btn-sm " + (_privUnlocked ? "btn-amber" : "btn-gray");
+  }
+}
+
+function lockMobilePrivacy(silent) {
+  _privUnlocked = false;
+  _privSigMem = [];
+  updatePrivacyUiBadges();
+  if (_mTab === "col") renderMobileCollection();
+  if (!silent) showToast("🛡️ 已切回公開展示模式並清空私密記憶體");
+}
+
+function toggleMobilePrivacy() {
+  if (_privUnlocked) {
+    lockMobilePrivacy(false);
+    return;
+  }
+  openPrivacyPinSheet();
+}
+
+function openPrivacyPinSheet() {
+  if (!_hasPrivatePin) {
+    openSheet("🔐 首次設定私密查詢 PIN 碼",
+      "<p class='meta' style='margin-top:0;'>為了確保在外使用時他人無法誤看「🔒 不可公開」簽名，請設定一組 <strong>4～8 位 PIN 碼</strong>（雲端僅存 SHA-256 雜湊，且私密簽名絕不寫入手機快取，關頁即清）。</p>" +
+      "<label class='flbl'>設定新 PIN 碼（4～8 位數字或英數）</label>" +
+      "<input id='m-pin-new' type='password' inputmode='numeric' maxlength='8' placeholder='例如 4～6 位數字' />" +
+      "<label class='flbl'>再次輸入確認</label>" +
+      "<input id='m-pin-confirm' type='password' inputmode='numeric' maxlength='8' placeholder='再輸入一次' />" +
+      "<button type='button' class='btn btn-pri' style='width:100%;' onclick='submitSetPrivatePin(false)'>🔐 建立 PIN 碼並解鎖本次查詢</button>"
+    );
+    return;
+  }
+  openSheet("🔒 輸入 PIN 碼檢視私密簽名",
+    "<p class='meta' style='margin-top:0;'>解鎖後僅暫存於本次頁面記憶體（不寫入快取），隨時可點頂部開關一鍵切回「🛡️ 公開」模式。</p>" +
+    "<label class='flbl'>私密查詢 PIN 碼</label>" +
+    "<input id='m-pin-input' type='password' inputmode='numeric' maxlength='8' placeholder='輸入 4～8 位 PIN 碼' onkeydown=\"if(event.key==='Enter')submitUnlockPrivatePin()\" />" +
+    "<button type='button' id='btn-pin-unlock' class='btn btn-amber' style='width:100%;' onclick='submitUnlockPrivatePin()'>🔓 驗證並載入私密簽名</button>"
+  );
+  setTimeout(function () { const el = document.getElementById("m-pin-input"); if (el) el.focus(); }, 60);
+}
+
+function submitSetPrivatePin(isChange) {
+  const cur = isChange ? String((document.getElementById("m-pin-cur") && document.getElementById("m-pin-cur").value) || "").trim() : "";
+  const p1 = String((document.getElementById("m-pin-new") && document.getElementById("m-pin-new").value) || "").trim();
+  const p2 = String((document.getElementById("m-pin-confirm") && document.getElementById("m-pin-confirm").value) || "").trim();
+  if (p1.length < 4 || p1.length > 8) return showToast("PIN 碼須為 4～8 位", true);
+  if (p1 !== p2) return showToast("兩次輸入的 PIN 碼不一致", true);
+  google.script.run.withSuccessHandler(function (r) {
+    if (r && r.ok) {
+      _hasPrivatePin = true;
+      if (_offlineSnap) { _offlineSnap.has_private_pin = true; try { localStorage.setItem(OFFLINE_KEY, JSON.stringify(_offlineSnap)); } catch (_) {} }
+      showToast("✅ PIN 碼設定完成，正在解鎖私密簽名...");
+      _fetchPrivateWithPin(p1);
+    } else {
+      showToast((r && r.error) || "設定失敗", true);
+    }
+  }).withFailureHandler(function (e) { showToast("設定失敗：" + e, true); }).mobileSetPrivatePin(p1, cur);
+}
+
+function submitUnlockPrivatePin() {
+  const pin = String((document.getElementById("m-pin-input") && document.getElementById("m-pin-input").value) || "").trim();
+  if (!pin) return showToast("請輸入 PIN 碼", true);
+  const btn = document.getElementById("btn-pin-unlock");
+  if (btn) { btn.disabled = true; btn.textContent = "⏳ 驗證中..."; }
+  _fetchPrivateWithPin(pin, function () {
+    if (btn) { btn.disabled = false; btn.textContent = "🔓 驗證並載入私密簽名"; }
+  });
+}
+
+function _fetchPrivateWithPin(pin, onFinally) {
+  google.script.run.withSuccessHandler(function (r) {
+    if (typeof onFinally === "function") onFinally();
+    if (r && r.ok) {
+      _privSigMem = Array.isArray(r.items) ? r.items : [];
+      _privUnlocked = true;
+      updatePrivacyUiBadges();
+      closeSheet();
+      if (_mTab === "col") renderMobileCollection();
+      showToast("🔓 已載入 " + _privSigMem.length + " 筆私密簽名（僅暫存本次記憶體）");
+    } else if (r && r.needs_setup) {
+      _hasPrivatePin = false;
+      openPrivacyPinSheet();
+    } else {
+      showToast((r && r.error) || "PIN 碼驗證失敗", true);
+    }
+  }).withFailureHandler(function (e) {
+    if (typeof onFinally === "function") onFinally();
+    showToast("驗證失敗：" + e, true);
+  }).mobileFetchPrivateSignatures(pin);
+}
+
+// ==================== 分頁切換與設定抽屜 ====================
+function switchMobileTab(t) {
+  _mTab = t;
+  ["pur", "scan", "wl", "col", "more"].forEach(function (k) {
+    const b = document.getElementById("mtab-" + k);
+    const p = document.getElementById("mpanel-" + k);
+    if (b) b.className = "bnav-btn" + (t === k ? " on" : "");
+    if (p) p.style.display = (t === k ? "block" : "none");
+  });
+  updateBasketBar();
+  if (t === "pur") renderMobilePurchased();
+  if (t === "wl") renderMobileWishlists();
+  if (t === "col") renderMobileCollection();
+  if (t === "more") renderMobileMore();
+}
+
+function setMobileThemeStyle(st) {
+  const v = (st === "linear" || st === "bookwalker" || st === "gallery") ? st : "eslite";
+  document.documentElement.setAttribute("data-style", v);
+  try { localStorage.setItem("bt_mobile_style", v); } catch (_) {}
+}
+
+function toggleMobileDarkLight() {
+  const isL = document.documentElement.getAttribute("data-theme") === "light";
+  if (isL) {
+    document.documentElement.removeAttribute("data-theme");
+    try { localStorage.setItem("bt_mobile_theme", "dark"); } catch (_) {}
+  } else {
+    document.documentElement.setAttribute("data-theme", "light");
+    try { localStorage.setItem("bt_mobile_theme", "light"); } catch (_) {}
+  }
+  openSettingsSheet();
+}
+
+function openSettingsSheet() {
+  const curStyle = document.documentElement.getAttribute("data-style") || "eslite";
+  const isL = document.documentElement.getAttribute("data-theme") === "light";
+  openSheet("⚙️ 外觀與系統設定",
+    "<label class='flbl'>🎨 商業風格主題</label>" +
+    "<select id='m-style-sel' onchange='setMobileThemeStyle(this.value)'>" +
+      "<option value='eslite'" + (curStyle === "eslite" ? " selected" : "") + ">🏛️ 精品書店風</option>" +
+      "<option value='linear'" + (curStyle === "linear" ? " selected" : "") + ">⬛ 現代 SaaS 風</option>" +
+      "<option value='bookwalker'" + (curStyle === "bookwalker" ? " selected" : "") + ">🛍️ 數位書城風</option>" +
+      "<option value='gallery'" + (curStyle === "gallery" ? " selected" : "") + ">🌸 日系畫廊風</option>" +
+    "</select>" +
+    "<label class='flbl'>💾 本機封面快取上限（MB）</label>" +
+    "<input id='m-cov-maxmb' type='number' min='10' max='500' value='" + esc(localStorage.getItem("bt_mob_cov_maxmb") || "80") + "' onchange=\"try{localStorage.setItem('bt_mob_cov_maxmb',this.value||'80');}catch(_){}\" />" +
+    "<div class='stack'>" +
+      "<button type='button' class='btn btn-gray' onclick='toggleMobileDarkLight()'>" + (isL ? "🌙 切換深色模式" : "☀️ 切換淺色模式") + "</button>" +
+      "<button type='button' class='btn btn-gray' onclick=\"_showCovers=!_showCovers;try{localStorage.setItem(COV_SHOW_KEY,_showCovers?'1':'0');}catch(_){} showToast(_showCovers?'🖼️ 已開啟書架封面':'🚫 已隱藏書架封面'); if(_mTab==='pur')renderMobilePurchased(); openSettingsSheet();\">" + (_showCovers ? "🖼️ 書架封面：開啟中（點此關閉）" : "🖼️ 書架封面：關閉中（點此開啟）") + "</button>" +
+      "<button type='button' class='btn btn-amber' onclick='openPrivacyPinSheet()'>" + (_hasPrivatePin ? "🔐 檢視／解鎖私密簽名（PIN）" : "🔐 設定私密簽名查詢 PIN 碼") + "</button>" +
+      (_hasPrivatePin ? "<button type='button' class='btn btn-gray' onclick='openChangePinSheet()'>🔑 變更私密 PIN 碼</button>" : "") +
+      "<button type='button' class='btn btn-blue' onclick='closeSheet();syncOfflineCache(true,null,true)'>☁️ 強制從 Google 試算表全量重新同步</button>" +
+    "</div>" +
+    "<div class='meta' style='margin-top:10px;text-align:center;'>上次同步：" + esc((_offlineSnap && _offlineSnap.synced_at) || "尚未同步") + "｜已購 " + _purData.length + "・待購 " + (_wlData.physical.length + _wlData.ebook.length) + "・創作人 " + _personsData.length + "・公開簽名 " + _pubSigsData.length + "</div>"
+  );
+}
+
+function openChangePinSheet() {
+  openSheet("🔑 變更私密 PIN 碼",
+    "<label class='flbl'>目前 PIN 碼</label><input id='m-pin-cur' type='password' inputmode='numeric' maxlength='8' />" +
+    "<label class='flbl'>新 PIN 碼（4～8 位）</label><input id='m-pin-new' type='password' inputmode='numeric' maxlength='8' />" +
+    "<label class='flbl'>確認新 PIN 碼</label><input id='m-pin-confirm' type='password' inputmode='numeric' maxlength='8' />" +
+    "<button type='button' class='btn btn-pri' style='width:100%;' onclick='submitSetPrivatePin(true)'>💾 儲存新 PIN 碼</button>"
+  );
+}

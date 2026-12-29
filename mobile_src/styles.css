@@ -1,0 +1,140 @@
+/* BookTracker Mobile App v5.0.5 — 4 大商業風格 × 深淺雙色 × 現代 App 元件系統 */
+html[data-style='eslite']{--m-bg:#11100f;--m-card:#1a1816;--m-inset:#151311;--m-bd:rgba(217,164,65,.22);--m-bd2:rgba(217,164,65,.4);--m-txt:#f5f2eb;--m-txt2:#d6cfc3;--m-muted:#a39b8f;--m-link:#e8c06a;--m-pri:#d9a441;--m-pfg:#1a1408;--m-psoft:rgba(217,164,65,.18);--m-bnav:rgba(17,16,15,.88)}
+html[data-style='eslite'][data-theme='light']{--m-bg:#f6f3ec;--m-card:#ffffff;--m-inset:#efeae0;--m-bd:#e5ddd0;--m-bd2:#d5c9b6;--m-txt:#1c1917;--m-txt2:#44403c;--m-muted:#6e655a;--m-link:#9a5b13;--m-pri:#a66e22;--m-pfg:#ffffff;--m-psoft:rgba(166,110,34,.13);--m-bnav:rgba(255,255,255,.9)}
+html[data-style='linear']{--m-bg:#0a0b0e;--m-card:#111319;--m-inset:#0e1015;--m-bd:#222633;--m-bd2:#30374b;--m-txt:#f1f3f9;--m-txt2:#c3cadb;--m-muted:#7d859c;--m-link:#9da8ff;--m-pri:#5e6ad2;--m-pfg:#ffffff;--m-psoft:rgba(94,106,210,.2);--m-bnav:rgba(10,11,14,.88)}
+html[data-style='linear'][data-theme='light']{--m-bg:#f7f8fa;--m-card:#ffffff;--m-inset:#f0f2f6;--m-bd:#e2e6ef;--m-bd2:#cbd2e1;--m-txt:#111827;--m-txt2:#374151;--m-muted:#6b7280;--m-link:#4338ca;--m-pri:#4f46e5;--m-pfg:#ffffff;--m-psoft:rgba(79,70,229,.12);--m-bnav:rgba(255,255,255,.92)}
+html[data-style='bookwalker']{--m-bg:#0b111c;--m-card:#111928;--m-inset:#0e1522;--m-bd:#1e2c44;--m-bd2:#2c3f60;--m-txt:#edf4ff;--m-txt2:#c2d4ee;--m-muted:#7d95b5;--m-link:#5cc8ff;--m-pri:#0ea5e9;--m-pfg:#041a29;--m-psoft:rgba(14,165,233,.2);--m-bnav:rgba(11,17,28,.88)}
+html[data-style='bookwalker'][data-theme='light']{--m-bg:#f3f8fc;--m-card:#ffffff;--m-inset:#eaf3fa;--m-bd:#d5e4f0;--m-bd2:#b8d1e6;--m-txt:#0f2035;--m-txt2:#334e68;--m-muted:#627d98;--m-link:#0369a1;--m-pri:#0284c7;--m-pfg:#ffffff;--m-psoft:rgba(2,132,199,.12);--m-bnav:rgba(255,255,255,.92)}
+html[data-style='gallery']{--m-bg:#120f17;--m-card:#1b1623;--m-inset:#16121d;--m-bd:rgba(244,114,182,.22);--m-bd2:rgba(244,114,182,.4);--m-txt:#fbf7ff;--m-txt2:#ded2ea;--m-muted:#9f8fb2;--m-link:#f9a8d4;--m-pri:#ec4899;--m-pfg:#ffffff;--m-psoft:rgba(236,72,153,.2);--m-bnav:rgba(18,15,23,.88)}
+html[data-style='gallery'][data-theme='light']{--m-bg:#fdf7fa;--m-card:#ffffff;--m-inset:#f8edf3;--m-bd:#f0dce7;--m-bd2:#e4bfd3;--m-txt:#261722;--m-txt2:#523a4b;--m-muted:#82667a;--m-link:#be185d;--m-pri:#db2777;--m-pfg:#ffffff;--m-psoft:rgba(219,39,119,.12);--m-bnav:rgba(255,255,255,.92)}
+
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;padding:0 12px calc(86px + env(safe-area-inset-bottom,0px)) 12px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft JhengHei",sans-serif;background:var(--m-bg);color:var(--m-txt);max-width:560px;margin-left:auto;margin-right:auto;transition:background .2s,color .2s}
+
+/* 極簡單行頂部列 */
+.m-topbar{position:sticky;top:0;z-index:25;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 0 8px 0;background:var(--m-bnav);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border-bottom:1px solid var(--m-bd);margin:0 -12px 10px -12px;padding-left:12px;padding-right:12px}
+.m-brand{display:flex;align-items:center;gap:6px;min-width:0}
+.m-brand-t{font-size:1rem;font-weight:800;letter-spacing:-.01em;white-space:nowrap}
+.m-sync-dot{width:8px;height:8px;border-radius:99px;background:#22c55e;flex-shrink:0;box-shadow:0 0 0 3px rgba(34,197,94,.2)}
+.m-sync-dot.busy{background:#f59e0b;animation:mpulse 1s infinite}
+.m-sync-dot.off{background:#94a3b8}
+@keyframes mpulse{0%,100%{opacity:1}50%{opacity:.35}}
+.m-top-acts{display:flex;align-items:center;gap:6px;flex-shrink:0}
+.m-icon-btn{border:1px solid var(--m-bd2);background:var(--m-card);color:var(--m-txt);border-radius:99px;padding:5px 10px;font-size:.74rem;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;gap:4px}
+.m-icon-btn.priv-on{background:rgba(245,158,11,.18);border-color:#f59e0b;color:#f59e0b}
+
+/* 基礎卡片與表單 */
+.card{background:var(--m-card);border:1px solid var(--m-bd);border-radius:14px;padding:12px;margin-bottom:10px}
+input,select,textarea{width:100%;padding:10px 11px;border-radius:10px;border:1px solid var(--m-bd2);background:var(--m-inset);color:var(--m-txt);font-size:.94rem;margin-bottom:8px;font-family:inherit}
+input:focus,select:focus{outline:none;border-color:var(--m-pri)}
+.row{display:flex;gap:7px;align-items:center}.col{flex:1;min-width:0}
+.btn{padding:10px 12px;border-radius:10px;border:none;font-size:.88rem;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:5px;transition:opacity .15s,transform .08s}
+.btn:active{transform:scale(.98)}.btn:disabled{opacity:.5;cursor:not-allowed}
+.btn-sm{padding:6px 10px;font-size:.76rem;border-radius:8px}
+.btn-pri{background:var(--m-pri);color:var(--m-pfg)}
+.btn-blue{background:#2563eb;color:#fff}.btn-green{background:#16a34a;color:#fff}
+.btn-amber{background:#d97706;color:#fff}.btn-purple{background:#7c3aed;color:#fff}
+.btn-teal{background:#0d9488;color:#fff}.btn-red{background:#dc2626;color:#fff}
+.btn-gray{background:var(--m-inset);color:var(--m-txt);border:1px solid var(--m-bd2)}
+
+/* 狀態結果卡 */
+.res-box{border-radius:14px;padding:12px;margin-bottom:10px;border:1px solid var(--m-bd)}
+.res-red{background:rgba(220,38,38,.12);border-color:rgba(248,113,113,.5)}
+.res-amber{background:rgba(217,119,6,.12);border-color:rgba(251,191,36,.5)}
+.res-green{background:rgba(22,163,74,.12);border-color:rgba(74,222,128,.5)}
+.res-blue{background:var(--m-psoft);border-color:var(--m-pri)}
+.item{padding:9px 10px;border-radius:10px;background:var(--m-inset);border:1px solid var(--m-bd);margin-top:8px}
+.meta{font-size:.78rem;color:var(--m-muted);margin-top:3px;line-height:1.45}
+.flbl{font-size:.74rem;color:var(--m-muted);margin-bottom:3px;display:block;font-weight:700}
+.stack{display:flex;flex-direction:column;gap:7px;margin-top:8px}
+
+/* 膠囊與徽章 */
+.seg-bar{display:flex;gap:5px;padding:4px;border-radius:12px;background:var(--m-inset);border:1px solid var(--m-bd);margin-bottom:9px}
+.seg-btn{flex:1;padding:7px 8px;border:none;border-radius:9px;background:transparent;color:var(--m-muted);font-size:.79rem;font-weight:800;cursor:pointer}
+.seg-btn.on{background:var(--m-pri);color:var(--m-pfg);box-shadow:0 2px 8px rgba(0,0,0,.18)}
+.chips{display:flex;flex-wrap:wrap;gap:5px;margin:-2px 0 8px 0}
+.chip{padding:4px 9px;border-radius:99px;border:1px solid var(--m-bd2);background:var(--m-inset);color:var(--m-txt2);font-size:.72rem;font-weight:700;cursor:pointer}
+.chip.on{background:var(--m-pri);color:var(--m-pfg);border-color:var(--m-pri)}
+.bdg{display:inline-flex;align-items:center;gap:3px;padding:2px 7px;border-radius:99px;font-size:.69rem;font-weight:800;margin-right:4px}
+.bdg-g{background:rgba(22,163,74,.18);color:#22c55e;border:1px solid rgba(34,197,94,.35)}
+.bdg-b{background:rgba(37,99,235,.18);color:#60a5fa;border:1px solid rgba(96,165,250,.35)}
+.bdg-a{background:rgba(217,119,6,.2);color:#fbbf24;border:1px solid rgba(251,191,36,.4)}
+.bdg-p{background:rgba(168,85,247,.18);color:#c084fc;border:1px solid rgba(192,132,252,.4)}
+.bdg-r{background:rgba(220,38,38,.18);color:#f87171;border:1px solid rgba(248,113,113,.4)}
+.bdg-gray{background:var(--m-inset);color:var(--m-muted);border:1px solid var(--m-bd2)}
+html[data-theme='light'] .bdg-g{color:#15803d}
+html[data-theme='light'] .bdg-b{color:#1d4ed8}
+html[data-theme='light'] .bdg-a{color:#b45309}
+html[data-theme='light'] .bdg-p{color:#7e22ce}
+html[data-theme='light'] .bdg-r{color:#b91c1c}
+.creator-pill{display:inline-flex;align-items:center;gap:2px;padding:2px 7px;border-radius:99px;border:1px solid var(--m-bd2);background:var(--m-psoft);color:var(--m-link);font-size:.73rem;font-weight:700;cursor:pointer;margin:1px 3px 1px 0}
+
+/* 書架格線 */
+.shelf-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.shelf-card{background:var(--m-card);border:1px solid var(--m-bd);border-radius:11px;overflow:hidden;cursor:pointer;display:flex;flex-direction:column}
+.shelf-cov{position:relative;aspect-ratio:2/3;background:var(--m-inset);display:flex;align-items:center;justify-content:center;overflow:hidden}
+.shelf-cov img{width:100%;height:100%;object-fit:cover;display:block}
+.shelf-cov.blur img{filter:blur(14px) brightness(.7);transform:scale(1.1)}
+.shelf-cov .no-cov{padding:8px;font-size:.7rem;color:var(--m-muted);text-align:center;line-height:1.3;word-break:break-word}
+.shelf-cnt{position:absolute;top:5px;right:5px;background:rgba(15,23,42,.82);color:#fff;font-size:.66rem;font-weight:800;padding:2px 6px;border-radius:99px}
+.shelf-bdg-br{position:absolute;bottom:4px;right:4px;display:flex;gap:3px}
+.shelf-bdg-br span{background:rgba(15,23,42,.85);color:#fde68a;font-size:.62rem;font-weight:800;padding:1px 5px;border-radius:6px}
+.shelf-info{padding:6px 7px;flex:1;display:flex;flex-direction:column;justify-content:space-between}
+.shelf-t{font-size:.74rem;font-weight:700;line-height:1.28;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.shelf-sub{font-size:.65rem;color:var(--m-muted);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* 簽名畫廊卡與統計方塊 */
+.stat-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin-bottom:10px}
+.stat-tile{background:var(--m-inset);border:1px solid var(--m-bd);border-radius:11px;padding:9px 8px;text-align:center}
+.stat-tile .n{font-size:1.15rem;font-weight:900;color:var(--m-pri)}
+.stat-tile .l{font-size:.68rem;color:var(--m-muted);margin-top:2px}
+.sig-card{display:flex;gap:10px;padding:10px;border-radius:12px;background:var(--m-card);border:1px solid var(--m-bd);margin-bottom:8px;align-items:flex-start}
+.sig-card.is-priv{border-color:rgba(245,158,11,.55);background:linear-gradient(135deg,var(--m-card),rgba(245,158,11,.08))}
+.sig-thumb{width:54px;height:72px;border-radius:9px;background:var(--m-inset);border:1px solid var(--m-bd);display:flex;align-items:center;justify-content:center;font-size:1.5rem;flex-shrink:0;overflow:hidden}
+.sig-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.sig-body{flex:1;min-width:0}
+
+/* 待購與比對卡片 */
+.wl-card{display:flex;gap:9px;padding:10px;border-radius:12px;background:var(--m-card);border:1px solid var(--m-bd);margin-bottom:8px;align-items:flex-start}
+.wl-card input[type=checkbox]{width:20px;height:20px;margin:2px 0 0 0;flex-shrink:0;accent-color:var(--m-pri)}
+.cmp-card{padding:9px;border-radius:10px;background:var(--m-inset);border:1px solid var(--m-bd);margin-top:7px}
+.cmp-card.on{border-color:var(--m-pri);background:var(--m-psoft)}
+.cover-img{width:76px;height:106px;object-fit:cover;border-radius:8px;border:1px solid var(--m-bd);display:block}
+
+/* 購物籃浮動列 */
+.basket-bar{position:fixed;left:12px;right:12px;bottom:calc(68px + env(safe-area-inset-bottom,0px));max-width:536px;margin:0 auto;z-index:28;background:var(--m-pri);color:var(--m-pfg);border-radius:14px;padding:9px 12px;display:none;align-items:center;justify-content:space-between;gap:8px;box-shadow:0 8px 24px rgba(0,0,0,.35)}
+
+/* 毛玻璃底部 5 格導覽列 */
+.bnav{position:fixed;left:0;right:0;bottom:0;z-index:30;background:var(--m-bnav);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border-top:1px solid var(--m-bd);display:flex;justify-content:space-around;padding:6px 6px calc(6px + env(safe-area-inset-bottom,0px)) 6px;max-width:560px;margin:0 auto}
+.bnav-btn{flex:1;min-width:0;border:none;background:transparent;color:var(--m-muted);padding:4px 2px;border-radius:10px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:.66rem;font-weight:800}
+.bnav-btn .ico{font-size:1.15rem;line-height:1}
+.bnav-btn.on{color:var(--m-pri);background:var(--m-psoft)}
+
+/* 底部滑出抽屜 (Bottom Sheet) */
+.sheet-mask{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.58);display:none;align-items:flex-end;justify-content:center}
+.sheet-mask.open{display:flex}
+.sheet-box{width:100%;max-width:560px;max-height:86vh;background:var(--m-card);border-top-left-radius:20px;border-top-right-radius:20px;border:1px solid var(--m-bd2);border-bottom:none;display:flex;flex-direction:column;overflow:hidden;animation:sheetUp .18s ease-out}
+@keyframes sheetUp{from{transform:translateY(40px);opacity:.6}to{transform:translateY(0);opacity:1}}
+.sheet-handle{width:40px;height:4px;border-radius:99px;background:var(--m-bd2);margin:8px auto 2px auto}
+.sheet-hd{display:flex;align-items:center;justify-content:space-between;padding:6px 14px 10px 14px;border-bottom:1px solid var(--m-bd)}
+.sheet-hd h3{margin:0;font-size:.98rem;font-weight:800}
+.sheet-body{padding:12px 14px calc(18px + env(safe-area-inset-bottom,0px)) 14px;overflow-y:auto;-webkit-overflow-scrolling:touch}
+
+/* 輕量 Toast */
+.m-toast{position:fixed;left:50%;bottom:calc(82px + env(safe-area-inset-bottom,0px));transform:translateX(-50%) translateY(16px);z-index:90;background:rgba(15,23,42,.94);color:#f8fafc;padding:9px 15px;border-radius:99px;font-size:.8rem;font-weight:700;max-width:90vw;text-align:center;opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;box-shadow:0 8px 20px rgba(0,0,0,.35)}
+.m-toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+.m-toast.err{background:#dc2626}
+
+/* 4 大商業風格單引號相容別名與書架徽章樣式 */
+html[data-style='eslite']{--m-accent:var(--m-pri);}
+html[data-style='linear']{--m-accent:var(--m-pri);}
+html[data-style='bookwalker']{--m-accent:var(--m-pri);}
+html[data-style='gallery']{--m-accent:var(--m-pri);}
+.bk-cov.has-cover .bk-cov-fb{display:none}
+.bk-cov::after{content:"";position:absolute;inset:0;pointer-events:none;border-radius:inherit;}
+.bdg-eb{background:rgba(14,165,233,.16);color:#0284c7;padding:2px 6px;border-radius:999px;font-size:.68rem;font-weight:700;}
+.bdg-ph{background:rgba(16,185,129,.16);color:#059669;padding:2px 6px;border-radius:999px;font-size:.68rem;font-weight:700;}
+.bk-signed-pill{background:rgba(217,119,6,.18);color:#d97706;padding:2px 6px;border-radius:999px;font-size:.68rem;font-weight:700;}
+.bk-gap-pill{background:rgba(239,68,68,.16);color:#dc2626;padding:2px 6px;border-radius:999px;font-size:.68rem;font-weight:700;}
+.bk-done-pill{background:rgba(34,197,94,.16);color:#16a34a;padding:2px 6px;border-radius:999px;font-size:.68rem;font-weight:700;}
+.mshelf-cabinet{border-left:3px solid var(--m-pri);padding-left:10px;}
