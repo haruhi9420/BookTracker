@@ -321,6 +321,65 @@ def save_cover_bytes(
         return None
 
 
+def save_cover_from_url_detailed(
+    url: str,
+    key: str = "",
+    *,
+    isbn: str = "",
+    book_key: str = "",
+    title: str = "",
+    record_id: str = "",
+    max_width: int = 320,
+    quality: int = 82,
+    timeout: int = 8,
+    overwrite: bool = False,
+) -> Tuple[Optional[str], str]:
+    """
+    v5.0.3：下載外部封面圖片並轉存為本機永久 WebP 縮圖，同時回傳明確原因。
+    回傳 (local_url_or_None, reason)：
+      - 成功或已有本機圖：("/api/covers/<key>.webp", "ok" | "exists")
+      - 失敗：(None, 具體可讀失敗原因)
+    """
+    raw_u = str(url or "").strip()
+    if not raw_u:
+        return None, "封面網址為空"
+    u = sanitize_melonbooks_cover_url(raw_u)
+    if not u:
+        return None, "警示圖或佔位圖網址（已攔截）"
+    if is_placeholder_cover(u):
+        return None, "書店預設無圖佔位圖（已攔截）"
+    if not (u.startswith("http://") or u.startswith("https://")):
+        return None, "非有效 HTTP(S) 圖片網址"
+    k = str(key or "").strip() or cover_key_for_book(isbn=isbn, book_key=book_key, title=title, record_id=record_id)
+    if not k:
+        return None, "無法產生封面檔名鍵"
+    dest = get_covers_dir() / f"{k}.webp"
+    if dest.exists() and dest.stat().st_size > 256 and not overwrite:
+        return f"/api/covers/{k}.webp", "exists"
+
+    try:
+        headers = _build_cover_request_headers(u, u)
+        resp = requests.get(u, headers=headers, timeout=timeout)
+        if resp.status_code != 200:
+            return None, f"HTTP {resp.status_code}"
+        if not resp.content or len(resp.content) < 400:
+            return None, f"圖片內容過小（{len(resp.content or b'')} bytes）"
+        ctype = (resp.headers.get("Content-Type") or "").lower()
+        if ctype and ("html" in ctype or "text" in ctype or "json" in ctype):
+            return None, f"回應非圖片格式（{ctype.split(';')[0].strip()}）"
+
+        saved = save_cover_bytes(resp.content, k, max_width=max_width, quality=quality, overwrite=overwrite)
+        if not saved:
+            return None, "圖片解析失敗或解析度過小（<24px）"
+        return f"/api/covers/{k}.webp", "ok"
+    except requests.exceptions.Timeout:
+        return None, f"下載逾時（>{timeout}s）"
+    except requests.exceptions.RequestException as exc:
+        return None, f"網路錯誤：{type(exc).__name__}"
+    except Exception as exc:
+        return None, f"轉存失敗：{type(exc).__name__}"
+
+
 def save_cover_from_url(
     url: str,
     key: str = "",
@@ -337,29 +396,187 @@ def save_cover_from_url(
     """
     下載外部封面圖片並轉存為本機永久 WebP 縮圖，成功回傳 `/api/covers/<key>.webp`，失敗回傳 None。
     """
-    u = sanitize_melonbooks_cover_url(str(url or "").strip())
-    if not u or is_placeholder_cover(u) or not (u.startswith("http://") or u.startswith("https://")):
-        return None
-    k = str(key or "").strip() or cover_key_for_book(isbn=isbn, book_key=book_key, title=title, record_id=record_id)
-    if not k:
-        return None
-    dest = get_covers_dir() / f"{k}.webp"
-    if dest.exists() and dest.stat().st_size > 256 and not overwrite:
-        return f"/api/covers/{k}.webp"
+    saved_url, _ = save_cover_from_url_detailed(
+        url,
+        key,
+        isbn=isbn,
+        book_key=book_key,
+        title=title,
+        record_id=record_id,
+        max_width=max_width,
+        quality=quality,
+        timeout=timeout,
+        overwrite=overwrite,
+    )
+    return saved_url
 
-    try:
-        headers = _build_cover_request_headers(u, u)
-        resp = requests.get(u, headers=headers, timeout=timeout)
-        if resp.status_code != 200 or not resp.content or len(resp.content) < 400:
-            return None
-        ctype = (resp.headers.get("Content-Type") or "").lower()
-        if ctype and ("html" in ctype or "text" in ctype or "json" in ctype):
-            return None
 
-        saved = save_cover_bytes(resp.content, k, max_width=max_width, quality=quality, overwrite=overwrite)
-        return f"/api/covers/{k}.webp" if saved else None
-    except Exception:
-        return None
+# ==================== v5.0.3 封面失敗帳本（低頻退避 ＋ 永久跳過管理） ====================
+COVER_FAILURE_LEDGER_KEY = "cover_failure_ledger"
+
+
+def _cover_cooldown_seconds(fail_count: int) -> int:
+    fc = max(1, int(fail_count or 1))
+    if fc == 1:
+        return 86400        # 第 1 次失敗：24 小時後重試
+    if fc == 2:
+        return 3 * 86400    # 第 2 次失敗：3 天後重試
+    return 14 * 86400       # 連續 3 次以上：降頻為 14 天巡檢一次
+
+
+def should_skip_cover_attempt(
+    ledger: Optional[Dict[str, Any]],
+    cover_key: str,
+    *,
+    cover_url: str = "",
+    now_ts: Optional[float] = None,
+) -> Tuple[bool, str]:
+    """
+    檢查封面鍵是否處於「永久跳過」或「低頻冷卻中」。
+    - permanent_skip=True：一律跳過（除非使用者手動取消或手動重試）。
+    - 非永久跳過但 cover_url 已換成新網址：自動解除冷卻立即重試！
+    - 否則若尚未到 next_retry_ts：回傳 (True, "cooldown")。
+    """
+    if not isinstance(ledger, dict) or not cover_key:
+        return False, ""
+    ent = ledger.get(cover_key)
+    if not isinstance(ent, dict):
+        return False, ""
+    if ent.get("permanent_skip"):
+        return True, "permanent_skip"
+    now = float(now_ts if now_ts is not None else time.time())
+    new_u = str(cover_url or "").strip()
+    old_u = str(ent.get("last_url") or "").strip()
+    if new_u and old_u and new_u != old_u:
+        return False, "url_changed"
+    next_ts = float(ent.get("next_retry_ts") or 0)
+    if next_ts > now:
+        return True, "cooldown"
+    return False, ""
+
+
+def record_cover_failure(
+    ledger: Dict[str, Any],
+    *,
+    cover_key: str,
+    title: str,
+    store: str = "",
+    isbn: str = "",
+    url: str = "",
+    reason: str = "",
+    source: str = "newbooks",
+    now_ts: Optional[float] = None,
+) -> Dict[str, Any]:
+    """登記一筆封面下載失敗紀錄並計算下次低頻重試時間。"""
+    now = float(now_ts if now_ts is not None else time.time())
+    prev = dict(ledger.get(cover_key) or {})
+    new_u = str(url or "").strip()
+    old_u = str(prev.get("last_url") or "").strip()
+    fail_cnt = 1 if (new_u and old_u and new_u != old_u) else (int(prev.get("fail_count") or 0) + 1)
+    cooldown_sec = _cover_cooldown_seconds(fail_cnt)
+    next_ts = now + cooldown_sec
+    now_str = datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M:%S")
+    next_str = datetime.fromtimestamp(next_ts).strftime("%Y-%m-%d %H:%M")
+    entry = {
+        "cover_key": cover_key,
+        "title": str(title or prev.get("title") or "").strip(),
+        "store": str(store or prev.get("store") or "").strip(),
+        "isbn": normalize_isbn(str(isbn or prev.get("isbn") or "")),
+        "last_url": new_u or old_u,
+        "last_reason": str(reason or "下載失敗").strip(),
+        "source": str(source or prev.get("source") or "newbooks").strip(),
+        "fail_count": fail_cnt,
+        "first_failed_at": str(prev.get("first_failed_at") or now_str),
+        "last_failed_at": now_str,
+        "next_retry_ts": next_ts,
+        "next_retry_at": next_str,
+        "permanent_skip": bool(prev.get("permanent_skip", False)),
+    }
+    ledger[cover_key] = entry
+    return entry
+
+
+def record_cover_success(ledger: Dict[str, Any], cover_key: str) -> bool:
+    """封面下載成功時自動從失敗帳本除名。"""
+    if isinstance(ledger, dict) and cover_key in ledger:
+        ledger.pop(cover_key, None)
+        return True
+    return False
+
+
+def set_cover_permanent_skip(
+    ledger: Dict[str, Any],
+    cover_key: str,
+    permanent_skip: bool,
+    *,
+    title: str = "",
+    store: str = "",
+    isbn: str = "",
+    url: str = "",
+    reason: str = "",
+) -> Dict[str, Any]:
+    """手動設定或解除指定封面鍵的「永久跳過」旗標。"""
+    ent = dict(ledger.get(cover_key) or {})
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    ent["cover_key"] = cover_key
+    if title:
+        ent["title"] = str(title).strip()
+    if store:
+        ent["store"] = str(store).strip()
+    if isbn:
+        ent["isbn"] = normalize_isbn(str(isbn))
+    if url:
+        ent["last_url"] = str(url).strip()
+    if reason:
+        ent["last_reason"] = str(reason).strip()
+    ent.setdefault("fail_count", 1)
+    ent.setdefault("first_failed_at", now_str)
+    ent.setdefault("last_failed_at", now_str)
+    ent["permanent_skip"] = bool(permanent_skip)
+    if not permanent_skip:
+        ent["next_retry_ts"] = 0
+        ent["next_retry_at"] = "立即可重試"
+    ledger[cover_key] = ent
+    return ent
+
+
+def summarize_cover_failure_ledger(
+    ledger: Optional[Dict[str, Any]],
+    *,
+    now_ts: Optional[float] = None,
+) -> Dict[str, Any]:
+    """彙整封面失敗帳本供前端面板與誠實 LOG 顯示。"""
+    now = float(now_ts if now_ts is not None else time.time())
+    items: List[Dict[str, Any]] = []
+    perm_cnt = 0
+    cooldown_cnt = 0
+    due_cnt = 0
+    for k, v in (ledger or {}).items():
+        if not isinstance(v, dict):
+            continue
+        it = dict(v)
+        it["cover_key"] = str(it.get("cover_key") or k)
+        is_perm = bool(it.get("permanent_skip"))
+        next_ts = float(it.get("next_retry_ts") or 0)
+        if is_perm:
+            it["state"] = "permanent_skip"
+            perm_cnt += 1
+        elif next_ts > now:
+            it["state"] = "cooldown"
+            cooldown_cnt += 1
+        else:
+            it["state"] = "due"
+            due_cnt += 1
+        items.append(it)
+    items.sort(key=lambda x: (1 if x.get("permanent_skip") else 0, -(int(x.get("fail_count") or 0)), str(x.get("last_failed_at") or "")))
+    return {
+        "total": len(items),
+        "active_failed": due_cnt + cooldown_cnt,
+        "due_count": due_cnt,
+        "cooldown_count": cooldown_cnt,
+        "permanent_skip_count": perm_cnt,
+        "items": items,
+    }
 
 
 def get_vault_stats(schedule_map: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:

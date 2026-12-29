@@ -232,7 +232,7 @@ def test_flask_v410_routes_cover_override_global_search_batch_cn_and_doujin(tmp_
     resp_ping = client.get("/api/doujin/ping", headers={"Origin": "https://www.melonbooks.co.jp"})
     assert resp_ping.status_code == 200
     assert resp_ping.headers.get("Access-Control-Allow-Origin") == "https://www.melonbooks.co.jp"
-    assert resp_ping.get_json()["app_version"] == "5.0.2"
+    assert resp_ping.get_json()["app_version"] == "5.0.3"
 
     r_dc = client.post("/api/doujin/circles", json={"circle_name": "微光社團", "authors": ["測試作者"], "melon_circle_id": "7777"}).get_json()
     assert r_dc["ok"] is True and r_dc["added"] == 1
@@ -804,9 +804,9 @@ def test_v431_dual_media_and_reset_purchased_physical(tmp_path, monkeypatch):
     assert after_pur[1]["載體類型"] == "實體書"
     assert after_pur[2]["載體類型"] == "電子書"  # BW 來源完整保留
 
-    # 3. 驗證前端與插件具備 1.A / 2.A 與雙版本升級標記
+    # 3. 驗證前端與插件具備 1.A 與雙版本升級標記（v5.0.3 已移除過時的一次性 btn-reset-pur-physical 按鈕）
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert 'id="subtab-pur-dual"' in html and 'id="btn-reset-pur-physical"' in html and "media-pill-dual" in html
+    assert 'id="subtab-pur-dual"' in html and "media-pill-dual" in html
     assert 'id="btn-banner-copy-gas"' in html and 'id="btn-banner-verify-gas"' in html
     bw_js = (ROOT / "browser_extension" / "content_bookwalker.js").read_text(encoding="utf-8")
     assert "upgraded_dual" in bw_js

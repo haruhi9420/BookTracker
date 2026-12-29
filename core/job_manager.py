@@ -30,6 +30,7 @@ class JobHandle:
     message: str = ""
     error: str = ""
     result: Any = None
+    meta: Dict[str, Any] = field(default_factory=dict)
     created_at: str = field(default_factory=lambda: datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
     started_at: str = ""
     finished_at: str = ""
@@ -44,6 +45,7 @@ class JobHandle:
         done: Optional[int] = None,
         total: Optional[int] = None,
         message: Optional[str] = None,
+        meta: Optional[Dict[str, Any]] = None,
     ) -> None:
         if done is not None:
             self.done = int(done)
@@ -51,14 +53,16 @@ class JobHandle:
             self.total = int(total)
         if message is not None:
             self.message = str(message)
+        if isinstance(meta, dict):
+            self.meta.update(meta)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self, *, include_result: bool = False) -> Dict[str, Any]:
         pct = 0
         if self.total > 0:
             pct = min(100, int(round(self.done * 100.0 / self.total)))
         elif self.status == "completed":
             pct = 100
-        return {
+        out: Dict[str, Any] = {
             "job_id": self.job_id,
             "kind": self.kind,
             "label": self.label,
@@ -70,11 +74,15 @@ class JobHandle:
             "percent": pct,
             "message": self.message,
             "error": self.error,
+            "meta": dict(self.meta),
             "created_at": self.created_at,
             "started_at": self.started_at,
             "finished_at": self.finished_at,
             "stop_requested": self.stop_event.is_set(),
         }
+        if include_result and self.status not in ("queued", "running"):
+            out["result"] = self.result
+        return out
 
 
 class JobManager:
@@ -180,10 +188,10 @@ class JobManager:
                 h.message = "已送出安全停止訊號，等待目前步驟存檔..."
             return {"ok": True, "job": h.to_dict()}
 
-    def get_job(self, job_id: str) -> Optional[Dict[str, Any]]:
+    def get_job(self, job_id: str, *, include_result: bool = True) -> Optional[Dict[str, Any]]:
         with self._lock:
             h = self._jobs.get(str(job_id or "").strip())
-            return h.to_dict() if h else None
+            return h.to_dict(include_result=include_result) if h else None
 
     def list_jobs(self, *, active_only: bool = False, limit: int = 30) -> List[Dict[str, Any]]:
         with self._lock:

@@ -237,21 +237,23 @@ def test_v413_flask_api_whitelist_swap_links_and_migration(tmp_path, monkeypatch
     assert em["ok"] is True
     assert any(c["circle_name"] == "月光工坊" for c in em["linked_circles"])
 
-    # 4. 遷移精靈步驟 2（純規則秒級分流）與步驟 3 寫回（本機模式）
+    # 4. 作者／繪師批次校對精靈（統一經由 JobManager 與 /api/jobs/<id>）與安全寫回（CloudWriteGateway + undo_snapshots）
     st_res = client.post("/api/migration/creator_audit/start", json={
         "sheets": ["purchased"],
         "mode": "rules_and_doujin_only",
     }).get_json()
     assert st_res["ok"] is True
     jid = st_res["job_id"]
-    status_data = {}
+    job_data = {}
     for _ in range(30):
-        status_data = client.get(f"/api/migration/creator_audit/status/{jid}").get_json()
-        if status_data.get("status") in ("done", "error", "stopped"):
+        resp_j = client.get(f"/api/jobs/{jid}").get_json()
+        assert resp_j["ok"] is True
+        job_data = resp_j["job"]
+        if job_data.get("status") in ("completed", "failed", "stopped"):
             break
         time.sleep(0.05)
-    assert status_data["status"] == "done"
-    by_rid = {r["record_id"]: r for r in status_data["results"]}
+    assert job_data["status"] == "completed"
+    by_rid = {r["record_id"]: r for r in (job_data.get("result") or {}).get("results") or []}
     assert by_rid["bt_c1"]["new_author"] == "原作A" and by_rid["bt_c1"]["new_illustrator"] == "月見老師"
     assert by_rid["bt_d1"]["new_author"] == "" and by_rid["bt_d1"]["new_illustrator"] == "Tsukimi"
     assert by_rid["bt_d2"]["new_author"] == "文字老師" and by_rid["bt_d2"]["new_illustrator"] == ""
@@ -263,7 +265,9 @@ def test_v413_flask_api_whitelist_swap_links_and_migration(tmp_path, monkeypatch
     r_d1 = next(x for x in after_pur if x["系統ID"] == "bt_d1")
     assert r_c1["作者"] == "原作A" and r_c1["繪師"] == "月見老師"
     assert r_d1["作者"] == "" and r_d1["繪師"] == "Tsukimi"
-    assert st.get_kv("creator_migration_backup_snapshot") is not None
+    undo_res = client.get("/api/sheet/undo_history").get_json()
+    undo_list = undo_res.get("items") or undo_res.get("history") or []
+    assert any("作者／繪師" in str(u.get("label") or "") for u in undo_list)
 
     # 5. 靜態版本與核心結構檢查（GAS / Web / Extension 全對齊 4.13.0）
     repo = pathlib.Path(__file__).resolve().parent.parent

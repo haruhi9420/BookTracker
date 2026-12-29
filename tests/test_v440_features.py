@@ -31,7 +31,7 @@ from core.sync_engine import LocalFirstSyncEngine
 
 
 def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
-    assert app_mod.APP_VERSION == "5.0.2"
+    assert app_mod.APP_VERSION == "5.0.3"
     assert app_mod.REQUIRED_GAS_VERSION == "5.0.2"
     gas_text = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     assert 'const GAS_VERSION = "5.0.2";' in gas_text
@@ -44,7 +44,7 @@ def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
     assert manifest["version"] == "5.0.2"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert "v5.0.2" in html
+    assert "v5.0.3" in html
     assert "bt_gas_version_unlocked" in html
 
     # 測試 set_cloud_gas_version 單一真相源可立刻清除舊版鎖定狀態
@@ -949,7 +949,7 @@ def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, mo
     import app as app_mod_local
     import time as _time
 
-    assert app_mod_local.APP_VERSION == "5.0.2"
+    assert app_mod_local.APP_VERSION == "5.0.3"
     assert app_mod_local.REQUIRED_GAS_VERSION == "5.0.2"
     gs_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     assert 'const GAS_VERSION = "5.0.2";' in gs_src
@@ -1236,6 +1236,7 @@ def test_v451_custom_cover_protection_and_fast_commercial_backfill(tmp_path, mon
     monkeypatch.setattr(app_mod_local, "load_external_scrapers", lambda *a, **kw: [])
     monkeypatch.setattr(app_mod_local, "extract_cover_url_from_page", lambda u, timeout=8: (extracted_urls.append(u) or "https://img.example/fast.jpg"))
     monkeypatch.setattr(app_mod_local, "save_cover_from_url", lambda url, ckey, overwrite=False: (saved_covers.append((url, ckey, overwrite)) or f"/api/covers/{ckey}.webp"))
+    monkeypatch.setattr(app_mod_local, "save_cover_from_url_detailed", lambda url, ckey, overwrite=False: (saved_covers.append((url, ckey, overwrite)) or (f"/api/covers/{ckey}.webp", "ok")))
     monkeypatch.setattr(app_mod_local, "resolve_missing_covers", lambda *a, **kw: None)
 
     flask_app = app_mod_local.create_app()

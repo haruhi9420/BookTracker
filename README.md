@@ -1,6 +1,6 @@
 # 📚 BookTracker 追書小幫手
 
-![Version](https://img.shields.io/badge/version-v5.0.2-blue?style=flat-square)
+![Version](https://img.shields.io/badge/version-v5.0.3-blue?style=flat-square)
 ![GAS](https://img.shields.io/badge/Google%20Apps%20Script-v5.0.2-16a34a?style=flat-square)
 ![Extension](https://img.shields.io/badge/Browser%20Extension-v5.0.2-f59e0b?style=flat-square)
 ![CI](https://github.com/haruhi9420/BookTracker/actions/workflows/ci.yml/badge.svg)
@@ -45,7 +45,7 @@
 ## 🚀 5 分鐘快速開始（全新使用者）
 
 ### 步驟 1：下載並解壓縮程式
-前往右側 **[Releases](../../releases)** 下載最新版 `BookTracker_v5.0.2_Windows.zip`，解壓縮至任一資料夾（例如 `D:\BookTracker\`），免安裝 Python。
+前往右側 **[Releases](../../releases)** 下載最新版 `BookTracker_v5.0.3_Windows.zip`，解壓縮至任一資料夾（例如 `D:\BookTracker\`），免安裝 Python。
 
 ### 步驟 2：建立空白 Google 試算表並部署 Apps Script（一次設定）
 1. 在你的 Google 雲端硬碟新建一份 **全新空白 Google 試算表**（免手動建立任何分頁，系統連線後會自動建立標準 28 欄工作表、獨立公開分頁 `同人社團`、`簽名收藏`、`創作人主檔`，以及 `_人物外部ID` 等隱藏鎖定備份分頁）。
@@ -76,7 +76,7 @@ flowchart LR
         S3["USB-COM / HID 條碼槍<br/>＋ Chrome / Edge 伴侶套件 (v5.0.2)<br/>(6 大站點查重・多本列表頁方案A小字標記・繪師ID綁定)"]
     end
 
-    subgraph Core["⚡ BookTracker.exe v5.0.2（Local-First・SQLite WAL・全方位收藏資訊庫）"]
+    subgraph Core["⚡ BookTracker.exe v5.0.3（Local-First・SQLite WAL・全方位收藏資訊庫）"]
         C1["SQLite WAL 正規化主庫 (Schema v2・MemoryIndex <1ms)<br/>CloudWriteGateway 寫入閘道・規則#11 擴表首次自動同步"]
         C2["標準 28 欄 (A–AB)・🧭 系列關係中心 (合併墓碑/作品群組)<br/>👤 創作人共通樞紐・✍️ 簽名收藏館 (公開/私密實體隔離)"]
         C3["三區永久 WebP 圖庫・日文封面 210 天背景換台版監測<br/>50MB/500MB LOG 封存・Google Drive 每日加密備份"]
@@ -184,7 +184,7 @@ BookTracker/
 ├── gas/                     # Google Apps Script 橋接腳本（Code.gs v5.0.2）與部署教學（SETUP.md）
 ├── web/                     # 電腦端 4 大商業主題介面（index.html ＋ web/js/ 獨立功能模組）
 ├── docs/                    # 完整圖文使用說明書（使用說明書.md ＋ PDF）、架構設計四件套（architecture/）與去識別化截圖
-└── tests/                   # 166 項自動化測試與 13 項架構／資料字典／7 大連動節點守門測試（GitHub Actions CI 驗證）
+└── tests/                   # 171 項自動化測試與 15 項架構／資料字典／路由與連動守門測試（GitHub Actions CI 驗證）
 ```
 
 ---
@@ -192,6 +192,10 @@ BookTracker/
 <details>
 <summary>📜 展開檢視版本更新紀錄（Changelog）</summary>
 
+- **v5.0.3（2026-12-29，免重貼 GAS・維持 GAS v5.0.2 與伴侶擴充套件 v5.0.2）**：
+  - **🔧 根治「統一補齊中心」卡住「準備中...」＋ 全面統一背景長任務與寫入閘道**：徹底移除 `app.py` 殘留舊 `JOBS` 字典與被遮蔽重複路由；「統一補齊中心」與「作者／繪師批次重查精靈」全面改走統一 `core/job_manager.py`（`/api/jobs/*`）與 `CloudWriteGateway`（標準 `batch_patch` 精準回寫補齊欄位，100% 保留 28 欄既有資料並留存 `undo_snapshots` 還原點、預設略過同人誌）。
+  - **⚠️ 批次作業 LOG 強制逐筆明細 ＋ 封面下載失敗與永久跳過管理（`routes/media.py`）**：背景新書封面、商業書滴灌補圖與統一補齊全面記錄每一筆失敗的書名、來源、ISBN／網址與確切原因；連續失敗自動低頻退避（24h → 3 天 → 14 天，換新網址自動解凍）且退避期間仍誠實回報未修復數；於「表單管理 → 統一補齊中心」正下方併入「⚠️ 封面下載失敗與永久跳過管理」面板（一鍵永久跳過／恢復重試／單筆或批次立即重試）。
+  - **🧹 表單管理頁瘦身 ＋ 新增兩道架構守門測試**：移除過時的一次性舊表遷移按鈕與精靈、全面統一 `28 欄` 文案；於 `tests/test_architecture_guards.py` 新增 `test_guard_no_duplicate_flask_routes` 與 `test_guard_no_legacy_jobs_dict_bypass` 永久守門測試。
 - **v5.0.2（2026-12-29，需同步更新 GAS v5.0.2 與伴侶擴充套件 v5.0.2）**：
   - **🗄️ SQLite Schema v2 `person_external_ids` ＋ 公開保護分頁 `創作人主檔` ＋ 規則 #11 擴表首次自動同步**：獨立建立繪師外部站點 ID 表（同步隱藏鎖定分頁 `_人物外部ID`），將 `創作人主檔` 正式公開並自動遷移舊隱藏 `_人物主檔`；程式重啟且 GAS 驗證通過後自動在背景完成首次雲端同步（免手動點擊）。
   - **🖼️ 全出版社／全書店日文封面補位 ＋ 背景自動換台版監測（滿 210 天停止巡檢）**：所有出版社官網與網路書店缺圖自動補日文版封面，自動回溯現有書架日文封面納入監測（嚴格保護手動鎖定封面），0–180 天每 24h、180–210 天每 7 天自動檢查原站與台灣書店並升級台版圖、滿 210 天自動停止巡檢。

@@ -37,9 +37,10 @@ description: >-
 4. **高併發非阻塞原則**：
    - API 寫入完成 SQLite 交易並排入寫入閘道後**立即回應**，絕不在 HTTP handler 卡等 GAS 回應。
    - 高頻讀取（如 `/api/doujin/match`）優先命中 `MemoryIndex` 常駐快取（版本號異動才重建）。
-   - 背景長任務統一由 `core/job_manager.py` 調度，禁止再新增臨時裸 `threading.Thread`。
-5. **全動作模組化 LOG ＋ 大小封存**：
+   - 背景長任務統一由 `core/job_manager.py` 調度並經由 `routes/jobs.py`（`/api/jobs/*`）統一查詢與停止，嚴禁私建全域 `JOBS` 字典、禁止在 `app.py` 定義重複被遮蔽路由，也禁止再新增臨時裸 `threading.Thread`（由 `test_guard_no_duplicate_flask_routes` 與 `test_guard_no_legacy_jobs_dict_bypass` 靜態守門）。
+5. **全動作模組化 LOG ＋ 逐筆明細紀律 ＋ 大小封存**：
    - 強制使用標準 12 模組枚舉與 `<模組>.<實體>.<動詞>` 動作代碼，背景鏈延續同一 `trace_id`。
+   - **批次作業 LOG 強制逐筆明細（v5.0.3 硬規則）**：凡批次下載封面、滴灌補圖、統一補齊、匯入或同步等批次作業，**必須**於 `details` 詳列每一筆失敗項目的「書名、來源、ISBN／網址與確切失敗原因」；已有／略過項目採「總數＋折疊明細」；進入低頻冷卻退避的歷史失敗項目仍須於每次執行 LOG **誠實回報未修復數**，直至修復或由使用者明確設為永久跳過，嚴禁只報總數不報明細或報喜不報憂。
    - 單檔上限預設 `50 MB`、封存總量預設 `500 MB`（壓縮 `.zip` 存 `logs/archive/`），記憶體僅常駐最新 2,000 筆熱紀錄；**LOG 與封存檔絕不上傳 Google 試算表**。
 6. **外掛爬蟲熱抽換**：
    - 商業書店放 `scrapers/*.py`，同人／收藏站點放 `scrapers/doujin/*.py`，打包時複製於 `BookTracker.exe` 同層，改版免重包 EXE。

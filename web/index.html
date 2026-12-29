@@ -3674,7 +3674,7 @@
       <div class="header-top-row">
         <div class="brand" style="margin-bottom:0;">
           📚 BookTracker 追書小幫手
-          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v5.0.2</span>
+          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v5.0.3</span>
         </div>
         <div class="header-actions" style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
           <select id="sel-theme-style" class="theme-style-sel" onchange="setThemeStyle(this.value, true)" title="自由切換 4 套商業級網站視覺風格（自動記憶）">
@@ -3905,14 +3905,11 @@
         </div>
         <details style="margin-top:10px;padding:8px 12px;border-radius:10px;border:1px solid var(--border);background:var(--surface-inset);">
           <summary style="cursor:pointer;font-size:0.84rem;font-weight:700;color:var(--text-2);">
-            🧰 表單初始化與進階維護工具（初次建表、27 欄對齊／同人社團分頁或批次重整時展開）
+            🧰 表單初始化與進階維護工具（初次建表、28 欄表頭對齊或批次重整時展開）
           </summary>
           <div class="toolbar" style="margin-top:10px;">
-            <button id="btn-init-sheets" class="btn btn-primary">📋 初始化標準 27 欄＋同人社團分頁</button>
-            <button id="btn-refresh-fix-sheets" class="btn btn-accent">✨ 刷新並對齊現有表單（27 欄表頭・統出版社・依規則分流）</button>
-            <button type="button" class="btn btn-sm" style="background:rgba(131,24,67,0.22);border-color:rgba(244,114,182,0.5);color:#fbcfe8;" onclick="runMigrationUpgradeSchemaAndCircles()">🎨 升級 27 欄繪師＋遷移「同人社團」分頁</button>
-            <button type="button" id="btn-reset-pur-physical" class="btn" onclick="resetPurchasedMediaToPhysical()" title="將既有非 BOOK☆WALKER 的已購書一鍵重設為「實體書」（附還原點），之後匯入 BW 自動標記雙版本">📦 重設既有已購為「實體書」</button>
-            <button id="btn-migrate-purchased-only" class="btn">📥 匯入舊「已購買」分頁</button>
+            <button id="btn-init-sheets" class="btn btn-primary">📋 初始化標準 28 欄＋全功能分頁</button>
+            <button id="btn-refresh-fix-sheets" class="btn btn-accent">✨ 刷新並對齊現有表單（28 欄表頭・統出版社・依規則分流）</button>
           </div>
         </details>
         <div id="sheet-overview" style="margin-top:12px;font-size:0.88rem;color:var(--muted);">
@@ -3923,13 +3920,14 @@
       <div class="card">
         <h2>✨ 全表單缺漏資訊「統一補齊中心」（支援 ISBN 與所有欄位一鍵補齊）</h2>
         <p style="margin:0 0 12px 0;font-size:0.88rem;color:var(--muted);">
-          勾選要補齊的分頁與模式後按下開始：系統會先 <strong>1 秒免上網用同系列自動繼承出版社與作者</strong>，再連線誠品／金石堂補齊其餘缺漏資訊（包含 <strong>13 碼 ISBN</strong>），完成或按「暫停」時皆會<strong>自動安全寫回 Google 試算表</strong>並快取於本機。
+          勾選要補齊的分頁與模式後按下開始：系統會先 <strong>1 秒免上網用同系列自動繼承出版社與繪師</strong>，再連線各大書店補齊其餘缺漏資訊（包含 <strong>13 碼 ISBN</strong>），完成或按「暫停」時皆會經由<strong>統一雲端寫入閘道精準回寫補齊欄位</strong>（完整保留 28 欄既有資料並自動留存還原快照）。
         </p>
         <div class="unified-options">
-          <strong style="font-size:0.88rem;color:#93c5fd;">📌 補齊分頁：</strong>
+          <strong style="font-size:0.88rem;color:var(--primary);">📌 補齊分頁：</strong>
           <label><input type="checkbox" id="enrich-sheet-physical" checked /> 📦 待購買清單（實體）</label>
           <label><input type="checkbox" id="enrich-sheet-ebook" checked /> 📱 電子書待購買清單</label>
           <label><input type="checkbox" id="enrich-sheet-purchased" checked /> 📚 已購買清單(新)</label>
+          <label style="margin-left:8px;" title="同人誌不會出現在台灣商業書店，預設略過可節省大量無效查詢"><input type="checkbox" id="enrich-skip-doujin" checked /> 🎨 自動略過同人誌</label>
         </div>
         <div class="toolbar">
           <label for="enrich-mode" style="font-size:0.88rem;color:var(--muted);">補齊模式：</label>
@@ -3946,28 +3944,61 @@
           <div id="unified-progress-text" style="font-size:0.88rem;">準備中...</div>
           <div class="progress-track"><div id="unified-progress-fill" class="progress-fill"></div></div>
         </div>
+
+        <!-- v5.0.3 封面下載失敗與永久跳過管理（併入統一補齊中心下方） -->
+        <details id="cover-failure-ledger-details" style="margin-top:14px;padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--surface-inset);" ontoggle="if(this.open) loadCoverFailureLedger()">
+          <summary style="cursor:pointer;font-size:0.88rem;font-weight:700;color:var(--text);display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span>⚠️ 封面下載失敗與永久跳過管理</span>
+            <span id="cover-failure-badge" class="badge badge-gray" style="font-size:0.74rem;">載入中...</span>
+          </summary>
+          <div style="margin-top:10px;">
+            <p style="margin:0 0 8px 0;font-size:0.81rem;color:var(--muted);">
+              背景下載新書或書庫封面失敗時，系統會自動記錄確切失敗原因並採低頻退避（24h → 3 天 → 14 天；若書店換了新圖網址自動解凍），且每次背景執行仍於 LOG 誠實回報未修復數。確認為死圖或無圖書目可按「<strong>⏭ 永久跳過</strong>」省去重複查詢。
+            </p>
+            <div class="toolbar" style="margin-bottom:8px;gap:6px;">
+              <select id="cover-failure-filter" onchange="renderCoverFailureLedger()" style="font-size:0.8rem;">
+                <option value="active">⚠️ 僅看未修復（含冷卻中）</option>
+                <option value="skipped">⏭ 僅看永久跳過</option>
+                <option value="all">📋 顯示全部失敗帳本</option>
+              </select>
+              <input type="text" id="cover-failure-search" placeholder="篩選書名／來源／原因..." oninput="renderCoverFailureLedger()" style="width:190px;font-size:0.8rem;" />
+              <div class="spacer"></div>
+              <button type="button" class="btn btn-sm" onclick="loadCoverFailureLedger()">🔄 重新整理</button>
+              <button type="button" id="btn-retry-all-covers" class="btn btn-sm btn-accent" onclick="retryAllCoverFailures()">🔄 立即重試全部未修復</button>
+            </div>
+            <div class="table-wrap" style="max-height:38vh;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>書名／ISBN</th>
+                    <th>來源</th>
+                    <th>失敗原因與網址</th>
+                    <th style="width:110px;">狀態／下次重試</th>
+                    <th style="width:170px;">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="cover-failure-tbody">
+                  <tr><td colspan="5" style="text-align:center;color:var(--muted);">展開後自動載入封面失敗帳本...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </details>
       </div>
 
-      <!-- v4.13.0 進階工具：作者／繪師全表重查確認與舊資料遷移精靈 -->
+      <!-- v5.0.3 瘦身保留：作者／繪師批次重查與互換校對精靈（統一經由 JobManager 與 CloudWriteGateway） -->
       <div class="card">
         <details id="creator-migration-details">
           <summary style="cursor:pointer;font-size:0.98rem;font-weight:700;color:var(--primary);">
-            🧰 進階工具：作者／繪師全表重查確認與舊資料遷移精靈（27 欄升級・同人社團獨立分頁・確認後才寫回）
+            🔎 進階工具：作者／繪師批次重查與互換校對精靈（預覽確認後才寫回）
           </summary>
           <div style="margin-top:12px;">
             <p style="margin:0 0 10px 0;font-size:0.86rem;color:var(--muted);">
-              將既有書庫安全升級為「<strong>作者／繪師分離（AA 欄）</strong>」與「<strong>同人社團獨立分頁</strong>」：支援同系列代表查詢省時 5 倍、同人本自動預設歸繪師（同人小說歸作者），並先於下方清單<strong>逐筆前後對照確認＋一鍵 ⇄ 互換修正</strong>，確認後才正式寫回試算表（寫入前自動建立還原快照）。
+              批次重查書庫中商業書與同人本的「<strong>作者／繪師（AA 欄）</strong>」歸屬：支援同系列代表查詢省時 5 倍、同人本自動預設歸繪師（同人小說歸作者），先於下方清單<strong>逐筆前後對照確認＋一鍵 ⇄ 互換修正</strong>，確認後經由統一雲端寫入閘道正式寫回（寫入前自動建立還原快照並同步創作人樞紐）。
             </p>
-            <div style="padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--surface-inset);margin-bottom:10px;">
-              <div style="font-size:0.84rem;font-weight:700;margin-bottom:6px;color:var(--text);">步驟 1：升級 27 欄表頭與遷移「同人社團」獨立分頁</div>
-              <div class="toolbar">
-                <button type="button" id="btn-cmig-step1" class="btn btn-sm btn-primary" onclick="runMigrationUpgradeSchemaAndCircles()">🚀 步驟 1：升級 27 欄 AA 繪師 ＋ 建立／遷移「同人社團」分頁</button>
-                <span id="cmig-step1-msg" style="font-size:0.8rem;color:var(--muted);">既有社團遷移後將預設「關閉新刊背景通知」，由你自行勾選要追蹤的社團。</span>
-              </div>
-            </div>
 
             <div style="padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--surface-inset);margin-bottom:10px;">
-              <div style="font-size:0.84rem;font-weight:700;margin-bottom:6px;color:var(--text);">步驟 2：全表單作者／繪師重新查詢與規則分流（僅掃描預覽，不修改試算表）</div>
+              <div style="font-size:0.84rem;font-weight:700;margin-bottom:6px;color:var(--text);">步驟 1：全表單作者／繪師重新查詢與規則分流（僅掃描預覽，不修改試算表）</div>
               <div class="toolbar" style="gap:10px;margin-bottom:6px;">
                 <label style="font-size:0.83rem;"><input type="checkbox" id="cmig-sh-pur" checked /> 📚 已購買清單(新)</label>
                 <label style="font-size:0.83rem;"><input type="checkbox" id="cmig-sh-phys" checked /> 📦 待購買清單</label>
@@ -3980,7 +4011,7 @@
                 <label style="font-size:0.82rem;" title="同系列只查代表冊後自動套用全系列，可省下 70~85% 查詢時間"><input type="checkbox" id="cmig-series-dedup" checked /> ⚡ 同系列代表加速</label>
               </div>
               <div class="toolbar">
-                <button type="button" id="btn-cmig-start" class="btn btn-sm btn-accent" onclick="startCreatorAuditJob()">🔎 步驟 2：開始重新查詢並產生確認清單</button>
+                <button type="button" id="btn-cmig-start" class="btn btn-sm btn-accent" onclick="startCreatorAuditJob()">🔎 步驟 1：開始重新查詢並產生確認清單</button>
                 <button type="button" id="btn-cmig-stop" class="btn btn-sm btn-warn" style="display:none;" onclick="stopCreatorAuditJob()">⏹ 暫停查詢並檢視目前結果</button>
               </div>
               <div id="cmig-progress-box" style="display:none;margin-top:8px;">
@@ -3991,7 +4022,7 @@
 
             <div id="cmig-review-box" style="display:none;">
               <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
-                <strong id="cmig-review-summary" style="font-size:0.86rem;color:var(--primary);">步驟 3：逐筆確認與修正</strong>
+                <strong id="cmig-review-summary" style="font-size:0.86rem;color:var(--primary);">步驟 2：逐筆確認與修正</strong>
                 <div class="toolbar" style="gap:6px;">
                   <select id="cmig-filter" onchange="renderCreatorAuditTable()" style="font-size:0.8rem;">
                     <option value="changed">🔄 僅看有變動 / 新增繪師</option>
@@ -4002,7 +4033,7 @@
                   <input type="text" id="cmig-search" placeholder="篩選書名／作者／繪師..." oninput="renderCreatorAuditTable()" style="width:180px;font-size:0.8rem;" />
                   <button type="button" class="btn btn-sm" onclick="toggleAllCreatorAuditSelection(true)">☑️ 全選目前篩選</button>
                   <button type="button" class="btn btn-sm" onclick="toggleAllCreatorAuditSelection(false)">☐ 取消全選</button>
-                  <button type="button" id="btn-cmig-commit" class="btn btn-sm btn-success" onclick="commitCreatorAuditResults()">💾 步驟 3：將勾選項目正式寫回試算表</button>
+                  <button type="button" id="btn-cmig-commit" class="btn btn-sm btn-success" onclick="commitCreatorAuditResults()">💾 步驟 2：將勾選項目正式寫回試算表</button>
                 </div>
               </div>
               <div class="table-wrap" style="max-height:48vh;">
@@ -4019,62 +4050,6 @@
                     </tr>
                   </thead>
                   <tbody id="cmig-tbody"></tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-        </details>
-      </div>
-
-      <div class="card">
-        <details>
-          <summary style="cursor:pointer;font-size:0.98rem;font-weight:700;color:var(--muted);">
-            🧰 進階工具：從舊「未購買」分頁重新匯入精靈（初次建表用，平時維護請使用上方「統一補齊中心」）
-          </summary>
-          <div style="margin-top:12px;">
-            <p style="margin:0 0 12px 0;font-size:0.88rem;color:var(--muted);">
-              此工具會唯讀讀取你原本的 <strong>未購買</strong>（4 欄並排）與 <strong>已購買</strong> 分頁，自動清除空白／全半形統一、比對排除已購買書籍、依系列與集數（小 → 大）排好，最後安全寫入全新的 <strong>待購買清單</strong> 與 <strong>電子書待購買清單</strong>。原本的舊分頁完全不會被修改！
-            </p>
-            <div class="toolbar">
-              <button id="btn-mig-preview" class="btn btn-primary">步驟 1：讀取並比對舊表單（預覽）</button>
-              <button id="btn-mig-enrich-30" class="btn btn-accent">步驟 2A：試補前 30 本缺漏資訊</button>
-              <button id="btn-mig-enrich-all" class="btn btn-accent">步驟 2B：補齊全部缺漏資訊（支援斷點續傳）</button>
-              <button id="btn-mig-stop" class="btn btn-warn" style="display:none;">⏹ 暫停補齊</button>
-              <button id="btn-mig-commit" class="btn btn-success">步驟 3：正式寫入新待購清單並同步追蹤系列</button>
-            </div>
-
-            <div id="enrich-progress-box" style="display:none;margin-top:12px;">
-              <div id="enrich-progress-text" style="font-size:0.88rem;">準備中...</div>
-              <div class="progress-track"><div id="enrich-progress-fill" class="progress-fill"></div></div>
-            </div>
-
-            <div id="mig-stats" class="stats-grid" style="display:none;"></div>
-
-            <div id="mig-excluded-wrap" style="display:none;margin-top:10px;">
-              <details>
-                <summary style="cursor:pointer;color:#fcd34d;font-weight:600;">
-                  點此展開：比對「已購買」自動排除的重複書籍明細（<span id="mig-excluded-count">0</span> 本）
-                </summary>
-                <div class="table-wrap" style="margin-top:8px;max-height:240px;">
-                  <table>
-                    <thead><tr><th>書名</th><th>系列名</th><th>集數</th><th>排除原因</th></tr></thead>
-                    <tbody id="mig-excluded-body"></tbody>
-                  </table>
-                </div>
-              </details>
-            </div>
-
-            <div id="mig-preview-wrap" style="display:none;margin-top:14px;">
-              <h3>預覽整理後的待購清單（顯示前 100 筆；寫入時將自動分流至實體「待購買清單」與「電子書待購買清單」）</h3>
-              <div class="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>目標表單</th><th>集數</th><th>版本</th><th>書名</th>
-                      <th>作者</th><th>出版社</th><th>出版日</th><th>定價</th><th>優惠價</th><th>書店來源</th>
-                    </tr>
-                  </thead>
-                  <tbody id="mig-preview-body"></tbody>
                 </table>
               </div>
             </div>
@@ -4642,7 +4617,7 @@
         <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">
           <h2 style="margin:0;">💰 購書預算與藏書消費統計儀表板（台幣 NT$ ／ 日圓 ¥ 雙幣分計）</h2>
           <div class="toolbar">
-            <button id="btn-export-excel" class="btn btn-success btn-sm">📥 匯出完整藏書 24 欄 Excel（.xlsx）離線備份</button>
+            <button id="btn-export-excel" class="btn btn-success btn-sm">📥 匯出完整藏書 28 欄 Excel（.xlsx）離線備份</button>
           </div>
         </div>
         <div id="stats-fx-bar" class="fx-bar">
@@ -5848,7 +5823,7 @@
         <button type="button" id="btn-undo-close" class="btn btn-sm">關閉</button>
       </div>
       <div style="font-size:0.82rem;color:var(--muted);margin-bottom:10px;line-height:1.5;">
-        凡是透過電腦端執行的 <strong>整理精靈（改名／刪除）、單筆刪除、即時編輯、批次改標籤、待購互轉</strong>，都會自動保存完整 <strong>23 欄原始快照</strong>；若是在手機端或試算表直接打勾誤轉，也可切換至「☁️ 雲端回滾庫」一鍵救回！
+        凡是透過電腦端執行的 <strong>整理精靈（改名／刪除）、單筆刪除、即時編輯、批次改標籤、待購互轉</strong>，都會自動保存完整 <strong>28 欄原始快照</strong>；若是在手機端或試算表直接打勾誤轉，也可切換至「☁️ 雲端回滾庫」一鍵救回！
       </div>
       <div class="ms-subtabs" style="margin-bottom:10px;">
         <button type="button" id="undo-tab-local" class="ms-subtab-btn active" onclick="switchUndoTab('local')">💻 本機還原快照（最近 15 筆）</button>
@@ -6611,7 +6586,7 @@
           if (window.BTLogsCenter) window.BTLogsCenter.loadLogArchives();
         }
         if (tab === "settings") { loadSchedulerStatus(true); loadBarcodeStatus(); loadAnalyticsOverview(); renderExtraSheetsRolesUI(); loadExtensionStatus(false); }
-        if (tab === "sheet") { loadBarcodeStatus(); syncSheetIfChangedSilent(); }
+        if (tab === "sheet") { loadBarcodeStatus(); syncSheetIfChangedSilent(); loadCoverFailureLedger(); }
         if (tab === "wishlist") {
           const hasWl = (state.sheetState.wishlist && state.sheetState.wishlist.length) || (state.sheetState.ebook_wishlist && state.sheetState.ebook_wishlist.length);
           if (!hasWl && state.config.gas_url) refreshSheetState();
@@ -8991,39 +8966,20 @@
     });
 
     document.getElementById("btn-refresh-fix-sheets").addEventListener("click", async () => {
-      if (!confirm("確定立即刷新並對齊現有試算表？\n1. 自動對齊標準 24 欄獨立架構（A–X，含獨立 X 系列名）\n2. 統一所有出版社名稱\n3. 依你在設定頁指派的「實體／電子出版社規則」與「系列釘選」自動分流待購清單\n4. 重新依集數由小至大排序")) return;
+      if (!confirm("確定立即刷新並對齊現有試算表？\n1. 自動對齊標準 28 欄獨立架構（A–AB，含獨立繪師與作品群組）\n2. 統一所有出版社名稱\n3. 依你在設定頁指派的「實體／電子出版社規則」與「系列釘選」自動分流待購清單\n4. 重新依集數由小至大排序")) return;
       const btn = document.getElementById("btn-refresh-fix-sheets");
       btn.disabled = true;
-      btn.textContent = "⏳ 刷新並對齊 24 欄中...";
+      btn.textContent = "⏳ 刷新並對齊 28 欄中...";
       try {
         const res = await api("/api/sheet/refresh_fix", { method: "POST" });
         const r = res.result || {};
-        const pm = r.purchased_merged || {};
-        showToast(`表單刷新對齊完成！實體待購 ${r.physical_count} 本、電子書待購 ${r.ebook_count} 本、已購買清單(新)共 ${pm.total_purchased ?? 0} 本！`);
+        showToast(`表單刷新對齊完成！實體待購 ${r.physical_count} 本、電子書待購 ${r.ebook_count} 本！`);
         await refreshSheetState();
       } catch (e) {
         showToast("刷新修正失敗：" + e.message, true);
       } finally {
         btn.disabled = false;
-        btn.textContent = "✨ 刷新並對齊現有表單（24 欄表頭・統出版社・依規則分流）";
-      }
-    });
-
-    document.getElementById("btn-migrate-purchased-only").addEventListener("click", async () => {
-      if (!confirm("確定將舊「已購買」分頁的所有歷史書籍整理、去重、統一出版社並依集數排序合併至「已購買清單(新)」嗎？（原本的舊「已購買」分頁完整保留不動）")) return;
-      const btn = document.getElementById("btn-migrate-purchased-only");
-      btn.disabled = true;
-      btn.textContent = "⏳ 整理並匯入舊「已購買」中...";
-      try {
-        const res = await api("/api/sheet/migrate/purchased", { method: "POST" });
-        const r = res.result || {};
-        showToast(`匯入完成！「已購買清單(新)」本次新增 ${r.added} 本（略過重複 ${r.skipped} 本），目前共 ${r.total_purchased} 本！`);
-        await refreshSheetState();
-      } catch (e) {
-        showToast("匯入失敗：" + e.message, true);
-      } finally {
-        btn.disabled = false;
-        btn.textContent = "📥 匯入舊「已購買」至「已購買清單(新)」";
+        btn.textContent = "✨ 刷新並對齊現有表單（28 欄表頭・統出版社・依規則分流）";
       }
     });
 
@@ -9073,108 +9029,7 @@
       } catch (e) { showToast(e.message, true); }
     });
 
-    // Migration Wizard
-    function renderMigrationPlan(plan) {
-      if (!plan || !plan.stats) return;
-      const st = plan.stats;
-      const statsEl = document.getElementById("mig-stats");
-      statsEl.style.display = "grid";
-      statsEl.innerHTML = `
-        <div class="stat-box"><div class="label">舊「未購買」原始筆數</div><div class="num">${st.legacy_raw_count}</div></div>
-        <div class="stat-box"><div class="label">比對已購買自動排除</div><div class="num" style="color:#fbbf24;">${st.excluded_bought_count}</div></div>
-        <div class="stat-box"><div class="label">📦 實體待購（東立）</div><div class="num" style="color:#93c5fd;">${st.physical_count ?? 0}</div></div>
-        <div class="stat-box"><div class="label">📱 電子書待購（角川/青文/東販/他）</div><div class="num" style="color:#5eead4;">${st.ebook_count ?? 0}</div></div>
-        <div class="stat-box"><div class="label">待上網補齊欄位筆數</div><div class="num" style="color:#d8b4fe;">${st.missing_info_count}</div></div>
-      `;
-
-      const exc = plan.excluded_already_bought || [];
-      document.getElementById("mig-excluded-count").textContent = exc.length;
-      document.getElementById("mig-excluded-wrap").style.display = exc.length ? "block" : "none";
-      document.getElementById("mig-excluded-body").innerHTML = exc.slice(0, 200).map(x => `
-        <tr><td class="wrap">${esc(x.title)}</td><td>${esc(x.series_name || "")}</td><td>${esc(x.volume_label || "")}</td><td>${esc(x.reason)}</td></tr>
-      `).join("");
-
-      const books = plan.books || [];
-      document.getElementById("mig-preview-wrap").style.display = books.length ? "block" : "none";
-      document.getElementById("mig-preview-body").innerHTML = books.slice(0, 100).map(b => `
-        <tr>
-          <td>${b.target_sheet === "physical" ? `<span class="badge badge-blue">📦 實體待購</span>` : `<span class="badge badge-teal">📱 電子書待購</span>`}</td>
-          <td>${esc(b.volume_label)}</td>
-          <td>${b.is_special ? `<span class="badge badge-amber">${esc(b.edition)}</span>` : "普通版"}</td>
-          <td class="wrap">${b.url ? `<a href="${esc(b.url)}" target="_blank">${esc(b.title)}</a>` : esc(b.title)}</td>
-          <td>${esc(b.author)}</td>
-          <td>${esc(b.publisher)}</td>
-          <td>${esc(b.publish_date)}</td>
-          <td>${esc(b.list_price ?? "")}</td>
-          <td>${esc(b.sale_price ?? "")}</td>
-          <td>${esc(b.store)}</td>
-        </tr>
-      `).join("");
-    }
-
-    document.getElementById("btn-mig-preview").addEventListener("click", async () => {
-      const btn = document.getElementById("btn-mig-preview");
-      btn.disabled = true;
-      btn.textContent = "⏳ 正在讀取舊表單並比對已購買清單...";
-      try {
-        const res = await api("/api/sheet/migrate/preview", { method: "POST" });
-        renderMigrationPlan(res);
-        showToast(`比對完成！已自動排除 ${res.stats.excluded_bought_count} 本已購重複書，整理出 ${res.stats.final_wishlist_count} 本待購買清單。`);
-      } catch (e) {
-        showToast("預覽失敗：" + e.message, true);
-      } finally {
-        btn.disabled = false;
-        btn.textContent = "步驟 1：讀取並比對舊表單（預覽）";
-      }
-    });
-
-    async function startEnrich(maxBooks) {
-      try {
-        const res = await api("/api/sheet/migrate/enrich", {
-          method: "POST",
-          headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({ max_books: maxBooks }),
-        });
-        state.activeJobId = res.job_id;
-        document.getElementById("enrich-progress-box").style.display = "block";
-        document.getElementById("btn-mig-stop").style.display = "inline-flex";
-        pollEnrichJob(res.job_id);
-      } catch (e) { showToast(e.message, true); }
-    }
-
-    async function pollEnrichJob(jobId) {
-      try {
-        const res = await api(`/api/jobs/${jobId}`);
-        const j = res.job;
-        const pct = j.total > 0 ? Math.round((j.processed / j.total) * 100) : 100;
-        document.getElementById("enrich-progress-fill").style.width = pct + "%";
-        document.getElementById("enrich-progress-text").textContent =
-          `補齊進度：${j.processed} / ${j.total}（成功補上 ${j.enriched} 本）｜ 目前查詢：${j.current_title || "—"}`;
-
-        if (j.status === "running") {
-          setTimeout(() => pollEnrichJob(jobId), 800);
-        } else {
-          document.getElementById("btn-mig-stop").style.display = "none";
-          const planRes = await api("/api/sheet/migrate/plan");
-          if (planRes.plan) renderMigrationPlan(planRes.plan);
-          if (j.status === "error") showToast("補齊發生錯誤：" + j.error, true);
-          else showToast(`補齊結束！本次共成功補齊 ${j.enriched} 本書的缺漏欄位（已快取）。`);
-        }
-      } catch (e) {
-        showToast("查詢進度失敗：" + e.message, true);
-      }
-    }
-
-    document.getElementById("btn-mig-enrich-30").addEventListener("click", () => startEnrich(30));
-    document.getElementById("btn-mig-enrich-all").addEventListener("click", () => startEnrich(0));
-    document.getElementById("btn-mig-stop").addEventListener("click", async () => {
-      if (state.activeJobId) {
-        await api(`/api/jobs/${state.activeJobId}/stop`, { method: "POST" });
-        showToast("正在安全暫停並儲存已完成進度...");
-      }
-    });
-
-    // 全表單缺漏資訊「統一補齊中心」
+    // 全表單缺漏資訊「統一補齊中心」（v5.0.3：統一經由 JobManager 與 /api/jobs/* 追蹤控制）
     let activeUnifiedJobId = null;
     async function startUnifiedEnrich() {
       const sheets = [];
@@ -9184,16 +9039,18 @@
       if (!sheets.length) return showToast("請至少勾選一個要補齊的分頁", true);
 
       const mode = document.getElementById("enrich-mode").value;
+      const skip_doujin = document.getElementById("enrich-skip-doujin")?.checked !== false;
       const startBtn = document.getElementById("btn-unified-enrich-start");
       startBtn.disabled = true;
       try {
         const res = await api("/api/sheet/enrich_all", {
           method: "POST",
           headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({ sheets, mode }),
+          body: JSON.stringify({ sheets, mode, skip_doujin }),
         });
         activeUnifiedJobId = res.job_id;
         document.getElementById("unified-progress-box").style.display = "block";
+        document.getElementById("unified-progress-text").textContent = res.busy ? "已有補齊任務執行中，正在接續顯示進度..." : "已排入背景執行，讀取書單中...";
         document.getElementById("btn-unified-enrich-stop").style.display = "inline-flex";
         pollUnifiedEnrichJob(res.job_id);
       } catch (e) {
@@ -9205,27 +9062,32 @@
     async function pollUnifiedEnrichJob(jobId) {
       try {
         const res = await api(`/api/jobs/${jobId}`);
-        const j = res.job;
-        const pct = j.total > 0 ? Math.round((j.processed / j.total) * 100) : (j.status === "running" ? 5 : 100);
+        const j = res.job || {};
+        const meta = j.meta || {};
+        const isActive = (j.status === "queued" || j.status === "running");
+        const done = Number(j.done || 0);
+        const total = Number(j.total || 0);
+        const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : (isActive ? 5 : 100);
         document.getElementById("unified-progress-fill").style.width = pct + "%";
         document.getElementById("unified-progress-text").textContent =
-          `[${j.current_sheet || "處理中"}] 同系列推斷：${j.inferred_publishers || 0} 本 ｜ 進度：${j.processed} / ${j.total}（成功補齊 ${j.enriched} 本）｜ ${j.current_title || "—"}`;
+          `[${meta.current_sheet || "處理中"}] 同系列推斷：${meta.inferred_publishers || 0} 本 ｜ 進度：${done} / ${total}（補齊 ${meta.enriched || 0}・查無 ${meta.failed || 0}）｜ ${meta.current_title || j.message || "—"}`;
 
-        if (j.status === "running") {
+        if (isActive) {
           setTimeout(() => pollUnifiedEnrichJob(jobId), 800);
         } else {
           document.getElementById("btn-unified-enrich-stop").style.display = "none";
           document.getElementById("btn-unified-enrich-start").disabled = false;
-          if (j.status === "error") {
-            showToast("統一補齊發生錯誤：" + j.error, true);
+          if (j.status === "failed" || j.status === "error") {
+            showToast("統一補齊發生錯誤：" + (j.error || "未知錯誤"), true);
           } else {
-            const extra = j.summary ? `（${j.summary}）` : "";
-            showToast(`統一補齊已完成並寫回試算表！同系列推斷 ${j.inferred_publishers || 0} 本、上網成功補齊 ${j.enriched} 本${extra}`);
-            await refreshSheetState();
+            const extra = meta.summary ? `（${meta.summary}）` : "";
+            showToast(`✅ 統一補齊已${j.status === "stopped" ? "安全暫停並" : "完成並"}透過寫入閘道寫回！${extra}`);
+            await loadCachedSheetState();
           }
         }
       } catch (e) {
         document.getElementById("btn-unified-enrich-start").disabled = false;
+        document.getElementById("btn-unified-enrich-stop").style.display = "none";
         showToast("查詢補齊進度失敗：" + e.message, true);
       }
     }
@@ -9238,23 +9100,125 @@
       }
     });
 
-    document.getElementById("btn-mig-commit").addEventListener("click", async () => {
-      if (!confirm("確定依出版社分流寫入「待購買清單」(東立) 與「電子書待購買清單」(台灣角川／青文／台灣東販及其他)，並一併將舊「已購買」歷史書單合併寫入「已購買清單(新)」及同步「追蹤系列」嗎？（所有舊分頁皆保留備份不動）")) return;
-      const btn = document.getElementById("btn-mig-commit");
-      btn.disabled = true;
-      btn.textContent = "⏳ 分流寫入並合併舊已購書單中...";
+    // ==================== v5.0.3 封面下載失敗與永久跳過管理（routes/media.py） ====================
+    state._coverFailureData = null;
+
+    window.loadCoverFailureLedger = async () => {
       try {
-        const res = await api("/api/sheet/migrate/commit", { method: "POST" });
-        const pur = res.purchased || {};
-        showToast(`寫入成功！實體待購 ${res.wishlist.physical_written} 本、電子書待購 ${res.wishlist.ebook_written} 本、已購買清單(新)共 ${pur.total_purchased ?? 0} 本、追蹤系列 ${res.tracked.total_series} 個！`);
-        await refreshSheetState();
+        const res = await api("/api/media/cover_failures");
+        state._coverFailureData = res;
+        const badge = document.getElementById("cover-failure-badge");
+        if (badge) {
+          const act = Number(res.active_failed || 0);
+          const skp = Number(res.permanent_skip_count || 0);
+          badge.textContent = act > 0
+            ? `未修復 ${act} 張・永久跳過 ${skp} 張`
+            : (skp > 0 ? `全部清空（永久跳過 ${skp} 張）` : "✅ 目前無失敗封面");
+          badge.className = `badge ${act > 0 ? "badge-amber" : "badge-green"}`;
+        }
+        renderCoverFailureLedger();
       } catch (e) {
-        showToast("寫入失敗：" + e.message, true);
-      } finally {
-        btn.disabled = false;
-        btn.textContent = "步驟 3：正式寫入新「待購買清單」並同步追蹤系列";
+        const tb = document.getElementById("cover-failure-tbody");
+        if (tb) tb.innerHTML = `<tr><td colspan="5" style="text-align:center;color:var(--danger);">載入失敗：${esc(e.message)}</td></tr>`;
       }
-    });
+    };
+
+    window.renderCoverFailureLedger = () => {
+      const tb = document.getElementById("cover-failure-tbody");
+      const data = state._coverFailureData;
+      if (!tb || !data) return;
+      const flt = document.getElementById("cover-failure-filter")?.value || "active";
+      const kw = (document.getElementById("cover-failure-search")?.value || "").trim().toLowerCase();
+      const rows = (data.items || []).filter(it => {
+        if (flt === "active" && it.permanent_skip) return false;
+        if (flt === "skipped" && !it.permanent_skip) return false;
+        if (kw) {
+          const hay = `${it.title || ""} ${it.store || ""} ${it.isbn || ""} ${it.last_reason || ""} ${it.last_url || ""}`.toLowerCase();
+          if (!hay.includes(kw)) return false;
+        }
+        return true;
+      });
+      if (!rows.length) {
+        tb.innerHTML = `<tr><td colspan="5" style="text-align:center;color:var(--muted);">目前篩選條件下沒有封面失敗紀錄</td></tr>`;
+        return;
+      }
+      tb.innerHTML = rows.slice(0, 200).map(it => {
+        const ckS = esc(it.cover_key).replace(/'/g, "\\'");
+        const stateBadge = it.permanent_skip
+          ? `<span class="badge badge-gray" style="font-size:0.7rem;">⏭ 永久跳過</span>`
+          : (it.state === "cooldown"
+            ? `<span class="badge badge-amber" style="font-size:0.7rem;">🕒 冷卻中</span><div style="font-size:0.7rem;color:var(--muted);margin-top:2px;">下次：${esc(it.next_retry_at || "—")}</div>`
+            : `<span class="badge badge-red" style="font-size:0.7rem;">⚠️ 待重試</span>`);
+        const urlHtml = it.last_url
+          ? `<div style="font-size:0.7rem;color:var(--muted);word-break:break-all;margin-top:2px;"><a href="${esc(it.last_url)}" target="_blank" rel="noopener" style="color:var(--link);">${esc(it.last_url.slice(0, 80))}${it.last_url.length > 80 ? "…" : ""}</a></div>`
+          : "";
+        return `
+          <tr>
+            <td class="wrap">
+              <strong>${esc(it.title || it.cover_key)}</strong>
+              ${it.isbn ? `<div style="font-size:0.72rem;color:var(--muted);">ISBN: ${esc(it.isbn)}</div>` : ""}
+            </td>
+            <td style="font-size:0.78rem;">${esc(it.store || "—")}<div style="font-size:0.7rem;color:var(--muted);">失敗 ${it.fail_count || 1} 次</div></td>
+            <td class="wrap">
+              <div style="font-size:0.8rem;color:var(--danger);font-weight:600;">${esc(it.last_reason || "下載失敗")}</div>
+              ${urlHtml}
+            </td>
+            <td>${stateBadge}</td>
+            <td>
+              <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-sm" style="padding:2px 7px;font-size:0.73rem;" onclick="retryCoverFailure('${ckS}')">🔄 重試</button>
+                ${it.permanent_skip
+                  ? `<button type="button" class="btn btn-sm btn-outline-green" style="padding:2px 7px;font-size:0.73rem;" onclick="toggleCoverFailureSkip('${ckS}', false)">♻️ 恢復重試</button>`
+                  : `<button type="button" class="btn btn-sm btn-outline-amber" style="padding:2px 7px;font-size:0.73rem;" onclick="toggleCoverFailureSkip('${ckS}', true)">⏭ 永久跳過</button>`}
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join("");
+    };
+
+    window.toggleCoverFailureSkip = async (coverKey, permanentSkip) => {
+      try {
+        await api("/api/media/cover_failures/skip", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ cover_key: coverKey, permanent_skip: !!permanentSkip }),
+        });
+        showToast(permanentSkip ? "⏭ 已設為永久跳過，背景不再重複下載" : "♻️ 已取消永久跳過，恢復重試排程");
+        await loadCoverFailureLedger();
+      } catch (e) { showToast("設定失敗：" + e.message, true); }
+    };
+
+    window.retryCoverFailure = async (coverKey) => {
+      try {
+        const res = await api("/api/media/cover_failures/retry", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ cover_key: coverKey }),
+        });
+        if (res.succeeded > 0) showToast("✅ 封面重試下載成功並已轉存本機圖庫！");
+        else showToast("⚠️ 重試仍失敗：" + ((res.failed_details && res.failed_details[0]) || "請至 LOG 中心檢視明細"), true);
+        await loadCoverFailureLedger();
+      } catch (e) { showToast("重試失敗：" + e.message, true); }
+    };
+
+    window.retryAllCoverFailures = async () => {
+      const btn = document.getElementById("btn-retry-all-covers");
+      if (btn) { btn.disabled = true; btn.textContent = "⏳ 正在重試..."; }
+      try {
+        const res = await api("/api/media/cover_failures/retry", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ retry_all: true }),
+        });
+        showToast(`🔄 重試完成：共 ${res.retried || 0} 筆（成功 ${res.succeeded || 0} 筆・仍失敗 ${res.failed || 0} 筆，詳情見 LOG 中心）`, (res.failed || 0) > 0 && (res.succeeded || 0) === 0);
+        await loadCoverFailureLedger();
+      } catch (e) {
+        showToast("批次重試失敗：" + e.message, true);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "🔄 立即重試全部未修復"; }
+      }
+    };
 
     // ==================== Tab: Purchased List (Physical / Ebook + VIP) ====================
     function isJpyBookJs(r) {
@@ -9345,46 +9309,6 @@
       if (note.includes("[電子書]") || st.includes("bookwalker") || url.includes("bookwalker")) return "ebook";
       return "physical";
     }
-
-    window.resetPurchasedMediaToPhysical = async () => {
-      try {
-        const pre = await api("/api/sheet/reset_purchased_media", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ preview_only: true, preserve_bookwalker: true }),
-        });
-        if (!pre.will_reset) {
-          showToast(`✅ 目前已有 ${pre.already_physical} 本是實體書（保留 BW ${pre.will_preserve_bw} 本），無需調整！`);
-          return;
-        }
-        const ok = confirm(
-          `📦 一鍵重設既有已購書載體為「實體書」（方案 2.A）\n\n` +
-          `• 總藏書：${pre.total} 本\n` +
-          `• 將調整為「實體書」：${pre.will_reset} 本\n` +
-          `• 已是「實體書」：${pre.already_physical} 本\n` +
-          `• 自動保留 BOOK☆WALKER／手動電子書：${pre.will_preserve_bw} 本\n\n` +
-          `執行前會自動建立「♻️ 操作還原中心」快照，且其餘 22 欄資料 100% 不動。\n` +
-          `重設完成後，再匯入 BOOK☆WALKER 就會自動把重疊的書標成「📦+📱 實體+電子」雙版本！\n\n確定立即執行嗎？`
-        );
-        if (!ok) return;
-        const btn = document.getElementById("btn-reset-pur-physical");
-        if (btn) { btn.disabled = true; btn.textContent = "⏳ 正在批次重設..."; }
-        try {
-          const res = await api("/api/sheet/reset_purchased_media", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ preview_only: false, preserve_bookwalker: true }),
-          });
-          showToast(`📦 已成功將 ${res.updated} 本既有已購書重設為「實體書」（保留 BW ${res.preserved} 本，已留存還原點）！`);
-          await loadCachedSheetState();
-          renderPurchasedTable(true);
-        } finally {
-          if (btn) { btn.disabled = false; btn.textContent = "📦 一鍵重設舊已購為實體書"; }
-        }
-      } catch (e) {
-        showToast("重設失敗：" + e.message, true);
-      }
-    };
 
     function renderPurchasedTable(keepLimit = false) {
       const tbody = document.getElementById("purchased-body");
@@ -13921,7 +13845,7 @@
     };
 
     window.executeUndoRestore = async (snapId, btnEl) => {
-      if (!confirm("確定要執行「♻️ 一鍵還原」嗎？\n系統會把先前刪除的完整 23 欄書籍補回 Google 試算表，並將修改過的書名／欄位／分頁還原回操作前狀態！")) return;
+      if (!confirm("確定要執行「♻️ 一鍵還原」嗎？\n系統會把先前刪除的完整 28 欄書籍補回 Google 試算表，並將修改過的書名／欄位／分頁還原回操作前狀態！")) return;
       if (btnEl) {
         btnEl.disabled = true;
         btnEl.textContent = "⏳ 還原寫回中...";
@@ -13993,7 +13917,7 @@
       } catch (e) { showToast("雲端還原失敗：" + e.message, true); }
     });
 
-    // Ctrl+K 全域藏書速查（v4.1.0：0ms 前端本地記憶體直搜，支援 23 欄獨立欄位與 IME 組字保護）
+    // Ctrl+K 全域藏書速查（0ms 前端本地記憶體直搜，支援 28 欄獨立欄位與 IME 組字保護）
     function openGlobalSearchModal() {
       const modal = document.getElementById("global-search-modal");
       modal.classList.add("open");
@@ -14004,7 +13928,7 @@
       const box = document.getElementById("gs-results");
       const rawQ = String(q || "").trim();
       if (!rawQ) {
-        box.innerHTML = `<div style="color:var(--muted);">輸入關鍵字即可毫秒級搜尋「已購買清單（含 23 欄書櫃／閱讀／評分／借出／社團）」、「待購買清單」、「本期新書」與「追蹤系列」。</div>`;
+        box.innerHTML = `<div style="color:var(--muted);">輸入關鍵字即可毫秒級搜尋「已購買清單（含 28 欄書櫃／閱讀／評分／借出／社團／繪師／作品群組）」、「待購買清單」、「本期新書」與「追蹤系列」。</div>`;
         return;
       }
       const ql = rawQ.toLowerCase();
@@ -14139,8 +14063,7 @@
       await pollSyncStatus();
       await loadCoverVaultStats();
       loadExtensionStatus(false);
-      const planRes = await api("/api/sheet/migrate/plan").catch(() => null);
-      if (planRes && planRes.plan) renderMigrationPlan(planRes.plan);
+      loadCoverFailureLedger();
       if (state.config.gas_url && qs.get("demo") !== "1") refreshSheetState();
       if (qs.get("tab") === "stats") {
         await loadAnalyticsOverview();
@@ -16915,28 +16838,9 @@
       await applyCreatorCircleLink("", circleName.trim(), creatorName);
     };
 
-    // ── v4.13.0 進階工具：作者／繪師全表重查確認與舊資料遷移精靈 ──
+    // ── v5.0.3 進階工具：作者／繪師批次重查與互換校對精靈（統一經由 /api/jobs/*） ──
     let _creatorAuditJobId = "";
     let _creatorAuditTimer = null;
-
-    window.runMigrationUpgradeSchemaAndCircles = async () => {
-      const btn = document.getElementById("btn-cmig-step1");
-      const msg = document.getElementById("cmig-step1-msg");
-      if (btn) { btn.disabled = true; btn.textContent = "⏳ 升級表頭與遷移社團中..."; }
-      try {
-        const res = await api("/api/migration/upgrade_schema_and_circles", { method: "POST" });
-        const txt = `✅ 已升級 27 欄 AA 繪師並建立／遷移「同人社團」分頁（共 ${res.circles_total || 0} 個社團・新發現 +${res.circles_added_from_sheet || 0}・皆預設關閉新刊通知）`;
-        if (msg) { msg.textContent = txt; msg.style.color = "#86efac"; }
-        showToast(txt);
-        await loadCachedSheetState();
-        await loadDoujinOverview();
-      } catch (e) {
-        if (msg) { msg.textContent = "❌ 失敗：" + e.message; msg.style.color = "#fca5a5"; }
-        showToast("升級遷移失敗：" + e.message, true);
-      } finally {
-        if (btn) { btn.disabled = false; btn.textContent = "🚀 步驟 1：升級 27 欄 AA 繪師 ＋ 建立／遷移「同人社團」分頁"; }
-      }
-    };
 
     window.startCreatorAuditJob = async () => {
       const sheets = [];
@@ -16971,23 +16875,28 @@
     window.stopCreatorAuditJob = async () => {
       if (!_creatorAuditJobId) return;
       try {
-        await api(`/api/migration/creator_audit/stop/${_creatorAuditJobId}`, { method: "POST" });
+        await api(`/api/jobs/${_creatorAuditJobId}/stop`, { method: "POST" });
         showToast("⏹ 已送出暫停指令，正在整理目前已查結果...");
       } catch (e) { showToast(e.message, true); }
     };
 
     function pollCreatorAuditStatus(jobId) {
       if (_creatorAuditTimer) clearTimeout(_creatorAuditTimer);
-      api(`/api/migration/creator_audit/status/${jobId}`).then(res => {
+      api(`/api/jobs/${jobId}`).then(res => {
+        const j = res.job || {};
+        const meta = j.meta || {};
+        const isActive = (j.status === "queued" || j.status === "running");
         const pTxt = document.getElementById("cmig-progress-text");
         const pFill = document.getElementById("cmig-progress-fill");
-        const pct = res.total > 0 ? Math.round((res.processed / res.total) * 100) : 0;
+        const done = Number(j.done || 0);
+        const total = Number(j.total || 0);
+        const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : (isActive ? 5 : 100);
         if (pTxt) {
-          pTxt.textContent = `進度 ${res.processed || 0} / ${res.total || 0}（${pct}%）｜連網 ${res.queried_online || 0}・系列繼承 ${res.reused_series || 0}・建議變動 ${res.changed_count || 0} 本｜${res.current_title || ""}`;
+          pTxt.textContent = `進度 ${done} / ${total}（${pct}%）｜連網 ${meta.queried_online || 0}・系列繼承 ${meta.reused_series || 0}・建議變動 ${meta.changed_count || 0} 本｜${meta.current_title || j.message || ""}`;
         }
         if (pFill) pFill.style.width = `${pct}%`;
 
-        if (res.status === "running") {
+        if (isActive) {
           _creatorAuditTimer = setTimeout(() => pollCreatorAuditStatus(jobId), 800);
           return;
         }
@@ -16995,15 +16904,16 @@
         const btnStop = document.getElementById("btn-cmig-stop");
         if (btnStart) btnStart.disabled = false;
         if (btnStop) btnStop.style.display = "none";
-        if (res.status === "error") {
-          showToast("重查失敗：" + (res.error || "未知錯誤"), true);
+        if (j.status === "failed" || j.status === "error") {
+          showToast("重查失敗：" + (j.error || "未知錯誤"), true);
           return;
         }
-        state._creatorAuditResults = res.results || [];
+        const resultObj = j.result || {};
+        state._creatorAuditResults = resultObj.results || [];
         const revBox = document.getElementById("cmig-review-box");
         if (revBox) revBox.style.display = "block";
         renderCreatorAuditTable();
-        showToast(`✅ 重查完成：共掃描 ${state._creatorAuditResults.length} 本，其中 ${res.changed_count || 0} 本建議調整！請於下方確認後再寫回。`);
+        showToast(`✅ 重查完成：共掃描 ${state._creatorAuditResults.length} 本，其中 ${resultObj.changed_count ?? meta.changed_count ?? 0} 本建議調整！請於下方確認後再寫回。`);
       }).catch(err => {
         const btnStart = document.getElementById("btn-cmig-start");
         const btnStop = document.getElementById("btn-cmig-stop");
@@ -17035,7 +16945,7 @@
       const all = state._creatorAuditResults || [];
       const rows = _getFilteredCreatorAuditRows();
       const selCnt = all.filter(x => x.selected).length;
-      if (sum) sum.textContent = `步驟 3：逐筆確認清單（顯示 ${rows.length} / 共 ${all.length} 本｜已勾選寫回 ${selCnt} 本）`;
+      if (sum) sum.textContent = `步驟 2：逐筆確認清單（顯示 ${rows.length} / 共 ${all.length} 本｜已勾選寫回 ${selCnt} 本）`;
       if (!tb) return;
       if (!rows.length) {
         tb.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--muted);">目前篩選條件下沒有符合的書籍</td></tr>`;
@@ -17069,7 +16979,7 @@
       const sum = document.getElementById("cmig-review-summary");
       if (sum) {
         const all = state._creatorAuditResults || [];
-        sum.textContent = `步驟 3：逐筆確認清單（顯示 ${_getFilteredCreatorAuditRows().length} / 共 ${all.length} 本｜已勾選寫回 ${all.filter(x => x.selected).length} 本）`;
+        sum.textContent = `步驟 2：逐筆確認清單（顯示 ${_getFilteredCreatorAuditRows().length} / 共 ${all.length} 本｜已勾選寫回 ${all.filter(x => x.selected).length} 本）`;
       }
     };
 
@@ -17127,7 +17037,7 @@
       } catch (e) {
         showToast("寫回失敗：" + e.message, true);
       } finally {
-        if (btn) { btn.disabled = false; btn.textContent = "💾 步驟 3：將勾選項目正式寫回試算表"; }
+        if (btn) { btn.disabled = false; btn.textContent = "💾 步驟 2：將勾選項目正式寫回試算表"; }
       }
     };
 

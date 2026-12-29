@@ -135,7 +135,7 @@ def test_guard_routes_no_direct_gas_sheet_mutations():
 
 
 def test_guard_all_component_versions_aligned():
-    assert app_mod.APP_VERSION == "5.0.2"
+    assert app_mod.APP_VERSION == "5.0.3"
     assert app_mod.REQUIRED_GAS_VERSION == "5.0.2"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
@@ -400,10 +400,46 @@ def test_guard_excel_export_headers_match_gas_28_cols(tmp_path):
 
 
 def test_guard_mutating_routes_in_version_gate():
-    """節點 C 守門：所有會寫入雲端試算表的系列關係中心與收藏館同步路由皆必須納入 _SHEET_MUTATING_PATHS。"""
+    """節點 C 守門：所有會寫入雲端試算表的系列關係中心、收藏館與校對同步路由皆必須納入 _SHEET_MUTATING_PATHS。"""
     app_src = (ROOT / "app.py").read_text(encoding="utf-8")
-    for path in ("/api/series/merge_dual", "/api/series/group", "/api/series/decide", "/api/signatures/sync_cloud"):
+    for path in (
+        "/api/series/merge_dual",
+        "/api/series/group",
+        "/api/series/decide",
+        "/api/signatures/sync_cloud",
+        "/api/sheet/enrich_all",
+        "/api/migration/creator_audit/commit",
+    ):
         assert f'"{path}"' in app_src, f"雲端寫入路由 {path} 未納入 _SHEET_MUTATING_PATHS 安全閘門！"
+
+
+def test_guard_no_duplicate_flask_routes():
+    """v5.0.3 路由守門：實際 Flask url_map 嚴禁存在重複 (rule, method) 造成路由互相遮蔽（Route Shadowing）。"""
+    flask_app = app_mod.create_app()
+    seen: dict[tuple[str, str], str] = {}
+    duplicates = []
+    for rule in flask_app.url_map.iter_rules():
+        for m in sorted(rule.methods or ()):
+            if m in ("HEAD", "OPTIONS"):
+                continue
+            key = (rule.rule, m)
+            if key in seen:
+                duplicates.append(f"{m} {rule.rule}: {seen[key]} vs {rule.endpoint}")
+            else:
+                seen[key] = rule.endpoint
+    assert not duplicates, f"偵測到重複 Flask 路由遮蔽碰撞：{duplicates}"
+
+
+def test_guard_no_legacy_jobs_dict_bypass():
+    """v5.0.3 背景任務統一守門：禁止 app.py 或其他模組私建全域 JOBS 字典或繞過 routes/jobs.py 定義 /api/jobs/*。"""
+    app_src = (ROOT / "app.py").read_text(encoding="utf-8")
+    assert not re.search(r"^\s*JOBS\s*(?::[^=]+)?=\s*\{\}", app_src, re.M), "app.py 禁止私建全域 JOBS 字典，必須統一使用 core/job_manager.py！"
+    assert not re.search(r'\.route\(\s*"/api/jobs', app_src), "app.py 禁止重複註冊 /api/jobs/*，必須統一走 routes/jobs.py！"
+    for fp in sorted((ROOT / "routes").glob("*.py")):
+        if fp.name == "jobs.py":
+            continue
+        src = fp.read_text(encoding="utf-8")
+        assert not re.search(r'\.route\(\s*"/api/jobs', src), f"{fp.name} 禁止重複定義 /api/jobs/* 路由！"
 
 
 def test_guard_quick_jump_bars_cover_all_cards():
