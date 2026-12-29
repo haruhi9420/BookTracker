@@ -104,3 +104,11 @@ def test_v505_mobile_frontend_ram_only_privacy_and_2a_optin():
     assert "const pubThumb = !isPriv ?" in col_js
     assert "toggleSigCreatorPhotoOptIn" in col_js
     assert "openCreatorSheet" in col_js
+
+    # 手機端 → GAS 寫入契約對齊檢查（destMode / image_url / 電子書待購買清單）
+    scan_js = (MOBILE_DIR / "views" / "scan.js").read_text(encoding="utf-8")
+    wl_js = (MOBILE_DIR / "views" / "wishlist.js").read_text(encoding="utf-8")
+    assert '"wishlist_physical"' in scan_js and '"wishlist_ebook"' in scan_js and '"purchased_physical"' in scan_js
+    assert "image_url: imgUrl" in scan_js
+    assert "applyMobileNoteCat(" in scan_js
+    assert '"電子書待購買清單"' in scan_js and '"電子書待購買清單"' in wl_js

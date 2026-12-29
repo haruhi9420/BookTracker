@@ -434,6 +434,14 @@ function reSearchByKeyword() {
 function quickCommit(target) {
   const title = String((document.getElementById("add-title") || {}).value || "").trim();
   if (!title) return showToast("書名為必填欄位", true);
+  const modeMap = {
+    purchased: "purchased_physical",
+    physical: "wishlist_physical",
+    ebook: "wishlist_ebook"
+  };
+  const destMode = modeMap[target] || target || "purchased_physical";
+  const selCat = String((document.getElementById("add-cat") || {}).value || "").trim();
+  const imgUrl = String((document.getElementById("add-img") || {}).value || "").trim();
   const payload = {
     title: title,
     author: String((document.getElementById("add-author") || {}).value || "").trim(),
@@ -444,19 +452,20 @@ function quickCommit(target) {
     list_price: Number((document.getElementById("add-listp") || {}).value || 0) || 0,
     sale_price: Number((document.getElementById("add-salep") || {}).value || 0) || 0,
     edition: String((document.getElementById("add-ed") || {}).value || "普通版").trim(),
-    category_override: String((document.getElementById("add-cat") || {}).value || "").trim(),
+    note: applyMobileNoteCat("", selCat),
     signed_book: !!(document.getElementById("add-signed") && document.getElementById("add-signed").checked),
     completed_book: !!(document.getElementById("add-completed") && document.getElementById("add-completed").checked),
-    cover_url: String((document.getElementById("add-img") || {}).value || "").trim(),
+    image_url: imgUrl,
+    cover_url: imgUrl,
     url: String((document.getElementById("add-url") || {}).value || "").trim(),
     store: String((document.getElementById("add-store") || {}).value || "手機入庫").trim(),
-    media_type: target === "ebook" ? "電子書" : "實體書"
+    media_type: destMode === "wishlist_ebook" || destMode === "purchased_ebook" ? "電子書" : "實體書"
   };
   setStatus("☁️ 正在寫入雲端試算表…", "info");
   google.script.run
     .withSuccessHandler(function (res) {
       if (res && res.ok) {
-        showToast("✅ 已成功加入" + (target === "purchased" ? "已購書庫" : (target === "ebook" ? "電子待購" : "實體待購")));
+        showToast("✅ 已成功加入" + (destMode.indexOf("purchased") === 0 ? "已購書庫" : (destMode === "wishlist_ebook" ? "電子待購" : "實體待購")));
         setStatus("✅ 入庫完成，正在同步最新雲端索引…", "ok");
         syncOfflineCache(true);
       } else {
@@ -464,7 +473,7 @@ function quickCommit(target) {
       }
     })
     .withFailureHandler(function (err) { setStatus("❌ 雲端寫入失敗：" + err, "err"); })
-    .mobileQuickAddBook(payload, target);
+    .mobileQuickAddBook(payload, destMode);
 }
 
 function markBoughtLocal(idx) {
@@ -482,7 +491,12 @@ function markBoughtLocal(idx) {
       }
     })
     .withFailureHandler(function (err) { setStatus("❌ 轉移失敗：" + err, "err"); })
-    .mobileBatchTransferPurchased([{ sheet: hit.bucket, book_key: it.book_key || it.title, title: it.title, isbn: it.isbn || "" }]);
+    .mobileBatchTransferPurchased([{
+      sheet: hit.bucket === "ebook" ? "電子書待購買清單" : "待購買清單",
+      book_key: it.book_key || it.title,
+      title: it.title,
+      isbn: it.isbn || ""
+    }]);
 }
 
 function openManualForm() {

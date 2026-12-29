@@ -141,7 +141,12 @@ function checkoutBasket() {
   const items = keys.map(function (k) {
     const rec = _basketMap[k];
     const it = rec.item || {};
-    return { sheet: rec.sheet, book_key: it.book_key || it.title, title: it.title || "", isbn: it.isbn || "" };
+    return {
+      sheet: rec.sheet === "ebook" ? "電子書待購買清單" : "待購買清單",
+      book_key: it.book_key || it.title,
+      title: it.title || "",
+      isbn: it.isbn || ""
+    };
   });
   showToast("☁️ 正在批次結帳 " + items.length + " 本書籍…");
   google.script.run
