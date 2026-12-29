@@ -1,0 +1,417 @@
+"""
+👤 創作人共通樞紐（/api/persons/*）與 ✍️ 簽名收藏館（/api/signatures/*）路由（routes/collection.py，Stage 2 v5.0.0）。
+- 嚴格遵守隱私實體隔離紅線 #7：
+  - public_mode=1（🛡️ 公開展示模式）全面過濾 visibility=private 簽名、私密計數與私密照片
+  - 切換 public ↔ private 自動於 collection_public/ ↔ collection_private/ 實體搬移實拍圖
+  - 雲端同步分流：public → 公開保護分頁「簽名收藏」；private → 隱藏鎖定分頁「_簽名收藏_私密」
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+import json
+import uuid
+from typing import Any, Dict, List
+
+from flask import Blueprint, current_app, jsonify, request
+
+from core.config import load_config
+from core.db.repositories.collection_repo import (
+    BUILTIN_ITEM_TYPES,
+    BUILTIN_PERSON_ROLES,
+    BUILTIN_SIGN_STYLES,
+    CollectionRepository,
+    normalize_person_key,
+)
+from core.db.repositories.sync_queue_repo import UndoSnapshotsRepository
+from core.logger import get_action_logger
+from core.media_vault import move_media_between_privacy_zones
+
+bp = Blueprint("bt_collection", __name__)
+
+
+def _ctx() -> Dict[str, Any]:
+    return current_app.config.get("BT_CTX") or {}
+
+
+def _logger():
+    return _ctx().get("logger") or get_action_logger()
+
+
+def _storage():
+    return _ctx().get("storage")
+
+
+def _get_gas():
+    fn = _ctx().get("get_gas")
+    return fn() if callable(fn) else None
+
+
+def _is_public_mode() -> bool:
+    return str(request.args.get("public_mode") or "").strip().lower() in ("1", "true", "yes")
+
+
+def _build_creator_works_wall(
+    person: Dict[str, Any],
+    sheet_state: Dict[str, Any],
+    circles: List[Dict[str, Any]],
+    signatures: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """圍繞單一創作人（含全部別名）彙整一站式三區展示牆：① 商業書籍、② 同人社團與作品、③ 簽名收藏。"""
+    name_keys = {normalize_person_key(person.get("display_name"))} | {
+        normalize_person_key(a) for a in (person.get("alias_names") or [])
+    }
+    name_keys.discard("")
+
+    commercial_books: List[Dict[str, Any]] = []
+    doujin_books: List[Dict[str, Any]] = []
+    matched_circles: List[Dict[str, Any]] = []
+
+    for c in (circles or []):
+        if not isinstance(c, dict):
+            continue
+        c_keys = {normalize_person_key(a) for a in (c.get("authors") or [])}
+        if c_keys & name_keys:
+            matched_circles.append(c)
+    matched_circle_keys = {normalize_person_key(c.get("circle_name")) for c in matched_circles}
+
+    for sec, label in (("purchased", "已購買"), ("wishlist", "實體待購"), ("ebook_wishlist", "電子待購")):
+        for r in (sheet_state.get(sec) or []):
+            if not isinstance(r, dict):
+                continue
+            au_keys = {normalize_person_key(x) for x in str(r.get("作者") or "").replace("、", "/").split("/")}
+            ill_keys = {normalize_person_key(x) for x in str(r.get("繪師") or "").replace("、", "/").split("/")}
+            cir_k = normalize_person_key(r.get("社團") or "")
+            hit_au = bool(au_keys & name_keys)
+            hit_ill = bool(ill_keys & name_keys)
+            hit_cir = bool(cir_k and cir_k in matched_circle_keys)
+            if not (hit_au or hit_ill or hit_cir):
+                continue
+            item = {
+                "record_id": str(r.get("系統ID") or ""),
+                "sheet_label": label,
+                "title": str(r.get("書名") or ""),
+                "publisher": str(r.get("出版社") or ""),
+                "circle": str(r.get("社團") or ""),
+                "author": str(r.get("作者") or ""),
+                "illustrator": str(r.get("繪師") or ""),
+                "media_type": str(r.get("載體類型") or ""),
+                "signed_book": str(r.get("簽名書") or "") == "是",
+                "matched_as": "繪師" if hit_ill else ("社團" if hit_cir else "作者"),
+            }
+            if str(r.get("社團") or "").strip():
+                doujin_books.append(item)
+            else:
+                commercial_books.append(item)
+
+    pid = str(person.get("person_id") or "")
+    matched_sigs = []
+    for s in (signatures or []):
+        signers = s.get("signers") or []
+        hit_sig = any(
+            (str(sn.get("person_id") or "") == pid)
+            or (normalize_person_key(sn.get("signer_name")) in name_keys)
+            for sn in signers
+        )
+        if hit_sig:
+            matched_sigs.append(s)
+
+    return {
+        "person": person,
+        "commercial_books": commercial_books,
+        "commercial_count": len(commercial_books),
+        "doujin_circles": matched_circles,
+        "doujin_books": doujin_books,
+        "doujin_count": len(doujin_books),
+        "signatures": matched_sigs,
+        "signature_count": len(matched_sigs),
+    }
+
+
+# ==================== 👤 創作人共通樞紐 API ====================
+
+@bp.route("/api/persons", methods=["GET"])
+def api_list_persons():
+    repo = CollectionRepository()
+    pub_mode = _is_public_mode()
+    q = request.args.get("q", "")
+    role = request.args.get("role", "")
+    persons = repo.list_persons(query=q, role=role)
+    sigs = repo.list_signatures(public_only=pub_mode)
+
+    # 計算每位創作人的簽名數（公開模式下嚴格不計入私密簽名）
+    sig_cnt_by_pid: Dict[str, int] = {}
+    for s in sigs:
+        seen_p: set[str] = set()
+        for sn in s.get("signers") or []:
+            spid = str(sn.get("person_id") or "").strip()
+            if spid and spid not in seen_p:
+                sig_cnt_by_pid[spid] = sig_cnt_by_pid.get(spid, 0) + 1
+                seen_p.add(spid)
+    for p in persons:
+        p["signature_count"] = sig_cnt_by_pid.get(p["person_id"], 0)
+
+    return jsonify({
+        "ok": True,
+        "persons": persons,
+        "count": len(persons),
+        "builtin_roles": list(BUILTIN_PERSON_ROLES),
+        "public_mode": pub_mode,
+    })
+
+
+@bp.route("/api/persons", methods=["POST"])
+def api_upsert_person():
+    data = request.get_json(silent=True) or {}
+    try:
+        saved = CollectionRepository().upsert_person(data)
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    _logger().success("COLLECTION", "collection.person.save", f"已儲存創作人主檔：{saved['display_name']}")
+    return jsonify({"ok": True, "person": saved})
+
+
+@bp.route("/api/persons/<person_id>", methods=["GET"])
+def api_get_person_wall(person_id: str):
+    """一站式創作人三區展示牆（商業書 ＋ 同人社團／作品 ＋ 簽名收藏，支援 public_mode=1 隱私隔離）。"""
+    repo = CollectionRepository()
+    person = repo.get_person(person_id)
+    if not person:
+        return jsonify({"ok": False, "error": f"找不到創作人：{person_id}"}), 404
+    pub_mode = _is_public_mode()
+    st = _storage()
+    state = (st.get_kv("sheet_state") if st else None) or {}
+    circles = list((load_config() or {}).get("doujin_circles") or [])
+    sigs = repo.list_signatures(public_only=pub_mode)
+    wall = _build_creator_works_wall(person, state, circles, sigs)
+    return jsonify({"ok": True, "public_mode": pub_mode, **wall})
+
+
+@bp.route("/api/persons/<person_id>", methods=["DELETE"])
+def api_delete_person(person_id: str):
+    repo = CollectionRepository()
+    existing = repo.get_person(person_id)
+    if not existing:
+        return jsonify({"ok": False, "error": f"找不到創作人：{person_id}"}), 404
+    repo.delete_person(person_id)
+    _logger().info("COLLECTION", "collection.person.delete", f"已刪除創作人主檔：{existing['display_name']}")
+    return jsonify({"ok": True, "deleted_id": person_id})
+
+
+@bp.route("/api/persons/merge", methods=["POST"])
+def api_merge_persons():
+    data = request.get_json(silent=True) or {}
+    try:
+        res = CollectionRepository().merge_persons(
+            str(data.get("keep_person_id") or ""),
+            str(data.get("absorb_person_id") or ""),
+        )
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    _logger().success(
+        "COLLECTION",
+        "collection.person.merge",
+        f"已合併創作人主檔 → {res['merged_person']['display_name']}（吸收 {res['absorbed_person_id']}）",
+    )
+    return jsonify(res)
+
+
+@bp.route("/api/persons/split", methods=["POST"])
+def api_split_person_alias():
+    data = request.get_json(silent=True) or {}
+    try:
+        res = CollectionRepository().split_alias_to_new_person(
+            str(data.get("person_id") or ""),
+            str(data.get("alias_name") or ""),
+            new_display_name=str(data.get("new_display_name") or ""),
+            roles=data.get("roles"),
+        )
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    _logger().success(
+        "COLLECTION",
+        "collection.person.split",
+        f"已將別名拆分為獨立創作人：{res['new_person']['display_name']}",
+    )
+    return jsonify(res)
+
+
+@bp.route("/api/persons/suggest_drafts", methods=["GET"])
+def api_suggest_person_drafts():
+    """從書單與同人社團產出「只建議、不自動合併」的創作人初稿清單。"""
+    st = _storage()
+    state = (st.get_kv("sheet_state") if st else None) or {}
+    circles = list((load_config() or {}).get("doujin_circles") or [])
+    drafts = CollectionRepository().suggest_person_drafts(state, circles, limit=100)
+    return jsonify({"ok": True, "drafts": drafts, "count": len(drafts)})
+
+
+# ==================== ✍️ 簽名收藏館 API ====================
+
+@bp.route("/api/signatures", methods=["GET"])
+def api_list_signatures():
+    pub_mode = _is_public_mode()
+    repo = CollectionRepository()
+    items = repo.list_signatures(
+        public_only=pub_mode,
+        visibility=request.args.get("visibility", ""),
+        role=request.args.get("role", ""),
+        item_type=request.args.get("item_type", ""),
+        query=request.args.get("q", ""),
+        person_id=request.args.get("person_id", ""),
+    )
+    all_all = repo.list_signatures(public_only=False)
+    pub_cnt = sum(1 for x in all_all if x.get("visibility") == "public")
+    priv_cnt = 0 if pub_mode else sum(1 for x in all_all if x.get("visibility") == "private")
+    return jsonify({
+        "ok": True,
+        "signatures": items,
+        "count": len(items),
+        "public_count": pub_cnt,
+        "private_count": priv_cnt,
+        "public_mode": pub_mode,
+        "builtin_roles": list(BUILTIN_PERSON_ROLES),
+        "builtin_item_types": list(BUILTIN_ITEM_TYPES),
+        "builtin_sign_styles": list(BUILTIN_SIGN_STYLES),
+    })
+
+
+@bp.route("/api/signatures", methods=["POST"])
+def api_upsert_signature():
+    data = request.get_json(silent=True) or {}
+    repo = CollectionRepository()
+    try:
+        saved, prev_vis = repo.upsert_signature(data)
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+    # 切換 🌐 可公開 ↔ 🔒 不可公開時，同步在 collection_public/ ↔ collection_private/ 實體搬移實拍圖！
+    new_vis = str(saved.get("visibility") or "public")
+    moved_media = 0
+    if prev_vis and prev_vis != new_vis:
+        from_z = "collection_public" if prev_vis == "public" else "collection_private"
+        to_z = "collection_public" if new_vis == "public" else "collection_private"
+        for mk in (saved.get("media_keys") or []):
+            try:
+                m_res = move_media_between_privacy_zones(mk, from_zone=from_z, to_zone=to_z)
+                if m_res.get("moved"):
+                    moved_media += 1
+            except Exception:
+                pass
+
+    vis_lbl = "🌐 可公開" if new_vis == "public" else "🔒 不可公開"
+    _logger().success(
+        "COLLECTION",
+        "collection.signature.save",
+        f"已儲存簽名收藏「{saved['item_title']}」（{vis_lbl}" + (f"・同步搬移 {moved_media} 張實拍圖" if moved_media else "") + "）",
+    )
+    return jsonify({"ok": True, "signature": saved, "moved_media": moved_media})
+
+
+@bp.route("/api/signatures/<signature_id>", methods=["DELETE"])
+def api_delete_signature(signature_id: str):
+    repo = CollectionRepository()
+    deleted = repo.delete_signature(signature_id)
+    if not deleted:
+        return jsonify({"ok": False, "error": f"找不到簽名收藏：{signature_id}"}), 404
+    # 留存本機可逆還原快照（undo_snapshots）
+    undo_id = f"undo_sig_{uuid.uuid4().hex[:8]}"
+    UndoSnapshotsRepository().push(
+        undo_id=undo_id,
+        op_type="signature",
+        label=f"✍️ 刪除簽名收藏：{deleted.get('item_title', '')}",
+        summary=f"visibility={deleted.get('visibility')}",
+        payload={"signature": deleted, "deleted_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")},
+    )
+    _logger().info("COLLECTION", "collection.signature.delete", f"已刪除簽名收藏：{deleted.get('item_title', '')}")
+    return jsonify({"ok": True, "deleted_id": signature_id, "undo_id": undo_id})
+
+
+@bp.route("/api/signatures/convert_from_books", methods=["POST"])
+def api_convert_signed_books():
+    """一鍵將既有書庫中標記「簽名書=是」之書籍轉換連動至簽名收藏館。"""
+    st = _storage()
+    state = (st.get_kv("sheet_state") if st else None) or {}
+    res = CollectionRepository().convert_signed_books_to_signatures(state)
+    _logger().success(
+        "COLLECTION",
+        "collection.signature.convert_books",
+        f"已從既有簽名書轉換建立 {res['created']} 筆簽名收藏（略過已連動 {res['skipped']} 筆）",
+    )
+    return jsonify({"ok": True, **res})
+
+
+def _sig_to_sheet_row(sig: Dict[str, Any]) -> Dict[str, Any]:
+    signers = sig.get("signers") or []
+    names = " / ".join(str(x.get("signer_name") or "") for x in signers if x.get("signer_name"))
+    roles = " / ".join(dict.fromkeys(str(x.get("role_at_event") or "") for x in signers if x.get("role_at_event")))
+    ded = str(sig.get("dedication_text") or "") if sig.get("has_dedication") else ""
+    return {
+        "簽名ID": str(sig.get("signature_id") or ""),
+        "簽名物品": str(sig.get("item_title") or ""),
+        "物品類型": str(sig.get("item_type") or ""),
+        "簽名者": names,
+        "身分": roles,
+        "簽名形式": str(sig.get("sign_style") or ""),
+        "上款": ded,
+        "取得管道": str(sig.get("acquire_method") or ""),
+        "活動名稱": str(sig.get("event_name") or ""),
+        "取得日期": str(sig.get("acquired_at") or ""),
+        "保存位置": str(sig.get("location") or ""),
+        "品況": str(sig.get("condition") or ""),
+        "關聯書籍ID": str(sig.get("linked_record_id") or ""),
+        "購入價": sig.get("purchase_price") or 0,
+        "估值": sig.get("estimated_value") or 0,
+        "備註": str(sig.get("note") or ""),
+    }
+
+
+def _person_to_sheet_row(p: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "person_id": str(p.get("person_id") or ""),
+        "display_name": str(p.get("display_name") or ""),
+        "roles_json": json.dumps(p.get("roles") or [], ensure_ascii=False),
+        "aliases_json": json.dumps(p.get("alias_names") or [], ensure_ascii=False),
+        "affiliation": str(p.get("affiliation") or ""),
+        "links_json": json.dumps(p.get("links") or {}, ensure_ascii=False),
+        "note": str(p.get("note") or ""),
+        "updated_at": str(p.get("updated_at") or ""),
+    }
+
+
+@bp.route("/api/signatures/sync_cloud", methods=["POST"])
+def api_sync_collection_to_cloud():
+    """
+    將人物主檔與簽名收藏依隱私分流同步至 Google 試算表：
+    - 公開簽名 → 公開鎖定分頁「簽名收藏」
+    - 私密簽名 → 隱藏鎖定分頁「_簽名收藏_私密」
+    - 人物主檔 → 隱藏鎖定分頁「_人物主檔」
+    """
+    gas = _get_gas()
+    if gas is None or not gas.is_configured():
+        return jsonify({"ok": False, "error": "尚未設定 Google Apps Script 網址"}), 400
+    repo = CollectionRepository()
+    pub_sigs = [_sig_to_sheet_row(s) for s in repo.list_signatures(public_only=False, visibility="public")]
+    priv_sigs = [_sig_to_sheet_row(s) for s in repo.list_signatures(public_only=False, visibility="private")]
+    persons = [_person_to_sheet_row(p) for p in repo.list_persons()]
+
+    try:
+        r_pub = gas.sync_hidden_table("signatures_public", pub_sigs)
+        r_priv = gas.sync_hidden_table("signatures_private", priv_sigs)
+        r_per = gas.sync_hidden_table("persons", persons)
+    except Exception as exc:
+        _logger().error("COLLECTION", "collection.sync_cloud.fail", f"創作人與簽名分流同步試算表失敗：{exc}")
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+    _logger().success(
+        "COLLECTION",
+        "collection.sync_cloud.done",
+        f"已完成雲端分流同步：公開簽名 {len(pub_sigs)} 筆（簽名收藏）、私密簽名 {len(priv_sigs)} 筆（_簽名收藏_私密 隱藏鎖定）、創作人 {len(persons)} 位（_人物主檔）",
+    )
+    return jsonify({
+        "ok": True,
+        "public_synced": len(pub_sigs),
+        "private_synced": len(priv_sigs),
+        "persons_synced": len(persons),
+        "results": {"public": r_pub, "private": r_priv, "persons": r_per},
+    })

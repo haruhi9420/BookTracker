@@ -11,7 +11,7 @@
  * 2. 右上角「部署」->「管理部署作業」-> 鉛筆編輯 -> 版本選「新版本」->「部署」（原 /exec 網址不變！）。
  */
 
-const GAS_VERSION = "4.15.0";
+const GAS_VERSION = "5.0.0";
 const API_TOKEN = "";
 // （選填）若需啟用 Google Custom Search API 作為最後一層搜尋備援，請填入 API Key 與搜尋引擎 ID（留空即不啟用）
 const GOOGLE_CSE_API_KEY = "";
@@ -65,7 +65,6 @@ const HIDDEN_SYSTEM_SHEETS_ = {
   "_BookTracker同步日誌": true,
   "_BookTracker雲端回滾庫": true,
   "_BookTracker手機精簡索引": true,
-  "簽名收藏": true,
   "_簽名收藏_私密": true,
   "_分類覆寫": true,
   "_系列關係": true,
@@ -1318,14 +1317,16 @@ function initStandardSheets_() {
   const s2 = ensureSheet_(ss, SHEET_PURCHASED, PURCHASED_HEADERS, "#14532d");
   const s3 = ensureSheet_(ss, SHEET_TRACKED, TRACKED_HEADERS, "#4c1d95");
   const s4 = ensureSheet_(ss, SHEET_DOUJIN_CIRCLES, DOUJIN_CIRCLES_HEADERS, "#831843");
+  // v5.0.0：正式啟用顯示公開保護分頁「簽名收藏」（_簽名收藏_私密 維持嚴格隱藏鎖定）
+  const sSigPub = ensureSheet_(ss, SHEET_SIGNATURES_PUBLIC, SIGNATURES_HEADERS, "#92400e");
+  try { sSigPub.showSheet(); } catch (_) {}
   migrateSheetSchemaIfNeeded_(s1, WISHLIST_HEADERS, true);
   migrateSheetSchemaIfNeeded_(sE, WISHLIST_HEADERS, true);
   migrateSheetSchemaIfNeeded_(s2, PURCHASED_HEADERS, false);
-  // v4.0.0 / v4.14.0：同步建立所有隱藏保護系統與擴充備份分頁
+  // v4.0.0 / v4.14.0 / v5.0.0：同步建立所有隱藏保護系統與擴充備份分頁（含 _簽名收藏_私密）
   ensureHiddenSheet_(ss, SHEET_SYNC_LOG, SYNC_LOG_HEADERS);
   ensureHiddenSheet_(ss, SHEET_CLOUD_ROLLBACK, CLOUD_ROLLBACK_HEADERS);
   ensureHiddenSheet_(ss, SHEET_MOBILE_INDEX, MOBILE_INDEX_HEADERS);
-  ensureHiddenSheet_(ss, SHEET_SIGNATURES_PUBLIC, SIGNATURES_HEADERS);
   ensureHiddenSheet_(ss, SHEET_SIGNATURES_PRIVATE, SIGNATURES_HEADERS);
   ensureHiddenSheet_(ss, SHEET_CATEGORY_OVERRIDES, CATEGORY_OVERRIDES_HEADERS);
   ensureHiddenSheet_(ss, SHEET_SERIES_RELATIONS, SERIES_RELATIONS_HEADERS);
@@ -6158,18 +6159,20 @@ function getSheetQuota_() {
 
 function syncHiddenTable_(tableName, rows) {
   const tableMap = {
-    "category_overrides": { name: SHEET_CATEGORY_OVERRIDES, headers: CATEGORY_OVERRIDES_HEADERS },
-    "series_relations": { name: SHEET_SERIES_RELATIONS, headers: SERIES_RELATIONS_HEADERS },
-    "decisions": { name: SHEET_DECISIONS, headers: DECISIONS_HEADERS },
-    "source_links": { name: SHEET_SOURCE_LINKS, headers: SOURCE_LINKS_HEADERS },
-    "persons": { name: SHEET_PERSONS, headers: PERSONS_HEADERS },
-    "signatures_public": { name: SHEET_SIGNATURES_PUBLIC, headers: SIGNATURES_HEADERS },
-    "signatures_private": { name: SHEET_SIGNATURES_PRIVATE, headers: SIGNATURES_HEADERS }
+    "category_overrides": { name: SHEET_CATEGORY_OVERRIDES, headers: CATEGORY_OVERRIDES_HEADERS, hidden: true },
+    "series_relations": { name: SHEET_SERIES_RELATIONS, headers: SERIES_RELATIONS_HEADERS, hidden: true },
+    "decisions": { name: SHEET_DECISIONS, headers: DECISIONS_HEADERS, hidden: true },
+    "source_links": { name: SHEET_SOURCE_LINKS, headers: SOURCE_LINKS_HEADERS, hidden: true },
+    "persons": { name: SHEET_PERSONS, headers: PERSONS_HEADERS, hidden: true },
+    "signatures_public": { name: SHEET_SIGNATURES_PUBLIC, headers: SIGNATURES_HEADERS, hidden: false },
+    "signatures_private": { name: SHEET_SIGNATURES_PRIVATE, headers: SIGNATURES_HEADERS, hidden: true }
   };
   const spec = tableMap[String(tableName || "").trim()];
-  if (!spec) throw new Error("不支援的隱藏備份分頁：" + tableName);
+  if (!spec) throw new Error("不支援的備份分頁：" + tableName);
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sh = ensureHiddenSheet_(ss, spec.name, spec.headers);
+  const sh = spec.hidden
+    ? ensureHiddenSheet_(ss, spec.name, spec.headers)
+    : ensureSheet_(ss, spec.name, spec.headers, "#92400e");
   const out = [];
   for (let i = 0; i < rows.length; i++) {
     const obj = rows[i] || {};
@@ -6182,11 +6185,15 @@ function syncHiddenTable_(tableName, rows) {
     out.push(line);
   }
   safeRewriteSheetRows_(sh, spec.headers.length, out, false, false);
-  try { sh.hideSheet(); } catch (_) {}
+  if (spec.hidden) {
+    try { sh.hideSheet(); } catch (_) {}
+  } else {
+    try { sh.showSheet(); } catch (_) {}
+  }
   if (isSheetProtectionEnabled_()) {
     try { setSheetProtection_(true); } catch (_) {}
   }
-  return { table_name: tableName, sheet_name: spec.name, rows: out.length };
+  return { table_name: tableName, sheet_name: spec.name, hidden: spec.hidden, rows: out.length };
 }
 
 

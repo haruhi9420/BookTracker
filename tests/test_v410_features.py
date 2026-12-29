@@ -65,8 +65,8 @@ def test_export_sheets_to_xlsx_has_all_23_columns(tmp_path):
     wb = openpyxl.load_workbook(out_xlsx)
     ws_pur = wb["已購買清單(新)"]
     headers = [ws_pur.cell(1, c).value for c in range(1, ws_pur.max_column + 1)]
-    assert len(headers) == 26
-    for col_name in ("載體類型", "閱讀進度", "個人評分", "書櫃位置", "書況", "借閱狀態", "社團", "ISBN", "辨識鍵", "系統ID", "系列名", "簽名書", "完結"):
+    assert len(headers) == 28
+    for col_name in ("載體類型", "閱讀進度", "個人評分", "書櫃位置", "書況", "借閱狀態", "社團", "ISBN", "辨識鍵", "系統ID", "系列名", "簽名書", "完結", "繪師", "作品群組"):
         assert col_name in headers
     assert ws_pur.cell(2, headers.index("社團") + 1).value == "測試社團A"
     assert ws_pur.cell(2, headers.index("系統ID") + 1).value == "bt_bbb222"
@@ -232,7 +232,7 @@ def test_flask_v410_routes_cover_override_global_search_batch_cn_and_doujin(tmp_
     resp_ping = client.get("/api/doujin/ping", headers={"Origin": "https://www.melonbooks.co.jp"})
     assert resp_ping.status_code == 200
     assert resp_ping.headers.get("Access-Control-Allow-Origin") == "https://www.melonbooks.co.jp"
-    assert resp_ping.get_json()["app_version"] == "4.15.2"
+    assert resp_ping.get_json()["app_version"] == "5.0.0"
 
     r_dc = client.post("/api/doujin/circles", json={"circle_name": "微光社團", "authors": ["測試作者"], "melon_circle_id": "7777"}).get_json()
     assert r_dc["ok"] is True and r_dc["added"] == 1
@@ -279,7 +279,7 @@ def test_browser_extension_and_web_ui_v410_structure():
     assert "media-pill-ebook" in html and "media-pill-physical" in html
 
     gs = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "4.15.0";' in gs
+    assert 'const GAS_VERSION = "5.0.0";' in gs
     assert ".bk-cov.has-cover .bk-cov-fb{display:none}" in gs
     assert "setMobileShelfCat" in gs and "toggleMobileSafeMode" in gs and "bdg-eb" in gs and "bdg-ph" in gs
     assert "function mergeMediaTypeJs_(" in gs and "function resetPurchasedMediaType_(" in gs and "實體+電子" in gs
@@ -843,7 +843,7 @@ def test_v432_strict_gas_version_gate_blocks_writes_and_unlocks(tmp_path, monkey
     r_st = client.get("/api/sync/status").get_json()
     assert r_st["sync"]["gas_version_locked"] is True
     assert r_st["sync"]["sheet_version"] == "4.3.0"
-    assert r_st["sync"]["expected_gas_version"] == "4.15.0"
+    assert r_st["sync"]["expected_gas_version"] == "5.0.0"
 
     # 2. 所有寫入端點皆被 409 攔截，且本機快取資料完全沒被改動！
     for path, payload in (
@@ -857,7 +857,7 @@ def test_v432_strict_gas_version_gate_blocks_writes_and_unlocks(tmp_path, monkey
         assert resp.status_code == 409, f"{path} 應回傳 409 但得到 {resp.status_code}"
         j = resp.get_json()
         assert j["ok"] is False and j["gas_version_mismatch"] is True
-        assert j["cloud_gas_version"] == "4.3.0" and j["expected_gas_version"] == "4.15.0"
+        assert j["cloud_gas_version"] == "4.3.0" and j["expected_gas_version"] == "5.0.0"
 
     # 確認測試書未被任何寫入汙染
     assert (st.get_kv("sheet_state") or {})["purchased"][0]["載體類型"] == "電子書"
@@ -869,7 +869,7 @@ def test_v432_strict_gas_version_gate_blocks_writes_and_unlocks(tmp_path, monkey
     # 4. 使用者在 Apps Script 升級為 4.3.4 後點「重驗版本解鎖」-> 自動解鎖放行！
     class _FakeGas432:
         def is_configured(self): return True
-        def check_revision(self): return {"ok": True, "version": "4.15.0", "revision": 31}
+        def check_revision(self): return {"ok": True, "version": "5.0.0", "revision": 31}
         def reset_purchased_media(self, preserve_bookwalker=True): return {"updated": 1, "preserved": 0, "revision": 32}
 
     monkeypatch.setattr(app_module, "GasClient", lambda *a, **kw: _FakeGas432())

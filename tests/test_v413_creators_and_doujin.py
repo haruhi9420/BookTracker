@@ -188,7 +188,7 @@ def test_v413_flask_api_whitelist_swap_links_and_migration(tmp_path, monkeypatch
     # 預先寫入本機 sheet_state（含同人本與商業書）
     st = LocalStorage(str(tmp_path / "data" / "booktracker.db"))
     st.set_kv("sheet_state", {
-        "version": "4.15.0",
+        "version": "5.0.0",
         "revision": 10,
         "purchased": [
             {"書名": "星輝物語 (01)", "作者": "原作A / 繪者：月見老師", "繪師": "", "出版社": "台灣角川", "系統ID": "bt_c1", "辨識鍵": "star::1", "ISBN": "9786261110001"},
@@ -268,7 +268,7 @@ def test_v413_flask_api_whitelist_swap_links_and_migration(tmp_path, monkeypatch
     # 5. 靜態版本與核心結構檢查（GAS / Web / Extension 全對齊 4.13.0）
     repo = pathlib.Path(__file__).resolve().parent.parent
     gas_src = (repo / "gas" / "Code.gs").read_text(encoding="utf-8")
-    for tok in ('const GAS_VERSION = "4.15.0";', 'const SHEET_DOUJIN_CIRCLES = "同人社團";', "const COL_ILLUSTRATOR = 26;", "syncDoujinCircles_", "swapMobFields", "SHEET_TRACKED, SHEET_DOUJIN_CIRCLES"):
+    for tok in ('const GAS_VERSION = "5.0.0";', 'const SHEET_DOUJIN_CIRCLES = "同人社團";', "const COL_ILLUSTRATOR = 26;", "syncDoujinCircles_", "swapMobFields", "SHEET_TRACKED, SHEET_DOUJIN_CIRCLES"):
         assert tok in gas_src, f"gas/Code.gs missing: {tok}"
     html_src = (repo / "web" / "index.html").read_text(encoding="utf-8")
     for tok in ("v4.13.0", "creator-migration-details", "swapCreatorRoleRow", "dj-subpanel-creators", "toggleDoujinNotify", "cfg-dj-window-preset"):

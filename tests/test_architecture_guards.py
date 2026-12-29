@@ -135,8 +135,8 @@ def test_guard_routes_no_direct_gas_sheet_mutations():
 
 
 def test_guard_all_component_versions_aligned():
-    assert app_mod.APP_VERSION == "4.15.2"
-    assert app_mod.REQUIRED_GAS_VERSION == "4.15.0"
+    assert app_mod.APP_VERSION == "5.0.0"
+    assert app_mod.REQUIRED_GAS_VERSION == "5.0.0"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     assert f"v{app_mod.APP_VERSION}" in html
@@ -400,9 +400,9 @@ def test_guard_excel_export_headers_match_gas_28_cols(tmp_path):
 
 
 def test_guard_mutating_routes_in_version_gate():
-    """節點 C 守門：所有會寫入雲端試算表的系列關係中心路由皆必須納入 _SHEET_MUTATING_PATHS。"""
+    """節點 C 守門：所有會寫入雲端試算表的系列關係中心與收藏館同步路由皆必須納入 _SHEET_MUTATING_PATHS。"""
     app_src = (ROOT / "app.py").read_text(encoding="utf-8")
-    for path in ("/api/series/merge_dual", "/api/series/group", "/api/series/decide"):
+    for path in ("/api/series/merge_dual", "/api/series/group", "/api/series/decide", "/api/signatures/sync_cloud"):
         assert f'"{path}"' in app_src, f"雲端寫入路由 {path} 未納入 _SHEET_MUTATING_PATHS 安全閘門！"
 
 
