@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, asdict, field
 from datetime import date
+import re
 from typing import Any, Dict, List, Optional
 
 from core.normalizer import (
@@ -30,11 +31,12 @@ def _to_int_price(val: Any) -> Optional[int]:
 
 
 def is_placeholder_cover(url: str) -> bool:
-    """判斷封面圖片是否為空白、限制級遮罩圖或各書店／出版社無效佔位圖。"""
+    """判斷封面圖片是否為空白、限制級遮罩圖、出版社網站 LOGO 或無效佔位圖。"""
     u = (url or "").strip().lower()
     if not u:
         return True
-    return any(
+    # 1. 常見無效／佔位／限制級遮罩關鍵字
+    if any(
         tok in u
         for tok in (
             "restricted.jpg",
@@ -50,8 +52,25 @@ def is_placeholder_cover(url: str) -> bool:
             "not_available",
             "placeholder",
             "blank.gif",
+            # v5.0.7：過濾出版社／網站 LOGO 與通用分享圖，避免蓋掉日文版封面補位
+            "logo_tongli",
+            "tongli_logo",
+            "site_logo",
+            "brand_logo",
+            "fb_logo",
+            "og_logo",
+            "og-logo",
+            "share_logo",
+            "default_og",
+            "default-og",
+            "favicon",
         )
-    )
+    ):
+        return True
+    # 2. 路徑末段或檔名為純 logo.* / *_logo.* / *-logo.* / logo_*.*（例：/images/logo.png、/logo_kadokawa.jpg）
+    if re.search(r"(?:^|/)(?:logo(?:[_-][^/?#]*)?|[^/?#]*[_-]logo)\.(?:jpg|jpeg|png|webp|gif|svg)(?:[?#]|$)", u):
+        return True
+    return False
 
 
 @dataclass

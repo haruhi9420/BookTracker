@@ -180,3 +180,67 @@ def test_v506_extension_kadokawa_relay_static_contracts():
         "/api/books/ext_fetch_kadokawa_result",
     ):
         assert tok in bg_js, f"background.js 缺少 v5.0.6 必要片段：{tok}"
+
+
+def test_v507_logo_placeholder_blocked_and_unresolved_jp_logged(tmp_path, monkeypatch):
+    """v5.0.7：驗證出版社 LOGO 佔位圖（如 logo_tongli.jpg）與索引頁不覆蓋日文版封面，且查無日文版時於 MEDIA LOG 逐筆提出。"""
+    from core.models import is_placeholder_cover
+
+    _setup_env(tmp_path, monkeypatch)
+
+    # 1. 出版社 LOGO 與通用 logo 圖必判定為佔位圖，真實書封不得誤判
+    assert is_placeholder_cover("https://www.tongli.com.tw/images/logo_tongli.jpg") is True
+    assert is_placeholder_cover("https://www.example.com/assets/site_logo.png") is True
+    assert is_placeholder_cover("https://www.example.com/img/brand-logo.webp") is True
+    assert is_placeholder_cover("https://www.tongli.com.tw/ComicImages/Images/NE0001/NE0001001A.jpg") is False
+
+    # 2. 預先在快取裡塞入舊版誤存的 logo_tongli.jpg，驗證 v5.0.7 自動廢棄並改抓日文版封面，
+    #    同時不對 /NovelIndex/ 索引頁執行 extract_cover_url_from_page！
+    b_logo = BookItem.from_raw({
+        "title": "星塵見習生物語 13",
+        "publisher": "東立",
+        "store": "東立官網",
+        "url": "https://www.tongli.com.tw/NovelIndex/",
+        "publish_date": "2027-01-28",
+        "image_url": "https://www.tongli.com.tw/images/logo_tongli.jpg",
+        "original_name": "星屑の見習い物語",
+        "isbn": "",
+    })
+    b_miss = BookItem.from_raw({
+        "title": "未知原創新作 (1)(特裝版)",
+        "publisher": "台灣角川",
+        "store": "台灣角川官網",
+        "url": "https://www.kadokawa.com.tw/products/4711289699901",
+        "publish_date": "2027-04-05",
+        "image_url": "",
+        "isbn": "4711289699901",
+    })
+    ck_logo = b_logo.isbn or b_logo.book_key
+    (tmp_path / "data" / "cover_cache.json").write_text(
+        json.dumps({"_v": cr_mod.CACHE_VERSION, ck_logo: {"image_url": "https://www.tongli.com.tw/images/logo_tongli.jpg", "cover_is_jp": False}}),
+        encoding="utf-8",
+    )
+
+    page_extract_calls = []
+    monkeypatch.setattr(cr_mod, "extract_cover_url_from_page", lambda u, timeout=7: (page_extract_calls.append(u) or ""))
+    monkeypatch.setattr(
+        cr_mod,
+        "_lookup_openbd_cover_by_jp_title",
+        lambda orig, author="", volume_num=None: "https://cover.openbd.jp/9784000000013.jpg" if "星屑" in orig else "",
+    )
+    monkeypatch.setattr(cr_mod, "_batch_lookup_anilist", lambda qs, batch_size=8: ({}, False))
+
+    cnt = cr_mod.resolve_missing_covers([b_logo, b_miss], [], config={})
+    assert cnt == 1
+    assert b_logo.image_url == "https://cover.openbd.jp/9784000000013.jpg" and b_logo.cover_is_jp is True
+    assert all("NovelIndex" not in u for u in page_extract_calls)
+
+    # 3. 驗證找不到台版也撈不到日文版的角川新書，確實寫入 MEDIA 模組 LOG（cover_resolver.jp_not_found）
+    q_res = log_mod.get_action_logger().query(module="MEDIA", limit=20)
+    entries = q_res.get("entries") or []
+    jp_miss_logs = [e for e in entries if e.get("action") == "cover_resolver.jp_not_found"]
+    assert len(jp_miss_logs) == 1
+    assert jp_miss_logs[0]["level"] == "WARN"
+    assert "未知原創新作" in jp_miss_logs[0]["message"]
+    assert "台灣角川" in jp_miss_logs[0]["details"]
+    assert "未知原創新作" in jp_miss_logs[0]["details"]

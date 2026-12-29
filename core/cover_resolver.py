@@ -337,8 +337,14 @@ def _inspect_store_meta(
             info["ks_valid"] = True
             return info
 
-    # 1.5 原位置優先：若原商品連結（出版社官網或書店商品頁）現在已提供真實非佔位台版封面，直接採用！
-    if book.url and book.url.startswith(("http://", "https://")) and "eslite.com" not in book.url.lower():
+    # 1.5 原位置優先：若原商品連結（限單書詳情頁，排除首頁／索引／分類頁避免撈到出版社全站 LOGO）已提供真實台版封面，直接採用！
+    _low_book_url = (book.url or "").strip().lower()
+    _is_non_detail_url = bool(
+        not _low_book_url
+        or "eslite.com" in _low_book_url
+        or re.search(r"(?:/novelindex/?|/search\d*\.aspx|/categories/|/product_list\.php|^https?://[^/]+/?$)", _low_book_url)
+    )
+    if book.url and book.url.startswith(("http://", "https://")) and not _is_non_detail_url:
         try:
             orig_page_img = extract_cover_url_from_page(book.url, timeout=7)
             if (
@@ -632,9 +638,11 @@ def resolve_missing_covers(
                 b.cover_is_jp = bool(c.get("cover_is_jp", False))
                 resolved_count += 1
             else:
-                # v5.0.6：空快取改為 24 小時 TTL（舊版無時間戳者自動過期重查，不再永久鎖死在文字封面）
+                # v5.0.6 / v5.0.7：若快取內曾誤存出版社 LOGO（現在已被 is_placeholder_cover 攔截），
+                # 或空快取已滿 24 小時 TTL（含舊版無時間戳者），自動重查並切換為日文版封面！
+                cached_was_placeholder = bool(c.get("image_url") and is_placeholder_cover(c["image_url"]))
                 empty_dt = _parse_iso_dt(str(c.get("empty_checked_at") or ""))
-                if empty_dt is None or (now_dt - empty_dt).total_seconds() >= EMPTY_CACHE_TTL_SEC:
+                if cached_was_placeholder or empty_dt is None or (now_dt - empty_dt).total_seconds() >= EMPTY_CACHE_TTL_SEC:
                     targets.append((ck, b, False))
                 elif c.get("ks_broken"):
                     b.image_url = ""
@@ -685,6 +693,7 @@ def resolve_missing_covers(
         ani_covers, had_rate_limit = _batch_lookup_anilist(ani_queries, batch_size=8) if ani_queries else ({}, False)
 
         # 階段 3：套用最佳封面並寫入快取（台版封面永遠優先於日文版！）
+        unresolved_jp_details: List[Dict[str, str]] = []
         for ck, b, is_recheck in batch:
             info = meta_map.get(ck) or {}
             orig = info.get("original_name") or b.original_name or ""
@@ -782,6 +791,47 @@ def resolve_missing_covers(
                         "empty_checked_at": now_iso,
                     }
                     cache_dirty = True
+                # v5.0.7：紀錄真的找不到台版且撈不到日文版封面的明細，統一寫入 MEDIA LOG
+                reason_txt = (
+                    f"已有日文原名「{orig[:36]}」，但 NDL/openBD/AniList 皆無對應封面"
+                    if orig
+                    else (
+                        f"誠品查無同系列日文原名，且以「{q[:30]}」查 AniList 查無命中"
+                        if q
+                        else "無日文原名且無法建立查詢關鍵字"
+                    )
+                )
+                unresolved_jp_details.append({
+                    "title": b.title,
+                    "publisher": b.publisher or "",
+                    "store": b.store or "",
+                    "isbn": b.isbn or "",
+                    "publish_date": b.publish_date or "",
+                    "original_name": orig,
+                    "query": q,
+                    "reason": reason_txt,
+                })
+
+        if unresolved_jp_details:
+            try:
+                from core.logger import get_action_logger
+                preview = "；".join(
+                    f"《{x['title'][:26]}》（{x['publisher'] or x['store']}：{x['reason']}）"
+                    for x in unresolved_jp_details[:8]
+                )
+                more_hint = f"…等共 {len(unresolved_jp_details)} 本" if len(unresolved_jp_details) > 8 else ""
+                detail_lines = "\n".join(
+                    f"- 《{x['title']}》｜{x['publisher'] or x['store']}｜出版日:{x['publish_date'] or '-'}｜{x['reason']}"
+                    for x in unresolved_jp_details[:50]
+                )
+                get_action_logger().warn(
+                    "MEDIA",
+                    "cover_resolver.jp_not_found",
+                    f"⚠️ {len(unresolved_jp_details)} 本新書尚無台版且未撈到日文版封面：{preview}{more_hint}",
+                    details=detail_lines,
+                )
+            except Exception:
+                pass
 
     if cache_dirty:
         _save_cover_cache(cache)

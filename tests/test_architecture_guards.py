@@ -135,7 +135,7 @@ def test_guard_routes_no_direct_gas_sheet_mutations():
 
 
 def test_guard_all_component_versions_aligned():
-    assert app_mod.APP_VERSION == "5.0.6"
+    assert app_mod.APP_VERSION == "5.0.7"
     assert app_mod.REQUIRED_GAS_VERSION == "5.0.5"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
