@@ -112,7 +112,7 @@ def test_v509_normalize_candidates_splits_sequels_and_respects_work_groups(tmp_p
 def test_v509_frontend_normalize_series_hub_linkage_markers():
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     for tok in (
-        "v5.0.9",
+        "v5.0.10",
         "jumpToSeriesHubFromNormalize",
         "splitNbRowToWorkGroup",
         "🧭 拆出群組",

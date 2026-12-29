@@ -20,45 +20,16 @@ class SeriesRepository:
         ensure_db_migrated(p)
         return p
 
-    # ---- 相容舊版 config.json 欄位介面（series_aliases / series_statuses / reviewed_series） ----
+    # ---- 相容舊版 config.json 欄位介面（v5.0.10 方案 B 已停用 series_aliases，恆回傳空字典） ----
     def get_aliases(self) -> Dict[str, str]:
-        db_key = self._resolved()
-        mem = get_memory_index()
-
-        def _load() -> Dict[str, str]:
-            with db_transaction(db_key) as conn:
-                rows = conn.execute(
-                    "SELECT series_name, canonical_series_key FROM series_relations WHERE canonical_series_key != ''"
-                ).fetchall()
-                return {str(r["series_name"]): str(r["canonical_series_key"]) for r in rows}
-
-        return dict(mem.get_data_slot(db_key, "series:aliases", _load))
+        return {}
 
     def replace_aliases(self, aliases: Dict[str, str]) -> int:
         db_key = self._resolved()
-        now = datetime.now().isoformat(timespec="seconds")
-        clean = {
-            str(k).strip(): str(v).strip()
-            for k, v in (aliases or {}).items()
-            if str(k).strip() and str(v).strip()
-        }
         with db_transaction(db_key) as conn:
             conn.execute("UPDATE series_relations SET canonical_series_key = '' WHERE canonical_series_key != ''")
-            for alias_name, canon_name in clean.items():
-                sk = alias_name.lower()
-                conn.execute(
-                    """
-                    INSERT INTO series_relations (series_key, series_name, canonical_series_key, updated_at)
-                    VALUES (?, ?, ?, ?)
-                    ON CONFLICT(series_key) DO UPDATE SET
-                        series_name = excluded.series_name,
-                        canonical_series_key = excluded.canonical_series_key,
-                        updated_at = excluded.updated_at
-                    """,
-                    (sk, alias_name, canon_name, now),
-                )
         get_memory_index().invalidate_data_slot(db_key, "series:aliases")
-        return len(clean)
+        return 0
 
     def get_statuses(self) -> Dict[str, str]:
         db_key = self._resolved()

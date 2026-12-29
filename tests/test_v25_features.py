@@ -1192,7 +1192,6 @@ def test_v300_all_14_features(tmp_path, monkeypatch):
     # 額外分頁歸類 + 系列狀態 + 別名合併 + 全域速查 + 雲端備份還原
     assert client.post("/api/rules/extra_sheets", json={"extra_sheet_roles": {"自訂頁": "tracking_only"}}).get_json()["fetched_counts"]["自訂頁"] == 1
     assert client.post("/api/rules/series_status", json={"series": "棄坑漫畫", "status": "dropped"}).get_json()["series_statuses"]["棄坑漫畫"] == "dropped"
-    assert client.post("/api/rules/series_alias", json={"action": "add", "alias": "異名A", "canonical": "主名A"}).get_json()["series_aliases"]["異名A"] == "主名A"
 
     r_gs = client.get("/api/search/global?q=A櫃").get_json()
     assert r_gs["ok"] is True and len(r_gs["purchased"]) == 1 and r_gs["purchased"][0]["location"] == "A櫃-1層"
@@ -1325,37 +1324,19 @@ def test_v301_tongli_calendar_ics_and_merge_wizard_batch_ignore_rollback(tmp_pat
         "tracked": [],
     })
 
-    r0 = client.get("/api/rules/similar_series").get_json()
-    assert len(r0["pairs"]) == 2
-
-    # 排除「史萊姆」配對 -> 不再顯示，並出現在 ignored_similar_pairs
+    # 排除「史萊姆」配對 -> 出現在 ignored_similar_pairs（v5.0.10 方案 B 已移除舊 /api/rules/similar_series 與 /api/rules/series_alias）
     r_ig = client.post("/api/rules/ignored_similar_pair", json={
         "action": "add", "series_a": "史萊姆轉生記", "series_b": "史萊姆轉生記美食篇",
     }).get_json()
     assert r_ig["ok"] is True and len(r_ig["ignored_similar_pairs"]) == 1
-    r1 = client.get("/api/rules/similar_series").get_json()
-    assert len(r1["pairs"]) == 1 and "魔女之旅" in r1["pairs"][0]["canonical"]
     # 確認 ignored_similar_pairs 納入可攜式規則匯出
     assert len(cfg_mod.export_portable_rules(cfg_mod.load_config())["ignored_similar_pairs"]) == 1
 
-    # 回溯還原 -> 重新顯示 2 組
+    # 回溯還原 -> ignored_similar_pairs 清空
     r_res = client.post("/api/rules/ignored_similar_pair", json={
         "action": "remove", "series_a": "史萊姆轉生記美食篇", "series_b": "史萊姆轉生記",
     }).get_json()
     assert r_res["ok"] is True and len(r_res["ignored_similar_pairs"]) == 0
-    assert len(client.get("/api/rules/similar_series").get_json()["pairs"]) == 2
-
-    # 批次合併並自訂最終顯示名稱（兩者皆指向自訂乾淨名稱）＋ 展平連鎖別名
-    r_ba = client.post("/api/rules/series_alias", json={
-        "action": "batch_add",
-        "merges": [
-            {"alias": "魔女之旅奇譚集", "canonical": "魔女之旅"},
-            {"alias": "魔女之旅", "canonical": "魔女之旅（精裝主系列）"},
-        ],
-    }).get_json()
-    assert r_ba["ok"] is True
-    assert r_ba["series_aliases"]["魔女之旅奇譚集"] == "魔女之旅（精裝主系列）"
-    assert r_ba["series_aliases"]["魔女之旅"] == "魔女之旅（精裝主系列）"
 
 
 def test_v302_all_features(tmp_path, monkeypatch):
@@ -1376,7 +1357,7 @@ def test_v302_all_features(tmp_path, monkeypatch):
     monkeypatch.setattr(log_mod, "_GLOBAL_LOGGER", log_mod.ActionLogger(logs_dir=tmp_path / "logs"))
 
     # 1. 檢查版本與 GAS Code.gs 包含 v3.0.2+ 全部新功能
-    assert app_mod.APP_VERSION == "5.0.9"
+    assert app_mod.APP_VERSION == "5.0.10"
     gas_text = (Path(__file__).resolve().parents[1] / "gas" / "Code.gs").read_text(encoding="utf-8")
     for token in (
         f'const GAS_VERSION = "{app_mod.REQUIRED_GAS_VERSION}"',
@@ -1406,8 +1387,6 @@ def test_v302_all_features(tmp_path, monkeypatch):
         "wl-chk-all",
         "wl-batch-bar",
         "barcode-cache-pill",
-        "ms-tab-manual",
-        "ms-manual-search",
         "btn-log-ack-all",
         "ackLogError(",
         "syncSheetIfChangedSilent",
@@ -1529,7 +1508,7 @@ def test_v303_all_features(tmp_path, monkeypatch):
         "#c084fc",
         "tracked-patrol-bar",
         "toggleReviewedSeries(",
-        "quickSearchMergeSeries(",
+        "quickNormalizeSeries(",
         "normalize-books-modal",
         "space_paren_pad",
         "btn-nb-to-step2",
@@ -1601,8 +1580,7 @@ def test_v303_all_features(tmp_path, monkeypatch):
     }).get_json()
     assert r_norm["ok"] is True and r_norm["updated"] == 3
     assert len(gas_calls["batch_items"]) == 3
-    # 舊別名「隔壁天使副標版」已不存在於任何書單，應自動清除！
-    assert len(r_norm["cleaned_aliases"]) == 1
+    # v5.0.10 方案 B 已停用 series_aliases，恆為空字典
     assert r_norm["series_aliases"] == {}
     # 追蹤系列縮減為 2 個（隔壁的天使 + 蒼穹劍士錄），且 v4.10.0 起 H 備註欄維持純個人筆記（不再塞入 [已巡視]）
     assert r_norm["tracked_count"] == 2 and r_norm["tracked_synced"] is True
@@ -1802,7 +1780,7 @@ def test_v304_normalize_duplicate_delete_and_single_row_safety(tmp_path, monkeyp
     assert 'id="nb-del-warning-box"' in html_src
     assert 'id="chk-nb-confirm-delete"' in html_src
     assert "toggleNbRowDelete" in html_src
-    assert app_mod.APP_VERSION == "5.0.9"
+    assert app_mod.APP_VERSION == "5.0.10"
 
 
 def test_v305_atomic_undo_reconcile_and_safe_rewrite(tmp_path, monkeypatch):

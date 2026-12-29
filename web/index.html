@@ -3674,7 +3674,7 @@
       <div class="header-top-row">
         <div class="brand" style="margin-bottom:0;">
           📚 BookTracker 追書小幫手
-          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v5.0.9</span>
+          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v5.0.10</span>
         </div>
         <div class="header-actions" style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
           <select id="sel-theme-style" class="theme-style-sel" onchange="setThemeStyle(this.value, true)" title="自由切換 4 套商業級網站視覺風格（自動記憶）">
@@ -4340,14 +4340,14 @@
       <div class="card">
         <h2>⭐ 追蹤系列來源管理</h2>
         <p style="margin:0 0 12px 0;font-size:0.88rem;color:var(--muted);">
-          系統會自動彙整你在 <strong>待購買清單</strong>、<strong>電子書待購買清單</strong>、<strong>已購買清單(新)</strong> 及你在設定頁勾選納入的<strong>自訂額外分頁</strong>裡的所有作品系列。可隨時切換 <strong>🟢 追更中／🏆 已完結／⏸️ 暫緩／🚫 已棄坑</strong>（已棄坑／暫緩自動排除斷集警報與新書預設勾選），或使用「🧩 合併精靈」統一同名異寫系列！
+          系統會自動彙整你在 <strong>待購買清單</strong>、<strong>電子書待購買清單</strong>、<strong>已購買清單(新)</strong> 及你在設定頁勾選納入的<strong>自訂額外分頁</strong>裡的所有作品系列。可隨時切換 <strong>🟢 追更中／🏆 已完結／⏸️ 暫緩／🚫 已棄坑</strong>（已棄坑／暫緩自動排除斷集警報與新書預設勾選），標點或命名不一請使用「🧹 書名一致化整理」根治，續作／外傳請至「🧭 系列關係中心」設為同作品群組！
         </p>
         <div class="toolbar" style="margin-bottom:8px;">
           <button id="btn-sync-tracked" class="btn btn-primary">🔄 重新彙整並同步「追蹤系列」</button>
           <button id="btn-save-tracked" class="btn btn-sm" style="display:none;">💾 儲存追蹤開關</button>
-          <button type="button" id="btn-open-merge-wizard" class="btn btn-warn">🧩 疑似同名系列合併精靈</button>
           <button type="button" class="btn btn-accent" onclick="openNormalizeBooksWizard()" title="直接從已購買／待購書單源頭統一書名與集數並縮減追蹤名單">🧹 書名一致化整理</button>
-          <input type="text" id="tracked-search" placeholder="🔍 搜尋系列名、別名或來源..." style="min-width:210px;flex:1;max-width:320px;" />
+          <button type="button" class="btn" onclick="jumpToSeriesHubFromTracked()" title="前往系列關係中心設定本篇／續作／外傳作品群組">🧭 系列關係中心</button>
+          <input type="text" id="tracked-search" placeholder="🔍 搜尋系列名或來源..." style="min-width:210px;flex:1;max-width:320px;" />
           <span id="tr-autosave-status" style="font-size:0.78rem;color:#86efac;"></span>
           <span id="tracked-count-label" style="font-size:0.84rem;color:var(--muted);"></span>
         </div>
@@ -5427,7 +5427,13 @@
       </div>
       <div class="bv-grid">
         <div class="bv-field full"><label for="eb-title">書名（必填）</label><input type="text" id="eb-title" /></div>
-        <div class="bv-field full"><label for="eb-series">📚 獨立系列名（獨立欄位 X・書架／追蹤／斷集統一基準，留空自動推算）</label><input type="text" id="eb-series" placeholder="留空將依書名與別名自動推算；填入後將鎖定本冊所屬系列，不因書名副標或特典而分裂" /></div>
+        <div class="bv-field full"><label for="eb-series">📚 獨立系列名（獨立欄位 X・書架／追蹤／斷集統一基準，留空自動推算）</label><input type="text" id="eb-series" placeholder="留空將依書名自動推算；填入後將鎖定本冊所屬系列，不因書名副標或特典而分裂" /></div>
+        <div class="bv-field full">
+          <label for="eb-work-group">🧭 作品群組（獨立欄位 AB・串聯本篇／續作／前作／外傳）</label>
+          <input type="text" id="eb-work-group" list="eb-work-group-datalist" placeholder="留空表示獨立作品；填入或點選既有群組名可確認兩本書歸屬同一作品群組" />
+          <datalist id="eb-work-group-datalist"></datalist>
+          <div id="eb-series-group-hint" style="font-size:0.76rem;color:#93c5fd;margin-top:4px;line-height:1.45;min-height:1.2em;"></div>
+        </div>
         <div class="bv-field"><label for="eb-vol">集數</label><input type="text" id="eb-vol" /></div>
         <div class="bv-field"><label for="eb-edition">版本</label><input type="text" id="eb-edition" /></div>
         <div class="bv-field">
@@ -5556,86 +5562,6 @@
       <input type="text" id="gs-input" placeholder="輸入書名、作者、出版社、ISBN 或書櫃位置（例：A櫃）..." style="width:100%;font-size:0.95rem;padding:10px 12px;margin-bottom:10px;" autocomplete="off" />
       <div id="gs-results" style="overflow-y:auto;max-height:62vh;font-size:0.84rem;color:var(--muted);">
         輸入關鍵字即可同時搜尋「已購買清單（含書櫃／閱讀／借出）」、「待購買清單」、「本期新書」與「追蹤系列」。
-      </div>
-    </div>
-  </div>
-
-  <!-- 疑似同名系列合併精靈彈窗（支援自選／自訂最終顯示名稱・勾選批次確認清單・非同系列永久排除與回溯） -->
-  <div id="merge-series-modal" class="modal-backdrop">
-    <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:860px;width:96%;max-height:90vh;overflow-y:auto;">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
-        <h3 style="margin:0;color:#fde68a;">🧩 疑似同名系列健檢與批次合併精靈</h3>
-        <button type="button" id="btn-ms-close" class="btn btn-sm">關閉</button>
-      </div>
-      <div style="font-size:0.82rem;color:var(--muted);margin-bottom:10px;">
-        可切換 <strong>🤖 自動偵測疑似同名</strong> 或 <strong>🔎 手動搜尋任意系列</strong>（支援跨關鍵字多選累積），自由指定最終顯示名稱並於確認清單核對後一次送出；誤合併或誤排除皆可於最下方 <strong>↩️ 回溯還原</strong>！
-      </div>
-
-      <div class="ms-subtabs">
-        <button type="button" id="ms-tab-auto" class="ms-subtab-btn active" onclick="switchMsTab('auto')">🤖 自動偵測疑似同名</button>
-        <button type="button" id="ms-tab-manual" class="ms-subtab-btn" onclick="switchMsTab('manual')">🔎 手動搜尋任意系列合併</button>
-      </div>
-
-      <!-- 階段一：逐組勾選與選擇最終名稱（自動偵測） -->
-      <div id="ms-stage-select">
-        <div id="ms-batch-toolbar" style="display:none;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 10px;border-radius:10px;background:rgba(30,58,138,0.22);border:1px solid rgba(96,165,250,0.35);margin-bottom:10px;">
-          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-            <button type="button" id="btn-ms-sel-all" class="btn btn-sm">☑️ 全選</button>
-            <button type="button" id="btn-ms-sel-none" class="btn btn-sm">取消全選</button>
-            <span id="ms-sel-counter" style="font-size:0.82rem;color:#93c5fd;font-weight:700;">已勾選 0 組</span>
-          </div>
-          <button type="button" id="btn-ms-review" class="btn btn-sm btn-primary" disabled>📋 檢視最終合併確認清單 (0)</button>
-        </div>
-        <div id="ms-pairs-box" style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px;"></div>
-      </div>
-
-      <!-- 階段一 B：手動關鍵字搜尋任意系列並跨次累積多選合併 -->
-      <div id="ms-stage-manual" style="display:none;margin-bottom:14px;">
-        <div class="toolbar" style="margin-bottom:8px;">
-          <input type="text" id="ms-manual-search" placeholder="輸入關鍵字搜尋所有追蹤系列（切換關鍵字時已勾選項目會持續保留於暫存籃）..." style="flex:1;min-width:240px;" />
-          <button type="button" id="btn-ms-manual-clear-q" class="btn btn-sm">清除關鍵字</button>
-        </div>
-        <div id="ms-manual-basket" style="padding:10px 12px;border-radius:10px;border:1px solid rgba(96,165,250,0.4);background:rgba(30,58,138,0.18);margin-bottom:10px;">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
-            <strong id="ms-manual-basket-title" style="font-size:0.84rem;color:#93c5fd;">🧺 已挑選準備合併的系列（0 個，至少選 2 個）</strong>
-            <button type="button" id="btn-ms-manual-clear-basket" class="btn btn-sm" style="display:none;">🧹 清空已選</button>
-          </div>
-          <div id="ms-manual-basket-chips" class="rule-chips" style="margin-bottom:8px;"></div>
-          <div id="ms-manual-final-wrap" style="display:none;flex-direction:column;gap:6px;border-top:1px solid rgba(96,165,250,0.28);padding-top:8px;">
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <label for="ms-manual-final-input" style="font-size:0.82rem;color:#fde68a;font-weight:700;">✏️ 最終合併顯示名稱：</label>
-              <input type="text" id="ms-manual-final-input" placeholder="點上方已選系列膠囊帶入，或直接自訂最終名稱..." style="flex:1;min-width:220px;padding:5px 9px;font-size:0.84rem;" />
-              <button type="button" id="btn-ms-manual-review" class="btn btn-sm btn-primary">📋 檢視最終合併確認清單</button>
-            </div>
-          </div>
-        </div>
-        <div id="ms-manual-results" style="display:flex;flex-direction:column;gap:5px;max-height:260px;overflow-y:auto;"></div>
-      </div>
-
-      <!-- 階段二：最終確認清單（核對後再正式送出） -->
-      <div id="ms-stage-confirm" style="display:none;margin-bottom:14px;padding:12px 14px;border-radius:12px;border:1.5px solid #22c55e;background:rgba(20,83,45,0.22);">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-          <strong style="color:#86efac;font-size:0.92rem;">✅ 最終合併確認清單（請再次核對每一組的最終顯示名稱）</strong>
-          <button type="button" id="btn-ms-back" class="btn btn-sm">← 返回修改勾選</button>
-        </div>
-        <div id="ms-confirm-list" style="display:flex;flex-direction:column;gap:6px;margin-bottom:12px;"></div>
-        <div style="display:flex;justify-content:flex-end;gap:8px;">
-          <button type="button" id="btn-ms-back2" class="btn">← 返回修改</button>
-          <button type="button" id="btn-ms-commit-batch" class="btn btn-success">✅ 確認送出全部系列合併</button>
-        </div>
-      </div>
-
-      <div style="border-top:1px solid var(--border);padding-top:10px;margin-bottom:12px;">
-        <strong style="font-size:0.84rem;color:#93c5fd;">📌 已建立的系列合併別名規則（點 × 可解除回溯）</strong>
-        <div id="ms-aliases-box" class="rule-chips" style="margin-top:6px;"></div>
-      </div>
-
-      <div style="border-top:1px solid var(--border);padding-top:10px;">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-          <strong style="font-size:0.84rem;color:#fca5a5;">🚫 已排除「非同系列」清單（永不再提示・誤點可隨時 ↩️ 回溯還原）</strong>
-          <button type="button" id="btn-ms-clear-ignored" class="btn btn-sm" style="display:none;">↩️ 全部還原顯示</button>
-        </div>
-        <div id="ms-ignored-box" class="rule-chips" style="margin-top:6px;"></div>
       </div>
     </div>
   </div>
@@ -5799,9 +5725,6 @@
         <div style="display:flex;flex-wrap:wrap;gap:14px;margin-bottom:12px;font-size:0.83rem;color:#cbd5e1;">
           <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;color:#86efac;">
             <input type="checkbox" id="chk-nb-auto-ignore-done" checked /> ✅ 執行完成後自動將本次整理的群組標記為「已整理完畢（未來自動分群忽略）」
-          </label>
-          <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
-            <input type="checkbox" id="chk-nb-cleanup-aliases" checked /> 🧹 自動清理已不再需要的舊別名轉換規則（<code>series_aliases</code>）
           </label>
           <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
             <input type="checkbox" id="chk-nb-sync-tracked" checked /> 🔄 寫入完畢後同步縮減 Google 試算表「追蹤系列」分頁
@@ -6464,6 +6387,13 @@
       });
     }
 
+    function normalizeSearchTextJs(s) {
+      return String(s || "")
+        .normalize("NFKC")
+        .toLowerCase()
+        .replace(/[\s\u3000()（）\[\]【】「」『』<>＜＞《》~～\-－_・·:：,，.。!！?？/／]+/g, "");
+    }
+
     function prepareSheetRenderCache() {
       const st = state.sheetState || {};
       const todayMs = new Date(getLocalTodayStr() + "T00:00:00").getTime();
@@ -6483,7 +6413,8 @@
         r._seriesCache = getRowSeriesNameJs(r);
         r._seriesKeyCache = _normSeriesLookup(r._seriesCache);
         r._isJpy = isJpyBookJs(r);
-        r._searchHay = `${r["書名"] || ""} ${r["系列名"] || ""} ${r._seriesCache} ${r["作者"] || ""} ${r["繪師"] || ""} ${r["出版社"] || ""} ${r["ISBN"] || ""} ${r["購買日期"] || ""} ${r["備註"] || ""} ${r["載體類型"] || ""} ${r["閱讀進度"] || ""} ${r["書櫃位置"] || ""} ${r["書況"] || ""} ${r["借閱狀態"] || ""} ${r["社團"] || ""}`.toLowerCase();
+        r._searchHay = `${r["書名"] || ""} ${r["系列名"] || ""} ${r._seriesCache} ${r["作品群組"] || ""} ${r["作者"] || ""} ${r["繪師"] || ""} ${r["出版社"] || ""} ${r["ISBN"] || ""} ${r["購買日期"] || ""} ${r["備註"] || ""} ${r["載體類型"] || ""} ${r["閱讀進度"] || ""} ${r["書櫃位置"] || ""} ${r["書況"] || ""} ${r["借閱狀態"] || ""} ${r["社團"] || ""}`.toLowerCase();
+        r._searchHayNorm = normalizeSearchTextJs(r._searchHay);
       });
       [st.wishlist || [], st.ebook_wishlist || []].forEach(arr => {
         arr.forEach(r => {
@@ -6491,7 +6422,8 @@
           r._seriesCache = getRowSeriesNameJs(r);
           r._seriesKeyCache = _normSeriesLookup(r._seriesCache);
           r._isJpy = isJpyBookJs(r);
-          r._searchHay = `${r["書名"] || ""} ${r["系列名"] || ""} ${r._seriesCache} ${r["出版社"] || ""} ${r["作者"] || ""} ${r["繪師"] || ""} ${r["ISBN"] || ""} ${r["社團"] || ""} ${r["備註"] || ""}`.toLowerCase();
+          r._searchHay = `${r["書名"] || ""} ${r["系列名"] || ""} ${r._seriesCache} ${r["作品群組"] || ""} ${r["出版社"] || ""} ${r["作者"] || ""} ${r["繪師"] || ""} ${r["ISBN"] || ""} ${r["社團"] || ""} ${r["備註"] || ""}`.toLowerCase();
+          r._searchHayNorm = normalizeSearchTextJs(r._searchHay);
         });
       });
     }
@@ -6589,17 +6521,17 @@
         if (tab === "sheet") { loadBarcodeStatus(); syncSheetIfChangedSilent(); loadCoverFailureLedger(); }
         if (tab === "wishlist") {
           const hasWl = (state.sheetState.wishlist && state.sheetState.wishlist.length) || (state.sheetState.ebook_wishlist && state.sheetState.ebook_wishlist.length);
-          if (!hasWl && state.config.gas_url) refreshSheetState();
+          if (!hasWl && state.config.gas_url && state._cachedSheetLoaded && !state._cachedSheetLoading) refreshSheetState();
           else {
             if (state.dirtyTabs.wishlist) { state.dirtyTabs.wishlist = false; renderWishlistTable(); }
-            syncSheetIfChangedSilent();
+            if (state._cachedSheetLoaded) syncSheetIfChangedSilent();
           }
         }
         if (tab === "purchased") {
-          if (!(state.sheetState.purchased && state.sheetState.purchased.length) && state.config.gas_url) refreshSheetState();
+          if (!(state.sheetState.purchased && state.sheetState.purchased.length) && state.config.gas_url && state._cachedSheetLoaded && !state._cachedSheetLoading) refreshSheetState();
           else {
             if (state.dirtyTabs.purchased) { state.dirtyTabs.purchased = false; renderPurchasedTable(true); }
-            syncSheetIfChangedSilent();
+            if (state._cachedSheetLoaded) syncSheetIfChangedSilent();
           }
         }
         if (tab === "bookshelf") {
@@ -7875,6 +7807,7 @@
       const tbody = document.getElementById("wishlist-body");
       if (!tbody) return;
       const kw = (document.getElementById("wishlist-search").value || "").trim().toLowerCase();
+      const kwNorm = normalizeSearchTextJs(kw);
       const physRows = state.sheetState.wishlist || [];
       const ebookRows = state.sheetState.ebook_wishlist || [];
       document.getElementById("cnt-physical").textContent = ` (${physRows.length})`;
@@ -7885,8 +7818,10 @@
       const kwRows = sourceRows.filter(r => {
         if (state.wlSpecialOnly && !isSpecialEditionBook(r["書名"], r["版本"], false)) return false;
         if (!kw) return true;
-        const hay = r._searchHay || `${r["書名"]} ${r["出版社"]} ${r["作者"]} ${r["ISBN"] || ""} ${r["社團"] || ""} ${r["備註"] || ""}`.toLowerCase();
-        return hay.includes(kw);
+        const hay = r._searchHay || `${r["書名"]} ${r["系列名"] || ""} ${r["作品群組"] || ""} ${r["出版社"]} ${r["作者"]} ${r["ISBN"] || ""} ${r["社團"] || ""} ${r["備註"] || ""}`.toLowerCase();
+        if (hay.includes(kw)) return true;
+        const hayNorm = r._searchHayNorm || normalizeSearchTextJs(hay);
+        return Boolean(kwNorm && hayNorm.includes(kwNorm));
       }).map(r => (r._rel ? r : { ...r, _rel: getReleaseMeta(r["出版日"]) }));
 
       const releasedRows = kwRows.filter(r => !r._rel.isUnreleased);
@@ -7975,7 +7910,9 @@
         const isSignedW = isRowSignedBookJs(r, wCat === "doujin");
         const signPillW = isSignedW ? `<span class="badge badge-amber" style="font-size:0.66rem;padding:1px 5px;margin-right:3px;" title="簽名書收藏（${esc(r["書名"])}）">✍️ 簽名</span>` : "";
         const compPillW = isRowCompletedBookJs(r) ? `<span class="badge badge-completed" style="font-size:0.66rem;padding:1px 5px;margin-right:3px;" title="已標記為完結卷／單行本(全)">🏁 完結</span>` : "";
-        const titleCell = mediaPill + wCatChip + compPillW + signPillW + (r["連結"] ? `<a href="${esc(r["連結"])}" target="_blank" title="${esc(r["書名"])}">${esc(dispW.text)}</a>` : `<span title="${esc(r["書名"])}">${esc(dispW.text)}</span>`)
+        const wgNameW = String(r["作品群組"] || "").trim();
+        const wgPillW = wgNameW ? `<span class="badge badge-purple" style="font-size:0.66rem;padding:1px 5px;margin-right:3px;" title="所屬作品群組（AB 欄）：${esc(wgNameW)}">🧭 ${esc(wgNameW)}</span>` : "";
+        const titleCell = mediaPill + wCatChip + compPillW + signPillW + wgPillW + (r["連結"] ? `<a href="${esc(r["連結"])}" target="_blank" title="${esc(r["書名"])}">${esc(dispW.text)}</a>` : `<span title="${esc(r["書名"])}">${esc(dispW.text)}</span>`)
           + relBadge
           + (isEbookTab ? buildEbookStoreLinksHtml(r["書名"]) : "");
         return `
@@ -8595,6 +8532,65 @@
       return { mediaType, read_status: readStatus, rating, location, condition, circle, loan, book_category: nt.book_category || "", signed_book: signedBook, is_signed: signedBook === "是", completed_book: completedBook, is_completed: completedBook === "是" };
     }
 
+    function updateEditBookSeriesGroupHint() {
+      const hintEl = document.getElementById("eb-series-group-hint");
+      const dlEl = document.getElementById("eb-work-group-datalist");
+      const st = state.sheetState || {};
+      const allRows = [...(st.purchased || []), ...(st.wishlist || []), ...(st.ebook_wishlist || [])];
+      const allGroups = new Set();
+      const seriesByGroup = new Map();
+      const countBySeriesKey = new Map();
+
+      allRows.forEach(row => {
+        const sn = getRowSeriesNameJs(row);
+        const sk = _normSeriesLookup(sn);
+        if (sk) countBySeriesKey.set(sk, (countBySeriesKey.get(sk) || 0) + 1);
+        const wg = String(row["作品群組"] || "").trim();
+        if (wg) {
+          allGroups.add(wg);
+          const wgKey = wg.toLowerCase();
+          if (!seriesByGroup.has(wgKey)) seriesByGroup.set(wgKey, { name: wg, series: new Set(), count: 0 });
+          const ent = seriesByGroup.get(wgKey);
+          ent.count += 1;
+          if (sn) ent.series.add(sn);
+        }
+      });
+
+      if (dlEl) {
+        dlEl.innerHTML = Array.from(allGroups).sort((a, b) => a.localeCompare(b, "zh-Hant"))
+          .map(g => `<option value="${esc(g)}"></option>`).join("");
+      }
+      if (!hintEl) return;
+
+      const rawSer = (document.getElementById("eb-series")?.value || "").trim();
+      const rawTitle = (document.getElementById("eb-title")?.value || "").trim();
+      const effSer = rawSer || extractSeriesNameFromTitle(rawTitle);
+      const effSk = _normSeriesLookup(effSer);
+      const serCnt = effSk ? (countBySeriesKey.get(effSk) || 0) : 0;
+
+      const wgInput = (document.getElementById("eb-work-group")?.value || "").trim();
+      const parts = [];
+      if (effSer) {
+        parts.push(`📚 判定系列：<strong>${esc(effSer)}</strong>（書庫同系列目前 ${serCnt} 本）`);
+      }
+      if (wgInput) {
+        const info = seriesByGroup.get(wgInput.toLowerCase());
+        if (info) {
+          const subs = Array.from(info.series).slice(0, 6).join("、");
+          parts.push(`🧭 同群組「<strong>${esc(info.name)}</strong>」含 ${info.series.size} 個子系列（共 ${info.count} 本）${subs ? `：${esc(subs)}` : ""}`);
+        } else {
+          parts.push(`🧭 儲存後將新建並歸入作品群組「<strong>${esc(wgInput)}</strong>」（同步系列關係中心）`);
+        }
+      } else {
+        parts.push(`<span style="color:var(--muted);">ℹ️ 目前未歸入作品群組（獨立作品；若要與續作／外傳同群組可直接填入群組名）</span>`);
+      }
+      hintEl.innerHTML = parts.join("<br/>");
+    }
+
+    ["eb-title", "eb-series", "eb-work-group"].forEach(id => {
+      document.getElementById(id)?.addEventListener("input", updateEditBookSeriesGroupHint);
+    });
+
     window.openEditBookModal = (sheetType, idx, directRowObj) => {
       const list = (sheetType === "purchased") ? (state._purchasedRendered || []) : (state._wishlistRendered || []);
       const r = directRowObj || list[idx];
@@ -8627,6 +8623,9 @@
       document.getElementById("eb-title").value = r["書名"] || "";
       const ebSerEl = document.getElementById("eb-series");
       if (ebSerEl) ebSerEl.value = r["系列名"] || "";
+      const ebWgEl = document.getElementById("eb-work-group");
+      if (ebWgEl) ebWgEl.value = r["作品群組"] || "";
+      updateEditBookSeriesGroupHint();
       document.getElementById("eb-vol").value = r["集數"] || "";
       document.getElementById("eb-edition").value = r["版本"] || "普通版";
       document.getElementById("eb-author").value = r["作者"] || "";
@@ -8724,6 +8723,7 @@
       const updates = {
         title,
         series_name: (document.getElementById("eb-series")?.value || "").trim(),
+        work_group: (document.getElementById("eb-work-group")?.value || "").trim(),
         volume_label: document.getElementById("eb-vol").value.trim(),
         edition: document.getElementById("eb-edition").value.trim() || "普通版",
         author: document.getElementById("eb-author").value.trim(),
@@ -8783,10 +8783,12 @@
         }
         document.getElementById("edit-book-modal").classList.remove("open");
         if (res && res.sync_status) updateSyncStatusUI(res.sync_status);
-        const covTag = (res && res.cover_refreshed) ? "（🖼️ 封面已同步刷新）" : "";
+        const covTag = (res && res.cover_refreshed)
+          ? "（🖼️ 封面已同步刷新）"
+          : ((res && res.cover_refresh_queued) ? "（🖼️ 封面將於背景自動更新）" : "");
         showToast(res && res.local_first ? `⚡ 已秒存本機並排隊同步雲端：《${title}》${covTag}` : `💾 已更新：《${title}》${covTag}`);
         await loadCachedSheetState();
-        await loadCachedBooks(false);
+        loadCachedBooks(false);
         if (res && res.cover_refreshed) loadCoverVaultStats();
         if (getActiveTabName() === "bookshelf") {
           renderBookshelfWall(true);
@@ -8887,12 +8889,17 @@
     }
 
     async function loadCachedSheetState() {
+      state._cachedSheetLoading = true;
       try {
         const res = await api("/api/sheet/cached_state");
         if (res && (res.cached || (res.state && Object.keys(res.state).length))) {
           applySheetStatePayload(res);
         }
       } catch (e) {}
+      finally {
+        state._cachedSheetLoading = false;
+        state._cachedSheetLoaded = true;
+      }
     }
 
     document.getElementById("subtab-physical").addEventListener("click", () => {
@@ -9252,31 +9259,10 @@
       return s.trim() || String(title || "").trim();
     }
 
-    function resolveSeriesAliasJs(seriesName) {
-      let cur = String(seriesName || "").trim();
-      if (!cur) return "";
-      const aliases = (state.config && state.config.series_aliases) || {};
-      const keys = Object.keys(aliases);
-      if (!keys.length) return cur;
-      const normMap = {};
-      keys.forEach(k => {
-        const nk = _normSeriesLookup(k);
-        if (nk) normMap[nk] = aliases[k];
-      });
-      for (let hop = 0; hop < 5; hop++) {
-        let nxt = aliases[cur] || normMap[_normSeriesLookup(cur)] || "";
-        nxt = String(nxt || "").trim();
-        if (!nxt || nxt === cur) break;
-        cur = nxt;
-      }
-      return cur;
-    }
-
     function getRowSeriesNameJs(r) {
       if (!r || typeof r !== "object") return "";
       const explicit = String(r["系列名"] || "").trim();
-      const base = explicit || extractSeriesNameFromTitle(r["書名"] || "");
-      return resolveSeriesAliasJs(base);
+      return explicit || extractSeriesNameFromTitle(r["書名"] || "");
     }
 
     function isRowMatchedVip(title, author) {
@@ -9355,7 +9341,10 @@
       }
 
       const kw = (document.getElementById("purchased-search").value || "").trim().toLowerCase();
-      let rows = kw ? source.filter(r => (r._searchHay || "").includes(kw)) : source.slice();
+      const kwNorm = normalizeSearchTextJs(kw);
+      let rows = kw
+        ? source.filter(r => (r._searchHay || "").includes(kw) || (kwNorm && (r._searchHayNorm || normalizeSearchTextJs(r._searchHay)).includes(kwNorm)))
+        : source.slice();
 
       rows = sortTableRows(rows, state.purchasedSort, true);
       syncSortHeadersAndSelect("purchased", state.purchasedSort, "purchased-sort");
@@ -9401,7 +9390,9 @@
         const isSignedP = isRowSignedBookJs(r, pCat === "doujin");
         const signPillP = isSignedP ? `<span class="badge badge-amber" style="font-size:0.66rem;padding:1px 5px;margin-right:3px;" title="簽名書收藏（${esc(r["書名"])}）">✍️ 簽名</span>` : "";
         const compPillP = isRowCompletedBookJs(r) ? `<span class="badge badge-completed" style="font-size:0.66rem;padding:1px 5px;margin-right:3px;" title="已標記為完結卷／單行本(全)">🏁 完結</span>` : "";
-        const titleCell = pCatChip + compPillP + signPillP + (r["連結"] ? `<a href="${esc(r["連結"])}" target="_blank" title="${esc(r["書名"])}">${esc(dispP.text)}</a>` : `<span title="${esc(r["書名"])}">${esc(dispP.text)}</span>`) + metaRow;
+        const wgNameP = String(r["作品群組"] || "").trim();
+        const wgPillP = wgNameP ? `<span class="badge badge-purple" style="font-size:0.66rem;padding:1px 5px;margin-right:3px;" title="所屬作品群組（AB 欄）：${esc(wgNameP)}">🧭 ${esc(wgNameP)}</span>` : "";
+        const titleCell = pCatChip + compPillP + signPillP + wgPillP + (r["連結"] ? `<a href="${esc(r["連結"])}" target="_blank" title="${esc(r["書名"])}">${esc(dispP.text)}</a>` : `<span title="${esc(r["書名"])}">${esc(dispP.text)}</span>`) + metaRow;
         const vipBtn = `<button type="button" class="qa-btn qa-vip ${vipInfo.isVip ? "on" : ""}" onclick="openPurchasedVipPicker(${i})" title="將此已購書的系列或作者加入特別關注">${vipInfo.isVip ? "👑 已關注" : "👑 特別關注"}</button>`;
         const lendBtn = r._lend
           ? `<button type="button" class="row-act-btn act-lend on" onclick="toggleLendPurchasedRow(${i})" title="標記已歸還">📥 歸還</button>`
@@ -9951,16 +9942,17 @@
       } catch (e) { showToast("更新巡視標記失敗：" + e.message, true); }
     };
 
-    window.quickSearchMergeSeries = async (seriesName) => {
-      const seed = String(seriesName || "").trim().slice(0, 4);
-      await openMergeSeriesWizard(false);
-      switchMsTab("manual");
-      const inp = document.getElementById("ms-manual-search");
-      if (inp) {
-        inp.value = seed;
-        renderMsManualTab();
-        inp.focus();
-      }
+    window.jumpToSeriesHubFromTracked = () => {
+      document.querySelector('.tab-btn[data-tab="stats"]')?.click();
+      setTimeout(() => {
+        if (typeof jumpToSec === "function") jumpToSec("sec-series-hub");
+        else document.getElementById("sec-series-hub")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 120);
+    };
+
+    window.quickNormalizeSeries = async (seriesName) => {
+      const seed = String(seriesName || "").trim().slice(0, 8);
+      await openNormalizeBooksWizard(seed);
     };
 
     function renderTrackedTable() {
@@ -10015,12 +10007,10 @@
           : "🏢 跟隨出版社規則";
         const safeJs = esc(s.series_name).replace(/'/g, "\\'");
         const mAliases = s.merged_aliases || [];
-        const mergedBadge = mAliases.length
-          ? `<span class="badge badge-purple" style="cursor:pointer;" title="已合併以下原名稱：\n${esc(mAliases.join("、"))}\n（點擊開啟合併精靈檢視或解除）" onclick="openMergeSeriesWizard(false)">🧩 已合併 (${mAliases.length})</span>`
-          : "";
+        const mergedBadge = "";
         const revBtn = `<button type="button" class="row-act-btn ${s.is_reviewed ? "tr-rev-on" : "tr-rev-off"}" onclick="toggleReviewedSeries('${safeJs}')" title="${s.is_reviewed ? "點擊取消已巡視標記" : "看過確認沒有分裂？點擊標記已巡視"}">${s.is_reviewed ? "✅ 已巡視" : "☑️ 已巡視"}</button>`;
         const findBtn = (!s.is_reviewed)
-          ? `<button type="button" class="row-act-btn tr-find-btn" onclick="quickSearchMergeSeries('${safeJs}')" title="用此系列名稱前幾字快速搜尋合併精靈">🔎 查合併</button>`
+          ? `<button type="button" class="row-act-btn tr-find-btn" onclick="quickNormalizeSeries('${safeJs}')" title="用此系列名稱快速開啟書名一致化整理精靈">🧹 查一致化</button>`
           : "";
         const compSeriesTag = s.has_completed_book ? ` <span class="badge badge-completed" style="font-size:0.66rem;padding:1px 5px;" title="此系列已收錄完結卷或單行本(全)">🏁 含完結卷</span>` : "";
         const mergedColHtml = mAliases.length
@@ -11491,7 +11481,12 @@
         state._lastManualBook = bookPayload;
         document.getElementById("btn-bv-copy-last").style.display = "inline-flex";
         const keepOpen = document.getElementById("chk-bv-keep-open")?.checked;
-        if (keepOpen) {
+        if (res && res.duplicate_skipped) {
+          showToast(`⚠️ 未新增：${res.skipped_reason || `書庫已有相同 ISBN／辨識鍵書籍《${res.matched_existing_title || title}》`}（請檢查是否舊書誤填了相同 ISBN）`, true);
+        } else if (res && res.upgraded_dual) {
+          if (!keepOpen) document.getElementById("barcode-verify-modal").classList.remove("open");
+          showToast(`✨ 已自動合併升級為「📦+📱 實體+電子」雙版本：《${res.matched_existing_title || title}》`);
+        } else if (keepOpen) {
           document.getElementById("bv-title").value = "";
           document.getElementById("bv-isbn").value = "";
           document.getElementById("bv-url").value = "";
@@ -11505,7 +11500,7 @@
           showToast(`✅ 已成功錄入「${res.destination || "Google 試算表"}」：《${title}》`);
         }
         await loadCachedSheetState();
-        await loadCachedBooks(false);
+        loadCachedBooks(false);
         if (document.getElementById("tab-stats").classList.contains("active")) loadAnalyticsOverview();
         if (!res.local_first) refreshSheetState();
       } catch (e) {
@@ -12416,451 +12411,6 @@
     }
     document.getElementById("recap-year-select")?.addEventListener("change", renderYearlyRecap);
 
-    // 疑似同名系列合併精靈（支援自動偵測 ＋ 手動關鍵字跨次多選合併 ＋ 兩階段確認 ＋ 非同系列排除與回溯）
-    const msWizard = {
-      activeTab: "auto", // "auto" | "manual"
-      pairs: [],
-      aliases: {},
-      ignored: [],
-      drafts: {}, // pairKey -> { checked, mode: "a"|"b"|"custom", customName }
-      manualSelected: new Set(),
-      pendingCommit: null, // { merges, previews, fromTab }
-    };
-
-    window.switchMsTab = (tab) => {
-      msWizard.activeTab = (tab === "manual") ? "manual" : "auto";
-      document.getElementById("ms-tab-auto")?.classList.toggle("active", msWizard.activeTab === "auto");
-      document.getElementById("ms-tab-manual")?.classList.toggle("active", msWizard.activeTab === "manual");
-      document.getElementById("ms-stage-confirm").style.display = "none";
-      document.getElementById("ms-stage-select").style.display = (msWizard.activeTab === "auto") ? "block" : "none";
-      document.getElementById("ms-stage-manual").style.display = (msWizard.activeTab === "manual") ? "block" : "none";
-      if (msWizard.activeTab === "manual") renderMsManualTab();
-    };
-
-    function _msFuzzyMatch(kw, target) {
-      const q = String(kw || "").trim().toLowerCase();
-      if (!q) return true;
-      const t = String(target || "").toLowerCase();
-      if (t.includes(q)) return true;
-      const tokens = q.split(/\s+/).filter(Boolean);
-      if (tokens.length > 1 && tokens.every(tk => t.includes(tk))) return true;
-      const qn = q.replace(/[\s\-_:：()（）\[\]【】]/g, "");
-      const tn = t.replace(/[\s\-_:：()（）\[\]【】]/g, "");
-      if (!qn) return true;
-      if (tn.includes(qn)) return true;
-      if (qn.length >= 2) {
-        let qi = 0;
-        for (let i = 0; i < tn.length && qi < qn.length; i++) {
-          if (tn[i] === qn[qi]) qi++;
-        }
-        if (qi === qn.length) return true;
-      }
-      return false;
-    }
-
-    function renderMsManualTab() {
-      const allSeries = (state.trackedList || []).map(t => ({
-        name: String(t.series_name || "").trim(),
-        bought: Number(t.bought_count || 0),
-        wl: Number(t.wishlist_count || 0),
-        total: Number(t.bought_count || 0) + Number(t.wishlist_count || 0),
-      })).filter(x => x.name);
-
-      const selArr = Array.from(msWizard.manualSelected);
-      const bTitle = document.getElementById("ms-manual-basket-title");
-      const bChips = document.getElementById("ms-manual-basket-chips");
-      const bClr = document.getElementById("btn-ms-manual-clear-basket");
-      const fWrap = document.getElementById("ms-manual-final-wrap");
-      const fInp = document.getElementById("ms-manual-final-input");
-
-      if (bTitle) bTitle.textContent = `🧺 已挑選準備合併的系列（${selArr.length} 個，至少選 2 個）`;
-      if (bClr) bClr.style.display = selArr.length ? "inline-flex" : "none";
-      if (bChips) {
-        bChips.innerHTML = selArr.length
-          ? selArr.map(name => {
-              const safeJs = esc(name).replace(/'/g, "\\'");
-              return `<span class="rule-chip" style="background:rgba(34,197,94,0.2);border-color:rgba(74,222,128,0.6);color:#dcfce7;cursor:pointer;" title="點擊直接設為最終顯示名稱" onclick="pickMsManualFinal('${safeJs}')">📌 ${esc(name)} <button type="button" title="移出暫存籃" onclick="event.stopPropagation();toggleMsManualSeries('${safeJs}')">×</button></span>`;
-            }).join("")
-          : `<span style="font-size:0.79rem;color:var(--muted);">請從下方搜尋並勾選 2 個以上要合併回同系列的項目（更換搜尋字詞不會清空已勾選項目）。</span>`;
-      }
-      if (fWrap) {
-        fWrap.style.display = selArr.length >= 2 ? "flex" : "none";
-        if (selArr.length >= 2 && fInp && !fInp.value.trim()) {
-          // 預設挑選最簡短乾淨的名稱作為建議最終名稱
-          const shortest = selArr.slice().sort((a, b) => a.length - b.length)[0];
-          fInp.value = shortest;
-        }
-      }
-
-      const kw = (document.getElementById("ms-manual-search")?.value || "").trim();
-      const matched = allSeries.filter(x => _msFuzzyMatch(kw, x.name));
-      const rBox = document.getElementById("ms-manual-results");
-      if (!rBox) return;
-      if (!allSeries.length) {
-        rBox.innerHTML = `<div style="color:var(--muted);font-size:0.82rem;padding:8px;">尚未載入追蹤系列資料，請先同步試算表。</div>`;
-        return;
-      }
-      if (!matched.length) {
-        rBox.innerHTML = `<div style="color:var(--muted);font-size:0.82rem;padding:8px;">找不到包含「${esc(kw)}」的追蹤系列，請縮短關鍵字再試。</div>`;
-        return;
-      }
-      rBox.innerHTML = matched.slice(0, 80).map(x => {
-        const on = msWizard.manualSelected.has(x.name);
-        const safeJs = esc(x.name).replace(/'/g, "\\'");
-        return `
-          <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:8px;border:1px solid ${on ? "#22c55e" : "var(--border)"};background:${on ? "rgba(20,83,45,0.28)" : "rgba(15,23,42,0.55)"};cursor:pointer;font-size:0.83rem;">
-            <span style="display:flex;align-items:center;gap:8px;">
-              <input type="checkbox" ${on ? "checked" : ""} onchange="toggleMsManualSeries('${safeJs}')" style="width:16px;height:16px;" />
-              <strong>${esc(x.name)}</strong>
-            </span>
-            <span style="font-size:0.76rem;color:var(--muted);">已購 ${x.bought}・待購 ${x.wl}</span>
-          </label>
-        `;
-      }).join("") + (matched.length > 80 ? `<div style="font-size:0.76rem;color:var(--muted);padding:4px 8px;">僅顯示前 80 筆，請輸入更精確關鍵字縮小範圍（共符合 ${matched.length} 個系列）。</div>` : "");
-    }
-
-    window.toggleMsManualSeries = (name) => {
-      if (msWizard.manualSelected.has(name)) msWizard.manualSelected.delete(name);
-      else msWizard.manualSelected.add(name);
-      renderMsManualTab();
-    };
-    window.pickMsManualFinal = (name) => {
-      const inp = document.getElementById("ms-manual-final-input");
-      if (inp) inp.value = name;
-    };
-    bindSmartSearch("ms-manual-search", renderMsManualTab, 180);
-    document.getElementById("btn-ms-manual-clear-q")?.addEventListener("click", () => {
-      const inp = document.getElementById("ms-manual-search");
-      if (inp) { inp.value = ""; inp.focus(); }
-      renderMsManualTab();
-    });
-    document.getElementById("btn-ms-manual-clear-basket")?.addEventListener("click", () => {
-      msWizard.manualSelected.clear();
-      const fInp = document.getElementById("ms-manual-final-input");
-      if (fInp) fInp.value = "";
-      renderMsManualTab();
-    });
-    document.getElementById("btn-ms-manual-review")?.addEventListener("click", () => {
-      const selArr = Array.from(msWizard.manualSelected);
-      if (selArr.length < 2) return showToast("請至少勾選 2 個系列才能合併", true);
-      const finalName = (document.getElementById("ms-manual-final-input")?.value || "").trim();
-      if (!finalName) return showToast("請輸入或點選最終合併顯示名稱", true);
-      const merges = [];
-      const sources = [];
-      selArr.forEach(s => {
-        if (s !== finalName) {
-          merges.push({ alias: s, canonical: finalName });
-          sources.push(s);
-        }
-      });
-      if (!merges.length) return showToast("所選系列皆與最終名稱相同，無須合併", true);
-      const previews = [{ sources, finalName, keptExisting: selArr.includes(finalName) }];
-      msWizard.pendingCommit = { merges, previews, fromTab: "manual" };
-      showMsConfirmStage(merges, previews);
-    });
-
-    function showMsConfirmStage(merges, previews) {
-      const listEl = document.getElementById("ms-confirm-list");
-      listEl.innerHTML = previews.map((item, i) => `
-        <div style="padding:8px 11px;border-radius:8px;background:var(--surface-inset);border:1px solid rgba(34,197,94,0.45);font-size:0.84rem;">
-          <strong style="color:#fde68a;">#${i + 1}</strong>
-          <span>${item.sources.map(s => `<code>${esc(s)}</code>`).join(" ＋ ")}</span>
-          <strong> ➜ 統一顯示為：</strong>
-          <strong style="color:#86efac;">【${esc(item.finalName)}】</strong>
-        </div>
-      `).join("");
-      document.getElementById("btn-ms-commit-batch").textContent = `✅ 確認送出全部 ${previews.length} 組（${merges.length} 條規則）`;
-      document.getElementById("ms-stage-select").style.display = "none";
-      document.getElementById("ms-stage-manual").style.display = "none";
-      document.getElementById("ms-stage-confirm").style.display = "block";
-    }
-
-    function _msPairKey(p) {
-      return [p.canonical, p.alias].slice().sort().join(" || ");
-    }
-
-    function _msResolveFinalName(p, d) {
-      if (!d || d.mode === "a") return p.canonical;
-      if (d.mode === "b") return p.alias;
-      return String(d.customName || "").trim() || p.canonical;
-    }
-
-    function _msBuildSelectedMerges() {
-      const merges = [];
-      const previews = [];
-      msWizard.pairs.forEach(p => {
-        const pk = _msPairKey(p);
-        const d = msWizard.drafts[pk];
-        if (!d || !d.checked) return;
-        const finalName = _msResolveFinalName(p, d);
-        if (!finalName) return;
-        const sources = [];
-        if (p.alias !== finalName) {
-          merges.push({ alias: p.alias, canonical: finalName });
-          sources.push(`${p.alias} (${p.alias_count}本)`);
-        }
-        if (p.canonical !== finalName) {
-          merges.push({ alias: p.canonical, canonical: finalName });
-          sources.push(`${p.canonical} (${p.canonical_count}本)`);
-        }
-        if (sources.length) {
-          previews.push({ sources, finalName, keptExisting: (p.canonical === finalName || p.alias === finalName) });
-        }
-      });
-      return { merges, previews };
-    }
-
-    function _msUpdateSelectionCounter() {
-      const checkedCount = msWizard.pairs.filter(p => (msWizard.drafts[_msPairKey(p)] || {}).checked).length;
-      const cntEl = document.getElementById("ms-sel-counter");
-      const revBtn = document.getElementById("btn-ms-review");
-      if (cntEl) cntEl.textContent = `已勾選 ${checkedCount} / ${msWizard.pairs.length} 組`;
-      if (revBtn) {
-        revBtn.disabled = checkedCount === 0;
-        revBtn.textContent = `📋 檢視最終合併確認清單 (${checkedCount})`;
-      }
-    }
-
-    function renderMergeSeriesWizard() {
-      const pBox = document.getElementById("ms-pairs-box");
-      const aBox = document.getElementById("ms-aliases-box");
-      const iBox = document.getElementById("ms-ignored-box");
-      const tb = document.getElementById("ms-batch-toolbar");
-      const clrBtn = document.getElementById("btn-ms-clear-ignored");
-      document.getElementById("ms-stage-select").style.display = (msWizard.activeTab === "auto") ? "block" : "none";
-      document.getElementById("ms-stage-manual").style.display = (msWizard.activeTab === "manual") ? "block" : "none";
-      document.getElementById("ms-stage-confirm").style.display = "none";
-
-      if (tb) tb.style.display = msWizard.pairs.length ? "flex" : "none";
-      if (!msWizard.pairs.length) {
-        pBox.innerHTML = `<div style="color:#86efac;padding:8px 0;">🎉 恭喜！目前沒有待處理的疑似分裂同名系列。</div>`;
-      } else {
-        pBox.innerHTML = msWizard.pairs.map((p, idx) => {
-          const pk = _msPairKey(p);
-          if (!msWizard.drafts[pk]) {
-            const shorter = (p.canonical.length <= p.alias.length) ? p.canonical : p.alias;
-            msWizard.drafts[pk] = { checked: false, mode: "a", customName: shorter };
-          }
-          const d = msWizard.drafts[pk];
-          const finalName = _msResolveFinalName(p, d);
-          return `
-            <div style="padding:10px 12px;border-radius:10px;border:1px solid ${d.checked ? "#3b82f6" : "var(--border)"};background:${d.checked ? "rgba(30,58,138,0.22)" : "rgba(15,23,42,0.55)"};">
-              <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;flex:1;min-width:220px;">
-                  <input type="checkbox" class="ms-pair-chk" data-idx="${idx}" ${d.checked ? "checked" : ""} style="width:17px;height:17px;" />
-                  <div>
-                    <span class="badge badge-amber">相似度 ${p.score}%・${esc(p.reason)}</span>
-                    <span class="badge badge-green" style="margin-left:4px;">最終顯示：${esc(finalName)}</span>
-                  </div>
-                </label>
-                <button type="button" class="btn btn-sm btn-outline-red" onclick="ignoreSimilarPair(${idx})" title="確認這兩套是不同作品，之後不再跳出（下方可隨時回溯還原）">🚫 非同系列（不再顯示）</button>
-              </div>
-              <div style="margin-top:8px;padding-left:25px;display:flex;flex-direction:column;gap:5px;font-size:0.83rem;">
-                <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
-                  <input type="radio" name="ms-mode-${idx}" value="a" ${d.mode === "a" ? "checked" : ""} onchange="setMsDraftMode(${idx},'a')" />
-                  <span>採用名稱 A：</span><strong class="ms-name-a">${esc(p.canonical)}</strong><span style="color:var(--muted);">（${p.canonical_count} 本）</span>
-                </label>
-                <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
-                  <input type="radio" name="ms-mode-${idx}" value="b" ${d.mode === "b" ? "checked" : ""} onchange="setMsDraftMode(${idx},'b')" />
-                  <span>採用名稱 B：</span><strong class="ms-name-b">${esc(p.alias)}</strong><span style="color:var(--muted);">（${p.alias_count} 本）</span>
-                </label>
-                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                  <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
-                    <input type="radio" name="ms-mode-${idx}" value="custom" ${d.mode === "custom" ? "checked" : ""} onchange="setMsDraftMode(${idx},'custom')" />
-                    <span>✏️ 自訂最終顯示名稱：</span>
-                  </label>
-                  <input type="text" class="ms-custom-inp" data-idx="${idx}" value="${esc(d.customName || "")}" placeholder="輸入乾淨的主系列名稱..." style="flex:1;min-width:200px;padding:4px 8px;font-size:0.82rem;${d.mode === "custom" ? "border-color:#60a5fa;" : "opacity:0.7;"}" onfocus="if(msWizard.drafts[_msPairKey(msWizard.pairs[${idx}])].mode!=='custom'){setMsDraftMode(${idx},'custom');}" oninput="setMsCustomName(${idx},this.value)" />
-                </div>
-              </div>
-            </div>
-          `;
-        }).join("");
-
-        pBox.querySelectorAll(".ms-pair-chk").forEach(chk => {
-          chk.addEventListener("change", () => {
-            const p = msWizard.pairs[parseInt(chk.dataset.idx, 10)];
-            if (!p) return;
-            const pk = _msPairKey(p);
-            if (msWizard.drafts[pk]) msWizard.drafts[pk].checked = chk.checked;
-            renderMergeSeriesWizard();
-          });
-        });
-      }
-      _msUpdateSelectionCounter();
-
-      const entries = Object.entries(msWizard.aliases || {});
-      aBox.innerHTML = entries.length
-        ? entries.map(([al, can]) => `<span class="rule-chip" style="background:rgba(59,130,246,0.2);border-color:rgba(96,165,250,0.6);color:#dbeafe;">${esc(al)} ➜ ${esc(can)} <button type="button" onclick="removeSeriesAlias('${esc(al).replace(/'/g, "\\'")}')">×</button></span>`).join("")
-        : `<span style="font-size:0.8rem;color:var(--muted);">尚未建立任何別名合併規則</span>`;
-
-      const igList = msWizard.ignored || [];
-      if (clrBtn) clrBtn.style.display = igList.length ? "inline-flex" : "none";
-      iBox.innerHTML = igList.length
-        ? igList.map((pair, idx) => `<span class="rule-chip" style="background:rgba(239,68,68,0.14);border-color:rgba(248,113,113,0.5);color:#fecaca;">${esc(pair[0])} ≠ ${esc(pair[1])} <button type="button" title="回溯還原重新顯示" onclick="restoreIgnoredSimilarPair(${idx})">↩️</button></span>`).join("")
-        : `<span style="font-size:0.8rem;color:var(--muted);">尚無已排除的非同系列配對</span>`;
-    }
-
-    window.setMsDraftMode = (idx, mode) => {
-      const p = msWizard.pairs[idx];
-      if (!p) return;
-      const pk = _msPairKey(p);
-      if (!msWizard.drafts[pk]) msWizard.drafts[pk] = { checked: true, mode, customName: p.canonical };
-      msWizard.drafts[pk].mode = mode;
-      msWizard.drafts[pk].checked = true; // 調整最終名稱時順便自動勾選此組
-      renderMergeSeriesWizard();
-      if (mode === "custom") {
-        const inp = document.querySelector(`.ms-custom-inp[data-idx="${idx}"]`);
-        if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
-      }
-    };
-
-    window.setMsCustomName = (idx, val) => {
-      const p = msWizard.pairs[idx];
-      if (!p) return;
-      const pk = _msPairKey(p);
-      if (msWizard.drafts[pk]) {
-        msWizard.drafts[pk].customName = val;
-        msWizard.drafts[pk].mode = "custom";
-        msWizard.drafts[pk].checked = true;
-      }
-      _msUpdateSelectionCounter();
-    };
-
-    async function openMergeSeriesWizard(preserveDrafts = false) {
-      const modal = document.getElementById("merge-series-modal");
-      const pBox = document.getElementById("ms-pairs-box");
-      if (!preserveDrafts) {
-        msWizard.drafts = {};
-        msWizard.manualSelected.clear();
-        msWizard.pendingCommit = null;
-        const fInp = document.getElementById("ms-manual-final-input");
-        if (fInp) fInp.value = "";
-      }
-      pBox.innerHTML = `<div style="color:var(--muted);">⏳ 正在掃描所有追蹤系列相似度...</div>`;
-      modal.classList.add("open");
-      try {
-        const res = await api("/api/rules/similar_series");
-        msWizard.pairs = res.pairs || [];
-        msWizard.aliases = res.series_aliases || {};
-        msWizard.ignored = res.ignored_similar_pairs || [];
-        renderMergeSeriesWizard();
-        if (msWizard.activeTab === "manual") renderMsManualTab();
-      } catch (e) { pBox.innerHTML = `<div style="color:#fca5a5;">掃描失敗：${esc(e.message)}</div>`; }
-    }
-
-    document.getElementById("btn-ms-sel-all")?.addEventListener("click", () => {
-      msWizard.pairs.forEach(p => {
-        const pk = _msPairKey(p);
-        if (!msWizard.drafts[pk]) msWizard.drafts[pk] = { checked: true, mode: "a", customName: p.canonical };
-        else msWizard.drafts[pk].checked = true;
-      });
-      renderMergeSeriesWizard();
-    });
-
-    document.getElementById("btn-ms-sel-none")?.addEventListener("click", () => {
-      Object.values(msWizard.drafts).forEach(d => { d.checked = false; });
-      renderMergeSeriesWizard();
-    });
-
-    document.getElementById("btn-ms-review")?.addEventListener("click", () => {
-      const { merges, previews } = _msBuildSelectedMerges();
-      if (!merges.length) return showToast("請先勾選至少一組有效合併項目（自訂名稱不可空白）", true);
-      msWizard.pendingCommit = { merges, previews, fromTab: "auto" };
-      showMsConfirmStage(merges, previews);
-    });
-
-    const _msBackToSelect = () => {
-      document.getElementById("ms-stage-confirm").style.display = "none";
-      const targetTab = (msWizard.pendingCommit && msWizard.pendingCommit.fromTab) || msWizard.activeTab || "auto";
-      switchMsTab(targetTab);
-    };
-    document.getElementById("btn-ms-back")?.addEventListener("click", _msBackToSelect);
-    document.getElementById("btn-ms-back2")?.addEventListener("click", _msBackToSelect);
-
-    document.getElementById("btn-ms-commit-batch")?.addEventListener("click", async () => {
-      const plan = msWizard.pendingCommit || _msBuildSelectedMerges();
-      const { merges, previews } = plan;
-      if (!merges || !merges.length) return;
-      const btn = document.getElementById("btn-ms-commit-batch");
-      btn.disabled = true;
-      try {
-        const res = await api("/api/rules/series_alias", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "batch_add", merges }),
-        });
-        if (state.config) state.config.series_aliases = res.series_aliases || {};
-        showToast(`🧩 已一次完成 ${previews.length} 組系列合併（共 ${res.added_count || merges.length} 條別名規則）！`);
-        await loadCachedSheetState();
-        await loadCachedBooks(false);
-        await openMergeSeriesWizard(false);
-      } catch (e) { showToast("批次合併失敗：" + e.message, true); }
-      finally { btn.disabled = false; }
-    });
-
-    window.ignoreSimilarPair = async (idx) => {
-      const p = msWizard.pairs[idx];
-      if (!p) return;
-      try {
-        const res = await api("/api/rules/ignored_similar_pair", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "add", series_a: p.canonical, series_b: p.alias }),
-        });
-        delete msWizard.drafts[_msPairKey(p)];
-        msWizard.ignored = res.ignored_similar_pairs || [];
-        if (state.config) state.config.ignored_similar_pairs = msWizard.ignored;
-        msWizard.pairs = msWizard.pairs.filter((_, i) => i !== idx);
-        showToast(`🚫 已標記非同系列（日後不再提示，下方可隨時回溯）：《${p.canonical}》 ≠ 《${p.alias}》`);
-        renderMergeSeriesWizard();
-      } catch (e) { showToast("排除失敗：" + e.message, true); }
-    };
-
-    window.restoreIgnoredSimilarPair = async (idx) => {
-      const pair = (msWizard.ignored || [])[idx];
-      if (!pair || pair.length !== 2) return;
-      try {
-        const res = await api("/api/rules/ignored_similar_pair", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "remove", series_a: pair[0], series_b: pair[1] }),
-        });
-        if (state.config) state.config.ignored_similar_pairs = res.ignored_similar_pairs || [];
-        showToast(`↩️ 已回溯還原：《${pair[0]}》與《${pair[1]}》將重新出現在候選清單`);
-        await openMergeSeriesWizard(true);
-      } catch (e) { showToast("回溯還原失敗：" + e.message, true); }
-    };
-
-    document.getElementById("btn-ms-clear-ignored")?.addEventListener("click", async () => {
-      if (!confirm("確定要還原全部「非同系列」排除紀錄，讓它們重新接受相似度掃描嗎？")) return;
-      try {
-        const res = await api("/api/rules/ignored_similar_pair", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "clear" }),
-        });
-        if (state.config) state.config.ignored_similar_pairs = res.ignored_similar_pairs || [];
-        showToast("↩️ 已全部還原非同系列排除紀錄！");
-        await openMergeSeriesWizard(true);
-      } catch (e) { showToast("全部還原失敗：" + e.message, true); }
-    });
-
-    window.removeSeriesAlias = async (alias) => {
-      try {
-        const res = await api("/api/rules/series_alias", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "remove", alias }),
-        });
-        if (state.config) state.config.series_aliases = res.series_aliases || {};
-        showToast(`↩️ 已解除別名合併：《${alias}》`);
-        await loadCachedSheetState();
-        await openMergeSeriesWizard(true);
-      } catch (e) { showToast("解除失敗：" + e.message, true); }
-    };
-
-    document.getElementById("btn-open-merge-wizard")?.addEventListener("click", () => openMergeSeriesWizard(false));
-    document.getElementById("btn-ms-close")?.addEventListener("click", () => document.getElementById("merge-series-modal").classList.remove("open"));
 
     // ==================== v3.0.4 書名與集數一致化整理精靈（含重複偵測與三道防呆安全刪除） ====================
     const nbWizard = {
@@ -13716,7 +13266,7 @@
               orig_note: r.note || "",
               book_key: r.book_key,
             })),
-            cleanup_aliases: document.getElementById("chk-nb-cleanup-aliases")?.checked !== false,
+            cleanup_aliases: false,
             sync_tracked: document.getElementById("chk-nb-sync-tracked")?.checked !== false,
             mark_series_completed: Boolean(document.getElementById("chk-nb-mark-series-completed")?.checked),
             completed_series_name: masterSeriesVal,
@@ -14004,17 +13554,23 @@
       const st = state.sheetState || {};
       if ((st.purchased || []).length && !st.purchased[0]._tags) prepareSheetRenderCache();
 
-      const hitLocal = (hay, isbnRaw) => {
+      const qlNorm = normalizeSearchTextJs(ql);
+      const hitLocal = (hay, isbnRaw, hayNorm = "") => {
         if (qd.length >= 8) {
           const bi = String(isbnRaw || "").replace(/[^0-9x]/gi, "").toLowerCase();
           if (bi && bi.includes(qd)) return true;
         }
-        return (hay || "").includes(ql);
+        if ((hay || "").includes(ql)) return true;
+        if (qlNorm) {
+          const hn = hayNorm || normalizeSearchTextJs(hay);
+          if (hn.includes(qlNorm)) return true;
+        }
+        return false;
       };
 
       const purHits = [];
       for (const r of (st.purchased || [])) {
-        if (hitLocal(r._searchHay, r["ISBN"])) {
+        if (hitLocal(r._searchHay, r["ISBN"], r._searchHayNorm)) {
           const t = r._tags || extractRowAttrsJs(r);
           purHits.push({
             title: r["書名"] || "",
@@ -14099,13 +13655,12 @@
         openGlobalSearchModal();
       } else if (e.key === "Escape") {
         document.getElementById("global-search-modal")?.classList.remove("open");
-        document.getElementById("merge-series-modal")?.classList.remove("open");
         document.getElementById("normalize-books-modal")?.classList.remove("open");
         document.getElementById("undo-history-modal")?.classList.remove("open");
       }
     });
 
-    // ==================== Initial Load ====================
+    // ==================== Initial Load（v5.0.10 本地優先並行秒開 ＋ 輕量版本戳對帳） ====================
     (async () => {
       const qs = new URLSearchParams(window.location.search);
       const initTab = qs.get("tab");
@@ -14123,16 +13678,28 @@
         if (relWh) relWh.value = "";
         document.getElementById("setup-wizard-banner").style.display = "none";
       }
-      await loadCachedBooks();
-      await loadCachedSheetState();
-      await loadSchedulerStatus();
-      await loadBarcodeStatus();
-      await loadLogs();
-      await pollSyncStatus();
-      await loadCoverVaultStats();
-      loadExtensionStatus(false);
-      loadCoverFailureLedger();
-      if (state.config.gas_url && qs.get("demo") !== "1") refreshSheetState();
+      // 1. 優先並行讀取本機 SQLite 書單快取與新書快取（< 0.3 秒呈現清單與書架）
+      await Promise.all([loadCachedSheetState(), loadCachedBooks()]);
+      // 2. 次要本機狀態面板非阻塞並行載入
+      Promise.allSettled([
+        loadSchedulerStatus(),
+        loadBarcodeStatus(),
+        loadLogs(),
+        pollSyncStatus(),
+        loadCoverVaultStats(),
+        loadExtensionStatus(false),
+        loadCoverFailureLedger(),
+      ]);
+      // 3. 雲端同步改走極輕量版本戳比對（0 全表下載），僅於本機完全無快取時才初次拉取全表
+      if (state.config.gas_url && qs.get("demo") !== "1") {
+        const hasLocalCache = Boolean(
+          (state.sheetState && state.sheetState.purchased && state.sheetState.purchased.length)
+          || (state.sheetState && state.sheetState.wishlist && state.sheetState.wishlist.length)
+          || (state.sheetState && state.sheetState.ebook_wishlist && state.sheetState.ebook_wishlist.length)
+        );
+        if (hasLocalCache) syncSheetIfChangedSilent();
+        else refreshSheetState();
+      }
       if (qs.get("tab") === "stats") {
         await loadAnalyticsOverview();
         renderReleaseCalendar();
@@ -17463,7 +17030,7 @@
   </script>
   <script src="/static/js/logs_center.js?v=5.0.2"></script>
   <script src="/static/js/sync_panel.js?v=5.0.2"></script>
-  <script src="/static/js/series_hub.js?v=5.0.2"></script>
+  <script src="/static/js/series_hub.js?v=5.0.10"></script>
   <script src="/static/js/collection_hub.js?v=5.0.2"></script>
 </body>
 </html>

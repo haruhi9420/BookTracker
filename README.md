@@ -1,6 +1,6 @@
 # 📚 BookTracker 追書小幫手
 
-![Version](https://img.shields.io/badge/version-v5.0.9-blue?style=flat-square)
+![Version](https://img.shields.io/badge/version-v5.0.10-blue?style=flat-square)
 ![GAS](https://img.shields.io/badge/Google%20Apps%20Script-v5.0.6-16a34a?style=flat-square)
 ![Extension](https://img.shields.io/badge/Browser%20Extension-v5.0.5-f59e0b?style=flat-square)
 ![CI](https://github.com/haruhi9420/BookTracker/actions/workflows/ci.yml/badge.svg)
@@ -45,7 +45,7 @@
 ## 🚀 5 分鐘快速開始（全新使用者）
 
 ### 步驟 1：下載並解壓縮程式
-前往右側 **[Releases](../../releases)** 下載最新版 `BookTracker_v5.0.9_Windows.zip`，解壓縮至任一資料夾（例如 `D:\BookTracker\`），免安裝 Python。
+前往右側 **[Releases](../../releases)** 下載最新版 `BookTracker_v5.0.10_Windows.zip`，解壓縮至任一資料夾（例如 `D:\BookTracker\`），免安裝 Python。
 
 ### 步驟 2：建立空白 Google 試算表並部署 Apps Script（一次設定）
 1. 在你的 Google 雲端硬碟新建一份 **全新空白 Google 試算表**（免手動建立任何分頁，系統連線後會自動建立標準 28 欄工作表、獨立公開分頁 `同人社團`、`簽名收藏`、`創作人主檔`，以及 `_人物外部ID` 等隱藏鎖定備份分頁）。
@@ -76,8 +76,8 @@ flowchart LR
         S3["USB-COM / HID 條碼槍<br/>＋ Chrome / Edge 伴侶套件 (v5.0.5)<br/>(6 大站點查重・博客來代搜・角川403代抓・方案A小字標記)"]
     end
 
-    subgraph Core["⚡ BookTracker.exe v5.0.9（Local-First・SQLite WAL・全方位收藏資訊庫）"]
-        C1["SQLite WAL 正規化主庫 (Schema v2・MemoryIndex <1ms)<br/>CloudWriteGateway 寫入閘道・規則#11 擴表首次自動同步"]
+    subgraph Core["⚡ BookTracker.exe v5.0.10（Local-First・SQLite WAL・全方位收藏資訊庫）"]
+        C1["SQLite WAL 正規化主庫 (Schema v3・MemoryIndex <1ms・os.scandir 40x 封面索引)<br/>CloudWriteGateway 寫入閘道・規則#11 擴表首次自動同步・開頁輕量版本戳對帳"]
         C2["標準 28 欄 (A–AB)・🧭 系列關係中心 (合併墓碑/作品群組)<br/>👤 創作人共通樞紐・✍️ 簽名收藏館 (公開/私密實體隔離)"]
         C3["三區永久 WebP 圖庫・日文封面單集補位與 210 天背景換台版<br/>50MB/500MB LOG 封存・Google Drive 每日加密備份"]
     end
@@ -194,6 +194,13 @@ BookTracker/
 <details>
 <summary>📜 展開檢視版本更新紀錄（Changelog）</summary>
 
+- **v5.0.10（2026-12-30，免重貼 GAS 與擴充套件・維持 GAS v5.0.6 與伴侶套件 v5.0.5；SQLite 自動無痛升級 Schema v3）**：
+  - **⚡ 真正本地秒開 ＋ Local-First 即時反應全面提速**：
+    - 移除開頁無條件全表 `GET /api/sheet/state`（省去每次開程式等待 10～30+ 秒），改為並行載入本機快取（`< 0.3s` 呈現清單）並於背景僅呼叫極輕量 `POST /api/sheet/sync_if_changed`（無雲端異動時 **0 全表下載**）；
+    - `_enrich_state_rows_with_covers()` 與 `/api/books` 改採單次 `os.scandir()` 封面索引（472 ms → **11 ms，快 41 倍**），並將 `build_sheet_index`／`series_history_targets` 納入 `MemoryIndex` 自動失效快取；
+    - 本機每次寫入即時同步回寫 `state["sheets"]` 分頁筆數與遞增 `local_data_seq`（修正表單狀態筆數延遲與套件一鍵入庫不自動刷新畫面），`sync_engine.flush_now()` 於無外部異動時不再每次推 1 筆就重拉全表，`sync_if_changed` 於推送中非阻塞快返；編輯改 ISBN／連結之封面刷新改走統一 `JobManager`（嚴守紅線 #4 不阻塞儲存）。
+  - **🧹 方案 B 徹底廢除系列別名遮罩（`series_aliases`）**：SQLite Schema v3 自動遷移清空歷史 `series_relations.canonical_series_key` 與 `series_merge` 決策（100% 保留所有書籍、作品群組、追更狀態與創作者別名 `person_aliases`）；移除舊版 `merge-series-modal` 彈窗與別名寫入 API，系列關係中心 `🔗 合併別名` 升級為 `🧹 統一書名` 直導書名一致化精靈，收斂為「書名一致化（統一真實書名）＋ 作品群組（關聯續作／外傳）」雙軸治理。
+  - **🧭 單筆編輯補齊 `AB 作品群組` 雙向連動 ＋ 清單群組徽章 ＋ 撞號誠實警示**：編輯視窗新增 `🧭 作品群組（獨立欄位 AB）` 下拉自動提示與即時同系列／同群組核對提示，儲存經 `CloudWriteGateway` 同步寫回雲端並連動 `SeriesRepository`；已購買／待購買清單顯示 `🧭 群組` 徽章；手動錄入與套件入庫全面走統一去重並在 ISBN／辨識鍵撞號時誠實跳警告示既有書名；全站搜尋支援忽略空白與全半形括號差異。
 - **v5.0.9（2026-12-30，免重貼 GAS 與擴充套件・維持 GAS v5.0.6 與伴侶套件 v5.0.5）**：
   - **🧭 書名一致化 ↔ 系列關係中心雙向聯動**：`core/rules/series.py` 新增 `sequel`（續作／篇別，含 `2年級篇／3年級篇／第2部／新約` 等）與 `extract_arc_signature()` 篇別簽章；書名一致化聚類全面讀取作品群組與決策紀錄，自動將本篇與續作／前作／外傳拆為各自獨立整理列不再誤併，步驟 1 卡片掛載可點擊 `🧭 群組` 徽章，步驟 2 支援一鍵 **`🧭 拆出群組`** 直寫 `POST /api/series/group`（經 `CloudWriteGateway`）。
   - **📐 開發規範與架構四件套升級**：強化 `SKILL.md`（反向消費端盤點、跨端參數契約核對、雲端寫入全收口與爬蟲真實來源原則），同步更新 `02_系統流程圖.md`、`03_關係表總表與各目錄關係表.md`、`04_資料字典表.md`。

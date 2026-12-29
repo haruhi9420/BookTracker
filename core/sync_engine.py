@@ -691,38 +691,49 @@ class LocalFirstSyncEngine:
                 self._save_outbox(remaining)
 
             if not remaining:
-                # 所有本機佇列皆已成功上雲：安全回讀雲端最新主表並檢查異常消失列
-                try:
-                    fresh = gas.get_state()
-                    if isinstance(fresh, dict):
-                        if cur_state and fresh:
-                            missing = detect_unexpected_missing_rows(
-                                cur_state, fresh, remote_changes, local_deleted_ids=local_del_ids
-                            )
-                            if missing:
-                                existing_m = self.get_missing_rows()
-                                seen_m = {(m.get("record_id") or m.get("book_key") or m.get("title")) for m in existing_m}
-                                for m in missing:
-                                    sig = m.get("record_id") or m.get("book_key") or m.get("title")
-                                    if sig not in seen_m:
-                                        existing_m.append(m)
-                                        seen_m.add(sig)
-                                self.storage.set_kv("unexpected_missing_rows", existing_m)
-                                if self.logger:
-                                    self.logger.warn(
-                                        "同步",
-                                        "sync.unexpected_missing",
-                                        f"偵測到 {len(missing)} 筆雲端異常消失列（無變更紀錄），已保留本機原列供您決定確認刪除或一鍵補回！",
-                                    )
-                        # 再次確認 get_state() 期間沒有新 op 插入，才覆寫本機快取
-                        if not self.get_outbox():
-                            self.storage.set_kv("sheet_state", fresh)
-                            self.storage.set_kv("sheet_state_synced_at", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-                except Exception:
-                    if res.get("revision") and cur_state:
-                        latest_cur = self.storage.get_kv("sheet_state") or cur_state
+                # 所有本機佇列皆已成功上雲：
+                # v5.0.10 依 02_系統流程圖標準時序：
+                # - 若推送前 cloud_rev <= local_rev（期間無手機／外部改表），本機狀態即最新，直接更新 revision 即可（省去 2.75MB 全表重拉 30 秒！）
+                # - 若推送前 cloud_rev > local_rev（有外部異動）或本機快取為空，仍完整拉取主表並執行異常消失列偵測。
+                need_full_pull = (not cur_state) or (cloud_rev > local_rev) or (not res.get("revision"))
+                if need_full_pull:
+                    try:
+                        fresh = gas.get_state()
+                        if isinstance(fresh, dict):
+                            if cur_state and fresh:
+                                missing = detect_unexpected_missing_rows(
+                                    cur_state, fresh, remote_changes, local_deleted_ids=local_del_ids
+                                )
+                                if missing:
+                                    existing_m = self.get_missing_rows()
+                                    seen_m = {(m.get("record_id") or m.get("book_key") or m.get("title")) for m in existing_m}
+                                    for m in missing:
+                                        sig = m.get("record_id") or m.get("book_key") or m.get("title")
+                                        if sig not in seen_m:
+                                            existing_m.append(m)
+                                            seen_m.add(sig)
+                                    self.storage.set_kv("unexpected_missing_rows", existing_m)
+                                    if self.logger:
+                                        self.logger.warn(
+                                            "同步",
+                                            "sync.unexpected_missing",
+                                            f"偵測到 {len(missing)} 筆雲端異常消失列（無變更紀錄），已保留本機原列供您決定確認刪除或一鍵補回！",
+                                        )
+                            # 再次確認 get_state() 期間沒有新 op 插入，才覆寫本機快取
+                            if not self.get_outbox():
+                                self.storage.set_kv("sheet_state", fresh)
+                                self.storage.set_kv("sheet_state_synced_at", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+                    except Exception:
+                        if res.get("revision") and cur_state:
+                            latest_cur = self.storage.get_kv("sheet_state") or cur_state
+                            latest_cur["revision"] = res["revision"]
+                            self.storage.set_kv("sheet_state", latest_cur)
+                else:
+                    latest_cur = self.storage.get_kv("sheet_state") or cur_state
+                    if isinstance(latest_cur, dict):
                         latest_cur["revision"] = res["revision"]
                         self.storage.set_kv("sheet_state", latest_cur)
+                    self.storage.set_kv("sheet_state_synced_at", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
             else:
                 # 推送期間有新連刷操作或部分失敗：絕不以雲端舊狀態覆蓋本機，僅更新版本戳並排程續推
                 if res.get("revision"):

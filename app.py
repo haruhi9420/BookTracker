@@ -58,9 +58,11 @@ from core.cover_resolver import (
 from core.cover_vault import (
     COVER_FAILURE_LEDGER_KEY,
     _build_cover_request_headers,
+    build_local_cover_index,
     cover_key_for_book,
     extract_cover_url_from_page,
     get_local_cover_url,
+    get_local_cover_url_from_index,
     get_vault_stats,
     migrate_local_cover,
     purge_scheduled_orphans_now,
@@ -156,7 +158,7 @@ from core.tray import start_system_tray
 from routes import register_blueprints
 from routes.lookup import get_books_ext_search_relay
 
-APP_VERSION = "5.0.9"
+APP_VERSION = "5.0.10"
 # 嚴格所需最新雲端 GAS 版號（獨立於 APP_VERSION：僅在 gas/Code.gs 實際有改動時才進版；
 # 兩端各自維持最新代號即可安全放行，不強迫未改 Code.gs 時也要同版號重貼！）
 REQUIRED_GAS_VERSION = "5.0.6"
@@ -187,6 +189,15 @@ def create_app() -> Flask:
         expected_gas_version=REQUIRED_GAS_VERSION,
     )
     job_manager = get_job_manager()
+    local_data_seq = [int(storage.get_kv("local_data_seq") or 0)]
+
+    def _bump_local_data_seq() -> int:
+        local_data_seq[0] += 1
+        try:
+            storage.set_kv("local_data_seq", local_data_seq[0])
+        except Exception:
+            pass
+        return local_data_seq[0]
 
     # ==================== 規則 #11：擴表／新分頁啟動自動同步 ＋ 統一經由 CloudWriteGateway P3 通道排程 ====================
     def _run_collection_cloud_sync_now(reason: str = "auto", mark_schema: bool = False) -> Dict[str, Any]:
@@ -460,10 +471,11 @@ def create_app() -> Flask:
         return Response(status=204)
 
     def _enrich_state_rows_with_covers(state_obj: Dict[str, Any]) -> Dict[str, Any]:
-        """為試算表快取列附加永久本機封面網址（/api/covers/<key>.webp）或雲端備援網址供書架牆瞬間載入。"""
+        """為試算表快取列附加永久本機封面網址（/api/covers/<key>.webp）或雲端備援網址供書架牆瞬間載入（v5.0.10 改單次 scandir 索引加速 40 倍）。"""
         if not isinstance(state_obj, dict):
             return {}
         cloud_covs = state_obj.get("cover_urls") if isinstance(state_obj.get("cover_urls"), dict) else {}
+        cover_idx = build_local_cover_index()
         for field in ("purchased", "wishlist", "ebook_wishlist"):
             for r in (state_obj.get(field) or []):
                 if not isinstance(r, dict):
@@ -472,7 +484,7 @@ def create_app() -> Flask:
                 bk = str(r.get("辨識鍵") or "").strip()
                 isbn = normalize_isbn(str(r.get("ISBN") or ""))
                 title = str(r.get("書名") or "").strip()
-                local_u = get_local_cover_url(isbn=isbn, book_key=bk, record_id=rec_id, title=title)
+                local_u = get_local_cover_url_from_index(cover_idx, isbn=isbn, book_key=bk, record_id=rec_id, title=title)
                 cloud_u = cloud_covs.get(rec_id) or cloud_covs.get(isbn) or cloud_covs.get(bk) or ""
                 r["_cover_url"] = local_u or cloud_u or ""
                 r["_has_local_cover"] = bool(local_u)
@@ -1340,11 +1352,31 @@ def create_app() -> Flask:
                 )
         return {"ok": True, **{k: v for k, v in res.items() if k != "schedule_map"}}
 
+    def _sync_local_sheet_row_counts(state_obj: Dict[str, Any]) -> None:
+        """v5.0.10：每次本機更新書單時即時同步 state['sheets'] 內三大主分頁筆數，讓「表單現行狀態」零延遲反應。"""
+        if not isinstance(state_obj, dict):
+            return
+        sheets = state_obj.get("sheets")
+        if not isinstance(sheets, list):
+            return
+        live_counts = {
+            "待購買清單": len(state_obj.get("wishlist") or []),
+            "電子書待購買清單": len(state_obj.get("ebook_wishlist") or []),
+            "已購買清單(新)": len(state_obj.get("purchased") or []),
+        }
+        for s in sheets:
+            if isinstance(s, dict):
+                nm = str(s.get("name") or "")
+                if nm in live_counts:
+                    s["rows"] = live_counts[nm]
+
     def _save_sheet_state_with_meta(state_obj: Dict[str, Any]) -> Dict[str, Any]:
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        _sync_local_sheet_row_counts(state_obj)
         storage.set_kv("sheet_state", state_obj)
         storage.set_kv("sheet_state_synced_at", now_str)
         last_rev_check_ts[0] = time.monotonic()
+        _bump_local_data_seq()
         # v4.3.4：只要抓回雲端最新 state 帶回 version，立即同步至 sync_engine 避免切分頁殘留舊版鎖定！
         st_ver = str((state_obj or {}).get("version") or "").strip()
         if st_ver:
@@ -1469,6 +1501,7 @@ def create_app() -> Flask:
         pur_rows = state_obj.setdefault("purchased", [])
         by_key: Dict[str, Dict[str, Any]] = {}
         by_title_norm: Dict[str, Dict[str, Any]] = {}
+        by_isbn: Dict[str, Dict[str, Any]] = {}
 
         def _tnorm(s: str) -> str:
             return re.sub(r"[\s　\-－_~～!！?？:：()（）\[\]【】「」『』/／・.。、,，]+", "", unicodedata.normalize("NFKC", str(s or "")).lower())
@@ -1476,24 +1509,36 @@ def create_app() -> Flask:
         for r in pur_rows:
             rk = str(r.get("辨識鍵") or "").strip()
             rt = _tnorm(str(r.get("書名") or ""))
+            ri = normalize_isbn(str(r.get("ISBN") or ""))
             if rk and rk not in by_key:
                 by_key[rk] = r
             if rt and rt not in by_title_norm:
                 by_title_norm[rt] = r
+            if ri and len(ri) in (10, 13) and ri not in by_isbn:
+                by_isbn[ri] = r
 
         added = 0
         upgraded_dual = 0
         skipped = 0
+        matched_titles: List[str] = []
+        matched_isbns: List[str] = []
         for b in books_dicts:
             title = str(b.get("title") or "").strip()
             if not title:
                 continue
             bk = str(b.get("book_key") or title).strip()
+            inc_isbn = normalize_isbn(str(b.get("isbn") or ""))
             inc_mt = str(b.get("media_type") or "").strip()
             if not inc_mt:
                 inc_mt = "電子書" if (b.get("is_ebook") or "[電子書]" in str(b.get("note") or "") or "bookwalker" in str(b.get("store") or "").lower()) else "實體書"
-            hit = by_key.get(bk) or by_title_norm.get(_tnorm(title))
+            hit = by_key.get(bk) or by_title_norm.get(_tnorm(title)) or (by_isbn.get(inc_isbn) if len(inc_isbn) in (10, 13) else None)
             if hit is not None:
+                hit_title = str(hit.get("書名") or "").strip()
+                hit_isbn = normalize_isbn(str(hit.get("ISBN") or ""))
+                if hit_title:
+                    matched_titles.append(hit_title)
+                if hit_isbn:
+                    matched_isbns.append(hit_isbn)
                 cur_mt = str(hit.get("載體類型") or "").strip()
                 if not cur_mt:
                     cur_mt = "電子書" if ("[電子書]" in str(hit.get("備註") or "") or "bookwalker" in str(hit.get("書店來源") or "").lower()) else "實體書"
@@ -1551,8 +1596,16 @@ def create_app() -> Flask:
             pur_rows.append(new_row)
             by_key[bk] = new_row
             by_title_norm[_tnorm(title)] = new_row
+            if len(new_row["ISBN"]) in (10, 13):
+                by_isbn[new_row["ISBN"]] = new_row
             added += 1
-        return {"added": added, "upgraded_dual": upgraded_dual, "skipped": skipped}
+        return {
+            "added": added,
+            "upgraded_dual": upgraded_dual,
+            "skipped": skipped,
+            "matched_titles": matched_titles,
+            "matched_isbns": matched_isbns,
+        }
 
     def _local_add_wishlist_rows(
         state_obj: Dict[str, Any],
@@ -1560,26 +1613,40 @@ def create_app() -> Flask:
         target_sheet: str,
         today_str: str,
         force_allow_duplicates: bool = False,
-    ) -> Dict[str, int]:
+    ) -> Dict[str, Any]:
         """v4.3.3：本機端鏡像 GAS `addBooksSplit_`（依實體／電子待購分流寫入並去重）。"""
-        existing_keys = set()
+        existing_by_key: Dict[str, Dict[str, Any]] = {}
+        existing_by_isbn: Dict[str, Dict[str, Any]] = {}
         if not force_allow_duplicates:
             for lf in ("wishlist", "ebook_wishlist", "purchased"):
                 for r in (state_obj.get(lf) or []):
                     rk = str(r.get("辨識鍵") or "").strip()
-                    if rk:
-                        existing_keys.add(rk)
+                    ri = normalize_isbn(str(r.get("ISBN") or ""))
+                    if rk and rk not in existing_by_key:
+                        existing_by_key[rk] = r
+                    if len(ri) in (10, 13) and ri not in existing_by_isbn:
+                        existing_by_isbn[ri] = r
         added = 0
         phys_added = 0
         eb_added = 0
         skipped = 0
+        matched_titles: List[str] = []
+        matched_isbns: List[str] = []
         for b in books_dicts:
             title = str(b.get("title") or "").strip()
             if not title:
                 continue
             bk = str(b.get("book_key") or title).strip()
-            if not force_allow_duplicates and bk in existing_keys:
+            inc_isbn = normalize_isbn(str(b.get("isbn") or ""))
+            hit = None if force_allow_duplicates else (existing_by_key.get(bk) or (existing_by_isbn.get(inc_isbn) if len(inc_isbn) in (10, 13) else None))
+            if hit is not None:
                 skipped += 1
+                ht = str(hit.get("書名") or "").strip()
+                hi = normalize_isbn(str(hit.get("ISBN") or ""))
+                if ht:
+                    matched_titles.append(ht)
+                if hi:
+                    matched_isbns.append(hi)
                 continue
             tgt = target_sheet if target_sheet in ("physical", "ebook") else str(b.get("target_sheet") or "ebook")
             if tgt not in ("physical", "ebook"):
@@ -1626,13 +1693,22 @@ def create_app() -> Flask:
             }
             cache_k = "ebook_wishlist" if tgt == "ebook" else "wishlist"
             state_obj.setdefault(cache_k, []).append(row)
-            existing_keys.add(bk)
+            existing_by_key[bk] = row
+            if len(row["ISBN"]) in (10, 13):
+                existing_by_isbn[row["ISBN"]] = row
             added += 1
             if tgt == "ebook":
                 eb_added += 1
             else:
                 phys_added += 1
-        return {"added": added, "physical_added": phys_added, "ebook_added": eb_added, "skipped": skipped}
+        return {
+            "added": added,
+            "physical_added": phys_added,
+            "ebook_added": eb_added,
+            "skipped": skipped,
+            "matched_titles": matched_titles,
+            "matched_isbns": matched_isbns,
+        }
 
     def refresh_sheet_state_safe() -> Dict[str, Any]:
         gas = get_gas()
@@ -1726,14 +1802,39 @@ def create_app() -> Flask:
         return phys, ebook, def_t
 
     def _build_index_for_cfg(cfg_obj: Dict[str, Any], state_obj: Dict[str, Any], legacy_obj: Optional[Dict[str, Any]] = None):
-        return build_sheet_index(
+        cfg_sig = json.dumps(
+            {
+                "inc": bool(cfg_obj.get("include_legacy_missing_for_tracking", True)),
+                "er": cfg_obj.get("extra_sheet_roles") or {},
+                "st": cfg_obj.get("series_statuses") or {},
+                "rv": cfg_obj.get("reviewed_series") or [],
+                "leg": len(legacy_obj) if isinstance(legacy_obj, dict) else 0,
+            },
+            sort_keys=True,
+            ensure_ascii=False,
+        )
+        slot = f"sheet_index:{cfg_sig}"
+        return get_memory_index().get_sheet_derived(
+            storage._resolved_key,
+            slot,
             state_obj or {},
-            legacy_obj,
-            include_extra_for_tracking=bool(cfg_obj.get("include_legacy_missing_for_tracking", True)),
-            extra_sheet_roles=cfg_obj.get("extra_sheet_roles") or {},
-            series_aliases=cfg_obj.get("series_aliases") or {},
-            series_statuses=cfg_obj.get("series_statuses") or {},
-            reviewed_series=cfg_obj.get("reviewed_series") or [],
+            lambda: build_sheet_index(
+                state_obj or {},
+                legacy_obj,
+                include_extra_for_tracking=bool(cfg_obj.get("include_legacy_missing_for_tracking", True)),
+                extra_sheet_roles=cfg_obj.get("extra_sheet_roles") or {},
+                series_aliases={},
+                series_statuses=cfg_obj.get("series_statuses") or {},
+                reviewed_series=cfg_obj.get("reviewed_series") or [],
+            ),
+        )
+
+    def _get_series_history_targets_cached(state_obj: Dict[str, Any]) -> Dict[str, str]:
+        return get_memory_index().get_sheet_derived(
+            storage._resolved_key,
+            "series_history_targets",
+            state_obj or {},
+            lambda: build_series_history_targets(state_obj or {}),
         )
 
     def _resolve_book_target(
@@ -3562,10 +3663,11 @@ def create_app() -> Flask:
             live_index = _build_index_for_cfg(cfg, state_cache, legacy_cache)
             reannotate_book_dicts(latest.get("books", []), live_index)
         series_pub_map = build_series_publisher_map(state_cache, legacy_cache)
-        series_history_targets = build_series_history_targets(state_cache)
+        series_history_targets = _get_series_history_targets_cached(state_cache)
         vip_cfg = cfg.get("vip_watch") or {}
         bl_cfg = cfg.get("blacklist") or {}
         creator_circle_idx_live = build_creator_circle_index(cfg.get("doujin_circles") or [])
+        cover_idx_live = build_local_cover_index()
         for b in latest.get("books", []):
             pub = normalize_publisher(b.get("publisher", ""))
             if not pub:
@@ -3597,7 +3699,8 @@ def create_app() -> Flask:
             b["vip_reasons"] = vip_reasons
             b["is_blacklisted"] = is_bl
             b["blacklist_reasons"] = bl_reasons
-            loc_cov = get_local_cover_url(
+            loc_cov = get_local_cover_url_from_index(
+                cover_idx_live,
                 isbn=str(b.get("isbn") or ""),
                 book_key=str(b.get("book_key") or ""),
                 title=str(b.get("title") or ""),
@@ -3985,19 +4088,30 @@ def create_app() -> Flask:
             "protection_enabled": bool(state.get("protection_enabled", False)),
             "sync_status": sync_engine.get_status(),
             "tracked_summary": tracked_summary,
-            "series_history_targets": build_series_history_targets(state),
+            "series_history_targets": _get_series_history_targets_cached(state),
         })
 
     @app.route("/api/sheet/sync_if_changed", methods=["POST"])
     def api_sheet_sync_if_changed():
-        """v3.0.2 / v4.0.0：極輕量雲端版本戳比對 — 雲端無變動時 0 全表下載，手機或試算表有變動時立即自動更新本地快取。"""
+        """v3.0.2 / v4.0.0 / v5.0.10：極輕量雲端版本戳比對 — 雲端無變動時 0 全表下載，且背景推送中採非阻塞快返。"""
         data = request.get_json(silent=True) or {}
         force_chk = bool(data.get("force_check", True))
         max_age = float(data.get("max_age_sec", 15.0))
+        if not force_chk and (sync_engine.is_flushing() or sync_engine.has_pending()):
+            cached_now = storage.get_kv("sheet_state") or {}
+            return jsonify({
+                "ok": True,
+                "changed": False,
+                "flushing": True,
+                "revision": int(cached_now.get("revision") or 0),
+                "sheet_synced_at": storage.get_kv("sheet_state_synced_at") or "",
+                "sync_status": sync_engine.get_status(),
+            })
         state, changed, rev = ensure_sheet_state_fresh(max_check_age_sec=max_age, force_check=force_chk)
         out: Dict[str, Any] = {
             "ok": True,
             "changed": changed,
+            "flushing": False,
             "revision": rev,
             "sheet_synced_at": storage.get_kv("sheet_state_synced_at") or "",
             "sync_status": sync_engine.get_status(),
@@ -4009,7 +4123,7 @@ def create_app() -> Flask:
             index = _build_index_for_cfg(cfg_cur, state, legacy_now)
             out["state"] = state
             out["tracked_summary"] = index["tracked_list"]
-            out["series_history_targets"] = build_series_history_targets(state)
+            out["series_history_targets"] = _get_series_history_targets_cached(state)
         return jsonify(out)
 
     @app.route("/api/sheet/state", methods=["GET"])
@@ -4602,6 +4716,7 @@ def create_app() -> Flask:
             "series_name": "系列名",
             "signed_book": "簽名書",
             "completed_book": "完結",
+            "work_group": "作品群組",
         }
         orig_row_snap = None
         matched_row = None
@@ -4670,27 +4785,89 @@ def create_app() -> Flask:
                 "orig_isbn": orig_isbn,
                 "updates": updates,
             })
-            cov_res = _refresh_cover_after_book_update(
-                state,
-                record_id=record_id,
-                orig_book_key=book_key,
-                orig_title=orig_title,
-                orig_isbn=orig_isbn_snap,
-                orig_url=orig_url_snap,
-                new_book_key=new_bk_val,
-                new_title=new_title_val,
-                new_isbn=new_isbn_val,
-                new_url=new_url_val,
-            )
-            logger.success("試算表", "sheet.update_book.local", f"⚡ 本機即時儲存：《{new_title_val or book_key}》（排隊批次同步雲端）")
+            # v5.0.10：單筆編輯若異動 AB 作品群組，同步回寫 SeriesRepository 確保與系列關係中心 100% 一致
+            if "work_group" in updates:
+                try:
+                    from core.db.repositories.series_repo import SeriesRepository as _SRepoUpd
+                    wg_val = str(updates.get("work_group") or "").strip()
+                    ser_for_wg = str(
+                        updates.get("series_name")
+                        or (matched_row.get("系列名") if matched_row else "")
+                        or parse_book_title(new_title_val or orig_title).series_name
+                    ).strip()
+                    if ser_for_wg:
+                        s_repo = _SRepoUpd()
+                        if wg_val:
+                            grp_u = s_repo.upsert_group(wg_val)
+                            rel_code, _ = RuleEngine.series.detect_relation_type(ser_for_wg)
+                            s_repo.set_series_relation(
+                                ser_for_wg,
+                                group_id=grp_u["group_id"],
+                                relation_type=rel_code,
+                                sort_order=0 if rel_code == "main" else 1,
+                            )
+                        else:
+                            s_repo.set_series_relation(ser_for_wg, group_id="", relation_type="main", sort_order=0)
+                except Exception as wg_exc:
+                    logger.warn("SERIES", "sheet.update_book.work_group_sync_warn", f"單筆編輯同步作品群組關聯失敗：{wg_exc}")
+
+            # v5.0.10（紅線 #4）：改動 ISBN 或商品連結時：
+            # - 若僅改 ISBN 且本機已有手動鎖定封面，純本機檔案複製 < 1ms 立即完成不脫鉤；
+            # - 凡需連網抓圖者一律交由 JobManager 背景執行，絕不阻塞儲存按鈕！
+            url_changed_flag = bool(new_url_val and new_url_val != orig_url_snap)
+            isbn_changed_flag = bool(new_isbn_val != orig_isbn_snap)
+            cov_res_fast: Dict[str, Any] = {"refreshed": False, "local_cover_url": "", "source": ""}
+            need_cov_bg = False
+            cover_job_id = ""
+            if url_changed_flag or isbn_changed_flag:
+                old_ck = cover_key_for_book(isbn=orig_isbn_snap, book_key=book_key, title=orig_title, record_id=record_id)
+                new_ck = cover_key_for_book(isbn=new_isbn_val, book_key=new_bk_val, title=new_title_val, record_id=record_id)
+                custom_ks = list(storage.get_kv("custom_cover_keys") or [])
+                if (not url_changed_flag) and old_ck and new_ck and old_ck != new_ck and (old_ck in custom_ks) and resolve_local_cover_path(old_ck):
+                    mig_u = migrate_local_cover(old_ck, new_ck, overwrite=True)
+                    if mig_u:
+                        if new_ck not in custom_ks:
+                            custom_ks.append(new_ck)
+                            storage.set_kv("custom_cover_keys", custom_ks)
+                        cov_res_fast = {"refreshed": True, "local_cover_url": mig_u, "source": "migrated_custom"}
+                else:
+                    need_cov_bg = True
+                    def _job_refresh_single_cover(_h):
+                        st_live = storage.get_kv("sheet_state") or {}
+                        c_res = _refresh_cover_after_book_update(
+                            st_live,
+                            record_id=record_id,
+                            orig_book_key=book_key,
+                            orig_title=orig_title,
+                            orig_isbn=orig_isbn_snap,
+                            orig_url=orig_url_snap,
+                            new_book_key=new_bk_val,
+                            new_title=new_title_val,
+                            new_isbn=new_isbn_val,
+                            new_url=new_url_val,
+                        )
+                        if c_res.get("refreshed"):
+                            _bump_local_data_seq()
+                        return c_res
+
+                    j_sub = job_manager.submit(
+                        kind="cover_refresh_single",
+                        label=f"刷新單書封面：《{new_title_val or book_key}》",
+                        fn=_job_refresh_single_cover,
+                        module="MEDIA",
+                    )
+                    cover_job_id = str((j_sub.get("job") or {}).get("job_id") or "")
+            logger.success("BOOKS", "sheet.update_book.local", f"⚡ 本機即時儲存：《{new_title_val or book_key}》（排隊批次同步雲端）")
             return jsonify({
                 "ok": True,
                 "local_first": True,
                 "op_id": op["op_id"],
                 "sync_status": sync_engine.get_status(),
-                "cover_refreshed": bool(cov_res.get("refreshed")),
-                "local_cover_url": cov_res.get("local_cover_url") or "",
-                "cover_source": cov_res.get("source") or "",
+                "cover_refreshed": bool(cov_res_fast.get("refreshed")),
+                "cover_refresh_queued": need_cov_bg,
+                "cover_job_id": cover_job_id,
+                "local_cover_url": cov_res_fast.get("local_cover_url") or "",
+                "cover_source": cov_res_fast.get("source") or "",
             })
 
         try:
@@ -6491,6 +6668,24 @@ def create_app() -> Flask:
                 force_dup = bool(data.get("force_allow_duplicates", False))
                 if use_lf:
                     res = _local_add_wishlist_rows(state, [payload], target_sheet=actual_target, today_str=today_str, force_allow_duplicates=force_dup)
+                    dup_skipped = (int(res.get("added") or 0) == 0 and int(res.get("skipped") or 0) > 0)
+                    matched_t = (res.get("matched_titles") or [""])[0]
+                    matched_i = (res.get("matched_isbns") or [""])[0]
+                    if dup_skipped:
+                        reason = f"書庫中已有同 ISBN 或辨識鍵之書籍《{matched_t or item.title}》" + (f"（ISBN {matched_i}）" if matched_i else "")
+                        logger.warn("BARCODE", "barcode.commit_wishlist.duplicate_skipped", f"⚠️ 錄入「{dest_label}」未新增：《{item.title}》— {reason}")
+                        return jsonify({
+                            "ok": True,
+                            "local_first": True,
+                            "duplicate_skipped": True,
+                            "matched_existing_title": matched_t,
+                            "matched_existing_isbn": matched_i,
+                            "skipped_reason": reason,
+                            "result": res,
+                            "book": payload,
+                            "destination": dest_label,
+                            "sync_status": sync_engine.get_status(),
+                        })
                     _save_sheet_state_with_meta(state)
                     op = sync_engine.enqueue({
                         "op": "upsert",
@@ -6502,10 +6697,11 @@ def create_app() -> Flask:
                         "record_id": rec_id,
                         "orig_title": item.title,
                     })
-                    logger.success("條碼槍", "barcode.commit_wishlist.local", f"⚡ 核對後秒加入「{dest_label}」：《{item.title}》（ISBN {item.isbn}｜排隊同步雲端）")
+                    logger.success("BARCODE", "barcode.commit_wishlist.local", f"⚡ 核對後秒加入「{dest_label}」：《{item.title}》（ISBN {item.isbn}｜排隊同步雲端）")
                     return jsonify({
                         "ok": True,
                         "local_first": True,
+                        "duplicate_skipped": False,
                         "op_id": op["op_id"],
                         "result": res,
                         "book": payload,
@@ -6543,6 +6739,28 @@ def create_app() -> Flask:
             kind_label = "已購買清單(新)（電子書）" if mode == "new_purchased_ebook" else "已購買清單(新)（實體書）"
             if use_lf:
                 res = _local_merge_purchased_rows(state, [payload], today_str)
+                dup_skipped = (
+                    int(res.get("added") or 0) == 0
+                    and int(res.get("upgraded_dual") or 0) == 0
+                    and int(res.get("skipped") or 0) > 0
+                )
+                matched_t = (res.get("matched_titles") or [""])[0]
+                matched_i = (res.get("matched_isbns") or [""])[0]
+                if dup_skipped:
+                    reason = f"已購買清單已有同 ISBN 或辨識鍵書籍《{matched_t or item.title}》" + (f"（ISBN {matched_i}）" if matched_i else "")
+                    logger.warn("BARCODE", "barcode.commit_new.duplicate_skipped", f"⚠️ 錄入「{kind_label}」未新增：《{item.title}》— {reason}")
+                    return jsonify({
+                        "ok": True,
+                        "local_first": True,
+                        "duplicate_skipped": True,
+                        "matched_existing_title": matched_t,
+                        "matched_existing_isbn": matched_i,
+                        "skipped_reason": reason,
+                        "result": res,
+                        "book": payload,
+                        "destination": kind_label,
+                        "sync_status": sync_engine.get_status(),
+                    })
                 _save_sheet_state_with_meta(state)
                 op = sync_engine.enqueue({
                     "op": "upsert",
@@ -6555,15 +6773,24 @@ def create_app() -> Flask:
                 if item.image_url:
                     ckey = cover_key_for_book(isbn=item.isbn, book_key=item.book_key, title=item.title, record_id=rec_id)
                     if ckey:
-                        def _bg_barcode_cov(u=item.image_url, k=ckey, t_lbl=item.title):
+                        def _bg_barcode_cov(_h, u=item.image_url, k=ckey, t_lbl=item.title):
                             loc_u, _ = save_cover_from_url_or_page(u, k, overwrite=False)
                             if loc_u:
-                                logger.info("封面", "barcode.cover_cached", f"🖼️ 條碼入庫背景封面下載完成：《{t_lbl}》")
-                        threading.Thread(target=_bg_barcode_cov, daemon=True).start()
-                logger.success("條碼槍", "barcode.commit_new.local", f"⚡ 核對後秒錄入「{kind_label}」：《{item.title}》（ISBN {item.isbn}｜排隊同步雲端）")
+                                _bump_local_data_seq()
+                                logger.info("MEDIA", "barcode.cover_cached", f"🖼️ 條碼入庫背景封面下載完成：《{t_lbl}》")
+                        job_manager.submit(
+                            kind="cover_fetch_barcode",
+                            label=f"下載條碼入庫封面：《{item.title}》",
+                            fn=_bg_barcode_cov,
+                            module="MEDIA",
+                        )
+                logger.success("BARCODE", "barcode.commit_new.local", f"⚡ 核對後秒錄入「{kind_label}」：《{item.title}》（ISBN {item.isbn}｜排隊同步雲端）")
                 return jsonify({
                     "ok": True,
                     "local_first": True,
+                    "duplicate_skipped": False,
+                    "upgraded_dual": bool(res.get("upgraded_dual")),
+                    "matched_existing_title": matched_t,
                     "op_id": op["op_id"],
                     "result": res,
                     "book": payload,
@@ -6632,90 +6859,6 @@ def create_app() -> Flask:
         lbl = {"ongoing": "🟢 追更中", "completed": "🏆 已完結", "paused": "⏸️ 暫緩補坑", "dropped": "🚫 已棄坑"}[status]
         logger.info("追蹤系列", "rules.series_status", f"已將《{raw_series}》狀態設為「{lbl}」")
         return jsonify({"ok": True, "series_statuses": saved.get("series_statuses") or {}})
-
-    @app.route("/api/rules/similar_series", methods=["GET"])
-    def api_rules_similar_series():
-        """掃描疑似同名系列供合併精靈使用（自動排除已標記為非同系列的配對）。"""
-        cfg = load_config()
-        state = storage.get_kv("sheet_state", {}) or {}
-        legacy = storage.get_kv("legacy_data")
-        idx = _build_index_for_cfg(cfg, state, legacy)
-        ignored_pairs = cfg.get("ignored_similar_pairs") or []
-        pairs = find_similar_series_pairs(
-            idx.get("tracked_list") or [],
-            cfg.get("series_aliases") or {},
-            ignored_pairs=ignored_pairs,
-        )
-        return jsonify({
-            "ok": True,
-            "pairs": pairs,
-            "series_aliases": cfg.get("series_aliases") or {},
-            "ignored_similar_pairs": ignored_pairs,
-        })
-
-    def _flatten_series_aliases(amap: Dict[str, str]) -> Dict[str, str]:
-        """展平連鎖別名（例 A->B、B->C 統一展平為 A->C）並防止循環引用。"""
-        out: Dict[str, str] = {}
-        for k, v in amap.items():
-            ks, vs = str(k or "").strip(), str(v or "").strip()
-            if not ks or not vs or ks == vs:
-                continue
-            cur = vs
-            visited = {ks}
-            for _ in range(10):
-                nxt = str(amap.get(cur) or "").strip()
-                if not nxt or nxt in visited:
-                    break
-                visited.add(cur)
-                cur = nxt
-            if cur != ks:
-                out[ks] = cur
-        return out
-
-    @app.route("/api/rules/series_alias", methods=["POST"])
-    def api_rules_series_alias():
-        """新增、批次新增或移除系列別名合併規則（將 alias 歸併至 canonical 主系列）。"""
-        data = request.get_json(force=True) or {}
-        action = str(data.get("action") or "add").strip().lower()
-        cfg_now = load_config()
-        amap = dict(cfg_now.get("series_aliases") or {})
-
-        if action == "batch_add":
-            merges = data.get("merges")
-            if not isinstance(merges, list) or not merges:
-                return jsonify({"ok": False, "error": "請至少勾選一組要合併的系列"}), 400
-            added = []
-            for item in merges:
-                if not isinstance(item, dict):
-                    continue
-                al = str(item.get("alias") or "").strip()
-                can = str(item.get("canonical") or "").strip()
-                if al and can and al != can:
-                    amap[al] = can
-                    added.append(f"《{al}》→《{can}》")
-            if not added:
-                return jsonify({"ok": False, "error": "沒有有效的系列合併項目"}), 400
-            amap = _flatten_series_aliases(amap)
-            saved = save_config({"series_aliases": amap})
-            logger.success("追蹤系列", "rules.series_alias.batch_add", f"已批次建立 {len(added)} 筆系列合併規則", "｜".join(added[:20]))
-            return jsonify({"ok": True, "added_count": len(added), "series_aliases": saved.get("series_aliases") or {}})
-
-        alias = str(data.get("alias") or "").strip()
-        canonical = str(data.get("canonical") or "").strip()
-        if not alias:
-            return jsonify({"ok": False, "error": "請提供要合併的系列名稱"}), 400
-        if action == "remove":
-            amap.pop(alias, None)
-            saved = save_config({"series_aliases": amap})
-            logger.info("追蹤系列", "rules.series_alias.remove", f"已解除系列別名合併：《{alias}》")
-            return jsonify({"ok": True, "series_aliases": saved.get("series_aliases") or {}})
-        if not canonical or alias == canonical:
-            return jsonify({"ok": False, "error": "請提供不同的主系列名稱"}), 400
-        amap[alias] = canonical
-        amap = _flatten_series_aliases(amap)
-        saved = save_config({"series_aliases": amap})
-        logger.success("追蹤系列", "rules.series_alias.add", f"已建立系列合併規則：《{alias}》 → 《{canonical}》")
-        return jsonify({"ok": True, "series_aliases": saved.get("series_aliases") or {}})
 
     @app.route("/api/rules/ignored_similar_pair", methods=["POST"])
     def api_rules_ignored_similar_pair():
@@ -7209,27 +7352,8 @@ def create_app() -> Flask:
                 )
                 undo_id = u_rec["id"]
 
-            # 自動檢查並清除已不再存在於任何書單內的冗餘 series_aliases 轉換規則！
+            # v5.0.10 方案 B：已全面廢除 series_aliases，不再保留舊別名轉換規則
             cleaned_aliases: List[str] = []
-            cur_aliases = dict(cfg.get("series_aliases") or {})
-            if cleanup_aliases and cur_aliases:
-                raw_series_keys = set()
-                for lf in ("purchased", "wishlist", "ebook_wishlist"):
-                    for r in (state.get(lf) or []):
-                        t_s = str(r.get("書名") or "").strip()
-                        if t_s:
-                            sk_r = parse_book_title(t_s).series_key
-                            if sk_r:
-                                raw_series_keys.add(sk_r)
-                next_aliases: Dict[str, str] = {}
-                for al_k, can_v in cur_aliases.items():
-                    sk_al = parse_book_title(al_k).series_key
-                    if sk_al and sk_al not in raw_series_keys:
-                        cleaned_aliases.append(f"{al_k}→{can_v}")
-                    else:
-                        next_aliases[al_k] = can_v
-                if cleaned_aliases:
-                    cfg = save_config({"series_aliases": next_aliases})
 
             # v4.12.4：若本批整理勾選「連動將追蹤系列設為 🏆 已完結」，寫入 series_statuses 並背景備份至雲端（手機同步）
             marked_series_done = ""
@@ -7820,16 +7944,6 @@ def create_app() -> Flask:
             "sync": st,
             "sync_status": st,
         })
-
-    local_data_seq = [int(storage.get_kv("local_data_seq") or 0)]
-
-    def _bump_local_data_seq() -> int:
-        local_data_seq[0] += 1
-        try:
-            storage.set_kv("local_data_seq", local_data_seq[0])
-        except Exception:
-            pass
-        return local_data_seq[0]
 
     @app.route("/api/sync/status", methods=["GET"])
     def api_sync_status():
@@ -12390,7 +12504,29 @@ def create_app() -> Flask:
 
         state = storage.get_kv("sheet_state") or {}
         if _can_use_local_first(state, explicit=bool(data.get("local_first"))):
-            state.setdefault(list_key, []).append(row_dict)
+            if target_sheet_code == "purchased":
+                m_res = _local_merge_purchased_rows(state, [gas_payload_book], today_str)
+            else:
+                m_res = _local_add_wishlist_rows(state, [gas_payload_book], target_sheet=target_sheet_code, today_str=today_str)
+            dup_skipped = (
+                int(m_res.get("added") or 0) == 0
+                and int(m_res.get("upgraded_dual") or 0) == 0
+                and int(m_res.get("skipped") or 0) > 0
+            )
+            if dup_skipped:
+                mt = (m_res.get("matched_titles") or [bi.title])[0]
+                logger.info("BOOKS", "books.ext_quick_add.duplicate_skipped", f"🧩 套件一鍵入庫略過重複（{dest_label}）：《{bi.title}》（已有《{mt}》）")
+                return jsonify({
+                    "ok": True,
+                    "local_first": True,
+                    "duplicate_skipped": True,
+                    "matched_existing_title": mt,
+                    "destination": dest_label,
+                    "target_sheet": target_sheet_code,
+                    "record_id": rec_id,
+                    "title": bi.title,
+                    "sync_status": sync_engine.get_status(),
+                })
             _save_sheet_state_with_meta(state)
             sync_engine.enqueue({
                 "op": "upsert",
@@ -12401,11 +12537,23 @@ def create_app() -> Flask:
             })
             if img_url:
                 ckey = cover_key_for_book(isbn=bi.isbn, book_key=bi.book_key, title=bi.title, record_id=rec_id)
-                threading.Thread(target=lambda u=img_url, ck=ckey: save_cover_from_url(u, ck, overwrite=False), daemon=True).start()
-            logger.success("試算表", "books.ext_quick_add.local", f"🧩 套件一鍵入庫（{dest_label}）：《{bi.title}》")
+                if ckey:
+                    def _bg_ext_cov(_h, u=img_url, ck=ckey):
+                        loc_u = save_cover_from_url(u, ck, overwrite=False)
+                        if loc_u:
+                            _bump_local_data_seq()
+                    job_manager.submit(
+                        kind="cover_fetch_ext_add",
+                        label=f"下載套件入庫封面：《{bi.title}》",
+                        fn=_bg_ext_cov,
+                        module="MEDIA",
+                    )
+            logger.success("BOOKS", "books.ext_quick_add.local", f"🧩 套件一鍵入庫（{dest_label}）：《{bi.title}》")
             return jsonify({
                 "ok": True,
                 "local_first": True,
+                "duplicate_skipped": False,
+                "upgraded_dual": bool(m_res.get("upgraded_dual")),
                 "destination": dest_label,
                 "target_sheet": target_sheet_code,
                 "record_id": rec_id,

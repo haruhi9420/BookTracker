@@ -17,6 +17,7 @@ class MemoryIndex:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._sheet_state_by_db: Dict[str, Tuple[int, Dict[str, Any]]] = {}
+        self._sheet_derived_by_db: Dict[str, Dict[str, Tuple[int, Any]]] = {}
         self._doujin_idx_by_db: Dict[str, Tuple[int, Dict[str, Any]]] = {}
         self._circles_by_db: Dict[str, Tuple[int, List[Dict[str, Any]]]] = {}
         self._kv_bundle_by_db: Dict[str, Dict[str, Any]] = {}
@@ -36,6 +37,7 @@ class MemoryIndex:
         with self._lock:
             seq = self._next_seq()
             self._sheet_state_by_db[db_key] = (seq, loaded)
+            self._sheet_derived_by_db.pop(db_key, None)
             self._doujin_idx_by_db.pop(db_key, None)
             return loaded
 
@@ -43,16 +45,46 @@ class MemoryIndex:
         with self._lock:
             seq = self._next_seq()
             self._sheet_state_by_db[db_key] = (seq, state or {})
+            self._sheet_derived_by_db.pop(db_key, None)
             self._doujin_idx_by_db.pop(db_key, None)
 
     def invalidate_sheet_state(self, db_key: Optional[str] = None) -> None:
         with self._lock:
             if db_key is None:
                 self._sheet_state_by_db.clear()
+                self._sheet_derived_by_db.clear()
                 self._doujin_idx_by_db.clear()
             else:
                 self._sheet_state_by_db.pop(db_key, None)
+                self._sheet_derived_by_db.pop(db_key, None)
                 self._doujin_idx_by_db.pop(db_key, None)
+
+    def get_sheet_derived(
+        self,
+        db_key: str,
+        slot: str,
+        sheet_state: Dict[str, Any],
+        builder: Callable[[], Any],
+    ) -> Any:
+        """依 sheet_state 版本序號自動失效的衍生索引快取（如 sheet_index / series_history_targets）。"""
+        with self._lock:
+            st_entry = self._sheet_state_by_db.get(db_key)
+            cur_seq = st_entry[0] if st_entry is not None else -1
+            db_bucket = self._sheet_derived_by_db.get(db_key)
+            if db_bucket is not None and cur_seq > 0:
+                hit = db_bucket.get(slot)
+                if hit is not None and hit[0] == cur_seq:
+                    return hit[1]
+        built = builder()
+        with self._lock:
+            st_entry = self._sheet_state_by_db.get(db_key)
+            if st_entry is None:
+                cur_seq = self._next_seq()
+                self._sheet_state_by_db[db_key] = (cur_seq, sheet_state or {})
+            else:
+                cur_seq = st_entry[0]
+            self._sheet_derived_by_db.setdefault(db_key, {})[slot] = (cur_seq, built)
+            return built
 
     def get_doujin_sheet_index(
         self,
@@ -120,6 +152,7 @@ class MemoryIndex:
     def clear_all(self) -> None:
         with self._lock:
             self._sheet_state_by_db.clear()
+            self._sheet_derived_by_db.clear()
             self._doujin_idx_by_db.clear()
             self._circles_by_db.clear()
             self._kv_bundle_by_db.clear()

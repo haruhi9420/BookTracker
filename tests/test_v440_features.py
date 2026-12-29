@@ -31,7 +31,7 @@ from core.sync_engine import LocalFirstSyncEngine
 
 
 def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
-    assert app_mod.APP_VERSION == "5.0.9"
+    assert app_mod.APP_VERSION == "5.0.10"
     assert app_mod.REQUIRED_GAS_VERSION == "5.0.6"
     gas_text = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     assert 'const GAS_VERSION = "5.0.6";' in gas_text
@@ -44,7 +44,7 @@ def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
     assert manifest["version"] == "5.0.5"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert "v5.0.9" in html
+    assert "v5.0.10" in html
     assert "bt_gas_version_unlocked" in html
 
     # 測試 set_cloud_gas_version 單一真相源可立刻清除舊版鎖定狀態
@@ -398,8 +398,8 @@ def test_v440_frontend_and_extension_integrity():
     # 確認特裝按鈕不再掛 status-pill（徹底解決點擊後變小橢圓形）
     assert 'id="btn-nb-special-only" class="special-toggle-pill"' in html
     assert '#status-filter-bar .status-pill[data-status]' in html
-    # 確認 24 欄系列名輸入框、系列解析、日圓函式與台銀匯率條皆已就緒
-    for marker in ("eb-series", "getRowSeriesNameJs", "resolveSeriesAliasJs", "isJpyBookJs", "stats-fx-bar", "saveStatsJpyRate", "applyBotSpotJpyRate"):
+    # 確認 24 欄系列名輸入框、AB 作品群組、系列解析、日圓函式與台銀匯率條皆已就緒（v5.0.10 方案 B 已廢除 resolveSeriesAliasJs）
+    for marker in ("eb-series", "eb-work-group", "getRowSeriesNameJs", "isJpyBookJs", "stats-fx-bar", "saveStatsJpyRate", "applyBotSpotJpyRate"):
         assert marker in html
 
     melon_js = (ROOT / "browser_extension" / "content_melonbooks.js").read_text(encoding="utf-8")
@@ -949,7 +949,7 @@ def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, mo
     import app as app_mod_local
     import time as _time
 
-    assert app_mod_local.APP_VERSION == "5.0.9"
+    assert app_mod_local.APP_VERSION == "5.0.10"
     assert app_mod_local.REQUIRED_GAS_VERSION == "5.0.6"
     gs_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     assert 'const GAS_VERSION = "5.0.6";' in gs_src

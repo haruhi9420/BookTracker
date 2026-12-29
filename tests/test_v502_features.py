@@ -97,8 +97,8 @@ def test_v502_schema_v2_person_external_ids_and_rule11_startup_auto_sync(tmp_pat
             return {"ok": True, "rows": len(rows)}
 
     flask_app, client, st = _setup_v502_env(tmp_path, monkeypatch, fake_gas=_FakeGas502())
-    assert CURRENT_SCHEMA_VERSION == 2
-    assert get_schema_version() == 2
+    assert CURRENT_SCHEMA_VERSION >= 2
+    assert get_schema_version() == CURRENT_SCHEMA_VERSION
 
     # 1. 規則 #11：首次重啟自動同步雲端（一次完成全庫創作人匯入 ＋ 寫入 4 張雲端分頁）
     boot_res = flask_app.run_startup_schema_cloud_sync(False)
@@ -107,7 +107,7 @@ def test_v502_schema_v2_person_external_ids_and_rule11_startup_auto_sync(tmp_pat
     assert [k for k, _ in synced_tables] == [
         "signatures_public", "signatures_private", "persons", "person_external_ids"
     ]
-    assert st.get_kv("collection_cloud_synced_schema_v") == 2
+    assert st.get_kv("collection_cloud_synced_schema_v") == CURRENT_SCHEMA_VERSION
 
     # 第二次啟動自動略過（不重複浪費雲端配額）
     boot_res2 = flask_app.run_startup_schema_cloud_sync(False)

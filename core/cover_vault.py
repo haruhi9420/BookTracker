@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import re
 import shutil
 import time
@@ -58,6 +59,49 @@ def resolve_local_cover_path(key: str) -> Optional[Path]:
         return None
     p = get_covers_dir() / f"{k}.webp"
     return p if p.exists() and p.is_file() else None
+
+
+def build_local_cover_index() -> Dict[str, int]:
+    """v5.0.10：單次 os.scandir() 掃描 data/covers/*.webp 建立 {key: mtime_int} 記憶體字典，避免千次重複磁碟 stat。"""
+    out: Dict[str, int] = {}
+    d = get_covers_dir()
+    try:
+        with os.scandir(d) as it:
+            for ent in it:
+                name = ent.name
+                if not name.endswith(".webp"):
+                    continue
+                stem = name[:-5]
+                if not _SAFE_KEY_RE.match(stem):
+                    continue
+                try:
+                    if ent.is_file():
+                        out[stem] = int(ent.stat().st_mtime)
+                except OSError:
+                    continue
+    except OSError:
+        return {}
+    return out
+
+
+def get_local_cover_url_from_index(
+    cover_index: Dict[str, int],
+    isbn: str = "",
+    book_key: str = "",
+    title: str = "",
+    record_id: str = "",
+    with_version: bool = True,
+) -> str:
+    """使用 build_local_cover_index() 建好的字典做 O(1) 查詢，取代逐筆磁碟 stat。"""
+    if not cover_index:
+        return ""
+    k = cover_key_for_book(isbn=isbn, book_key=book_key, title=title, record_id=record_id)
+    if not k:
+        return ""
+    ver = cover_index.get(k)
+    if ver is None:
+        return ""
+    return f"/api/covers/{k}.webp?v={ver}" if with_version and ver else f"/api/covers/{k}.webp"
 
 
 def get_local_cover_url(isbn: str = "", book_key: str = "", title: str = "", record_id: str = "", with_version: bool = True) -> str:

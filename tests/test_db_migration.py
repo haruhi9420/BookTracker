@@ -115,7 +115,8 @@ def test_legacy_config_migrates_to_sqlite_and_slims_config_json(tmp_path, monkey
     assert len(loaded["doujin_circles"]) == 2
     assert loaded["book_category_overrides"]["bt_rec_1"] == "漫畫"
     assert loaded["series_cover_overrides"]["SampleSeries"]["book_uid"] == "bt_rec_1"
-    assert loaded["series_aliases"]["OldName"] == "NewName"
+    # v5.0.10 方案 B：series_aliases 已停用，遷移瘦身後恆回傳空字典
+    assert loaded["series_aliases"] == {}
     assert loaded["series_statuses"]["NewName"] == "completed"
     assert "NewName" in loaded["reviewed_series"]
     assert loaded["normalized_ignored_groups"][0]["key"] == "sampleseries"

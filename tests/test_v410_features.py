@@ -232,7 +232,7 @@ def test_flask_v410_routes_cover_override_global_search_batch_cn_and_doujin(tmp_
     resp_ping = client.get("/api/doujin/ping", headers={"Origin": "https://www.melonbooks.co.jp"})
     assert resp_ping.status_code == 200
     assert resp_ping.headers.get("Access-Control-Allow-Origin") == "https://www.melonbooks.co.jp"
-    assert resp_ping.get_json()["app_version"] == "5.0.9"
+    assert resp_ping.get_json()["app_version"] == "5.0.10"
 
     r_dc = client.post("/api/doujin/circles", json={"circle_name": "微光社團", "authors": ["測試作者"], "melon_circle_id": "7777"}).get_json()
     assert r_dc["ok"] is True and r_dc["added"] == 1
@@ -385,6 +385,8 @@ def test_v411_cover_search_priority_custom_query_and_edit_auto_refresh(tmp_path,
             assert "精簡關鍵字 2" in seen_queries
 
     # 2. 更新「商品連結」＋「ISBN」存檔 -> 自動抓新封面、解除滴灌冷卻、寫入新 ISBN 鍵
+    # 2. 更新「商品連結」＋「ISBN」存檔 -> v5.0.10 毫秒儲存並交由 JobManager 背景抓新封面、解除滴灌冷卻、寫入新 ISBN 鍵
+    import time as _t_wait
     with patch("core.cover_vault.requests.get", side_effect=_fake_requests_get):
         r_upd = client.post("/api/sheet/update_book", json={
             "sheet_type": "purchased",
@@ -400,8 +402,18 @@ def test_v411_cover_search_priority_custom_query_and_edit_auto_refresh(tmp_path,
             },
         }).get_json()
         assert r_upd["ok"] is True
-        assert r_upd["cover_refreshed"] is True
-        assert r_upd["local_cover_url"].startswith("/api/covers/isbn_9789861112223.webp?v=")
+        assert r_upd.get("cover_refresh_queued") is True and r_upd.get("cover_job_id")
+        # 等待 JobManager 背景封面刷新任務完成
+        job_id = r_upd["cover_job_id"]
+        job_res = {}
+        for _ in range(40):
+            jr = client.get(f"/api/jobs/{job_id}").get_json()
+            if jr.get("ok") and (jr.get("job") or {}).get("status") in ("completed", "failed"):
+                job_res = (jr.get("job") or {}).get("result") or {}
+                break
+            _t_wait.sleep(0.05)
+        assert job_res.get("refreshed") is True
+        assert str(job_res.get("local_cover_url") or "").startswith("/api/covers/isbn_9789861112223.webp?v=")
         assert old_ckey not in (st.get_kv("drip_cooldown") or {})
 
     # 3. 已手動鎖定封面後僅更改 ISBN（未換商品連結）-> 自動遷移本機 WebP 至新 ISBN 鍵不脫鉤

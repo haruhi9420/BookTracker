@@ -180,7 +180,7 @@ def test_guard_heavy_write_actions_and_gas_single_sheet_protection():
 
 
 def test_guard_all_component_versions_aligned():
-    assert app_mod.APP_VERSION == "5.0.9"
+    assert app_mod.APP_VERSION == "5.0.10"
     assert app_mod.REQUIRED_GAS_VERSION == "5.0.6"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")

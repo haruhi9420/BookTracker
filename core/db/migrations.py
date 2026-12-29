@@ -9,7 +9,7 @@ from typing import Optional, Set
 
 from core.db.connection import backup_db_file, db_transaction, get_db_path
 
-CURRENT_SCHEMA_VERSION = 2
+CURRENT_SCHEMA_VERSION = 3
 
 _MIGRATED_PATHS: Set[str] = set()
 _MIGRATION_LOCK = threading.Lock()
@@ -252,6 +252,15 @@ def ensure_db_migrated(db_path: Optional[str] = None, force: bool = False) -> in
                     conn.execute(
                         "INSERT OR REPLACE INTO schema_migrations (version, name, applied_at, backup_path) VALUES (?, ?, ?, ?)",
                         (2, "v502_add_person_external_ids", now, bak_path),
+                    )
+                if cur_ver < 3:
+                    # v5.0.10 方案 B：徹底停用歷史系列別名遮罩（canonical_series_key / series_merge），
+                    # 不影響任何書籍主檔、22+ 作品群組（series_groups）、追更狀態與創作者別名（person_aliases）。
+                    conn.execute("UPDATE series_relations SET canonical_series_key = '' WHERE canonical_series_key != ''")
+                    conn.execute("DELETE FROM decisions WHERE decision_type = 'series_merge'")
+                    conn.execute(
+                        "INSERT OR REPLACE INTO schema_migrations (version, name, applied_at, backup_path) VALUES (?, ?, ?, ?)",
+                        (3, "v510_retire_series_aliases", now, bak_path),
                     )
         _MIGRATED_PATHS.add(resolved)
         return CURRENT_SCHEMA_VERSION

@@ -219,7 +219,7 @@ def _find_suspected_similar_pairs(
                 "relation_label_a": lbl1,
                 "relation_label_b": lbl2,
                 "reason": reason,
-                "recommended_action": "series_franchise" if has_spinoff else "series_merge",
+                "recommended_action": "series_franchise" if has_spinoff else "normalize_title",
                 "already_grouped": (k1 in grouped_series_keys and k2 in grouped_series_keys),
             })
             if len(pairs) >= 120:
@@ -263,7 +263,7 @@ def api_series_hub():
     decided_pair_keys = {
         str(d.get("decision_key") or "")
         for d in all_decisions
-        if str(d.get("decision_type") or "") in ("series_distinct", "series_merge", "series_franchise")
+        if str(d.get("decision_type") or "") in ("series_distinct", "series_franchise")
     }
     norm_hashes = dec_repo.get_normalized_book_hashes()
 
@@ -582,7 +582,13 @@ def api_series_decide():
         _logger().success("SERIES", "series.decide.book_normalized", f"已將 {marked} 本書標記為一致化確認（未異動書名前不再重複提醒）")
         return jsonify({"ok": True, "decision_type": dtype, "marked_count": marked})
 
-    if dtype in ("series_distinct", "series_merge", "series_franchise"):
+    if dtype == "series_merge":
+        return jsonify({
+            "ok": False,
+            "error": "v5.0.10 方案 B 已停用「合併別名」遮罩，請改用「🧹 書名一致化整理精靈」直接統一真實書名，或設為「🧭 同作品群組」",
+        }), 410
+
+    if dtype in ("series_distinct", "series_franchise"):
         sa = str(data.get("series_a") or "").strip()
         sb = str(data.get("series_b") or "").strip()
         if not sa or not sb:
@@ -613,14 +619,6 @@ def api_series_decide():
                     _enqueue_cloud_ops(ops)
                     extra["updated_books"] = len(ops)
             extra["group"] = grp
-        elif dtype == "series_merge":
-            canonical = str(data.get("canonical") or sa).strip()
-            alias = sb if canonical == sa else sa
-            ser_repo = SeriesRepository()
-            cur_aliases = ser_repo.get_aliases()
-            cur_aliases[alias] = canonical
-            ser_repo.replace_aliases(cur_aliases)
-            extra["alias_added"] = {alias: canonical}
 
         _logger().success("SERIES", f"series.decide.{dtype}", f"已記錄系列決策（{dtype}）：{sa} ↔ {sb}")
         return jsonify({"ok": True, "decision_key": dkey, "decision_type": dtype, **extra})

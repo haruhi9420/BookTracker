@@ -264,11 +264,11 @@
               <strong>${_esc(p.series_a)}</strong> (${p.count_a} 本・${_esc(p.relation_label_a)})
               <span style="margin:0 6px;color:var(--muted);">↔</span>
               <strong>${_esc(p.series_b)}</strong> (${p.count_b} 本・${_esc(p.relation_label_b)})
-              <span class="badge" style="margin-left:6px;">${p.recommended_action === "series_franchise" ? "建議設為同作品群組" : "疑似同名系列"}</span>
+              <span class="badge" style="margin-left:6px;">${p.recommended_action === "series_franchise" ? "建議設為同作品群組" : "建議統一書名（書名一致化）"}</span>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               <button type="button" class="btn btn-sm btn-primary" data-dec-idx="${idx}" data-dec-type="series_franchise">🧭 設為同作品群組</button>
-              <button type="button" class="btn btn-sm btn-success" data-dec-idx="${idx}" data-dec-type="series_merge">🔗 合併別名</button>
+              <button type="button" class="btn btn-sm btn-success" data-norm-idx="${idx}" title="開啟書名一致化整理精靈，直接統一這兩個系列的真實書名（不再建立別名遮罩）">🧹 統一書名</button>
               <button type="button" class="btn btn-sm" data-dec-idx="${idx}" data-dec-type="series_distinct">🚫 不同系列（永不提醒）</button>
             </div>
           </div>
@@ -289,6 +289,25 @@
     `;
 
     body.innerHTML = pairsHtml + decHtml;
+
+    body.querySelectorAll("[data-norm-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const p = pairs[Number(btn.dataset.normIdx)];
+        if (!p) return;
+        const sa = String(p.series_a || "").trim();
+        const sb = String(p.series_b || "").trim();
+        let seed = sa.length <= sb.length ? sa : sb;
+        let common = "";
+        for (let i = 0; i < Math.min(sa.length, sb.length); i++) {
+          if (sa[i] === sb[i]) common += sa[i];
+          else break;
+        }
+        if (common.trim().length >= 3) seed = common.trim();
+        if (typeof window.openNormalizeBooksWizard === "function") {
+          window.openNormalizeBooksWizard(seed);
+        }
+      });
+    });
 
     body.querySelectorAll("[data-dec-idx]").forEach((btn) => {
       btn.addEventListener("click", async () => {
