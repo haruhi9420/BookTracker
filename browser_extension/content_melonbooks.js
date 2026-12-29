@@ -173,8 +173,29 @@
     } else if (match.any_owned_alert) {
       cls += " st-sig";
     }
+    const scope = (match && match.match_scope) || "none";
+    const aTitles = (match && match.artist_sample_titles) || [];
+    const cTitles = (match && match.circle_sample_titles) || [];
+    const sigTipLines = [];
+    if (aTitles.length) sigTipLines.push("🎨 繪師已收：" + aTitles.slice(0, 5).join(" / "));
+    if (cTitles.length) sigTipLines.push("🏢 社團已收：" + cTitles.slice(0, 5).join(" / "));
+    const sigTip = sigTipLines.join("\n");
+    let sigStyle = "";
+    if (scope === "both") {
+      sigStyle = "background:#dc2626;color:#fff;border:1px solid #fca5a5;";
+    } else if (scope === "artist_only") {
+      sigStyle = "background:#ea580c;color:#fff;border:1px solid #fdba74;";
+    } else if (scope === "circle_only") {
+      sigStyle = "background:#0284c7;color:#fff;border:1px solid #7dd3fc;";
+    }
     const sigHtml = (match && match.any_owned_alert)
-      ? `<span class="bt-ext-pill sig">${esc(match.any_owned_reason)}</span>`
+      ? `<span class="bt-ext-pill sig" style="${sigStyle}" title="${esc(sigTip)}">${esc(match.any_owned_reason)}</span>`
+      : "";
+    const sigDetailRow = (match && match.any_owned_alert && (aTitles.length || cTitles.length))
+      ? `<div style="margin-top:4px;font-size:11.5px;color:#fef3c7;line-height:1.45;">
+          ${aTitles.length ? `<div>🎨 <strong>繪師已收紀錄（${match.artist_owned_count || 0} 本・簽名 ${match.artist_signed_count || 0} 件）</strong>：${esc(aTitles.slice(0, 3).join(" ／ "))}</div>` : ""}
+          ${cTitles.length ? `<div>🏢 <strong>社團已收紀錄（${match.circle_owned_count || 0} 本・簽名 ${match.circle_signed_count || 0} 本）</strong>：${esc(cTitles.slice(0, 3).join(" ／ "))}</div>` : ""}
+        </div>`
       : "";
     const commOwnedCnt = Number((match && match.commercial_owned_count) || 0);
     const commHtml = commOwnedCnt > 0
@@ -193,6 +214,7 @@
         ${sigHtml}
         ${commHtml}
       </div>
+      ${sigDetailRow}
       <div style="margin-top:4px;font-size:12px;color:#cbd5e1;">
         ${originDesc} ｜ 作者：${esc(authors.join(" / ") || "未標示")} ${releaseDate ? `｜ 發行日：${esc(releaseDate)}` : ""} ${price ? `｜ ¥${price}` : ""}
       </div>

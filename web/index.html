@@ -3674,7 +3674,7 @@
       <div class="header-top-row">
         <div class="brand" style="margin-bottom:0;">
           📚 BookTracker 追書小幫手
-          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v5.0.0</span>
+          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v5.0.1</span>
         </div>
         <div class="header-actions" style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
           <select id="sel-theme-style" class="theme-style-sel" onchange="setThemeStyle(this.value, true)" title="自由切換 4 套商業級網站視覺風格（自動記憶）">
@@ -7269,8 +7269,8 @@
             </div>
             <div class="book-meta">
               ${b.volume_label ? `<span>📖 第 ${esc(b.volume_label)} 集</span>` : ""}
-              ${b.author ? `<span>✍️ ${esc(b.author)}</span>` : ""}
-              ${b.illustrator ? `<span title="繪師／插畫">🎨 ${esc(b.illustrator)}</span>` : ""}
+              ${b.author ? `<span>✍️ ${renderClickableCreatorsJs(b.author)}</span>` : ""}
+              ${b.illustrator ? `<span title="繪師／插畫">🎨 ${renderClickableCreatorsJs(b.illustrator)}</span>` : ""}
               ${pubName ? `<span>🏢 ${esc(pubName)}</span>` : `<span style="color:#fcd34d;">🏢 未標示出版社</span>`}
               ${b.isbn ? `<span>🔖 ${esc(b.isbn)}</span>` : ""}
               ${b.original_name ? `<span title="日文原書名">🇯🇵 ${esc(b.original_name)}</span>` : ""}
@@ -15453,7 +15453,19 @@
       const gapBanner = (g.missingVols && g.missingVols.length)
         ? `<div class="ssm-gap-banner">⚠️ 偵測到本套書缺少中間集數：<strong>第 ${g.missingVols.slice(0, 20).join("、")} 集</strong>${g.missingVols.length > 20 ? ` 等共 ${g.missingVols.length} 集` : ""}（可於「📊 統計・斷集・月曆」一鍵搜尋補登或加入待購）</div>`
         : "";
-      ssmGrid.innerHTML = gapBanner + sortedItems.map((x, i) => {
+      const drawerCreators = Array.from(new Set(
+        sortedItems.flatMap(it => [
+          ...String((it.r && it.r["作者"]) || "").split(/[,，、/\n;；|｜]+/),
+          ...String((it.r && it.r["繪師"]) || "").split(/[,，、/\n;；|｜]+/),
+        ]).map(s => s.replace(/^(?:原作|原案|作者|著者|作畫|漫畫|繪者|繪師|插畫)\s*[:：／/]\s*/i, "").trim()).filter(Boolean)
+      ));
+      const creatorJumpBar = drawerCreators.length
+        ? `<div style="grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 10px;border-radius:9px;background:var(--surface-inset);border:1px solid var(--border);font-size:0.8rem;"><span style="color:var(--muted);font-weight:700;">👤 點擊查看創作人作品與簽名牆：</span>${drawerCreators.map(nm => {
+            const safeNm = esc(nm).replace(/'/g, "\\'");
+            return `<button type="button" class="bt-creator-link" onclick="event.stopPropagation();document.getElementById('shelf-series-modal').classList.remove('open');window.openCreatorWallByName && window.openCreatorWallByName('${safeNm}')">${esc(nm)}</button>`;
+          }).join("")}</div>`
+        : "";
+      ssmGrid.innerHTML = creatorJumpBar + gapBanner + sortedItems.map((x, i) => {
         const pStyle = PUB_STYLE[x.r["出版社"]] || { grad: "linear-gradient(145deg,#1e3a8a,#0f172a)" };
         const img = x.r._cover_url
           ? `<img src="${esc(x.r._cover_url)}" loading="lazy" alt="" onload="this.parentElement.classList.add('has-cover')" onerror="this.style.display='none';this.parentElement.classList.remove('has-cover')" />`
@@ -16443,7 +16455,10 @@
               <input type="checkbox" ${c.notify_new_releases ? "checked" : ""} onchange="toggleDoujinNotify('${idSafe}','${nameSafe}', this.checked)" title="${hasStoreId ? "勾選後擴充套件才會在背景依設定期間偵測此社團新刊" : "可先勾選；補上哈密瓜或虎之穴 ID 後即啟動背景新刊偵測"}" />
             </td>
             <td><strong>${esc(c.circle_name)}</strong>${c.note ? `<div style="font-size:0.72rem;color:var(--muted);">${esc(c.note)}</div>` : ""}</td>
-            <td class="wrap">${(c.authors || []).map(a => `<span class="badge badge-purple" style="margin:1px;">${esc(a)}</span>`).join("") || `<span style="color:var(--muted);">—</span>`}</td>
+            <td class="wrap">${(c.authors || []).map(a => {
+              const safeA = esc(a).replace(/'/g, "\\'");
+              return `<button type="button" class="badge badge-purple" style="margin:1px;cursor:pointer;border:1px solid rgba(168,85,247,0.45);" onclick="window.openCreatorWallByName && window.openCreatorWallByName('${safeA}')" title="點此跳轉「👤 創作人共通樞紐」查看此繪師全部作品與簽名">${esc(a)}</button>`;
+            }).join("") || `<span style="color:var(--muted);">—</span>`}</td>
             <td${ownedTip}><strong style="color:${c.owned_count > 0 ? "#86efac" : "var(--muted)"};">${c.owned_count || 0} 本</strong>${c.wishlist_count ? ` <span style="font-size:0.72rem;color:var(--muted);">/ 待${c.wishlist_count}</span>` : ""}</td>
             <td>${c.commercial_owned_count > 0 ? `<span class="badge badge-blue">📚 ${c.commercial_owned_count} 本</span>` : `<span style="color:var(--muted);">—</span>`}</td>
             <td>${c.known_works_count || 0} 筆${c.known_works_count > 0 ? ` <span style="font-size:0.74rem;color:#93c5fd;">(${c.completion_pct}%)</span>` : ""}</td>
@@ -16656,14 +16671,26 @@
       return hits;
     }
 
+    function renderClickableCreatorsJs(raw) {
+      const s = String(raw || "").trim();
+      if (!s) return "";
+      const parts = s.split(/[,，、/\n;；|｜]+/).map(x => x.trim()).filter(Boolean);
+      if (!parts.length) return esc(s);
+      return parts.map(part => {
+        const cleanName = part.replace(/^(?:原作|原案|作者|著者|文|著|作畫|漫畫|繪者|繪師|插畫|插圖|圖|角色原案|人設|監修)\s*[:：／/]\s*/i, "").trim() || part;
+        const safe = esc(cleanName).replace(/'/g, "\\'");
+        return `<button type="button" class="bt-creator-link" onclick="event.stopPropagation();window.openCreatorWallByName && window.openCreatorWallByName('${safe}')" title="點此跳轉「👤 創作人共通樞紐」檢視《${esc(cleanName)}》全部作品與簽名">${esc(part)}</button>`;
+      }).join(" ");
+    }
+
     function renderCreatorCellHtml(r, sheetType, idx) {
       const au = String(r["作者"] || "").trim();
       const il = String(r["繪師"] || "").trim();
       const cir = String(r["社團"] || "").trim();
       const linked = !cir ? findLinkedCirclesForRowJs(r) : [];
       const parts = [];
-      if (au) parts.push(`<div><span style="color:var(--muted);font-size:0.72rem;">著：</span>${esc(au)}</div>`);
-      if (il) parts.push(`<div><span style="color:var(--primary);font-size:0.72rem;">🎨繪：</span><strong>${esc(il)}</strong></div>`);
+      if (au) parts.push(`<div><span style="color:var(--muted);font-size:0.72rem;">著：</span>${renderClickableCreatorsJs(au)}</div>`);
+      if (il) parts.push(`<div><span style="color:var(--primary);font-size:0.72rem;">🎨繪：</span>${renderClickableCreatorsJs(il)}</div>`);
       if (!au && !il) parts.push(`<span style="color:var(--muted);">—</span>`);
       if (linked.length) {
         const safeC = esc(linked[0]).replace(/'/g, "\\'");
@@ -17454,9 +17481,9 @@
 
     // bookshelf tab rendering is handled cleanly by the unified .tab-btn switcher above
   </script>
-  <script src="/static/js/logs_center.js?v=5.0.0"></script>
-  <script src="/static/js/sync_panel.js?v=5.0.0"></script>
-  <script src="/static/js/series_hub.js?v=5.0.0"></script>
-  <script src="/static/js/collection_hub.js?v=5.0.0"></script>
+  <script src="/static/js/logs_center.js?v=5.0.1"></script>
+  <script src="/static/js/sync_panel.js?v=5.0.1"></script>
+  <script src="/static/js/series_hub.js?v=5.0.1"></script>
+  <script src="/static/js/collection_hub.js?v=5.0.1"></script>
 </body>
 </html>

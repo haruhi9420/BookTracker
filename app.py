@@ -143,7 +143,7 @@ from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible, is_gas_
 from core.tray import start_system_tray
 from routes import register_blueprints
 
-APP_VERSION = "5.0.0"
+APP_VERSION = "5.0.1"
 # 嚴格所需最新雲端 GAS 版號（獨立於 APP_VERSION：僅在 gas/Code.gs 實際有改動時才進版；
 # 兩端各自維持最新代號即可安全放行，不強迫未改 Code.gs 時也要同版號重貼！）
 REQUIRED_GAS_VERSION = "5.0.0"
@@ -3255,6 +3255,12 @@ def create_app() -> Flask:
                         cfg_cur = save_config({"doujin_circles": merged_dc})
                 except Exception:
                     pass
+            # v5.0.1（方案 B）：同步試算表後自動將新出現的作者／繪師／社團作者增量整合至創作人樞紐（嚴格跳過排除名單）
+            try:
+                from core.db.repositories.collection_repo import CollectionRepository as _CRepo
+                _CRepo().auto_sync_persons_from_library(state, cfg_cur.get("doujin_circles") or [])
+            except Exception:
+                pass
             # 若設定了額外分頁歸類，同步背景抓取動態額外分頁內容
             extra_roles = cfg_cur.get("extra_sheet_roles") or {}
             need_extra = [k for k, v in extra_roles.items() if v in ("tracking_only", "wishlist", "purchased")]
@@ -3516,6 +3522,12 @@ def create_app() -> Flask:
                         cfg_cur = save_config({"doujin_circles": merged_dc})
                 except Exception:
                     pass
+            # v5.0.1（方案 B）：同步試算表後自動將新出現的作者／繪師／社團作者增量整合至創作人樞紐（嚴格跳過排除名單）
+            try:
+                from core.db.repositories.collection_repo import CollectionRepository as _CRepo
+                _CRepo().auto_sync_persons_from_library(state, cfg_cur.get("doujin_circles") or [])
+            except Exception:
+                pass
             # 若設定了額外分頁歸類，同步背景抓取動態額外分頁內容
             extra_roles = cfg_cur.get("extra_sheet_roles") or {}
             need_extra = [k for k, v in extra_roles.items() if v in ("tracking_only", "wishlist", "purchased")]

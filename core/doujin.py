@@ -855,7 +855,11 @@ def _collect_sheet_doujin_index(sheet_state: Optional[Dict[str, Any]]) -> Dict[s
             url = str(r.get("連結") or "").strip()
             store = str(r.get("書店來源") or "").strip()
             is_dj = is_row_doujin_book(r)
+            is_signed = (str(r.get("簽名書") or "").strip() == "是") or any(
+                k in title for k in ("サイン", "簽名", "直筆")
+            )
             entry = {
+                "record_id": str(r.get("系統ID") or "").strip(),
                 "title": title,
                 "circle": circle,
                 "author": author_raw,
@@ -867,6 +871,7 @@ def _collect_sheet_doujin_index(sheet_state: Optional[Dict[str, Any]]) -> Dict[s
                 "price": r.get("優惠價") or r.get("定價") or "",
                 "status": "purchased" if is_pur else "wishlist",
                 "is_doujin": is_dj,
+                "signed_book": is_signed,
             }
             tk = normalize_doujin_key(title)
             if tk:
@@ -1153,25 +1158,124 @@ def match_doujin_item(
 
     book_status = "purchased" if exact_owned else ("wishlist" if exact_wl else "none")
 
-    # 2. 該社團／作者是否買過「任一本」作品（簽名本收集提示）
-    owned_by_creator_map: Dict[str, Dict[str, Any]] = {}
-    for ck in linked_circle_keys:
-        for it in (idx["owned_by_circle"].get(ck) or []):
-            owned_by_creator_map[normalize_doujin_key(it["title"])] = it
-    for ak in linked_author_keys:
-        for it in (idx["owned_by_author"].get(ak) or []):
-            owned_by_creator_map[normalize_doujin_key(it["title"])] = it
+    # 2. 明確區分「🎨 本頁繪師已買（含簽名書／簽名館）」vs「🏢 社團已買」（v5.0.1 防重複買同繪師簽名本！）
+    # 注意：本頁繪師只比對「本頁實際標示的繪師（含創作人樞紐中確認為同一人的別名）」，
+    # 絕不把同社團其他合作繪師混進 artist_match，讓使用者一眼分辨合作本！
+    page_author_keys: Set[str] = {normalize_doujin_key(a) for a in authors if normalize_doujin_key(a)}
+    artist_alias_keys: Set[str] = set(page_author_keys)
+    artist_sig_vault_count = 0
+    artist_sig_vault_titles: List[str] = []
+    artist_sig_linked_rids: Set[str] = set()
+    try:
+        from core.db.repositories.collection_repo import CollectionRepository, normalize_person_key
+        crepo = CollectionRepository()
+        matched_pids: Set[str] = set()
+        for a in authors:
+            for p in crepo.find_persons_by_name(a):
+                matched_pids.add(str(p.get("person_id") or ""))
+                for nm_x in [p.get("display_name")] + list(p.get("alias_names") or []):
+                    nk_x = normalize_doujin_key(nm_x)
+                    if nk_x:
+                        artist_alias_keys.add(nk_x)
+        if artist_alias_keys or matched_pids:
+            pk_set = {normalize_person_key(a) for a in authors if normalize_person_key(a)}
+            for sig in crepo.list_signatures(public_only=False):
+                hit_sig = False
+                for sn in (sig.get("signers") or []):
+                    spid = str(sn.get("person_id") or "").strip()
+                    snk = normalize_doujin_key(sn.get("signer_name"))
+                    spk = normalize_person_key(sn.get("signer_name"))
+                    if (spid and spid in matched_pids) or (snk and snk in artist_alias_keys) or (spk and spk in pk_set):
+                        hit_sig = True
+                        break
+                if hit_sig:
+                    lrid = str(sig.get("linked_record_id") or "").strip()
+                    if lrid:
+                        artist_sig_linked_rids.add(lrid)
+                    artist_sig_vault_count += 1
+                    artist_sig_vault_titles.append(str(sig.get("item_title") or ""))
+    except Exception:
+        pass
 
+    # 社團比對鍵：只涵蓋本頁社團（以及透過社團 ID/社團名對應到的社團設定），不混入不相關社團
+    exact_circle_keys: Set[str] = set()
+    if ck_in:
+        exact_circle_keys.add(ck_in)
+    if matched_circle_cfg:
+        mc_ck = normalize_doujin_key(matched_circle_cfg.get("circle_name") or "")
+        if mc_ck and (
+            (ck_in and mc_ck == ck_in)
+            or (melon_cid and matched_circle_cfg.get("melon_circle_id") == melon_cid)
+            or (tora_cid and matched_circle_cfg.get("tora_circle_id") == tora_cid)
+        ):
+            exact_circle_keys.add(mc_ck)
+
+    circle_owned_map: Dict[str, Dict[str, Any]] = {}
+    for ck in exact_circle_keys:
+        for it in (idx["owned_by_circle"].get(ck) or []):
+            circle_owned_map[normalize_doujin_key(it["title"])] = it
+
+    artist_owned_map: Dict[str, Dict[str, Any]] = {}
+    for ak in artist_alias_keys:
+        for it in (idx["owned_by_author"].get(ak) or []):
+            artist_owned_map[normalize_doujin_key(it["title"])] = it
+
+    # 向下相容總計（併集）
+    owned_by_creator_map: Dict[str, Dict[str, Any]] = {}
+    for k, v in circle_owned_map.items():
+        owned_by_creator_map[k] = v
+    for k, v in artist_owned_map.items():
+        owned_by_creator_map[k] = v
+
+    circle_owned_list = list(circle_owned_map.values())
+    artist_owned_list = list(artist_owned_map.values())
     creator_owned_list = list(owned_by_creator_map.values())
+
+    circle_owned_count = len(circle_owned_list)
+    circle_signed_count = sum(1 for x in circle_owned_list if x.get("signed_book"))
+
+    artist_owned_count = len(artist_owned_list)
+    # 簽名數計算：書單中未重複計入簽名館的簽名書 ＋ 簽名館紀錄
+    artist_signed_books_extra = sum(
+        1
+        for x in artist_owned_list
+        if x.get("signed_book") and (not x.get("record_id") or x.get("record_id") not in artist_sig_linked_rids)
+    )
+    artist_signed_count = artist_signed_books_extra + artist_sig_vault_count
+
     creator_owned_count = len(creator_owned_list)
-    any_owned_alert = bool(notify_any and creator_owned_count > 0)
+    has_artist_hit = (artist_owned_count > 0) or (artist_sig_vault_count > 0)
+    has_circle_hit = circle_owned_count > 0
+    if has_artist_hit and has_circle_hit:
+        match_scope = "both"
+    elif has_artist_hit:
+        match_scope = "artist_only"
+    elif has_circle_hit:
+        match_scope = "circle_only"
+    else:
+        match_scope = "none"
+
+    any_owned_alert = bool(notify_any and match_scope != "none")
     if matched_circle_cfg and not matched_circle_cfg.get("watch_signature", True):
         any_owned_alert = False
 
+    a_lbl = " / ".join(authors[:2]) if authors else "本頁繪師"
+    c_lbl = circle_name or (matched_circle_cfg["circle_name"] if matched_circle_cfg else "此社團")
     reason = ""
     if any_owned_alert:
-        label = circle_name or (authors[0] if authors else (matched_circle_cfg["circle_name"] if matched_circle_cfg else "此社團／作者"))
-        reason = f"✍️ 已收藏「{label}」作品共 {creator_owned_count} 本（例：《{creator_owned_list[0]['title'][:26]}》）"
+        if match_scope == "both":
+            sig_a = f"（含簽名 {artist_signed_count} 件）" if artist_signed_count > 0 else ""
+            sig_c = f"（簽名 {circle_signed_count} 本）" if circle_signed_count > 0 else ""
+            reason = f"⚠️ 繪師「{a_lbl}」已收 {artist_owned_count} 本{sig_a} ＋ 🏢 社團「{c_lbl}」已收 {circle_owned_count} 本{sig_c}"
+        elif match_scope == "artist_only":
+            sig_a = f"（含簽名 {artist_signed_count} 件）" if artist_signed_count > 0 else ""
+            reason = f"🎨 繪師「{a_lbl}」本人已收 {artist_owned_count} 本{sig_a}｜本社團尚未買過（小心重複買同繪師簽名）"
+        else:
+            sig_c = f"（含簽名 {circle_signed_count} 本）" if circle_signed_count > 0 else ""
+            if authors:
+                reason = f"🏢 僅社團「{c_lbl}」已收 {circle_owned_count} 本{sig_c}｜本頁繪師「{a_lbl}」尚未收過"
+            else:
+                reason = f"🏢 社團「{c_lbl}」已收 {circle_owned_count} 本{sig_c}"
 
     return {
         "ok": True,
@@ -1181,6 +1285,14 @@ def match_doujin_item(
         "creator_owned_count": creator_owned_count,
         "any_owned_alert": any_owned_alert,
         "any_owned_reason": reason,
+        "match_scope": match_scope,
+        "artist_owned_count": artist_owned_count,
+        "artist_signed_count": artist_signed_count,
+        "artist_matched_names": list(authors[:4]),
+        "artist_sample_titles": ([x["title"] for x in artist_owned_list[:6]] + [t for t in artist_sig_vault_titles if t][:4])[:8],
+        "circle_owned_count": circle_owned_count,
+        "circle_signed_count": circle_signed_count,
+        "circle_sample_titles": [x["title"] for x in circle_owned_list[:6]],
         "sample_owned_titles": [x["title"] for x in creator_owned_list[:8]],
         "matched_circle": matched_circle_cfg,
         "commercial_owned_count": len(

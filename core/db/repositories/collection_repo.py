@@ -57,6 +57,30 @@ def normalize_person_key(raw: Any) -> str:
     return re.sub(r"[\s\u3000・·\-－_＿:：()（）\[\]【】/／\\]+", "", s)
 
 
+_JUNK_CREATOR_KEYS = {
+    "", "不詳", "未知", "無", "未標示", "待補", "unknown", "na", "none", "null", "various", "合著", "多人", "編輯部",
+}
+_CREATOR_PREFIX_RE = re.compile(
+    r"^(?:原作|原案|作者|著者|文|著|作畫|漫畫|繪者|繪師|插畫|插圖|圖|角色原案|人設|監修|譯者|翻譯)\s*[:：／/]\s*",
+    re.IGNORECASE,
+)
+
+
+def extract_clean_creator_names(raw: Any) -> List[str]:
+    """清理書單／社團中的複合創作者字串（去除角色前綴、拆分多人並過濾無效雜訊詞）。"""
+    out: List[str] = []
+    seen: set[str] = set()
+    for part in _clean_str_list(raw):
+        cleaned = _CREATOR_PREFIX_RE.sub("", part).strip()
+        cleaned = re.sub(r"\s+", " ", cleaned).strip()
+        nk = normalize_person_key(cleaned)
+        if not cleaned or len(cleaned) > 60 or nk in _JUNK_CREATOR_KEYS or nk in seen:
+            continue
+        seen.add(nk)
+        out.append(cleaned)
+    return out
+
+
 def _clean_str_list(raw: Any) -> List[str]:
     if isinstance(raw, str):
         items = re.split(r"[,，、/\n;；|｜]+", raw)
@@ -294,29 +318,88 @@ class CollectionRepository:
         })
         return {"ok": True, "source_person": self.get_person(pid), "new_person": new_p}
 
-    def suggest_person_drafts(
+    # ==================== 🚫 非相同創作者／排除自動匯入名單（儲存於 decisions 表） ====================
+
+    def list_ignored_persons(self) -> List[Dict[str, Any]]:
+        """列出已設定「永不再自動匯入」的名稱清單（儲存於 decisions.decision_type='person_ignored'）。"""
+        db_key = self._resolved()
+        with db_transaction(db_key) as conn:
+            rows = conn.execute(
+                "SELECT decision_key, payload_json, decided_at FROM decisions WHERE decision_type = 'person_ignored' ORDER BY decided_at DESC"
+            ).fetchall()
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            try:
+                p = json.loads(r["payload_json"] or "{}")
+            except Exception:
+                p = {}
+            nk = str(r["decision_key"] or "").replace("person_ignore:", "", 1)
+            out.append({
+                "name_key": nk,
+                "name": str(p.get("name") or nk),
+                "reason": str(p.get("reason") or ""),
+                "decided_at": str(r["decided_at"] or ""),
+            })
+        return out
+
+    def get_ignored_person_keys(self) -> set[str]:
+        return {x["name_key"] for x in self.list_ignored_persons() if x.get("name_key")}
+
+    def ignore_person_name(self, name: str, reason: str = "") -> Dict[str, Any]:
+        clean = str(name or "").strip()
+        nk = normalize_person_key(clean)
+        if not nk:
+            raise ValueError("欲排除之名稱不可為空")
+        db_key = self._resolved()
+        now = datetime.now().isoformat(timespec="seconds")
+        dkey = f"person_ignore:{nk}"
+        payload = {"name": clean, "reason": str(reason or "").strip()}
+        with db_transaction(db_key) as conn:
+            conn.execute(
+                """
+                INSERT INTO decisions (decision_key, decision_type, title_hash, payload_json, decided_at)
+                VALUES (?, 'person_ignored', '', ?, ?)
+                ON CONFLICT(decision_key) DO UPDATE SET
+                    decision_type = 'person_ignored',
+                    payload_json = excluded.payload_json,
+                    decided_at = excluded.decided_at
+                """,
+                (dkey, json.dumps(payload, ensure_ascii=False), now),
+            )
+        return {"ok": True, "name_key": nk, "name": clean, "reason": payload["reason"], "decided_at": now}
+
+    def unignore_person_name(self, name_or_key: str) -> bool:
+        raw = str(name_or_key or "").strip()
+        nk = normalize_person_key(raw)
+        if not nk and not raw:
+            return False
+        db_key = self._resolved()
+        with db_transaction(db_key) as conn:
+            cur = conn.execute(
+                "DELETE FROM decisions WHERE decision_type = 'person_ignored' AND decision_key IN (?, ?)",
+                (f"person_ignore:{nk}", f"person_ignore:{raw}"),
+            )
+            return (cur.rowcount or 0) > 0
+
+    def _collect_library_creator_buckets(
         self,
         sheet_state: Optional[Dict[str, Any]],
         circles: Optional[List[Dict[str, Any]]] = None,
-        *,
-        limit: int = 80,
-    ) -> List[Dict[str, Any]]:
-        """
-        從書單（作者／繪師）與同人社團清單自動掃描「尚未建檔的創作人初稿建議」：
-        嚴格遵守「只建議、不自動合併」，由使用者審閱勾選後才建立正式主檔！
-        """
-        existing_keys: set[str] = set()
-        for p in self.list_persons():
-            existing_keys.add(normalize_person_key(p["display_name"]))
-            for a in p.get("alias_names") or []:
-                existing_keys.add(normalize_person_key(a))
-
+    ) -> Dict[str, Dict[str, Any]]:
         buckets: Dict[str, Dict[str, Any]] = {}
 
-        def _touch(raw_name: str, role: str, *, circle_name: str = "", link_map: Optional[Dict[str, str]] = None, is_book: bool = False):
-            for nm in _clean_str_list(raw_name):
+        def _touch(
+            raw_name: str,
+            role: str,
+            *,
+            circle_name: str = "",
+            link_map: Optional[Dict[str, str]] = None,
+            is_book: bool = False,
+            is_doujin: bool = False,
+        ):
+            for nm in extract_clean_creator_names(raw_name):
                 nk = normalize_person_key(nm)
-                if not nk or len(nk) < 1 or nk in existing_keys:
+                if not nk:
                     continue
                 rec = buckets.setdefault(
                     nk,
@@ -325,6 +408,8 @@ class CollectionRepository:
                         "roles": set(),
                         "circles": set(),
                         "book_count": 0,
+                        "commercial_count": 0,
+                        "doujin_count": 0,
                         "links": {},
                     },
                 )
@@ -333,6 +418,10 @@ class CollectionRepository:
                     rec["circles"].add(circle_name)
                 if is_book:
                     rec["book_count"] += 1
+                    if is_doujin:
+                        rec["doujin_count"] += 1
+                    else:
+                        rec["commercial_count"] += 1
                 if link_map:
                     for lk, lv in link_map.items():
                         if lv and not rec["links"].get(lk):
@@ -344,12 +433,13 @@ class CollectionRepository:
                 if not isinstance(r, dict):
                     continue
                 cir = str(r.get("社團") or "").strip()
+                is_dj = bool(cir)
                 au = str(r.get("作者") or "").strip()
                 ill = str(r.get("繪師") or "").strip()
                 if au:
-                    _touch(au, "作者", circle_name=cir, is_book=True)
+                    _touch(au, "作者", circle_name=cir, is_book=True, is_doujin=is_dj)
                 if ill:
-                    _touch(ill, "繪師", circle_name=cir, is_book=True)
+                    _touch(ill, "繪師", circle_name=cir, is_book=True, is_doujin=is_dj)
 
         for c in (circles or []):
             if not isinstance(c, dict):
@@ -361,10 +451,33 @@ class CollectionRepository:
                 "site": str(c.get("site_url") or "").strip(),
             }
             for a in (c.get("authors") or []):
-                _touch(str(a), "繪師", circle_name=cname, link_map=lmap, is_book=False)
+                _touch(str(a), "繪師", circle_name=cname, link_map=lmap, is_book=False, is_doujin=True)
+        return buckets
 
+    def suggest_person_drafts(
+        self,
+        sheet_state: Optional[Dict[str, Any]],
+        circles: Optional[List[Dict[str, Any]]] = None,
+        *,
+        limit: int = 0,
+    ) -> List[Dict[str, Any]]:
+        """
+        從書單（作者／繪師）與同人社團清單自動掃描「尚未建檔的創作人初稿建議」：
+        - 自動排除已建檔（含別名）與已加入排除名單（ignored_persons）的名稱
+        - limit <= 0 時回傳全部候選（不截斷 100 筆）
+        """
+        existing_keys: set[str] = set()
+        for p in self.list_persons():
+            existing_keys.add(normalize_person_key(p["display_name"]))
+            for a in p.get("alias_names") or []:
+                existing_keys.add(normalize_person_key(a))
+        ignored_keys = self.get_ignored_person_keys()
+
+        buckets = self._collect_library_creator_buckets(sheet_state, circles)
         drafts = []
         for nk, rec in buckets.items():
+            if nk in existing_keys or nk in ignored_keys:
+                continue
             drafts.append({
                 "key": nk,
                 "display_name": rec["display_name"],
@@ -372,10 +485,160 @@ class CollectionRepository:
                 "affiliation": " / ".join(sorted(rec["circles"])[:3]),
                 "circles": sorted(rec["circles"]),
                 "book_count": rec["book_count"],
+                "commercial_count": rec["commercial_count"],
+                "doujin_count": rec["doujin_count"],
                 "links": rec["links"],
             })
         drafts.sort(key=lambda x: (-x["book_count"], -len(x["circles"]), x["display_name"].lower()))
-        return drafts[: max(1, int(limit or 80))]
+        if limit and int(limit) > 0:
+            return drafts[: int(limit)]
+        return drafts
+
+    def auto_sync_persons_from_library(
+        self,
+        sheet_state: Optional[Dict[str, Any]],
+        circles: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """
+        方案 B（自動增量匯入 ＋ 手動觸發共用）：
+        - 依正規化名稱將全書庫作者、繪師與同人社團作者整併匯入 persons 表
+        - 嚴格跳過 ignored_persons（使用者明確移除排除的非創作者／雜訊詞永不復活）
+        - 既有人物僅安全補齊新發現的身分、社團所屬或空白連結，絕不覆蓋使用者手動備註或別名！
+        """
+        ignored_keys = self.get_ignored_person_keys()
+        existing_persons = self.list_persons()
+        key_to_person: Dict[str, Dict[str, Any]] = {}
+        for p in existing_persons:
+            key_to_person[normalize_person_key(p["display_name"])] = p
+            for a in p.get("alias_names") or []:
+                ak = normalize_person_key(a)
+                if ak and ak not in key_to_person:
+                    key_to_person[ak] = p
+
+        buckets = self._collect_library_creator_buckets(sheet_state, circles)
+        created = 0
+        updated = 0
+        skipped_ignored = 0
+
+        for nk, rec in buckets.items():
+            if nk in ignored_keys:
+                skipped_ignored += 1
+                continue
+            hit = key_to_person.get(nk)
+            if not hit:
+                saved = self.upsert_person({
+                    "display_name": rec["display_name"],
+                    "roles": sorted(rec["roles"]),
+                    "affiliation": " / ".join(sorted(rec["circles"])[:3]),
+                    "links": rec["links"],
+                })
+                key_to_person[nk] = saved
+                created += 1
+            else:
+                old_roles = list(hit.get("roles") or [])
+                new_roles = _clean_str_list(old_roles + sorted(rec["roles"]))
+                old_aff = str(hit.get("affiliation") or "").strip()
+                new_aff = old_aff or " / ".join(sorted(rec["circles"])[:3])
+                old_links = dict(hit.get("links") or {})
+                merged_links = dict(old_links)
+                for lk, lv in (rec.get("links") or {}).items():
+                    if lv and not merged_links.get(lk):
+                        merged_links[lk] = lv
+                if (new_roles != old_roles) or (new_aff != old_aff) or (merged_links != old_links):
+                    saved = self.upsert_person({
+                        **hit,
+                        "roles": new_roles,
+                        "affiliation": new_aff,
+                        "links": merged_links,
+                    })
+                    key_to_person[nk] = saved
+                    updated += 1
+
+        return {
+            "ok": True,
+            "created": created,
+            "updated": updated,
+            "skipped_ignored": skipped_ignored,
+            "total_persons": len(self.list_persons()),
+        }
+
+    def attach_work_counts_to_persons(
+        self,
+        persons: List[Dict[str, Any]],
+        sheet_state: Optional[Dict[str, Any]],
+        circles: Optional[List[Dict[str, Any]]],
+        signatures: Optional[List[Dict[str, Any]]],
+    ) -> List[Dict[str, Any]]:
+        """批次計算每位創作人的商業書數、同人書數、社團數與簽名數，供樞紐卡片呈現與排序。"""
+        st = sheet_state or {}
+        # 建立 key -> circle_keys 映射與 key -> book counters
+        circle_by_author_k: Dict[str, set[str]] = defaultdict(set)
+        for c in (circles or []):
+            if not isinstance(c, dict):
+                continue
+            ck = normalize_person_key(c.get("circle_name"))
+            if not ck:
+                continue
+            for a in (c.get("authors") or []):
+                for nm in extract_clean_creator_names(a):
+                    circle_by_author_k[normalize_person_key(nm)].add(ck)
+
+        com_by_k: Dict[str, set[str]] = defaultdict(set)
+        dj_by_k: Dict[str, set[str]] = defaultdict(set)
+        dj_by_ck: Dict[str, set[str]] = defaultdict(set)
+        for sec in ("purchased", "wishlist", "ebook_wishlist"):
+            for idx_i, r in enumerate(st.get(sec) or []):
+                if not isinstance(r, dict):
+                    continue
+                bid = str(r.get("系統ID") or f"{sec}_{idx_i}_{r.get('書名', '')}")
+                cir = str(r.get("社團") or "").strip()
+                ck = normalize_person_key(cir)
+                names = extract_clean_creator_names(r.get("作者") or "") + extract_clean_creator_names(r.get("繪師") or "")
+                if ck:
+                    dj_by_ck[ck].add(bid)
+                    for nm in names:
+                        dj_by_k[normalize_person_key(nm)].add(bid)
+                else:
+                    for nm in names:
+                        com_by_k[normalize_person_key(nm)].add(bid)
+
+        sig_by_pid: Dict[str, set[str]] = defaultdict(set)
+        sig_by_k: Dict[str, set[str]] = defaultdict(set)
+        for s in (signatures or []):
+            sid = str(s.get("signature_id") or "")
+            if not sid:
+                continue
+            for sn in (s.get("signers") or []):
+                spid = str(sn.get("person_id") or "").strip()
+                if spid:
+                    sig_by_pid[spid].add(sid)
+                snk = normalize_person_key(sn.get("signer_name"))
+                if snk:
+                    sig_by_k[snk].add(sid)
+
+        for p in persons:
+            pid = str(p.get("person_id") or "")
+            keys = {normalize_person_key(p.get("display_name"))} | {
+                normalize_person_key(a) for a in (p.get("alias_names") or [])
+            }
+            keys.discard("")
+            c_books: set[str] = set()
+            d_books: set[str] = set()
+            c_circles: set[str] = set()
+            sigs: set[str] = set(sig_by_pid.get(pid) or set())
+            for k in keys:
+                c_books |= com_by_k.get(k, set())
+                d_books |= dj_by_k.get(k, set())
+                c_circles |= circle_by_author_k.get(k, set())
+                sigs |= sig_by_k.get(k, set())
+            for ck in c_circles:
+                d_books |= dj_by_ck.get(ck, set())
+            p["commercial_count"] = len(c_books)
+            p["doujin_count"] = len(d_books)
+            p["circle_count"] = len(c_circles)
+            p["signature_count"] = len(sigs)
+            p["total_works"] = len(c_books) + len(d_books) + len(sigs)
+        return persons
 
     # ==================== ✍️ 簽名收藏（signatures / signature_signers） ====================
 

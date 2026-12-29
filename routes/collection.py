@@ -21,6 +21,7 @@ from core.db.repositories.collection_repo import (
     BUILTIN_PERSON_ROLES,
     BUILTIN_SIGN_STYLES,
     CollectionRepository,
+    extract_clean_creator_names,
     normalize_person_key,
 )
 from core.db.repositories.sync_queue_repo import UndoSnapshotsRepository
@@ -79,8 +80,8 @@ def _build_creator_works_wall(
         for r in (sheet_state.get(sec) or []):
             if not isinstance(r, dict):
                 continue
-            au_keys = {normalize_person_key(x) for x in str(r.get("作者") or "").replace("、", "/").split("/")}
-            ill_keys = {normalize_person_key(x) for x in str(r.get("繪師") or "").replace("、", "/").split("/")}
+            au_keys = {normalize_person_key(x) for x in extract_clean_creator_names(r.get("作者") or "")}
+            ill_keys = {normalize_person_key(x) for x in extract_clean_creator_names(r.get("繪師") or "")}
             cir_k = normalize_person_key(r.get("社團") or "")
             hit_au = bool(au_keys & name_keys)
             hit_ill = bool(ill_keys & name_keys)
@@ -138,23 +139,17 @@ def api_list_persons():
     role = request.args.get("role", "")
     persons = repo.list_persons(query=q, role=role)
     sigs = repo.list_signatures(public_only=pub_mode)
-
-    # 計算每位創作人的簽名數（公開模式下嚴格不計入私密簽名）
-    sig_cnt_by_pid: Dict[str, int] = {}
-    for s in sigs:
-        seen_p: set[str] = set()
-        for sn in s.get("signers") or []:
-            spid = str(sn.get("person_id") or "").strip()
-            if spid and spid not in seen_p:
-                sig_cnt_by_pid[spid] = sig_cnt_by_pid.get(spid, 0) + 1
-                seen_p.add(spid)
-    for p in persons:
-        p["signature_count"] = sig_cnt_by_pid.get(p["person_id"], 0)
+    st = _storage()
+    state = (st.get_kv("sheet_state") if st else None) or {}
+    circles = list((load_config() or {}).get("doujin_circles") or [])
+    repo.attach_work_counts_to_persons(persons, state, circles, sigs)
+    ignored = repo.list_ignored_persons()
 
     return jsonify({
         "ok": True,
         "persons": persons,
         "count": len(persons),
+        "ignored_count": len(ignored),
         "builtin_roles": list(BUILTIN_PERSON_ROLES),
         "public_mode": pub_mode,
     })
@@ -193,9 +188,93 @@ def api_delete_person(person_id: str):
     existing = repo.get_person(person_id)
     if not existing:
         return jsonify({"ok": False, "error": f"找不到創作人：{person_id}"}), 404
+    ignore_flag = str(request.args.get("ignore") or "").strip().lower() in ("1", "true", "yes")
     repo.delete_person(person_id)
-    _logger().info("COLLECTION", "collection.person.delete", f"已刪除創作人主檔：{existing['display_name']}")
-    return jsonify({"ok": True, "deleted_id": person_id})
+    ignored_names: List[str] = []
+    if ignore_flag:
+        repo.ignore_person_name(existing["display_name"], reason="使用者手動移除並排除自動匯入")
+        ignored_names.append(existing["display_name"])
+    _logger().info(
+        "COLLECTION",
+        "collection.person.delete",
+        f"已刪除創作人主檔：{existing['display_name']}" + ("（並加入自動匯入排除名單）" if ignore_flag else ""),
+    )
+    return jsonify({"ok": True, "deleted_id": person_id, "ignored": ignore_flag, "ignored_names": ignored_names})
+
+
+@bp.route("/api/persons/by_name", methods=["GET"])
+def api_get_person_wall_by_name():
+    """依創作者名稱（或別名）直接查詢並回傳一站式三區展示牆；若尚未建檔則回傳虛擬展示牆供檢視與一鍵建檔。"""
+    raw_name = str(request.args.get("name") or "").strip()
+    if not raw_name:
+        return jsonify({"ok": False, "error": "缺少創作者名稱 name"}), 400
+    repo = CollectionRepository()
+    pub_mode = _is_public_mode()
+    matches = repo.find_persons_by_name(raw_name)
+    is_virtual = False
+    if matches:
+        person = matches[0]
+    else:
+        is_virtual = True
+        person = {
+            "person_id": "",
+            "display_name": raw_name,
+            "roles": [],
+            "aliases": [],
+            "alias_names": [],
+            "affiliation": "",
+            "links": {},
+            "note": "",
+        }
+    st = _storage()
+    state = (st.get_kv("sheet_state") if st else None) or {}
+    circles = list((load_config() or {}).get("doujin_circles") or [])
+    sigs = repo.list_signatures(public_only=pub_mode)
+    wall = _build_creator_works_wall(person, state, circles, sigs)
+    return jsonify({"ok": True, "public_mode": pub_mode, "is_virtual": is_virtual, **wall})
+
+
+@bp.route("/api/persons/sync_from_library", methods=["POST"])
+def api_sync_persons_from_library():
+    """一鍵依正規化名字將全書庫（作者／繪師／同人社團）增量整合匯入創作人共通樞紐（跳過排除名單）。"""
+    st = _storage()
+    state = (st.get_kv("sheet_state") if st else None) or {}
+    circles = list((load_config() or {}).get("doujin_circles") or [])
+    res = CollectionRepository().auto_sync_persons_from_library(state, circles)
+    _logger().success(
+        "COLLECTION",
+        "collection.person.sync_library",
+        f"已完成全書庫創作人匯入整合：新增 {res['created']} 位、補齊 {res['updated']} 位、略過排除名單 {res['skipped_ignored']} 項（共 {res['total_persons']} 位）",
+    )
+    return jsonify(res)
+
+
+@bp.route("/api/persons/ignored", methods=["GET"])
+def api_list_ignored_persons():
+    items = CollectionRepository().list_ignored_persons()
+    return jsonify({"ok": True, "ignored": items, "count": len(items)})
+
+
+@bp.route("/api/persons/ignored", methods=["POST"])
+def api_add_ignored_person():
+    data = request.get_json(silent=True) or {}
+    try:
+        res = CollectionRepository().ignore_person_name(
+            str(data.get("name") or ""),
+            reason=str(data.get("reason") or "非創作者或手動排除"),
+        )
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    _logger().info("COLLECTION", "collection.person.ignore", f"已加入自動匯入排除名單：{res['name']}")
+    return jsonify(res)
+
+
+@bp.route("/api/persons/ignored/<name_key>", methods=["DELETE"])
+def api_remove_ignored_person(name_key: str):
+    ok = CollectionRepository().unignore_person_name(name_key)
+    if ok:
+        _logger().info("COLLECTION", "collection.person.unignore", f"已自排除名單還原：{name_key}")
+    return jsonify({"ok": True, "removed": ok, "name_key": name_key})
 
 
 @bp.route("/api/persons/merge", methods=["POST"])
@@ -238,11 +317,12 @@ def api_split_person_alias():
 
 @bp.route("/api/persons/suggest_drafts", methods=["GET"])
 def api_suggest_person_drafts():
-    """從書單與同人社團產出「只建議、不自動合併」的創作人初稿清單。"""
+    """從書單與同人社團產出完整「尚未建檔創作人」初稿清單（不設 100 筆截斷上限，並過濾排除名單）。"""
     st = _storage()
     state = (st.get_kv("sheet_state") if st else None) or {}
     circles = list((load_config() or {}).get("doujin_circles") or [])
-    drafts = CollectionRepository().suggest_person_drafts(state, circles, limit=100)
+    limit_val = int(request.args.get("limit") or 0)
+    drafts = CollectionRepository().suggest_person_drafts(state, circles, limit=limit_val)
     return jsonify({"ok": True, "drafts": drafts, "count": len(drafts)})
 
 

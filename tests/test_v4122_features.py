@@ -255,7 +255,7 @@ def test_v4122_static_mobile_web_and_extension_markers():
     assert 'id="filter-store"' not in html_src
 
     manifest = json.loads((REPO_ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "4.15.1"
+    assert manifest["version"] == "5.0.1"
     bg_js = (REPO_ROOT / "browser_extension" / "background.js").read_text(encoding="utf-8")
     for token in (
         "enrichPendingBooksComFromBrowser",

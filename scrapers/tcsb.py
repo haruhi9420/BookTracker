@@ -23,8 +23,8 @@ from core.analytics import extract_genre_tags
 
 STORE_ID = "tcsb"
 STORE_NAME = "墊腳石"
-VERSION = "1.0.0"
-DESCRIPTION = "抓取墊腳石網路書店漫畫與輕小說最新上架新書（站內商品 API ＋ 6 執行緒快取補齊作者、出版社、出版日與 ISBN）。"
+VERSION = "1.1.0"
+DESCRIPTION = "抓取墊腳石網路書店漫畫與輕小說最新上架新書（站內商品 API ＋ 6 執行緒快取補齊作者、出版社、出版日與 ISBN/471條碼）。"
 
 BASE_URL = "https://www.tcsb.com.tw"
 API_URL = f"{BASE_URL}/api/products"
@@ -92,11 +92,34 @@ def _normalize_date(raw: str) -> str:
 
 
 def _normalize_isbn(raw: str) -> str:
+    """正規化 13 碼 ISBN（978/979）、台灣特裝版 13 碼 EAN 條碼（471）或 10 碼 ISBN。"""
     cleaned = re.sub(r"[^0-9Xx]", "", str(raw or "")).upper()
-    if len(cleaned) == 13 and cleaned.startswith(("978", "979")):
+    if len(cleaned) == 13 and cleaned.startswith(("978", "979", "471")) and cleaned.isdigit():
         return cleaned
     if len(cleaned) == 10:
         return cleaned
+    return ""
+
+
+def _extract_isbn_from_text(text: str) -> str:
+    """從文字或網址中擷取 978/979 ISBN-13、471 特裝版 13 碼條碼或 ISBN-10。"""
+    if not text:
+        return ""
+    # 1. 優先比對具明確標籤之 ISBN / 條碼欄位
+    m_labeled = re.search(
+        r"(?:ISBN(?:\s*[-/]?\s*(?:13|10|ISSN))?|國際條碼|商品條碼|條碼|EAN(?:\s*[-/]?\s*13)?|貨號)\s*[:：／/]?\s*([0-9Xx][0-9Xx\-\s]{8,18}[0-9Xx])",
+        text,
+        re.IGNORECASE,
+    )
+    if m_labeled:
+        cand = _normalize_isbn(m_labeled.group(1))
+        if cand:
+            return cand
+    # 2. 次優先：獨立出現之 13 碼 978/979 或 471 條碼（支援帶連字號）
+    for m_raw in re.finditer(r"(?<!\d)((?:97[89]|471)(?:[\-\s]?\d){10})(?!\d)", text):
+        cand = _normalize_isbn(m_raw.group(1))
+        if cand:
+            return cand
     return ""
 
 
@@ -163,7 +186,12 @@ def parse_api_item(raw: Dict[str, Any], category_label: str = "") -> Dict[str, A
                 image_url = u
                 break
 
-    isbn = _normalize_isbn(sku)
+    isbn = ""
+    for raw_code in (raw.get("isbn"), raw.get("ean"), raw.get("barcode"), raw.get("gtin13"), sku, url_key):
+        cand = _normalize_isbn(str(raw_code or "")) or _extract_isbn_from_text(str(raw_code or ""))
+        if cand:
+            isbn = cand
+            break
     is_ebook = "電子書" in title
     note = "預購" if is_preorder else ""
 
@@ -211,9 +239,11 @@ def parse_detail_html(html: str) -> Dict[str, Any]:
                 obj = next((x for x in obj if isinstance(x, dict) and x.get("@type") == "Product"), {})
             if not isinstance(obj, dict):
                 continue
-            sku_isbn = _normalize_isbn(str(obj.get("isbn") or obj.get("gtin13") or obj.get("sku") or ""))
-            if sku_isbn and not detail["isbn"]:
-                detail["isbn"] = sku_isbn
+            for k_code in ("isbn", "gtin13", "gtin", "gtin14", "mpn", "sku"):
+                sku_isbn = _normalize_isbn(str(obj.get(k_code) or ""))
+                if sku_isbn and not detail["isbn"]:
+                    detail["isbn"] = sku_isbn
+                    break
             im = obj.get("image")
             if isinstance(im, list) and im:
                 im = im[0]
@@ -238,16 +268,17 @@ def parse_detail_html(html: str) -> Dict[str, Any]:
         try:
             decoded = json.loads(raw_json_str)
             if isinstance(decoded, str) and decoded.strip():
-                spec_text = BeautifulSoup(decoded, "lxml").get_text("", strip=False)
+                spec_text = BeautifulSoup(decoded, "lxml").get_text("\n", strip=False)
         except Exception:
             pass
     if not spec_text:
         for box in soup.select("div.text-sm.leading-6.text-black"):
             inner_t = box.get_text("\n", strip=True)
-            if any(k in inner_t for k in ("出版社", "出版日期", "作者", "ISBN")):
+            if any(k in inner_t for k in ("出版社", "出版日期", "作者", "ISBN", "條碼", "EAN")):
                 spec_text = inner_t
                 break
-    full_text = spec_text or soup.get_text("\n", strip=True)
+    page_text = soup.get_text("\n", strip=True)
+    full_text = spec_text or page_text
 
     m_au = re.search(r"作者\s*[:：]\s*([^\n\r]{1,60})", full_text)
     if m_au:
@@ -270,9 +301,12 @@ def parse_detail_html(html: str) -> Dict[str, Any]:
         detail["publish_date"] = _normalize_date(m_date.group(1))
 
     if not detail["isbn"]:
-        m_isbn = re.search(r"ISBN\s*[:：]\s*([0-9Xx-]{10,17})", full_text, re.IGNORECASE)
-        if m_isbn:
-            detail["isbn"] = _normalize_isbn(m_isbn.group(1))
+        for src_blob in (spec_text, page_text, html):
+            cand_isbn = _extract_isbn_from_text(src_blob)
+            if cand_isbn:
+                detail["isbn"] = cand_isbn
+                break
+    detail["isbn_checked_v"] = 2
 
     m_ser = re.search(r"系列\s*[:：]\s*([^\n\r]{1,40})", full_text)
     if m_ser:
@@ -346,7 +380,9 @@ def _enrich_with_details(items: List[Dict[str, Any]], max_workers: int = 6) -> N
         if not url:
             continue
         cached = cache.get(url)
-        if cached and (cached.get("publisher") or cached.get("author") or cached.get("publish_date")):
+        has_core = bool(cached and (cached.get("publisher") or cached.get("author") or cached.get("publish_date")))
+        isbn_ready = bool(cached and (cached.get("isbn") or int(cached.get("isbn_checked_v") or 0) >= 2))
+        if has_core and isbn_ready:
             _merge_detail(it, cached)
         else:
             need_fetch.append(it)
