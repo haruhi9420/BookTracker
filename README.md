@@ -1,6 +1,6 @@
 # 📚 BookTracker 追書小幫手
 
-![Version](https://img.shields.io/badge/version-v5.0.8-blue?style=flat-square)
+![Version](https://img.shields.io/badge/version-v5.0.9-blue?style=flat-square)
 ![GAS](https://img.shields.io/badge/Google%20Apps%20Script-v5.0.6-16a34a?style=flat-square)
 ![Extension](https://img.shields.io/badge/Browser%20Extension-v5.0.5-f59e0b?style=flat-square)
 ![CI](https://github.com/haruhi9420/BookTracker/actions/workflows/ci.yml/badge.svg)
@@ -45,7 +45,7 @@
 ## 🚀 5 分鐘快速開始（全新使用者）
 
 ### 步驟 1：下載並解壓縮程式
-前往右側 **[Releases](../../releases)** 下載最新版 `BookTracker_v5.0.8_Windows.zip`，解壓縮至任一資料夾（例如 `D:\BookTracker\`），免安裝 Python。
+前往右側 **[Releases](../../releases)** 下載最新版 `BookTracker_v5.0.9_Windows.zip`，解壓縮至任一資料夾（例如 `D:\BookTracker\`），免安裝 Python。
 
 ### 步驟 2：建立空白 Google 試算表並部署 Apps Script（一次設定）
 1. 在你的 Google 雲端硬碟新建一份 **全新空白 Google 試算表**（免手動建立任何分頁，系統連線後會自動建立標準 28 欄工作表、獨立公開分頁 `同人社團`、`簽名收藏`、`創作人主檔`，以及 `_人物外部ID` 等隱藏鎖定備份分頁）。
@@ -76,7 +76,7 @@ flowchart LR
         S3["USB-COM / HID 條碼槍<br/>＋ Chrome / Edge 伴侶套件 (v5.0.5)<br/>(6 大站點查重・博客來代搜・角川403代抓・方案A小字標記)"]
     end
 
-    subgraph Core["⚡ BookTracker.exe v5.0.8（Local-First・SQLite WAL・全方位收藏資訊庫）"]
+    subgraph Core["⚡ BookTracker.exe v5.0.9（Local-First・SQLite WAL・全方位收藏資訊庫）"]
         C1["SQLite WAL 正規化主庫 (Schema v2・MemoryIndex <1ms)<br/>CloudWriteGateway 寫入閘道・規則#11 擴表首次自動同步"]
         C2["標準 28 欄 (A–AB)・🧭 系列關係中心 (合併墓碑/作品群組)<br/>👤 創作人共通樞紐・✍️ 簽名收藏館 (公開/私密實體隔離)"]
         C3["三區永久 WebP 圖庫・日文封面單集補位與 210 天背景換台版<br/>50MB/500MB LOG 封存・Google Drive 每日加密備份"]
@@ -186,7 +186,7 @@ BookTracker/
 ├── gas/                     # Google Apps Script 橋接腳本（Code.gs v5.0.6）與部署教學（SETUP.md）
 ├── web/                     # 電腦端 4 大商業主題介面（index.html ＋ web/js/ 獨立功能模組）
 ├── docs/                    # 完整圖文使用說明書（使用說明書.md ＋ PDF）、架構設計四件套（architecture/）與去識別化截圖
-└── tests/                   # 184 項自動化測試與 17 項架構／資料字典／路由與寫入閘道守門測試（GitHub Actions CI 驗證）
+└── tests/                   # 187 項自動化測試與 17 項架構／資料字典／路由與寫入閘道守門測試（GitHub Actions CI 驗證）
 ```
 
 ---
@@ -194,6 +194,9 @@ BookTracker/
 <details>
 <summary>📜 展開檢視版本更新紀錄（Changelog）</summary>
 
+- **v5.0.9（2026-12-30，免重貼 GAS 與擴充套件・維持 GAS v5.0.6 與伴侶套件 v5.0.5）**：
+  - **🧭 書名一致化 ↔ 系列關係中心雙向聯動**：`core/rules/series.py` 新增 `sequel`（續作／篇別，含 `2年級篇／3年級篇／第2部／新約` 等）與 `extract_arc_signature()` 篇別簽章；書名一致化聚類全面讀取作品群組與決策紀錄，自動將本篇與續作／前作／外傳拆為各自獨立整理列不再誤併，步驟 1 卡片掛載可點擊 `🧭 群組` 徽章，步驟 2 支援一鍵 **`🧭 拆出群組`** 直寫 `POST /api/series/group`（經 `CloudWriteGateway`）。
+  - **📐 開發規範與架構四件套升級**：強化 `SKILL.md`（反向消費端盤點、跨端參數契約核對、雲端寫入全收口與爬蟲真實來源原則），同步更新 `02_系統流程圖.md`、`03_關係表總表與各目錄關係表.md`、`04_資料字典表.md`。
 - **v5.0.8（2026-12-30，需同步更新 GAS v5.0.6；伴侶擴充套件維持 v5.0.5 免重載）**：
   - **⚡ 根治創作人／簽名同步 45 秒逾時（GAS 單頁保護鎖 `v5.0.6`）**：`gas/Code.gs` `syncHiddenTable_()` 改用輕量 `ensureSingleSheetProtected_(sh)`（僅保護本次寫入之單一分頁、已鎖即跳過，不再重掃全試算表 17 頁），單表同步由 20～50 秒驟降至 **1～3 秒**。
   - **🚦 全收藏表收口至統一 `CloudWriteGateway` P3 通道 ＋ 精準分表推送**：移除獨立 `threading.Timer` 與直呼 `gas.sync_hidden_table`，全面經由 `CloudWriteGateway` `hidden_table` 通道排隊、同表自動折疊最新快照、依異動只推變動分頁（如刪除創作人只推 `persons`＋`person_external_ids`），失敗自動退避重試不漏單。
