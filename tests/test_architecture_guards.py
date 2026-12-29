@@ -180,7 +180,7 @@ def test_guard_heavy_write_actions_and_gas_single_sheet_protection():
 
 
 def test_guard_all_component_versions_aligned():
-    assert app_mod.APP_VERSION == "5.0.10"
+    assert app_mod.APP_VERSION == "5.0.11"
     assert app_mod.REQUIRED_GAS_VERSION == "5.0.6"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
@@ -533,5 +533,21 @@ def test_guard_quick_jump_bars_cover_all_cards():
         # 每個主卡片（含動態掛載卡片）都必須在快速導航列有對應快跳鈕
         uncovered = sorted(cid for cid in all_card_ids if cid not in jump_ids)
         assert not uncovered, f"{tab_id} 有主卡片未加入快速導航列（.quick-jump-bar）：{uncovered}"
+
+
+def test_guard_no_dead_ms_helpers_and_valid_series_hub_jump_targets():
+    """v5.0.11 守門：禁止呼叫已移除的舊別名精靈函式（_ms* / msWizard），且系列關係中心跳轉函式必指向真實 DOM ID bt-v415-series-hub-card。"""
+    html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    js_all = "\n".join(p.read_text(encoding="utf-8") for p in sorted((ROOT / "web" / "js").glob("*.js")))
+    combined = html + "\n" + js_all
+
+    for dead_tok in ("_msFuzzyMatch(", "msWizard", "openMergeSeriesWizard(", "switchMsTab(", "sec-series-hub", "cfg-sec-series-hub"):
+        assert dead_tok not in combined, f"前端殘留已廢棄或無效符號：{dead_tok}"
+
+    assert 'card.id = "bt-v415-series-hub-card"' in js_all
+    for fn_name in ("jumpToSeriesHubFromTracked", "jumpToSeriesHubFromNormalize"):
+        m = re.search(rf"window\.{fn_name}\s*=\s*\([^)]*\)\s*=>\s*\{{([\s\S]{{0,1200}}?)\n\s*\}};", html)
+        assert m, f"找不到 {fn_name}"
+        assert "bt-v415-series-hub-card" in m.group(1), f"{fn_name} 未指向真實系列關係中心卡片 bt-v415-series-hub-card"
 
 

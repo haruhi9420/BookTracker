@@ -298,13 +298,14 @@ class LocalFirstSyncEngine:
         )
         should_flush = False
         with self._lock:
+            was_locked = (self._state == "upgrade_required")
             self._cloud_gas_version = ver
             if matched:
                 has_out = bool(self.get_outbox())
-                if self._state == "upgrade_required":
+                if was_locked:
                     self._state = "pending" if has_out else "synced"
                     self._last_error = ""
-                if auto_flush_if_pending and has_out and not self._flushing:
+                if auto_flush_if_pending and has_out and not self._flushing and (was_locked or self._timer is None):
                     should_flush = True
             else:
                 self._state = "upgrade_required"

@@ -31,7 +31,7 @@ from core.sync_engine import LocalFirstSyncEngine
 
 
 def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
-    assert app_mod.APP_VERSION == "5.0.10"
+    assert app_mod.APP_VERSION == "5.0.11"
     assert app_mod.REQUIRED_GAS_VERSION == "5.0.6"
     gas_text = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     assert 'const GAS_VERSION = "5.0.6";' in gas_text
@@ -44,7 +44,7 @@ def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
     assert manifest["version"] == "5.0.5"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert "v5.0.10" in html
+    assert "v5.0.11" in html
     assert "bt_gas_version_unlocked" in html
 
     # 測試 set_cloud_gas_version 單一真相源可立刻清除舊版鎖定狀態
@@ -949,7 +949,7 @@ def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, mo
     import app as app_mod_local
     import time as _time
 
-    assert app_mod_local.APP_VERSION == "5.0.10"
+    assert app_mod_local.APP_VERSION == "5.0.11"
     assert app_mod_local.REQUIRED_GAS_VERSION == "5.0.6"
     gs_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     assert 'const GAS_VERSION = "5.0.6";' in gs_src
@@ -1931,7 +1931,7 @@ def test_v4100_completed_col_tracked_prune_and_merged_col(tmp_path, monkeypatch)
 
     # 驗證前端 UI 標記完整
     html_src = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    for m in ('id="eb-completed-book"', 'id="be-completed-book"', 'id="btn-shelf-completed-only"', 'id="btn-pur-completed-only"', "isRowCompletedBookJs", "<th>已合併舊名稱</th>"):
+    for m in ('id="eb-completed-book"', 'id="be-completed-book"', 'id="btn-shelf-completed-only"', 'id="btn-pur-completed-only"', "isRowCompletedBookJs", "<th>🧭 所屬作品群組</th>"):
         assert m in html_src, f"web/index.html 缺少 v4.10.0 標記：{m}"
 
 

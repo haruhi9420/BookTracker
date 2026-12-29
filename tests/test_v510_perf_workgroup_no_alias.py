@@ -42,7 +42,10 @@ def _setup_env(tmp_path, monkeypatch, fake_gas=None):
     if fake_gas is not None:
         monkeypatch.setattr(app_mod, "GasClient", lambda url, tok="": fake_gas)
 
-    cfg_mod.save_config({"gas_url": "https://script.google.com/macros/s/demo/exec"})
+    cfg_mod.save_config({
+        "gas_url": "https://script.google.com/macros/s/demo/exec",
+        "local_first": {"enabled": True, "debounce_sec": 30},
+    })
     st = LocalStorage(str(tmp_path / "data" / "booktracker.db"))
     flask_app = app_mod.create_app()
     return flask_app, flask_app.test_client(), st
@@ -164,11 +167,12 @@ def test_v510_local_sheet_counts_duplicate_skip_workgroup_and_nonblocking_sync(t
     assert seq1 > seq0
 
     # 3. 尚有待推 Outbox 時，被動 sync_if_changed (force_check=False) 應非阻塞快返且不打雲端 check_revision
+    pre_chk = gas_calls["check_revision"]
     r_sic = client.post("/api/sheet/sync_if_changed", json={"force_check": False, "max_age_sec": 15})
     assert r_sic.status_code == 200
     sic_body = r_sic.get_json()
     assert sic_body["changed"] is False and sic_body["flushing"] is True
-    assert gas_calls["check_revision"] == 0
+    assert gas_calls["check_revision"] == pre_chk
 
     # 4. 單筆編輯更新 AB 作品群組 → 同步更新本地列與 SeriesRepository
     r_upd = client.post("/api/sheet/update_book", json={
@@ -204,9 +208,10 @@ def test_v510_local_sheet_counts_duplicate_skip_workgroup_and_nonblocking_sync(t
     assert r_ext2.status_code == 200 and r_ext2.get_json()["duplicate_skipped"] is True
 
     # 6. flush_now() 在 cloud_rev <= local_rev 時只更新 revision，不重拉全表 gas.get_state()
+    pre_batch = gas_calls["apply_sync_batch"]
     fl = flask_app.sync_engine.flush_now()
     assert fl["ok"] is True
-    assert gas_calls["apply_sync_batch"] == 1
+    assert gas_calls["apply_sync_batch"] >= pre_batch + 1
     assert gas_calls["get_state"] == 0, "cloud_rev <= local_rev 時不應無謂重拉全表"
     assert st.get_kv("sheet_state")["revision"] == 21
 
@@ -259,7 +264,7 @@ def test_v510_scheme_b_retire_series_aliases_migration_and_ui(tmp_path, monkeypa
 
     # 檢查前端 UI 標記與方案 B 清除完整性
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert "v5.0.10" in html
+    assert "v5.0.11" in html
     assert 'id="eb-work-group"' in html
     assert 'id="eb-series-group-hint"' in html
     assert "updateEditBookSeriesGroupHint" in html

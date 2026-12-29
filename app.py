@@ -158,7 +158,7 @@ from core.tray import start_system_tray
 from routes import register_blueprints
 from routes.lookup import get_books_ext_search_relay
 
-APP_VERSION = "5.0.10"
+APP_VERSION = "5.0.11"
 # 嚴格所需最新雲端 GAS 版號（獨立於 APP_VERSION：僅在 gas/Code.gs 實際有改動時才進版；
 # 兩端各自維持最新代號即可安全放行，不強迫未改 Code.gs 時也要同版號重貼！）
 REQUIRED_GAS_VERSION = "5.0.6"
@@ -1802,12 +1802,26 @@ def create_app() -> Flask:
         return phys, ebook, def_t
 
     def _build_index_for_cfg(cfg_obj: Dict[str, Any], state_obj: Dict[str, Any], legacy_obj: Optional[Dict[str, Any]] = None):
+        wg_map: Dict[str, str] = {}
+        try:
+            from core.db.repositories.series_repo import SeriesRepository as _SRepoIdx
+            for g in _SRepoIdx().list_groups_with_members():
+                gname = str(g.get("group_name") or "").strip()
+                if not gname:
+                    continue
+                for m in (g.get("members") or []):
+                    m_name = str(m.get("series_name") or m.get("series_key") or "").strip()
+                    if m_name:
+                        wg_map[m_name] = gname
+        except Exception:
+            wg_map = {}
         cfg_sig = json.dumps(
             {
                 "inc": bool(cfg_obj.get("include_legacy_missing_for_tracking", True)),
                 "er": cfg_obj.get("extra_sheet_roles") or {},
                 "st": cfg_obj.get("series_statuses") or {},
                 "rv": cfg_obj.get("reviewed_series") or [],
+                "wg": wg_map,
                 "leg": len(legacy_obj) if isinstance(legacy_obj, dict) else 0,
             },
             sort_keys=True,
@@ -1826,6 +1840,7 @@ def create_app() -> Flask:
                 series_aliases={},
                 series_statuses=cfg_obj.get("series_statuses") or {},
                 reviewed_series=cfg_obj.get("reviewed_series") or [],
+                series_work_groups=wg_map,
             ),
         )
 

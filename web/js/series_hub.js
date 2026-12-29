@@ -296,13 +296,8 @@
         if (!p) return;
         const sa = String(p.series_a || "").trim();
         const sb = String(p.series_b || "").trim();
-        let seed = sa.length <= sb.length ? sa : sb;
-        let common = "";
-        for (let i = 0; i < Math.min(sa.length, sb.length); i++) {
-          if (sa[i] === sb[i]) common += sa[i];
-          else break;
-        }
-        if (common.trim().length >= 3) seed = common.trim();
+        // v5.0.11：使用 OR 語法（系列A | 系列B）同時精準帶出兩邊系列的全部書籍，零遺漏
+        const seed = (sa && sb && sa !== sb) ? `${sa} | ${sb}` : (sa || sb);
         if (typeof window.openNormalizeBooksWizard === "function") {
           window.openNormalizeBooksWizard(seed);
         }

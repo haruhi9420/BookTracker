@@ -81,6 +81,7 @@ def build_sheet_index(
     series_aliases: Optional[Dict[str, str]] = None,
     series_statuses: Optional[Dict[str, str]] = None,
     reviewed_series: Optional[List[str]] = None,
+    series_work_groups: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """
     建立已購買、待購買與追蹤系列的完整比對索引（v3.0.3 支援動態額外分頁、系列別名合併、追更狀態與已合併／已巡視標記）。
@@ -111,7 +112,15 @@ def build_sheet_index(
     # series_key -> 統計與來源資訊
     series_map: Dict[str, Dict[str, Any]] = {}
 
-    def touch_series(parsed, source_label: str, is_bought: bool = False, is_wishlist: bool = False, explicit_series: str = "", is_completed_book: bool = False):
+    def touch_series(
+        parsed,
+        source_label: str,
+        is_bought: bool = False,
+        is_wishlist: bool = False,
+        explicit_series: str = "",
+        is_completed_book: bool = False,
+        work_group: str = "",
+    ):
         base_name = str(explicit_series or "").strip() or parsed.series_name
         canon_name = resolve_series_alias(base_name, series_aliases)
         sk = make_series_key(canon_name) if (explicit_series or canon_name != parsed.series_name) else parsed.series_key
@@ -131,6 +140,7 @@ def build_sheet_index(
                 "enabled": st_val not in ("dropped", "paused"),
                 "status": st_val,
                 "has_completed_book": False,
+                "work_group": "",
                 "note": "",
             }
             series_map[sk] = entry
@@ -140,6 +150,9 @@ def build_sheet_index(
             entry["series_name"] = canon_name
         elif len(parsed.series_name) > len(entry["series_name"]) and len(parsed.series_name) <= 45:
             entry["series_name"] = parsed.series_name
+        wg_clean = str(work_group or "").strip()
+        if wg_clean and not entry.get("work_group"):
+            entry["work_group"] = wg_clean
         entry["sources"].add(source_label)
         if is_bought:
             entry["bought_count"] += 1
@@ -157,6 +170,7 @@ def build_sheet_index(
         if not title:
             continue
         exp_ser = str(row.get("系列名") or "").strip()
+        row_wg = str(row.get("作品群組") or "").strip()
         is_comp_row = bool(normalize_completed_flag(row.get("完結") or row.get("completed_book") or "") or is_final_volume_title(title))
         isbn = normalize_isbn(str(row.get("ISBN") or ""))
         detail = {
@@ -172,7 +186,7 @@ def build_sheet_index(
             bought_volume_keys.add(p.base_volume_key)
             bought_book_keys.add(p.book_key)
             bought_vol_details.setdefault(p.base_volume_key, detail)
-            touch_series(p, "已購買清單(新)", is_bought=True, explicit_series=exp_ser, is_completed_book=is_comp_row)
+            touch_series(p, "已購買清單(新)", is_bought=True, explicit_series=exp_ser, is_completed_book=is_comp_row, work_group=row_wg)
 
     # 2. 舊「已購買」分頁（若使用者在 extra_sheet_roles 明確設為 ignore 則尊重忽略）
     if roles_map.get("已購買", "purchased") != "ignore":
@@ -204,6 +218,7 @@ def build_sheet_index(
         if not title:
             continue
         exp_ser = str(row.get("系列名") or "").strip()
+        row_wg = str(row.get("作品群組") or "").strip()
         is_comp_row = bool(normalize_completed_flag(row.get("完結") or row.get("completed_book") or "") or is_final_volume_title(title))
         p = parse_book_title(title)
         isbn = normalize_isbn(str(row.get("ISBN") or ""))
@@ -219,7 +234,7 @@ def build_sheet_index(
         wishlist_book_keys.add(p.book_key)
         wishlist_volume_keys.add(p.base_volume_key)
         wishlist_vol_details.setdefault(p.base_volume_key, detail)
-        touch_series(p, "待購買清單", is_wishlist=True, explicit_series=exp_ser, is_completed_book=is_comp_row)
+        touch_series(p, "待購買清單", is_wishlist=True, explicit_series=exp_ser, is_completed_book=is_comp_row, work_group=row_wg)
 
     # 3B. 新「電子書待購買清單」（電子書）
     for row in state.get("ebook_wishlist") or []:
@@ -227,6 +242,7 @@ def build_sheet_index(
         if not title:
             continue
         exp_ser = str(row.get("系列名") or "").strip()
+        row_wg = str(row.get("作品群組") or "").strip()
         is_comp_row = bool(normalize_completed_flag(row.get("完結") or row.get("completed_book") or "") or is_final_volume_title(title))
         p = parse_book_title(title)
         isbn = normalize_isbn(str(row.get("ISBN") or ""))
@@ -242,7 +258,7 @@ def build_sheet_index(
         ebook_wishlist_book_keys.add(p.book_key)
         ebook_wishlist_volume_keys.add(p.base_volume_key)
         ebook_vol_details.setdefault(p.base_volume_key, detail)
-        touch_series(p, "電子書待購買清單", is_wishlist=True, explicit_series=exp_ser, is_completed_book=is_comp_row)
+        touch_series(p, "電子書待購買清單", is_wishlist=True, explicit_series=exp_ser, is_completed_book=is_comp_row, work_group=row_wg)
 
     # 4. v3.0.0 通用「自動偵測額外試算表分頁歸類」（支援 ignore / tracking_only / wishlist / purchased）
     if legacy_data and isinstance(legacy_data.get("extra_sheets"), dict) and roles_map:
@@ -306,6 +322,8 @@ def build_sheet_index(
             series_map[sk]["status"] = st_val
             if clean_note:
                 series_map[sk]["note"] = clean_note
+            if str(row.get("作品群組") or "").strip() and not series_map[sk].get("work_group"):
+                series_map[sk]["work_group"] = str(row.get("作品群組") or "").strip()
             if had_rev_tag:
                 series_map[sk]["_legacy_reviewed"] = True
         else:
@@ -323,6 +341,7 @@ def build_sheet_index(
                 "enabled": enabled,
                 "status": st_val,
                 "has_completed_book": False,
+                "work_group": str(row.get("作品群組") or "").strip(),
                 "note": clean_note,
                 "_legacy_reviewed": had_rev_tag,
             }
@@ -352,7 +371,13 @@ def build_sheet_index(
         if sk_rv:
             reviewed_keys.add(sk_rv)
 
-    # 將 sources set 轉為排序後的字串；v4.10.0 起「已合併舊名稱」獨立輸出至專屬欄，H 備註欄維持 100% 純個人筆記
+    # 將 sources set 轉為排序後的字串；v5.0.11 同步輸出所屬作品群組 work_group 與 is_grouped
+    wg_lookup: Dict[str, str] = {}
+    for k_wg, v_wg in (series_work_groups or {}).items():
+        ks = make_series_key(str(k_wg or "")) or str(k_wg or "").strip().lower()
+        vs = str(v_wg or "").strip()
+        if ks and vs:
+            wg_lookup[ks] = vs
     tracked_list: List[Dict[str, Any]] = []
     for sk, entry in series_map.items():
         entry["sources"] = " + ".join(sorted(entry["sources"]))
@@ -362,6 +387,9 @@ def build_sheet_index(
             or (entry["series_name"].lower() in reviewed_names_lower)
             or bool(entry.pop("_legacy_reviewed", False))
         )
+        wg_final = str(entry.get("work_group") or wg_lookup.get(sk) or "").strip()
+        entry["work_group"] = wg_final
+        entry["is_grouped"] = bool(wg_final)
         entry["merged_aliases"] = m_aliases
         entry["merged_aliases_str"] = "、".join(m_aliases)
         entry["is_merged"] = len(m_aliases) > 0

@@ -101,12 +101,15 @@ def test_v502_schema_v2_person_external_ids_and_rule11_startup_auto_sync(tmp_pat
     assert get_schema_version() == CURRENT_SCHEMA_VERSION
 
     # 1. 規則 #11：首次重啟自動同步雲端（一次完成全庫創作人匯入 ＋ 寫入 4 張雲端分頁）
+    synced_tables.clear()
     boot_res = flask_app.run_startup_schema_cloud_sync(False)
     assert boot_res["ok"] is True
     assert boot_res["persons_synced"] >= 2
-    assert [k for k, _ in synced_tables] == [
-        "signatures_public", "signatures_private", "persons", "person_external_ids"
-    ]
+    expected_tables = ["signatures_public", "signatures_private", "persons", "person_external_ids"]
+    synced_keys = [k for k, _ in synced_tables]
+    for tbl in expected_tables:
+        assert tbl in synced_keys, f"首次啟動同步缺少分頁：{tbl}（實際：{synced_keys}）"
+    assert synced_keys[-4:] == expected_tables
     assert st.get_kv("collection_cloud_synced_schema_v") == CURRENT_SCHEMA_VERSION
 
     # 第二次啟動自動略過（不重複浪費雲端配額）

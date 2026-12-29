@@ -3674,7 +3674,7 @@
       <div class="header-top-row">
         <div class="brand" style="margin-bottom:0;">
           📚 BookTracker 追書小幫手
-          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v5.0.10</span>
+          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v5.0.11</span>
         </div>
         <div class="header-actions" style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
           <select id="sel-theme-style" class="theme-style-sel" onchange="setThemeStyle(this.value, true)" title="自由切換 4 套商業級網站視覺風格（自動記憶）">
@@ -4352,17 +4352,17 @@
           <span id="tracked-count-label" style="font-size:0.84rem;color:var(--muted);"></span>
         </div>
         <div id="tracked-patrol-bar" class="wl-rel-bar" style="margin-bottom:10px;">
-          <span style="font-size:0.8rem;color:var(--muted);font-weight:700;">巡視與合併進度篩選：</span>
+          <span style="font-size:0.8rem;color:var(--muted);font-weight:700;">巡視與作品群組篩選：</span>
           <button type="button" class="wl-rel-pill active-all" data-patrol="all">📋 全部 (0)</button>
-          <button type="button" class="wl-rel-pill" data-patrol="pending">🔍 待巡視／未合併 (0)</button>
-          <button type="button" class="wl-rel-pill" data-patrol="merged">🧩 已合併 (0)</button>
+          <button type="button" class="wl-rel-pill" data-patrol="pending">🔍 待巡視 (0)</button>
+          <button type="button" class="wl-rel-pill" data-patrol="grouped">🧭 已歸群組 (0)</button>
           <button type="button" class="wl-rel-pill" data-patrol="reviewed">✅ 已巡視確認 (0)</button>
         </div>
-        <div class="table-wrap">
+        <div id="tracked-table-wrap" class="table-wrap" style="max-height:70vh;overflow-y:auto;">
           <table>
             <thead>
               <tr>
-                <th>啟用追蹤</th><th>特別關注</th><th>巡視／合併標記</th><th>系列名</th><th>系列狀態</th><th>待購分流規則</th><th>目前最高集數</th><th>追蹤來源</th><th>待買冊數</th><th>已買冊數</th><th>已合併舊名稱</th><th>個人備註</th>
+                <th>啟用追蹤</th><th>特別關注</th><th>巡視標記</th><th>系列名</th><th>系列狀態</th><th>待購分流規則</th><th>目前最高集數</th><th>追蹤來源</th><th>待買冊數</th><th>已買冊數</th><th>🧭 所屬作品群組</th><th>個人備註</th>
               </tr>
             </thead>
             <tbody id="tracked-body">
@@ -6394,6 +6394,94 @@
         .replace(/[\s\u3000()（）\[\]【】「」『』<>＜＞《》~～\-－_・·:：,，.。!！?？/／]+/g, "");
     }
 
+    // v5.0.11：統一模糊跳字搜尋（支援「|」OR 多系列聯查、空白跳字與 NFKC 去空白／全半形括號比對）
+    function fuzzySearchMatchJs(kw, hay) {
+      const q = String(kw || "").trim();
+      if (!q) return true;
+      const hayLower = String(hay || "").toLowerCase();
+      const hayNorm = normalizeSearchTextJs(hay);
+      const branches = q.split("|").map(x => x.trim()).filter(Boolean);
+      if (!branches.length) return true;
+      return branches.some(branch => {
+        const tokens = branch.split(/\s+/).filter(Boolean);
+        if (!tokens.length) return true;
+        return tokens.every(tok => {
+          const tl = tok.toLowerCase();
+          if (hayLower.includes(tl)) return true;
+          const tn = normalizeSearchTextJs(tok);
+          return Boolean(tn && hayNorm.includes(tn));
+        });
+      });
+    }
+
+    // v5.0.11：統一 IntersectionObserver 滾輪自動展開引擎（4 大分段清單共用，免手動點擊載入更多）
+    const _autoLoadObservers = {};
+    function setupAutoLoadObserver(key, sentinelEl, onLoadMore, rootEl = null) {
+      if (_autoLoadObservers[key]) {
+        try { _autoLoadObservers[key].disconnect(); } catch (_) {}
+        delete _autoLoadObservers[key];
+      }
+      if (!sentinelEl || typeof IntersectionObserver === "undefined") return;
+      let fired = false;
+      const obs = new IntersectionObserver((entries) => {
+        if (fired) return;
+        for (const ent of entries) {
+          if (ent.isIntersecting) {
+            fired = true;
+            obs.disconnect();
+            delete _autoLoadObservers[key];
+            requestAnimationFrame(() => onLoadMore());
+            break;
+          }
+        }
+      }, { root: rootEl || null, rootMargin: "280px 0px", threshold: 0.01 });
+      obs.observe(sentinelEl);
+      _autoLoadObservers[key] = obs;
+    }
+
+    // v5.0.11：統一捲軸與點擊書籍列精準還原引擎（修改／操作後穩回原書籍位置並短暫高亮對焦）
+    function captureScrollAnchor(rowKey = "") {
+      return {
+        tab: getActiveTabName(),
+        scrollY: window.scrollY,
+        trackedTop: document.getElementById("tracked-table-wrap")?.scrollTop || 0,
+        rowKey: String(rowKey || "").trim(),
+      };
+    }
+
+    function restoreScrollAnchor(anchor) {
+      if (!anchor) return;
+      requestAnimationFrame(() => {
+        window.scrollTo({ top: anchor.scrollY || 0, behavior: "instant" });
+        const trWrap = document.getElementById("tracked-table-wrap");
+        if (trWrap && anchor.tab === "tracked") {
+          trWrap.scrollTop = anchor.trackedTop || 0;
+        }
+        if (anchor.rowKey) {
+          const panel = document.getElementById("tab-" + anchor.tab);
+          const rows = panel ? panel.querySelectorAll("[data-row-anchor]") : [];
+          for (const el of rows) {
+            if (el.getAttribute("data-row-anchor") === anchor.rowKey) {
+              const rect = el.getBoundingClientRect();
+              if (rect.top < 80 || rect.bottom > (window.innerHeight - 40)) {
+                el.scrollIntoView({ block: "center", behavior: "instant" });
+              }
+              const prevBg = el.style.backgroundColor;
+              const prevShadow = el.style.boxShadow;
+              el.style.transition = "background-color 0.25s ease, box-shadow 0.25s ease";
+              el.style.backgroundColor = "rgba(59, 130, 246, 0.16)";
+              el.style.boxShadow = "inset 0 0 0 2px rgba(96, 165, 250, 0.75)";
+              setTimeout(() => {
+                el.style.backgroundColor = prevBg;
+                el.style.boxShadow = prevShadow;
+              }, 1200);
+              break;
+            }
+          }
+        }
+      });
+    }
+
     function prepareSheetRenderCache() {
       const st = state.sheetState || {};
       const todayMs = new Date(getLocalTodayStr() + "T00:00:00").getTime();
@@ -7915,8 +8003,9 @@
         const titleCell = mediaPill + wCatChip + compPillW + signPillW + wgPillW + (r["連結"] ? `<a href="${esc(r["連結"])}" target="_blank" title="${esc(r["書名"])}">${esc(dispW.text)}</a>` : `<span title="${esc(r["書名"])}">${esc(dispW.text)}</span>`)
           + relBadge
           + (isEbookTab ? buildEbookStoreLinksHtml(r["書名"]) : "");
+        const rowAnchorW = String(r["系統ID"] || r["辨識鍵"] || r["書名"] || "");
         return `
-          <tr class="${rm.isUnreleased ? "wl-unreleased-row" : ""}">
+          <tr class="${rm.isUnreleased ? "wl-unreleased-row" : ""}" data-row-anchor="${esc(rowAnchorW)}">
             <td><input type="checkbox" class="wl-buy-chk" data-key="${esc(key)}" data-idx="${i}" ${r["已購買"] ? "checked" : ""} /></td>
             <td>${esc(r["集數"])}</td>
             <td>${r["版本"] && r["版本"] !== "普通版" ? `<span class="badge badge-amber">${esc(r["版本"])}</span>` : "普通版"}</td>
@@ -8752,7 +8841,7 @@
       const btn = document.getElementById("btn-eb-save");
       btn.disabled = true;
       btn.textContent = "⏳ 儲存中...";
-      const savedScrollY = window.scrollY;
+      const anchor = captureScrollAnchor(ctx.record_id || ctx.book_key || ctx.orig_title);
       try {
         const res = await api("/api/sheet/update_book", {
           method: "POST",
@@ -8792,10 +8881,10 @@
         if (res && res.cover_refreshed) loadCoverVaultStats();
         if (getActiveTabName() === "bookshelf") {
           renderBookshelfWall(true);
-          requestAnimationFrame(() => window.scrollTo({ top: savedScrollY, behavior: "instant" }));
         } else {
           state.dirtyTabs.bookshelf = true;
         }
+        restoreScrollAnchor(anchor);
       } catch (e) {
         showToast("更新失敗：" + e.message, true);
       } finally {
@@ -9397,8 +9486,9 @@
         const lendBtn = r._lend
           ? `<button type="button" class="row-act-btn act-lend on" onclick="toggleLendPurchasedRow(${i})" title="標記已歸還">📥 歸還</button>`
           : `<button type="button" class="row-act-btn act-lend" onclick="toggleLendPurchasedRow(${i})" title="登記借出對象與日期">🤝 借出</button>`;
+        const rowAnchorP = String(r["系統ID"] || r["辨識鍵"] || r["書名"] || "");
         return `
-          <tr>
+          <tr data-row-anchor="${esc(rowAnchorP)}">
             <td><input type="checkbox" class="pur-row-chk" data-idx="${i}" /></td>
             <td>${vipBtn}</td>
             <td>${kindBadge}</td>
@@ -9423,9 +9513,14 @@
         `;
       }).join("");
       if (rows.length > lim) {
-        rowsHtml += `<tr><td colspan="13" style="text-align:center;padding:10px;"><button type="button" class="btn btn-sm btn-primary" onclick="state.purchasedLimit+=150;renderPurchasedTable(true)">➕ 載入更多（尚餘 ${rows.length - lim} 本）</button></td></tr>`;
+        rowsHtml += `<tr><td colspan="13" style="text-align:center;padding:10px;"><button type="button" id="btn-pur-load-more" class="btn btn-sm btn-primary" onclick="state.purchasedLimit+=150;renderPurchasedTable(true)">➕ 往下滾動自動展開（尚餘 ${rows.length - lim} 本）</button></td></tr>`;
       }
       tbody.innerHTML = rowsHtml;
+      const purMoreBtn = document.getElementById("btn-pur-load-more");
+      setupAutoLoadObserver("purchased", purMoreBtn, () => {
+        state.purchasedLimit = (state.purchasedLimit || 100) + 150;
+        renderPurchasedTable(true);
+      });
       tbody.querySelectorAll(".pur-row-chk").forEach(chk => chk.addEventListener("change", updatePurchasedSelCount));
       updatePurchasedSelCount();
     }
@@ -9441,6 +9536,7 @@
     window.cyclePurchasedRead = async (idx) => {
       const r = (state._purchasedRendered || [])[idx];
       if (!r) return;
+      const anchor = captureScrollAnchor(String(r["系統ID"] || r["辨識鍵"] || r["書名"] || ""));
       const cur = (r._tags && r._tags.read_status) || "unread";
       const next = cur === "unread" ? "reading" : (cur === "reading" ? "read" : "unread");
       const lbls = { unread: "📕 未看", reading: "📖 閱讀中", read: "✅ 已讀" };
@@ -9456,6 +9552,7 @@
         });
         showToast(`已將《${r["書名"]}》標記為「${lbls[next]}」`);
         await loadCachedSheetState();
+        restoreScrollAnchor(anchor);
       } catch (e) { showToast("更新閱讀狀態失敗：" + e.message, true); }
     };
 
@@ -9801,6 +9898,7 @@
     window.toggleLendPurchasedRow = async (idx) => {
       const r = (state._purchasedRendered || [])[idx];
       if (!r) return;
+      const anchor = captureScrollAnchor(String(r["系統ID"] || r["辨識鍵"] || r["書名"] || ""));
       const title = String(r["書名"] || "").trim();
       const curLend = r._lend;
       let borrower = "";
@@ -9826,12 +9924,14 @@
         });
         showToast(borrower ? `🤝 已登記《${title}》借出給「${borrower}」！` : `📥 已標記《${title}》歸還完成！`);
         await loadCachedSheetState();
+        restoreScrollAnchor(anchor);
       } catch (e) { showToast("借閱更新失敗：" + e.message, true); }
     };
 
     window.revertPurchasedRow = async (idx) => {
       const r = (state._purchasedRendered || [])[idx];
       if (!r) return;
+      const anchor = captureScrollAnchor("");
       const title = String(r["書名"] || "").trim();
       const targetHint = r._kind === "physical" ? "待購買清單（實體）" : "電子書待購買清單";
       if (!confirm(`確定要將這本書從「已購買清單(新)」退回「${targetHint}」嗎？\n\n《${title}》`)) return;
@@ -9848,13 +9948,15 @@
         });
         showToast(`↩️ 已退回「${res.destination || targetHint}」：《${title}》`);
         await loadCachedSheetState();
-        await loadCachedBooks(false);
+        loadCachedBooks(false);
+        restoreScrollAnchor(anchor);
       } catch (e) { showToast("退回失敗：" + e.message, true); }
     };
 
     window.deletePurchasedRow = async (idx) => {
       const r = (state._purchasedRendered || [])[idx];
       if (!r) return;
+      const anchor = captureScrollAnchor("");
       const title = String(r["書名"] || "").trim();
       if (!confirm(`⚠️ 確定要從「已購買清單(新)」永久刪除這筆紀錄嗎？（若只是誤刷未購買，請改按「↩️ 退回待購」）\n\n《${title}》`)) return;
       try {
@@ -9874,7 +9976,8 @@
         });
         showToast(`🗑️ 已從「已購買清單(新)」刪除：《${title}》`);
         await loadCachedSheetState();
-        await loadCachedBooks(false);
+        loadCachedBooks(false);
+        restoreScrollAnchor(anchor);
       } catch (e) {
         await handleSheetWriteError("刪除已購書籍", e, false);
       }
@@ -9935,59 +10038,58 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ action: "toggle", series: seriesName }),
         });
+        const anchorTr = captureScrollAnchor(seriesName);
         if (state.config) state.config.reviewed_series = res.reviewed_series || [];
         if (res.tracked_summary) state.trackedList = res.tracked_summary;
         renderTrackedTable();
+        restoreScrollAnchor(anchorTr);
         showToast(res.is_reviewed ? `✅ 已標記《${seriesName}》為「已巡視確認」（下次同步會寫入試算表備註）` : `↩️ 已取消《${seriesName}》的「已巡視」標記`);
       } catch (e) { showToast("更新巡視標記失敗：" + e.message, true); }
     };
 
     window.jumpToSeriesHubFromTracked = () => {
-      document.querySelector('.tab-btn[data-tab="stats"]')?.click();
-      setTimeout(() => {
-        if (typeof jumpToSec === "function") jumpToSec("sec-series-hub");
-        else document.getElementById("sec-series-hub")?.scrollIntoView({ behavior: "smooth", block: "start" });
-      }, 120);
-    };
-
-    window.quickNormalizeSeries = async (seriesName) => {
-      const seed = String(seriesName || "").trim().slice(0, 8);
-      await openNormalizeBooksWizard(seed);
+      const card = document.getElementById("bt-v415-series-hub-card");
+      if (card) {
+        card.scrollIntoView({ behavior: "smooth", block: "start" });
+        card.querySelector('[data-sh-tab="groups"]')?.click();
+      }
+      if (window.BTSeriesHub && typeof window.BTSeriesHub.load === "function") {
+        window.BTSeriesHub.load();
+      }
     };
 
     function renderTrackedTable() {
       const tbody = document.getElementById("tracked-body");
-      const kw = document.getElementById("tracked-search").value.trim().toLowerCase();
+      const kw = document.getElementById("tracked-search").value.trim();
       const kwList = state.trackedList.filter(s => {
         if (!kw) return true;
-        const mText = (s.merged_aliases || []).join(" ");
-        return `${s.series_name} ${mText} ${s.sources} ${s.note || ""}`.toLowerCase().includes(kw);
+        return fuzzySearchMatchJs(kw, `${s.series_name} ${s.work_group || ""} ${s.sources} ${s.note || ""}`);
       });
 
       const cntAll = kwList.length;
-      const cntMerged = kwList.filter(s => s.is_merged).length;
+      const cntGrouped = kwList.filter(s => Boolean(s.work_group || s.is_grouped)).length;
       const cntReviewed = kwList.filter(s => s.is_reviewed).length;
-      const cntPending = kwList.filter(s => !s.is_merged && !s.is_reviewed).length;
+      const cntPending = kwList.filter(s => !s.is_reviewed).length;
 
       const pMode = state.trackedPatrolFilter || "all";
       document.querySelectorAll("#tracked-patrol-bar .wl-rel-pill").forEach(btn => {
         const m = btn.dataset.patrol;
         if (m === "all") btn.textContent = `📋 全部 (${cntAll})`;
-        else if (m === "pending") btn.textContent = `🔍 待巡視／未合併 (${cntPending})`;
-        else if (m === "merged") btn.textContent = `🧩 已合併 (${cntMerged})`;
+        else if (m === "pending") btn.textContent = `🔍 待巡視 (${cntPending})`;
+        else if (m === "grouped") btn.textContent = `🧭 已歸群組 (${cntGrouped})`;
         else if (m === "reviewed") btn.textContent = `✅ 已巡視確認 (${cntReviewed})`;
-        btn.className = "wl-rel-pill" + (m === pMode ? (m === "reviewed" ? " active-released" : (m === "merged" ? " active-unreleased" : " active-all")) : "");
+        btn.className = "wl-rel-pill" + (m === pMode ? (m === "reviewed" ? " active-released" : (m === "grouped" ? " active-unreleased" : " active-all")) : "");
       });
 
       const filtered = kwList.filter(s => {
-        if (pMode === "pending") return !s.is_merged && !s.is_reviewed;
-        if (pMode === "merged") return Boolean(s.is_merged);
+        if (pMode === "pending") return !s.is_reviewed;
+        if (pMode === "grouped") return Boolean(s.work_group || s.is_grouped);
         if (pMode === "reviewed") return Boolean(s.is_reviewed);
         return true;
       });
-      document.getElementById("tracked-count-label").textContent = `顯示 ${filtered.length} / 共 ${cntAll} 個系列（待巡視 ${cntPending}｜已合併 ${cntMerged}｜已巡視 ${cntReviewed}）`;
+      document.getElementById("tracked-count-label").textContent = `顯示 ${filtered.length} / 共 ${cntAll} 個系列（待巡視 ${cntPending}｜已歸群組 ${cntGrouped}｜已巡視 ${cntReviewed}）`;
       if (!filtered.length) {
-        const emptyMsg = pMode === "pending" ? "🎉 太棒了！目前所有追蹤系列都已完成合併或標記已巡視！" : "尚無符合條件的追蹤系列資料";
+        const emptyMsg = pMode === "pending" ? "🎉 太棒了！目前所有追蹤系列都已標記已巡視！" : "尚無符合條件的追蹤系列資料";
         tbody.innerHTML = `<tr><td colspan="12" style="color:var(--muted);text-align:center;">${emptyMsg}</td></tr>`;
         return;
       }
@@ -10006,21 +10108,17 @@
           ? (histTgt === "physical" ? "🔁 自動（延續實體）" : "🔁 自動（延續電子書）")
           : "🏢 跟隨出版社規則";
         const safeJs = esc(s.series_name).replace(/'/g, "\\'");
-        const mAliases = s.merged_aliases || [];
-        const mergedBadge = "";
         const revBtn = `<button type="button" class="row-act-btn ${s.is_reviewed ? "tr-rev-on" : "tr-rev-off"}" onclick="toggleReviewedSeries('${safeJs}')" title="${s.is_reviewed ? "點擊取消已巡視標記" : "看過確認沒有分裂？點擊標記已巡視"}">${s.is_reviewed ? "✅ 已巡視" : "☑️ 已巡視"}</button>`;
-        const findBtn = (!s.is_reviewed)
-          ? `<button type="button" class="row-act-btn tr-find-btn" onclick="quickNormalizeSeries('${safeJs}')" title="用此系列名稱快速開啟書名一致化整理精靈">🧹 查一致化</button>`
-          : "";
         const compSeriesTag = s.has_completed_book ? ` <span class="badge badge-completed" style="font-size:0.66rem;padding:1px 5px;" title="此系列已收錄完結卷或單行本(全)">🏁 含完結卷</span>` : "";
-        const mergedColHtml = mAliases.length
-          ? `<span style="font-size:0.76rem;color:var(--muted);">${esc(mAliases.join("、"))}</span>`
+        const wgNameT = String(s.work_group || "").trim();
+        const wgColHtml = wgNameT
+          ? `<button type="button" class="badge badge-purple" style="cursor:pointer;border:1px solid rgba(167,139,250,0.45);" onclick="jumpToSeriesHubFromTracked()" title="點擊前往下方系列關係中心管理作品群組：${esc(wgNameT)}">🧭 ${esc(wgNameT)}</button>`
           : `<span style="color:var(--muted);opacity:0.45;">—</span>`;
         return `
-          <tr class="${s.is_reviewed ? "tr-reviewed-row" : ""}">
+          <tr class="${s.is_reviewed ? "tr-reviewed-row" : ""}" data-row-anchor="${esc(s.series_name)}">
             <td><input type="checkbox" class="tr-enable-chk" data-name="${esc(s.series_name)}" ${s.enabled ? "checked" : ""} /></td>
             <td>${vipBtn}</td>
-            <td><div class="row-act-wrap">${mergedBadge}${revBtn}${findBtn}</div></td>
+            <td><div class="row-act-wrap">${revBtn}</div></td>
             <td class="wrap"><strong>${esc(s.series_name)}</strong>${compSeriesTag}</td>
             <td>
               <select class="tr-status-sel" data-series="${esc(s.series_name)}" style="font-size:0.78rem;padding:4px 6px;min-width:118px;">
@@ -10041,15 +10139,25 @@
             <td><span class="badge badge-purple">${esc(s.sources || "")}</span></td>
             <td>${s.wishlist_count || 0}</td>
             <td>${s.bought_count || 0}</td>
-            <td class="wrap">${mergedColHtml}</td>
+            <td class="wrap">${wgColHtml}</td>
             <td class="wrap">${esc(s.note || "")}</td>
           </tr>
         `;
       }).join("");
       if (filtered.length > trLim) {
-        trHtml += `<tr><td colspan="12" style="text-align:center;padding:10px;"><button type="button" class="btn btn-sm btn-primary" onclick="state.trackedLimit+=150;renderTrackedTable()">➕ 載入更多追蹤系列（尚餘 ${filtered.length - trLim} 個）</button></td></tr>`;
+        trHtml += `<tr><td colspan="12" style="text-align:center;padding:10px;"><button type="button" id="btn-tr-load-more" class="btn btn-sm btn-primary" onclick="state.trackedLimit+=150;renderTrackedTable()">➕ 表格內往下滾動自動展開（尚餘 ${filtered.length - trLim} 個）</button></td></tr>`;
       }
       tbody.innerHTML = trHtml;
+      const trMoreBtn = document.getElementById("btn-tr-load-more");
+      setupAutoLoadObserver(
+        "tracked",
+        trMoreBtn,
+        () => {
+          state.trackedLimit = (state.trackedLimit || 120) + 150;
+          renderTrackedTable();
+        },
+        document.getElementById("tracked-table-wrap")
+      );
 
       tbody.querySelectorAll(".tr-enable-chk").forEach(chk => {
         chk.addEventListener("change", () => {
@@ -10062,6 +10170,7 @@
         sel.addEventListener("change", async () => {
           const sName = sel.dataset.series;
           const status = sel.value;
+          const anchorTr = captureScrollAnchor(sName);
           try {
             const res = await api("/api/rules/series_status", {
               method: "POST",
@@ -10071,6 +10180,7 @@
             if (state.config) state.config.series_statuses = res.series_statuses || {};
             showToast(`已更新《${sName}》狀態（已棄坑／暫緩將自動排除斷集與新書預設勾選）`);
             await loadCachedSheetState();
+            restoreScrollAnchor(anchorTr);
           } catch (e) { showToast("更新系列狀態失敗：" + e.message, true); }
         });
       });
@@ -12599,9 +12709,16 @@
       if (moreWrap && moreBtn) {
         if (nbWizard.groups.length > lim) {
           moreWrap.style.display = "block";
-          moreBtn.textContent = `➕ 顯示更多群組（已顯示 ${lim} / 共 ${nbWizard.groups.length} 組）`;
+          moreBtn.textContent = `➕ 往下滾動自動展開（已顯示 ${lim} / 共 ${nbWizard.groups.length} 組）`;
+          setupAutoLoadObserver(
+            "nb_groups",
+            moreBtn,
+            nbShowMoreGroups,
+            document.querySelector("#normalize-books-modal .modal-dialog")
+          );
         } else {
           moreWrap.style.display = "none";
+          setupAutoLoadObserver("nb_groups", null, () => {});
         }
       }
     }
@@ -12678,7 +12795,7 @@
       const box = document.getElementById("nb-search-list");
       if (!box) return;
       const kw = (document.getElementById("nb-search-input")?.value || "").trim();
-      const matched = nbWizard.allBooks.filter(b => _msFuzzyMatch(kw, `${b.orig_title} ${b.parsed_series} ${b.publisher} ${b.author} ${b.orig_isbn}`));
+      const matched = nbWizard.allBooks.filter(b => fuzzySearchMatchJs(kw, `${b.orig_title} ${b.parsed_series} ${b.orig_series || ""} ${b.publisher} ${b.author} ${b.orig_isbn}`));
       nbWizard._lastSearchMatched = matched;
       if (!matched.length) {
         box.innerHTML = `<div style="padding:12px;color:var(--muted);font-size:0.83rem;">找不到符合「${esc(kw)}」的書籍，請縮短關鍵字再試。</div>`;
@@ -12919,11 +13036,16 @@
 
     window.jumpToSeriesHubFromNormalize = (groupName) => {
       document.getElementById("normalize-books-modal")?.classList.remove("open");
-      if (typeof switchTab === "function") switchTab("settings");
+      document.querySelector('.tab-btn[data-tab="tracked"]')?.click();
       setTimeout(() => {
-        const card = document.getElementById("cfg-sec-series-hub");
-        if (card) card.scrollIntoView({ behavior: "smooth", block: "start" });
-        if (typeof window.refreshSeriesHub === "function") window.refreshSeriesHub();
+        const card = document.getElementById("bt-v415-series-hub-card");
+        if (card) {
+          card.scrollIntoView({ behavior: "smooth", block: "start" });
+          card.querySelector('[data-sh-tab="groups"]')?.click();
+        }
+        if (window.BTSeriesHub && typeof window.BTSeriesHub.load === "function") {
+          window.BTSeriesHub.load();
+        }
         if (groupName) showToast(`🧭 已跳轉至系列關係中心（作品群組：${groupName}）`);
       }, 120);
     };
@@ -13065,7 +13187,7 @@
             compBadge = ` <span class="badge badge-red">↩️ 取消完結標記</span>`;
           }
           const uidEsc = esc(r.uid).replace(/'/g, "\\'");
-          return `
+        return `
           <tr>
             <td>${_nbSheetBadgeHtml(r.sheet_type)}</td>
             <td class="wrap" style="font-size:0.82rem;color:#cbd5e1;">
@@ -13794,12 +13916,8 @@
       if (typeof syncObj.local_data_seq === "number") {
         if (state._lastLocalDataSeq !== undefined && syncObj.local_data_seq > state._lastLocalDataSeq) {
           state._lastLocalDataSeq = syncObj.local_data_seq;
-          const sy = window.scrollY;
-          loadCachedSheetState().then(() => {
-            if (getActiveTabName() === "bookshelf") {
-              requestAnimationFrame(() => window.scrollTo({ top: sy, behavior: "instant" }));
-            }
-          });
+          const anchorBg = captureScrollAnchor("");
+          loadCachedSheetState().then(() => restoreScrollAnchor(anchorBg));
         } else {
           state._lastLocalDataSeq = syncObj.local_data_seq;
         }
@@ -14770,8 +14888,15 @@
         if (moreWrap && moreBtn) {
           if (groups.length > lim) {
             moreWrap.style.display = "block";
-            moreBtn.textContent = `➕ 載入更多套書（尚餘 ${groups.length - lim} 套）`;
-          } else moreWrap.style.display = "none";
+            moreBtn.textContent = `➕ 往下滾動自動展開套書（尚餘 ${groups.length - lim} 套）`;
+            setupAutoLoadObserver("bookshelf", moreBtn, () => {
+              state.shelfLimit = (state.shelfLimit || 100) + 120;
+              renderBookshelfWall(true);
+            });
+          } else {
+            moreWrap.style.display = "none";
+            setupAutoLoadObserver("bookshelf", null, () => {});
+          }
         }
         return;
       }
@@ -14796,7 +14921,7 @@
         const brStackS = (doneBadgeS || signBadgeS) ? `<div class="shelf-cov-br">${doneBadgeS}${signBadgeS}</div>` : "";
         const isSelS = state.shelfSelectMode && state.shelfSelectedUids.has(uid);
         return `
-          <div class="shelf-card ${x.attrs.loan ? "is-lent" : ""} ${x.sensitive ? "is-sensitive" : ""} ${isSelS ? "is-selected" : ""}" data-book-uid="${esc(uid)}" onclick="onShelfBookCardClick(${idx})">
+          <div class="shelf-card ${x.attrs.loan ? "is-lent" : ""} ${x.sensitive ? "is-sensitive" : ""} ${isSelS ? "is-selected" : ""}" data-book-uid="${esc(uid)}" data-row-anchor="${esc(uid)}" onclick="onShelfBookCardClick(${idx})">
             <div class="shelf-cov" style="background:${pStyle.grad};">
               ${img}
               ${state.shelfSelectMode ? `<span class="shelf-sel-mark">${isSelS ? "✓" : ""}</span>` : ""}
@@ -14816,8 +14941,15 @@
       if (moreWrap && moreBtn) {
         if (filtered.length > lim) {
           moreWrap.style.display = "block";
-          moreBtn.textContent = `➕ 載入更多單冊（尚餘 ${filtered.length - lim} 冊）`;
-        } else moreWrap.style.display = "none";
+          moreBtn.textContent = `➕ 往下滾動自動展開單冊（尚餘 ${filtered.length - lim} 冊）`;
+          setupAutoLoadObserver("bookshelf", moreBtn, () => {
+            state.shelfLimit = (state.shelfLimit || 100) + 120;
+            renderBookshelfWall(true);
+          });
+        } else {
+          moreWrap.style.display = "none";
+          setupAutoLoadObserver("bookshelf", null, () => {});
+        }
       }
     }
 
@@ -17030,7 +17162,7 @@
   </script>
   <script src="/static/js/logs_center.js?v=5.0.2"></script>
   <script src="/static/js/sync_panel.js?v=5.0.2"></script>
-  <script src="/static/js/series_hub.js?v=5.0.10"></script>
+  <script src="/static/js/series_hub.js?v=5.0.11"></script>
   <script src="/static/js/collection_hub.js?v=5.0.2"></script>
 </body>
 </html>

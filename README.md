@@ -1,6 +1,6 @@
 # 📚 BookTracker 追書小幫手
 
-![Version](https://img.shields.io/badge/version-v5.0.10-blue?style=flat-square)
+![Version](https://img.shields.io/badge/version-v5.0.11-blue?style=flat-square)
 ![GAS](https://img.shields.io/badge/Google%20Apps%20Script-v5.0.6-16a34a?style=flat-square)
 ![Extension](https://img.shields.io/badge/Browser%20Extension-v5.0.5-f59e0b?style=flat-square)
 ![CI](https://github.com/haruhi9420/BookTracker/actions/workflows/ci.yml/badge.svg)
@@ -45,7 +45,7 @@
 ## 🚀 5 分鐘快速開始（全新使用者）
 
 ### 步驟 1：下載並解壓縮程式
-前往右側 **[Releases](../../releases)** 下載最新版 `BookTracker_v5.0.10_Windows.zip`，解壓縮至任一資料夾（例如 `D:\BookTracker\`），免安裝 Python。
+前往右側 **[Releases](../../releases)** 下載最新版 `BookTracker_v5.0.11_Windows.zip`，解壓縮至任一資料夾（例如 `D:\BookTracker\`），免安裝 Python。
 
 ### 步驟 2：建立空白 Google 試算表並部署 Apps Script（一次設定）
 1. 在你的 Google 雲端硬碟新建一份 **全新空白 Google 試算表**（免手動建立任何分頁，系統連線後會自動建立標準 28 欄工作表、獨立公開分頁 `同人社團`、`簽名收藏`、`創作人主檔`，以及 `_人物外部ID` 等隱藏鎖定備份分頁）。
@@ -76,7 +76,7 @@ flowchart LR
         S3["USB-COM / HID 條碼槍<br/>＋ Chrome / Edge 伴侶套件 (v5.0.5)<br/>(6 大站點查重・博客來代搜・角川403代抓・方案A小字標記)"]
     end
 
-    subgraph Core["⚡ BookTracker.exe v5.0.10（Local-First・SQLite WAL・全方位收藏資訊庫）"]
+    subgraph Core["⚡ BookTracker.exe v5.0.11（Local-First・SQLite WAL・全方位收藏資訊庫）"]
         C1["SQLite WAL 正規化主庫 (Schema v3・MemoryIndex <1ms・os.scandir 40x 封面索引)<br/>CloudWriteGateway 寫入閘道・規則#11 擴表首次自動同步・開頁輕量版本戳對帳"]
         C2["標準 28 欄 (A–AB)・🧭 系列關係中心 (合併墓碑/作品群組)<br/>👤 創作人共通樞紐・✍️ 簽名收藏館 (公開/私密實體隔離)"]
         C3["三區永久 WebP 圖庫・日文封面單集補位與 210 天背景換台版<br/>50MB/500MB LOG 封存・Google Drive 每日加密備份"]
@@ -194,6 +194,10 @@ BookTracker/
 <details>
 <summary>📜 展開檢視版本更新紀錄（Changelog）</summary>
 
+- **v5.0.11（2026-12-30，免重貼 GAS 與擴充套件・維持 GAS v5.0.6 與伴侶套件 v5.0.5）**：
+  - **🔍 修復書名一致化手動搜尋 ＋ 雙系列 OR 精準聯查**：以統一 `fuzzySearchMatchJs()` 取代已移除的舊 `_msFuzzyMatch`（支援空白跳字、NFKC 去空白／全半形括號比對與 `|` OR 多系列查詢），系列關係中心點 **`🧹 統一書名`** 立即帶出兩邊系列的全部書籍。
+  - **🧭 修正「系列關係中心」跳轉目標 ＋ 追蹤系列表格升級**：修正兩處 `jumpToSeriesHub*` 改為精準捲動至 `#tab-tracked` 下方的 `#bt-v415-series-hub-card`（並補齊靜態架構守門測試）；移除追蹤系列每列冗餘 `🧹 查一致化` 按鈕，將空殼「已合併舊名稱」／`🧩 已合併` 升級為 **`🧭 所屬作品群組`** 欄位與 **`🧭 已歸群組 (N)`** 篩選膠囊。
+  - **♾️ 四大分段列表滾輪自動展開 ＋ 修改完精準還原原書籍位置**：已購買清單、追蹤系列（表格內捲動不擋下方系列關係中心）、藏書書架牆與書名一致化步驟 1 全面導入 `IntersectionObserver` 自動預載展開；編輯存檔、切換閱讀進度、借還、退回、刪除與背景刷新一律保留展開上限並精準滾回原本點擊的書籍列（附 1.2 秒淡藍微光對焦）。
 - **v5.0.10（2026-12-30，免重貼 GAS 與擴充套件・維持 GAS v5.0.6 與伴侶套件 v5.0.5；SQLite 自動無痛升級 Schema v3）**：
   - **⚡ 真正本地秒開 ＋ Local-First 即時反應全面提速**：
     - 移除開頁無條件全表 `GET /api/sheet/state`（省去每次開程式等待 10～30+ 秒），改為並行載入本機快取（`< 0.3s` 呈現清單）並於背景僅呼叫極輕量 `POST /api/sheet/sync_if_changed`（無雲端異動時 **0 全表下載**）；
