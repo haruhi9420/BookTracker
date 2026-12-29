@@ -1,6 +1,6 @@
 # 📚 BookTracker 追書小幫手
 
-![Version](https://img.shields.io/badge/version-v5.0.6-blue?style=flat-square)
+![Version](https://img.shields.io/badge/version-v5.0.7-blue?style=flat-square)
 ![GAS](https://img.shields.io/badge/Google%20Apps%20Script-v5.0.5-16a34a?style=flat-square)
 ![Extension](https://img.shields.io/badge/Browser%20Extension-v5.0.5-f59e0b?style=flat-square)
 ![CI](https://github.com/haruhi9420/BookTracker/actions/workflows/ci.yml/badge.svg)
@@ -45,7 +45,7 @@
 ## 🚀 5 分鐘快速開始（全新使用者）
 
 ### 步驟 1：下載並解壓縮程式
-前往右側 **[Releases](../../releases)** 下載最新版 `BookTracker_v5.0.6_Windows.zip`，解壓縮至任一資料夾（例如 `D:\BookTracker\`），免安裝 Python。
+前往右側 **[Releases](../../releases)** 下載最新版 `BookTracker_v5.0.7_Windows.zip`，解壓縮至任一資料夾（例如 `D:\BookTracker\`），免安裝 Python。
 
 ### 步驟 2：建立空白 Google 試算表並部署 Apps Script（一次設定）
 1. 在你的 Google 雲端硬碟新建一份 **全新空白 Google 試算表**（免手動建立任何分頁，系統連線後會自動建立標準 28 欄工作表、獨立公開分頁 `同人社團`、`簽名收藏`、`創作人主檔`，以及 `_人物外部ID` 等隱藏鎖定備份分頁）。
@@ -76,7 +76,7 @@ flowchart LR
         S3["USB-COM / HID 條碼槍<br/>＋ Chrome / Edge 伴侶套件 (v5.0.5)<br/>(6 大站點查重・博客來代搜・角川403代抓・方案A小字標記)"]
     end
 
-    subgraph Core["⚡ BookTracker.exe v5.0.6（Local-First・SQLite WAL・全方位收藏資訊庫）"]
+    subgraph Core["⚡ BookTracker.exe v5.0.7（Local-First・SQLite WAL・全方位收藏資訊庫）"]
         C1["SQLite WAL 正規化主庫 (Schema v2・MemoryIndex <1ms)<br/>CloudWriteGateway 寫入閘道・規則#11 擴表首次自動同步"]
         C2["標準 28 欄 (A–AB)・🧭 系列關係中心 (合併墓碑/作品群組)<br/>👤 創作人共通樞紐・✍️ 簽名收藏館 (公開/私密實體隔離)"]
         C3["三區永久 WebP 圖庫・日文封面單集補位與 210 天背景換台版<br/>50MB/500MB LOG 封存・Google Drive 每日加密備份"]
@@ -186,7 +186,7 @@ BookTracker/
 ├── gas/                     # Google Apps Script 橋接腳本（Code.gs v5.0.5）與部署教學（SETUP.md）
 ├── web/                     # 電腦端 4 大商業主題介面（index.html ＋ web/js/ 獨立功能模組）
 ├── docs/                    # 完整圖文使用說明書（使用說明書.md ＋ PDF）、架構設計四件套（architecture/）與去識別化截圖
-└── tests/                   # 181 項自動化測試與 16 項架構／資料字典／路由與 mobile_src 同步守門測試（GitHub Actions CI 驗證）
+└── tests/                   # 182 項自動化測試與 16 項架構／資料字典／路由與 mobile_src 同步守門測試（GitHub Actions CI 驗證）
 ```
 
 ---
@@ -194,6 +194,9 @@ BookTracker/
 <details>
 <summary>📜 展開檢視版本更新紀錄（Changelog）</summary>
 
+- **v5.0.7（2026-12-30，免重貼 GAS 與擴充套件・維持 GAS v5.0.5 與伴侶套件 v5.0.5）**：
+  - **🖼️ 過濾出版社 LOGO 佔位圖並自動切換日文版封面**：強化 `is_placeholder_cover()` 攔截 `logo_tongli`、各出版社網站 LOGO／`favicon`／通用分享圖，並於補圖引擎自動略過非單書之索引／分類頁（如 `/NovelIndex/`），舊快取若曾誤存 LOGO 會自動廢棄重抓日文版封面。
+  - **📋 查無日文版封面誠實寫入 `MEDIA` LOG 明細**：補圖完成後凡仍查無台版且撈不到日文版封面之新書，一律透過統一 `core/logger.py` 寫入 `MEDIA` 模組 `WARN` LOG（`cover_resolver.jp_not_found`），逐筆列出書名、出版社／來源、出版日與未命中原因。
 - **v5.0.6（2026-12-30，免重貼 GAS・維持 GAS v5.0.5；伴侶擴充套件升至 v5.0.5）**：
   - **🖼️ 日文版封面補圖強化（A＋B＋C）**：搶先預告無 ISBN 新書會自動從誠品同系列舊集數借得日文原名（絕不誤借舊集台版封面）；有日文原名時優先以「原書名＋集數」查 NDL／openBD 精準取得該集日版單行本封面，再退回 AniList（含繁中漢字友善比對）；查無封面空快取改採 24 小時 TTL 不再永久鎖死。
   - **🛡️ 台灣角川官網 403 套件真實來源備援（`v1.2.0`）**：`scrapers/kadokawa_official.py` 遇 CloudFront/WAF 403 時不再硬撞，立即透過統一中繼（`routes/lookup.py` `KadokawaExtFetchRelay`）退回線上 **瀏覽器伴侶擴充套件（`v5.0.5`）** 以真實 Chrome Session 直接抓取 `kadokawa.com.tw`（抓回即亮綠燈不跳警示）；若直連與套件皆失敗則誠實告警、絕不以他店資料冒充掩蓋監控。
