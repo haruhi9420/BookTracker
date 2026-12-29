@@ -109,3 +109,30 @@
 }
 .bt-ext-btn.purple { background: #6d28d9; border-color: #a78bfa; }
 .bt-ext-btn.slate { background: #334155; border-color: #64748b; }
+
+/* v5.0.2 方案 A：多本列表頁／繪師頁／社團頁底部緊湊小字膠囊（0 本隱藏） */
+.bt-card-slot {
+  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  font-family: "Microsoft JhengHei", "Segoe UI", sans-serif;
+}
+.bt-c-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 800;
+  line-height: 1.25;
+  white-space: nowrap;
+  letter-spacing: 0;
+}
+.bt-c-pill.owned { background: #16a34a; color: #ffffff !important; }
+.bt-c-pill.wl { background: #2563eb; color: #ffffff !important; }
+.bt-c-pill.artist { background: #ffedd5; color: #9a3412 !important; border: 1px solid #fdba74; }
+.bt-c-pill.artist-sig { background: #fee2e2; color: #991b1b !important; border: 1px solid #fca5a5; }
+.bt-c-pill.circle { background: #e0f2fe; color: #075985 !important; border: 1px solid #7dd3fc; }

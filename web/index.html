@@ -3674,7 +3674,7 @@
       <div class="header-top-row">
         <div class="brand" style="margin-bottom:0;">
           📚 BookTracker 追書小幫手
-          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v5.0.1</span>
+          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v5.0.2</span>
         </div>
         <div class="header-actions" style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
           <select id="sel-theme-style" class="theme-style-sel" onchange="setThemeStyle(this.value, true)" title="自由切換 4 套商業級網站視覺風格（自動記憶）">
@@ -14385,12 +14385,14 @@
         const v = res && res.vault;
         if (!v) return;
         const txt = `💾 本機永久封面：${v.count} 張（${v.total_mb} MB）`;
+        const jpAct = Number((res && res.jp_monitor && res.jp_monitor.active_count) || 0);
+        const jpSuffix = jpAct > 0 ? ` ｜ 🇯🇵 監測待換台版封面：${jpAct} 本` : "";
         const p1 = document.getElementById("shelf-vault-pill");
         const p2 = document.getElementById("cfg-vault-stats");
         const p3 = document.getElementById("cfg-orphan-stats");
         const btnClr = document.getElementById("btn-orphan-cleanup-now");
-        if (p1) p1.textContent = txt;
-        if (p2) p2.textContent = txt + "（存於 data/covers/，永不失效）";
+        if (p1) p1.textContent = txt + jpSuffix;
+        if (p2) p2.textContent = txt + "（存於 data/covers/，永不失效）" + jpSuffix;
         const pend = Number(v.pending_orphan_count || 0);
         if (p3) {
           p3.textContent = pend > 0
@@ -17481,9 +17483,9 @@
 
     // bookshelf tab rendering is handled cleanly by the unified .tab-btn switcher above
   </script>
-  <script src="/static/js/logs_center.js?v=5.0.1"></script>
-  <script src="/static/js/sync_panel.js?v=5.0.1"></script>
-  <script src="/static/js/series_hub.js?v=5.0.1"></script>
-  <script src="/static/js/collection_hub.js?v=5.0.1"></script>
+  <script src="/static/js/logs_center.js?v=5.0.2"></script>
+  <script src="/static/js/sync_panel.js?v=5.0.2"></script>
+  <script src="/static/js/series_hub.js?v=5.0.2"></script>
+  <script src="/static/js/collection_hub.js?v=5.0.2"></script>
 </body>
 </html>

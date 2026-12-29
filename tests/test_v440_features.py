@@ -31,20 +31,20 @@ from core.sync_engine import LocalFirstSyncEngine
 
 
 def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
-    assert app_mod.APP_VERSION == "5.0.1"
-    assert app_mod.REQUIRED_GAS_VERSION == "5.0.0"
+    assert app_mod.APP_VERSION == "5.0.2"
+    assert app_mod.REQUIRED_GAS_VERSION == "5.0.2"
     gas_text = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "5.0.0";' in gas_text
+    assert 'const GAS_VERSION = "5.0.2";' in gas_text
     assert "const COL_SERIES = 23;" in gas_text
     assert "const COL_SIGNED = 24;" in gas_text
     assert "const COL_COMPLETED = 25;" in gas_text
     assert "function extractSeriesNameGas_" in gas_text
 
     manifest = json.loads((ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "5.0.1"
+    assert manifest["version"] == "5.0.2"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert "v5.0.1" in html
+    assert "v5.0.2" in html
     assert "bt_gas_version_unlocked" in html
 
     # 測試 set_cloud_gas_version 單一真相源可立刻清除舊版鎖定狀態
@@ -949,10 +949,10 @@ def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, mo
     import app as app_mod_local
     import time as _time
 
-    assert app_mod_local.APP_VERSION == "5.0.1"
-    assert app_mod_local.REQUIRED_GAS_VERSION == "5.0.0"
+    assert app_mod_local.APP_VERSION == "5.0.2"
+    assert app_mod_local.REQUIRED_GAS_VERSION == "5.0.2"
     gs_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "5.0.0";' in gs_src
+    assert 'const GAS_VERSION = "5.0.2";' in gs_src
 
     monkeypatch.setattr("core.paths.get_app_root", lambda: tmp_path)
     monkeypatch.setattr("core.paths.get_config_path", lambda: tmp_path / "config.json")
@@ -984,7 +984,7 @@ def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, mo
     st = LocalStorage(tmp_path / "data" / "booktracker.db")
     assert st.get_kv("sheet_state") is None or True
     st.set_kv("sheet_state", {
-        "version": "5.0.0",
+        "version": "5.0.2",
         "revision": 3,
         "purchased": [
             {
@@ -1104,7 +1104,7 @@ def test_v446_extension_deploy_guardrails_and_version_alerts(tmp_path, monkeypat
     d_ok = r_ok.get_json()
     assert d_ok["ok"] is True and d_ok["copied"] >= 6
     assert d_ok["status"]["needs_copy_update"] is False
-    assert d_ok["status"]["target_manifest_version"] == "5.0.1"
+    assert d_ok["status"]["target_manifest_version"] == "5.0.2"
     assert d_ok["status"]["browser_verified"] is False
     assert d_ok["status"]["alert_level"] == "unverified"
     assert (custom_ext / "background.js").exists()
@@ -1125,7 +1125,7 @@ def test_v446_extension_deploy_guardrails_and_version_alerts(tmp_path, monkeypat
     assert st2["running_version"] == "4.4.7"
 
     # 5. 模擬瀏覽器按 ↻ 重載後 onInstalled 自動報到 4.15.1 → 全面綠燈 alert_level='ok'
-    client.get("/api/doujin/ping", headers={"X-BookTracker-Ext-Version": "5.0.1"})
+    client.get("/api/doujin/ping", headers={"X-BookTracker-Ext-Version": "5.0.2"})
     st3 = client.get("/api/extension/status").get_json()
     assert st3["browser_verified"] is True
     assert st3["needs_browser_reload"] is False
@@ -1164,7 +1164,7 @@ def test_v450_commercial_theme_calendar_mobile_parity_and_signed_badge():
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for marker in (
-        'const GAS_VERSION = "5.0.0";',
+        'const GAS_VERSION = "5.0.2";',
         "function mobileDeleteBook(",
         "series_statuses: seriesStatuses",
         "toggleMobileTheme",
@@ -1208,7 +1208,7 @@ def test_v451_custom_cover_protection_and_fast_commercial_backfill(tmp_path, mon
     dj_ckey = cover_key_for_book(isbn="", book_key="dj::3", title="測試同人本", record_id="bt_d3")
     st.set_kv("custom_cover_keys", [manual_ckey])
     st.set_kv("sheet_state", {
-        "version": "5.0.0",
+        "version": "5.0.2",
         "revision": 10,
         "purchased": [
             {
@@ -1313,7 +1313,7 @@ def test_v460_four_commercial_themes_and_layout_system():
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for marker in (
-        'const GAS_VERSION = "5.0.0";',
+        'const GAS_VERSION = "5.0.2";',
         "html[data-style='eslite']",
         "html[data-style='linear']",
         "html[data-style='bookwalker']",
@@ -1357,7 +1357,7 @@ def test_v470_unified_category_sync_and_multi_field_batch_edit(tmp_path, monkeyp
 
     st = LocalStorage(tmp_path / "data" / "booktracker.db")
     st.set_kv("sheet_state", {
-        "version": "5.0.0",
+        "version": "5.0.2",
         "revision": 20,
         "purchased": [
             {
@@ -1457,7 +1457,7 @@ def test_v470_unified_category_sync_and_multi_field_batch_edit(tmp_path, monkeyp
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for marker in (
-        'const GAS_VERSION = "5.0.0";',
+        'const GAS_VERSION = "5.0.2";',
         "book_category_overrides: bookCatOverrides",
         "series_category_overrides: seriesCatOverrides",
         "parseMobileNoteCat",
@@ -1488,7 +1488,7 @@ def test_v480_tw_bookstores_extension_and_version_decoupling(tmp_path, monkeypat
 
     st = LocalStorage(tmp_path / "data" / "booktracker.db")
     st.set_kv("sheet_state", {
-        "version": "5.0.0",
+        "version": "5.0.2",
         "revision": 30,
         "purchased": [
             {
@@ -1511,8 +1511,8 @@ def test_v480_tw_bookstores_extension_and_version_decoupling(tmp_path, monkeypat
     client = flask_app.test_client()
 
     # 1. /api/doujin/ping 明確回傳獨立 required_extension_version，且 popup.js 不再比對 app_version
-    rp = client.get("/api/doujin/ping", headers={"X-BookTracker-Ext-Version": "5.0.1"}).get_json()
-    assert rp["ok"] is True and rp["required_extension_version"] == "5.0.1"
+    rp = client.get("/api/doujin/ping", headers={"X-BookTracker-Ext-Version": "5.0.2"}).get_json()
+    assert rp["ok"] is True and rp["required_extension_version"] == "5.0.2"
     popup_js = (ROOT / "browser_extension" / "popup.js").read_text(encoding="utf-8")
     assert "required_extension_version" in popup_js
     assert "extVer === r.app_version" not in popup_js
@@ -1623,7 +1623,7 @@ def test_v490_signed_book_col_and_commercial_affixes(tmp_path, monkeypatch):
     assert f_plain["signed_book"] == "" and f_plain["is_signed"] is False
 
     sheet_seed = {
-        "version": "5.0.0",
+        "version": "5.0.2",
         "revision": 40,
         "purchased": [
             {
@@ -1758,7 +1758,7 @@ def test_v490_signed_book_col_and_commercial_affixes(tmp_path, monkeypatch):
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for marker in (
-        'const GAS_VERSION = "5.0.0";',
+        'const GAS_VERSION = "5.0.2";',
         "const COL_SIGNED = 24;",
         "const COL_COMPLETED = 25;",
         "function normalizeSignedJs_(",
@@ -1867,7 +1867,7 @@ def test_v4100_completed_col_tracked_prune_and_merged_col(tmp_path, monkeypatch)
 
     st = LocalStorage(tmp_path / "data" / "booktracker.db")
     st.set_kv("sheet_state", {
-        "version": "5.0.0",
+        "version": "5.0.2",
         "revision": 50,
         "purchased": [
             {

@@ -225,14 +225,14 @@ def test_signatures_privacy_media_move_convert_and_cloud_split(tmp_path, monkeyp
     client.post("/api/persons", json={"display_name": "蒼井測試聲優", "roles": ["聲優"]})
     client.post("/api/persons", json={"display_name": "白川測試作曲", "roles": ["作曲者"]})
 
-    # 5. 雲端分流同步：public → signatures_public、private → signatures_private、persons → persons
+    # 5. 雲端分流同步：public → signatures_public、private → signatures_private、persons → persons、person_external_ids → person_external_ids
     sync_r = client.post("/api/signatures/sync_cloud").get_json()
     assert sync_r["ok"] is True
     assert sync_r["public_synced"] == 1
     assert sync_r["private_synced"] == 1
     assert sync_r["persons_synced"] == 2
     keys_called = [k for k, _ in synced_calls]
-    assert keys_called == ["signatures_public", "signatures_private", "persons"]
+    assert keys_called == ["signatures_public", "signatures_private", "persons", "person_external_ids"]
 
     # 6. 刪除簽名會寫入本機 undo_snapshots
     del_r = client.delete(f"/api/signatures/{sig['signature_id']}").get_json()
@@ -243,9 +243,10 @@ def test_signatures_privacy_media_move_convert_and_cloud_split(tmp_path, monkeyp
 
 def test_gas_v500_unhides_public_signatures_and_keeps_private_hidden():
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "5.0.0";' in gas_src
-    # 簽名收藏已正式於 v5.0.0 公開顯示，不得在 HIDDEN_SYSTEM_SHEETS_ 裡
+    assert 'const GAS_VERSION = "5.0.2";' in gas_src
+    # 簽名收藏與創作人主檔皆已正式公開顯示，不得在 HIDDEN_SYSTEM_SHEETS_ 裡；_簽名收藏_私密 與 _人物外部ID 維持隱藏鎖定
     m_hidden = gas_src.split("const HIDDEN_SYSTEM_SHEETS_ = {", 1)[1].split("};", 1)[0]
     assert '"_簽名收藏_私密"' in m_hidden
-    assert '"_人物主檔"' in m_hidden
+    assert '"_人物外部ID"' in m_hidden
     assert '"簽名收藏"' not in m_hidden
+    assert '"創作人主檔"' not in m_hidden

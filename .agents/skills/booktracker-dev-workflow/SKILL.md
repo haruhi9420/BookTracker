@@ -23,7 +23,7 @@ description: >-
 
 ---
 
-## 十條不可違反的架構紅線（Hard Guardrails）
+## 十一條不可違反的架構紅線（Hard Guardrails）
 
 1. **單向依賴、禁止繞道**：
    - 所有雲端寫入一律經由 `core/sync_engine.py`（`CloudWriteGateway`），嚴禁在 `routes/` 或其他 `core/` 模組直呼 `gas.*` 寫入方法（由靜態測試守門）。
@@ -61,6 +61,9 @@ description: >-
     - **名詞有使用就必須寫入資料字典表**：只要新增或調整任一資料表、欄位、設定鍵、GAS action、Outbox op、隱藏分頁或 REST API 端點，**必須在同一次提交內同步登錄於 `docs/architecture/04_資料字典表.md`**，供後續所有模組與開發者對照。
     - **自動化強制守門**：所有跨層契約與資料字典完整性均由 `tests/test_architecture_guards.py` 於每次 `pytest` 自動驗證，任何未對應名詞或漏登錄於字典表的項目皆會直接讓測試失敗、禁止進入提交與打包。
     - **7 大變動連動節點全檢核（Ripple-Effect Matrix）**：修改任何功能、欄位、資料表、寫入路由、匯入入口、隱私資料、外掛套件或前端 UI 區塊時，必須逐項核對 `docs/architecture/03_關係表總表與各目錄關係表.md` 的〈全系統 7 大變動連動節點矩陣〉（包含 Excel 匯出欄位、乾淨分享包排除、`_SHEET_MUTATING_PATHS` 版本閘門、Tombstone 墓碑查重與 `.quick-jump-bar` 快速導航連動），嚴禁只改單點遺漏連動！
+11. **擴表／新分頁首次啟動自動雲端同步紀律（Auto Cloud Sync on Schema Expansion）**：
+    - **只要經過使用者核准新增或升級任一 SQLite 資料表或雲端試算表分頁**（例如 `創作人主檔`、`_人物外部ID`、`簽名收藏`、`_簽名收藏_私密`、`同人社團` 等），**必須在程式啟動後（且雲端 GAS 版本核對通過時）自動在背景完成首次雲端寫入與備份**（透過 `collection_cloud_synced_schema_v` 等版本戳判定，確保第一次重啟即自動建立並同步資料），且後續每次異動自動防抖同步至雲端。
+    - **嚴禁**在新增或擴充表單後，把初次同步藏在手動按鈕裡讓使用者自行尋找點擊，等同沒有雲端備份！
 
 ---
 

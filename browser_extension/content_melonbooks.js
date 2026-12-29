@@ -536,19 +536,189 @@
     else if (h1) h1.insertAdjacentElement("afterend", banner);
 
     if (works.length) {
-      const batch = await api("/api/doujin/match", "POST", { items: works.slice(0, 60) });
+      await matchAndRenderOptionACards(works, cardEls);
+    }
+  }
+
+  // ==================== 2.1 v5.0.2 方案 A：多本列表頁共用批次唯讀比對與小字標記 ====================
+  function extractMelonAuthorExtIdsFromCard(cardEl) {
+    const out = [];
+    const seen = new Set();
+    cardEl.querySelectorAll('a[href*="text_type=author"], a[href*="author_id="]').forEach((a) => {
+      const href = String(a.getAttribute("href") || "");
+      const label = cleanAuthorName(a.getAttribute("title") || textOf(a));
+      let extId = "";
+      const mId = href.match(/author_id=(\d+)/i);
+      if (mId) {
+        extId = "id:" + mId[1];
+      } else {
+        try {
+          const u = new URL(href, location.origin);
+          const nm = (u.searchParams.get("name") || "").trim();
+          if (nm) extId = "name:" + nm.toLowerCase();
+        } catch (_) {}
+      }
+      if (!extId && label) extId = "name:" + label.toLowerCase();
+      if (extId && !seen.has(extId)) {
+        seen.add(extId);
+        out.push({ platform: "melonbooks", external_id: extId, display_label: label, profile_url: a.href || "" });
+      }
+    });
+    return out;
+  }
+
+  function renderOptionACardSlot(cardEl, r, isCommercial) {
+    if (!cardEl || !r) return;
+    const oldSlot = cardEl.querySelector(":scope > .bt-card-slot");
+    if (oldSlot) oldSlot.remove();
+
+    const pills = [];
+    const aCnt = Number(r.artist_owned_count || 0);
+    const aSig = Number(r.artist_signed_count || 0);
+    const cCnt = isCommercial ? 0 : Number(r.circle_owned_count || 0);
+    const cSig = isCommercial ? 0 : Number(r.circle_signed_count || 0);
+    const aTitles = (r.artist_sample_titles || []).slice(0, 5);
+    const cTitles = (r.circle_sample_titles || []).slice(0, 5);
+
+    if (r.status === "purchased") {
+      pills.push(`<span class="bt-c-pill owned" title="書庫已購買本書">✅ 已購</span>`);
+    } else if (r.status === "wishlist") {
+      pills.push(`<span class="bt-c-pill wl" title="本書已在待購清單">🛒 待購</span>`);
+    }
+    if (aCnt > 0 || aSig > 0) {
+      const tip = `🎨 本頁繪師已收 ${aCnt} 本（含簽名 ${aSig} 件）` + (aTitles.length ? `\n${aTitles.join("\n")}` : "");
+      if (aSig > 0) {
+        pills.push(`<span class="bt-c-pill artist-sig" title="${esc(tip)}">繪:${aCnt || aSig} ✍${aSig}</span>`);
+      } else {
+        pills.push(`<span class="bt-c-pill artist" title="${esc(tip)}">繪:${aCnt}</span>`);
+      }
+    }
+    if (cCnt > 0) {
+      const tip = `🏢 此社團已收 ${cCnt} 本` + (cSig > 0 ? `（含簽名 ${cSig} 本）` : "") + (cTitles.length ? `\n${cTitles.join("\n")}` : "");
+      pills.push(`<span class="bt-c-pill circle" title="${esc(tip)}">社:${cCnt}</span>`);
+    }
+    if (!pills.length) return;
+    cardEl.insertAdjacentHTML("beforeend", `<div class="bt-card-slot">${pills.join("")}</div>`);
+  }
+
+  async function matchAndRenderOptionACards(items, cardEls) {
+    const CHUNK = 100;
+    for (let start = 0; start < items.length; start += CHUNK) {
+      const subItems = items.slice(start, start + CHUNK);
+      const subCards = cardEls.slice(start, start + CHUNK);
+      const batch = await api("/api/doujin/match", "POST", { items: subItems });
       if (batch && batch.ok && Array.isArray(batch.results)) {
-        batch.results.forEach((r, i) => {
-          const li = cardEls[i];
-          if (!li || !r) return;
-          if (r.status === "purchased") {
-            li.insertAdjacentHTML("beforeend", `<span class="bt-ext-mini-tag owned">✅ 已購</span>`);
-          } else if (r.status === "wishlist") {
-            li.insertAdjacentHTML("beforeend", `<span class="bt-ext-mini-tag wl">🛒 待購</span>`);
-          }
+        batch.results.forEach((r, idx) => {
+          const el = subCards[idx];
+          const it = subItems[idx];
+          if (el && r) renderOptionACardSlot(el, r, Boolean(it && it.is_commercial));
         });
       }
     }
+  }
+
+  function scanUnmatchedMelonListCards() {
+    const candidates = [
+      ...document.querySelectorAll('.item-list li[class*="product_"], .item-list > li, .product-list > li, ul.item-grid > li, div.product-item'),
+    ];
+    const items = [];
+    const cardEls = [];
+    candidates.forEach((el) => {
+      if (el.getAttribute("data-bt-matched") === "1") return;
+      const a = el.querySelector('a[href*="product_id="]');
+      if (!a) return;
+      const pm = String(a.getAttribute("href") || "").match(/product_id=(\d+)/);
+      const pid = pm ? pm[1] : "";
+      if (!pid) return;
+      el.setAttribute("data-bt-matched", "1");
+
+      const title = textOf(el.querySelector(".item-name, .product_title, p.title, .product-name")) || textOf(a);
+      const cirA = el.querySelector('a[href*="circle_id="], .item-circle a, .circle-name a');
+      let melonCircleId = "";
+      let circleName = "";
+      if (cirA) {
+        const cm = String(cirA.getAttribute("href") || "").match(/circle_id=(\d+)/i);
+        if (cm) melonCircleId = cm[1];
+        circleName = cleanCircleName(cirA.getAttribute("title") || textOf(cirA));
+      } else {
+        const cirEl = el.querySelector(".item-circle, .circle-name");
+        if (cirEl) circleName = cleanCircleName(textOf(cirEl));
+      }
+      const isCommercial = Boolean(circleName && isCommercialImprintName(circleName));
+
+      const authExtIds = extractMelonAuthorExtIdsFromCard(el);
+      const authors = [];
+      authExtIds.forEach((ex) => {
+        if (ex.display_label) {
+          ex.display_label.split(/[,、/]+/).forEach((part) => {
+            const s = cleanAuthorName(part);
+            if (s && !authors.includes(s)) authors.push(s);
+          });
+        }
+      });
+      if (!authors.length) {
+        const auEl = el.querySelector(".item-author, .author-name");
+        if (auEl) {
+          textOf(auEl).split(/[,、/]+/).forEach((part) => {
+            const s = cleanAuthorName(part);
+            if (s && !authors.includes(s)) authors.push(s);
+          });
+        }
+      }
+
+      items.push({
+        store: "melonbooks",
+        product_id: pid,
+        title: title || "",
+        circle_name: isCommercial ? "" : circleName,
+        melon_circle_id: isCommercial ? "" : melonCircleId,
+        is_commercial: isCommercial,
+        authors,
+        author_external_ids: authExtIds,
+        url: `https://www.melonbooks.co.jp/detail/detail.php?product_id=${pid}`,
+      });
+      cardEls.push(el);
+    });
+    return { items, cardEls };
+  }
+
+  async function handleListGridPage() {
+    // 排除結帳／購物車等付款表單路徑
+    if (/\/(cart|shopping|order|entry|login)/i.test(location.pathname)) return;
+
+    // 若目前位於哈密瓜繪師專屬頁（text_type=author），同步將繪師頁面外部 ID 綁定至既有人物主檔
+    try {
+      const sp = new URLSearchParams(location.search);
+      if ((sp.get("text_type") || "").toLowerCase() === "author" && sp.get("name")) {
+        const auName = cleanAuthorName(sp.get("name") || "");
+        if (auName) {
+          api("/api/persons/external_ids", "POST", {
+            artist_name: auName,
+            platform: "melonbooks",
+            external_id: "name:" + auName.toLowerCase(),
+            profile_url: location.href.split("#")[0],
+            display_label: auName,
+            auto_create_person: false,
+          });
+        }
+      }
+    } catch (_) {}
+
+    const runScan = async () => {
+      const { items, cardEls } = scanUnmatchedMelonListCards();
+      if (items.length) {
+        await matchAndRenderOptionACards(items, cardEls);
+      }
+    };
+    await runScan();
+
+    // 輕量 300ms 防抖觀察動態載入卡片（不重複查已標記元素）
+    let obsTimer = null;
+    const obs = new MutationObserver(() => {
+      if (obsTimer) clearTimeout(obsTimer);
+      obsTimer = setTimeout(() => { runScan(); }, 300);
+    });
+    obs.observe(document.body, { childList: true, subtree: true });
   }
 
   // ==================== 2.5 社團總覽／搜尋頁 (/products/circle.php) ====================
@@ -1121,4 +1291,5 @@
   else if (p.includes("/products/circle.php")) handleCircleDirectoryPage();
   else if (p.includes("/mypage/history.php") || p.includes("/mypage/dl_history.php")) handleHistoryPage();
   else if (p.includes("/mypage/favorite_circle.php") || p.includes("/mypage/favorite_author.php")) handleFavoritesPage();
+  else handleListGridPage();
 })();

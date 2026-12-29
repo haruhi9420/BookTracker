@@ -11,7 +11,7 @@
  * 2. 右上角「部署」->「管理部署作業」-> 鉛筆編輯 -> 版本選「新版本」->「部署」（原 /exec 網址不變！）。
  */
 
-const GAS_VERSION = "5.0.0";
+const GAS_VERSION = "5.0.2";
 const API_TOKEN = "";
 // （選填）若需啟用 Google Custom Search API 作為最後一層搜尋備援，請填入 API Key 與搜尋引擎 ID（留空即不啟用）
 const GOOGLE_CSE_API_KEY = "";
@@ -54,7 +54,8 @@ const SHEET_CATEGORY_OVERRIDES = "_分類覆寫";
 const SHEET_SERIES_RELATIONS = "_系列關係";
 const SHEET_DECISIONS = "_決策紀錄";
 const SHEET_SOURCE_LINKS = "_來源指紋";
-const SHEET_PERSONS = "_人物主檔";
+const SHEET_PERSONS = "創作人主檔";
+const SHEET_PERSON_EXTERNAL_IDS = "_人物外部ID";
 const SHEET_SETTINGS_BACKUP = "_BookTracker設定備份";
 const SHEET_SYNC_LOG = "_BookTracker同步日誌";
 const SHEET_CLOUD_ROLLBACK = "_BookTracker雲端回滾庫";
@@ -70,7 +71,7 @@ const HIDDEN_SYSTEM_SHEETS_ = {
   "_系列關係": true,
   "_決策紀錄": true,
   "_來源指紋": true,
-  "_人物主檔": true
+  "_人物外部ID": true
 };
 
 function isHiddenSystemSheet_(name) {
@@ -121,6 +122,7 @@ const SERIES_RELATIONS_HEADERS = ["series_key", "series_name", "group_name", "re
 const DECISIONS_HEADERS = ["decision_key", "decision_type", "title_hash", "payload_json", "decided_at"];
 const SOURCE_LINKS_HEADERS = ["record_id", "source_type", "source_key", "source_url", "media_type", "is_tombstone", "merged_from_record_id", "created_at"];
 const PERSONS_HEADERS = ["person_id", "display_name", "roles_json", "aliases_json", "affiliation", "links_json", "note", "updated_at"];
+const PERSON_EXTERNAL_IDS_HEADERS = ["person_id", "platform", "external_id", "profile_url", "display_label", "updated_at"];
 
 const SYNC_LOG_HEADERS = [
   "版本號", "時間", "來源", "op_id", "動作", "分頁", "系統ID", "書名", "變更JSON"
@@ -1317,13 +1319,22 @@ function initStandardSheets_() {
   const s2 = ensureSheet_(ss, SHEET_PURCHASED, PURCHASED_HEADERS, "#14532d");
   const s3 = ensureSheet_(ss, SHEET_TRACKED, TRACKED_HEADERS, "#4c1d95");
   const s4 = ensureSheet_(ss, SHEET_DOUJIN_CIRCLES, DOUJIN_CIRCLES_HEADERS, "#831843");
-  // v5.0.0：正式啟用顯示公開保護分頁「簽名收藏」（_簽名收藏_私密 維持嚴格隱藏鎖定）
+  // v5.0.0 / v5.0.2：正式顯示公開保護分頁「簽名收藏」與「創作人主檔」（自動遷移舊隱藏 _人物主檔）
   const sSigPub = ensureSheet_(ss, SHEET_SIGNATURES_PUBLIC, SIGNATURES_HEADERS, "#92400e");
   try { sSigPub.showSheet(); } catch (_) {}
+  const legacyHiddenPersons = ss.getSheetByName("_人物主檔");
+  if (legacyHiddenPersons && !ss.getSheetByName(SHEET_PERSONS)) {
+    try {
+      legacyHiddenPersons.setName(SHEET_PERSONS);
+      legacyHiddenPersons.showSheet();
+    } catch (_) {}
+  }
+  const sPersonsPub = ensureSheet_(ss, SHEET_PERSONS, PERSONS_HEADERS, "#1d4ed8");
+  try { sPersonsPub.showSheet(); } catch (_) {}
   migrateSheetSchemaIfNeeded_(s1, WISHLIST_HEADERS, true);
   migrateSheetSchemaIfNeeded_(sE, WISHLIST_HEADERS, true);
   migrateSheetSchemaIfNeeded_(s2, PURCHASED_HEADERS, false);
-  // v4.0.0 / v4.14.0 / v5.0.0：同步建立所有隱藏保護系統與擴充備份分頁（含 _簽名收藏_私密）
+  // v4.0.0 / v4.14.0 / v5.0.2：同步建立所有隱藏保護系統與擴充備份分頁（含 _簽名收藏_私密 與 _人物外部ID）
   ensureHiddenSheet_(ss, SHEET_SYNC_LOG, SYNC_LOG_HEADERS);
   ensureHiddenSheet_(ss, SHEET_CLOUD_ROLLBACK, CLOUD_ROLLBACK_HEADERS);
   ensureHiddenSheet_(ss, SHEET_MOBILE_INDEX, MOBILE_INDEX_HEADERS);
@@ -1332,7 +1343,7 @@ function initStandardSheets_() {
   ensureHiddenSheet_(ss, SHEET_SERIES_RELATIONS, SERIES_RELATIONS_HEADERS);
   ensureHiddenSheet_(ss, SHEET_DECISIONS, DECISIONS_HEADERS);
   ensureHiddenSheet_(ss, SHEET_SOURCE_LINKS, SOURCE_LINKS_HEADERS);
-  ensureHiddenSheet_(ss, SHEET_PERSONS, PERSONS_HEADERS);
+  ensureHiddenSheet_(ss, SHEET_PERSON_EXTERNAL_IDS, PERSON_EXTERNAL_IDS_HEADERS);
   // v4.13.0 / v4.14.0：若使用者原本已啟用分頁保護鎖，所有新建公開與隱藏分頁一併自動上鎖
   if (isSheetProtectionEnabled_()) {
     try { setSheetProtection_(true); } catch (_) {}
@@ -3123,7 +3134,8 @@ function setSheetProtection_(enabled) {
   const targetNames = [
     SHEET_WISHLIST, SHEET_EBOOK_WISHLIST, SHEET_PURCHASED, SHEET_TRACKED, SHEET_DOUJIN_CIRCLES,
     SHEET_SIGNATURES_PUBLIC, SHEET_SIGNATURES_PRIVATE,
-    SHEET_CATEGORY_OVERRIDES, SHEET_SERIES_RELATIONS, SHEET_DECISIONS, SHEET_SOURCE_LINKS, SHEET_PERSONS,
+    SHEET_CATEGORY_OVERRIDES, SHEET_SERIES_RELATIONS, SHEET_DECISIONS, SHEET_SOURCE_LINKS,
+    SHEET_PERSONS, SHEET_PERSON_EXTERNAL_IDS,
     SHEET_SETTINGS_BACKUP, SHEET_SYNC_LOG, SHEET_CLOUD_ROLLBACK, SHEET_MOBILE_INDEX
   ];
   const descPrefix = "[BookTracker保護鎖]";
@@ -6163,16 +6175,23 @@ function syncHiddenTable_(tableName, rows) {
     "series_relations": { name: SHEET_SERIES_RELATIONS, headers: SERIES_RELATIONS_HEADERS, hidden: true },
     "decisions": { name: SHEET_DECISIONS, headers: DECISIONS_HEADERS, hidden: true },
     "source_links": { name: SHEET_SOURCE_LINKS, headers: SOURCE_LINKS_HEADERS, hidden: true },
-    "persons": { name: SHEET_PERSONS, headers: PERSONS_HEADERS, hidden: true },
-    "signatures_public": { name: SHEET_SIGNATURES_PUBLIC, headers: SIGNATURES_HEADERS, hidden: false },
+    "persons": { name: SHEET_PERSONS, headers: PERSONS_HEADERS, hidden: false, color: "#1d4ed8", legacyName: "_人物主檔" },
+    "person_external_ids": { name: SHEET_PERSON_EXTERNAL_IDS, headers: PERSON_EXTERNAL_IDS_HEADERS, hidden: true },
+    "signatures_public": { name: SHEET_SIGNATURES_PUBLIC, headers: SIGNATURES_HEADERS, hidden: false, color: "#92400e" },
     "signatures_private": { name: SHEET_SIGNATURES_PRIVATE, headers: SIGNATURES_HEADERS, hidden: true }
   };
   const spec = tableMap[String(tableName || "").trim()];
   if (!spec) throw new Error("不支援的備份分頁：" + tableName);
   const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (spec.legacyName && !ss.getSheetByName(spec.name)) {
+    const legSh = ss.getSheetByName(spec.legacyName);
+    if (legSh) {
+      try { legSh.setName(spec.name); } catch (_) {}
+    }
+  }
   const sh = spec.hidden
     ? ensureHiddenSheet_(ss, spec.name, spec.headers)
-    : ensureSheet_(ss, spec.name, spec.headers, "#92400e");
+    : ensureSheet_(ss, spec.name, spec.headers, spec.color || "#92400e");
   const out = [];
   for (let i = 0; i < rows.length; i++) {
     const obj = rows[i] || {};

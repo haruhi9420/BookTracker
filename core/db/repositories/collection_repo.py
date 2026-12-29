@@ -17,6 +17,7 @@ import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
 from core.db.connection import db_transaction, get_db_path
+from core.db.memory_index import get_memory_index
 from core.db.migrations import ensure_db_migrated
 
 BUILTIN_PERSON_ROLES: Tuple[str, ...] = (
@@ -164,6 +165,7 @@ class CollectionRepository:
                         "INSERT INTO person_aliases (person_id, alias_name, alias_key, alias_kind) VALUES (?, ?, ?, ?)",
                         (pid, aname, ak, akind),
                     )
+        self._invalidate_match_cache()
         return self.get_person(pid) or {
             "person_id": pid,
             "display_name": name,
@@ -185,7 +187,18 @@ class CollectionRepository:
         ).fetchall()
         d["aliases"] = [dict(a) for a in al_rows]
         d["alias_names"] = [str(a["alias_name"]) for a in al_rows]
+        ext_rows = conn.execute(
+            "SELECT id, person_id, platform, external_id, profile_url, display_label, updated_at FROM person_external_ids WHERE person_id = ? ORDER BY platform ASC, id ASC",
+            (d["person_id"],),
+        ).fetchall()
+        d["external_ids"] = [dict(e) for e in ext_rows]
         return d
+
+    def _invalidate_match_cache(self) -> None:
+        try:
+            get_memory_index().invalidate_data_slot(self._resolved(), "collection_match_idx")
+        except Exception:
+            pass
 
     def get_person(self, person_id: str) -> Optional[Dict[str, Any]]:
         pid = str(person_id or "").strip()
@@ -242,10 +255,13 @@ class CollectionRepository:
         db_key = self._resolved()
         with db_transaction(db_key) as conn:
             conn.execute("DELETE FROM person_aliases WHERE person_id = ?", (pid,))
+            conn.execute("DELETE FROM person_external_ids WHERE person_id = ?", (pid,))
             # 保留簽名紀錄上的冗餘 signer_name，僅清空失效之 person_id 外鍵
             conn.execute("UPDATE signature_signers SET person_id = '' WHERE person_id = ?", (pid,))
             cur = conn.execute("DELETE FROM persons WHERE person_id = ?", (pid,))
-            return (cur.rowcount or 0) > 0
+            ok = (cur.rowcount or 0) > 0
+        self._invalidate_match_cache()
+        return ok
 
     def merge_persons(self, keep_id: str, absorb_id: str) -> Dict[str, Any]:
         """合併兩筆確認為同一人的創作人主檔（合併身分、別名、連結、所屬並重指全部簽名關聯）。"""
@@ -274,6 +290,10 @@ class CollectionRepository:
         with db_transaction(db_key) as conn:
             conn.execute(
                 "UPDATE signature_signers SET person_id = ? WHERE person_id = ?",
+                (kid, aid),
+            )
+            conn.execute(
+                "UPDATE person_external_ids SET person_id = ? WHERE person_id = ?",
                 (kid, aid),
             )
             conn.execute("DELETE FROM person_aliases WHERE person_id = ?", (aid,))
@@ -317,6 +337,147 @@ class CollectionRepository:
             "aliases": [],
         })
         return {"ok": True, "source_person": self.get_person(pid), "new_person": new_p}
+
+    # ==================== 🔗 繪師／創作人外部站點 ID 獨立表（person_external_ids，Schema v2） ====================
+
+    def upsert_person_external_id(
+        self,
+        *,
+        person_id: str = "",
+        artist_name: str = "",
+        platform: str,
+        external_id: str,
+        profile_url: str = "",
+        display_label: str = "",
+        auto_create_person: bool = False,
+    ) -> Dict[str, Any]:
+        """建立或更新創作人外部站點 ID（支援 melonbooks / toranoana / pixiv / x / booth / dlsite / other）。"""
+        plat = str(platform or "").strip().lower()
+        eid = str(external_id or "").strip()
+        if not plat or not eid:
+            raise ValueError("platform 與 external_id 不可為空")
+        pid = str(person_id or "").strip()
+        label = str(display_label or artist_name or "").strip()
+        if not pid and label:
+            hits = self.find_persons_by_name(label)
+            if hits:
+                pid = str(hits[0]["person_id"])
+            elif auto_create_person:
+                created = self.upsert_person({"display_name": label, "roles": ["繪師"]})
+                pid = str(created["person_id"])
+        if not pid:
+            raise ValueError("找不到對應的創作人主檔（請先指定 person_id 或開啟 auto_create_person）")
+
+        db_key = self._resolved()
+        now = datetime.now().isoformat(timespec="seconds")
+        with db_transaction(db_key) as conn:
+            conn.execute(
+                """
+                INSERT INTO person_external_ids (person_id, platform, external_id, profile_url, display_label, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(platform, external_id) DO UPDATE SET
+                    person_id = excluded.person_id,
+                    profile_url = CASE WHEN excluded.profile_url != '' THEN excluded.profile_url ELSE person_external_ids.profile_url END,
+                    display_label = CASE WHEN excluded.display_label != '' THEN excluded.display_label ELSE person_external_ids.display_label END,
+                    updated_at = excluded.updated_at
+                """,
+                (pid, plat, eid, str(profile_url or "").strip(), label, now),
+            )
+            row = conn.execute(
+                "SELECT id, person_id, platform, external_id, profile_url, display_label, updated_at FROM person_external_ids WHERE platform = ? AND external_id = ?",
+                (plat, eid),
+            ).fetchone()
+        self._invalidate_match_cache()
+        return dict(row) if row else {
+            "person_id": pid, "platform": plat, "external_id": eid,
+            "profile_url": str(profile_url or "").strip(), "display_label": label, "updated_at": now,
+        }
+
+    def list_person_external_ids(self, person_id: str = "") -> List[Dict[str, Any]]:
+        db_key = self._resolved()
+        pid = str(person_id or "").strip()
+        with db_transaction(db_key) as conn:
+            if pid:
+                rows = conn.execute(
+                    "SELECT id, person_id, platform, external_id, profile_url, display_label, updated_at FROM person_external_ids WHERE person_id = ? ORDER BY platform ASC, id ASC",
+                    (pid,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT id, person_id, platform, external_id, profile_url, display_label, updated_at FROM person_external_ids ORDER BY person_id ASC, platform ASC, id ASC"
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def find_person_by_external_id(self, platform: str, external_id: str) -> Optional[Dict[str, Any]]:
+        plat = str(platform or "").strip().lower()
+        eid = str(external_id or "").strip()
+        if not plat or not eid:
+            return None
+        db_key = self._resolved()
+        with db_transaction(db_key) as conn:
+            row = conn.execute(
+                "SELECT person_id FROM person_external_ids WHERE platform = ? AND external_id = ?",
+                (plat, eid),
+            ).fetchone()
+        if not row:
+            return None
+        return self.get_person(str(row["person_id"]))
+
+    def delete_person_external_id(self, ext_row_id: int) -> bool:
+        db_key = self._resolved()
+        with db_transaction(db_key) as conn:
+            cur = conn.execute("DELETE FROM person_external_ids WHERE id = ?", (int(ext_row_id),))
+            ok = (cur.rowcount or 0) > 0
+        self._invalidate_match_cache()
+        return ok
+
+    def build_fast_match_index(self) -> Dict[str, Any]:
+        """建立 O(1) 記憶體比對索引（供 MemoryIndex 快取，多本列表頁百筆批次查重 < 30ms！）。"""
+        persons = self.list_persons()
+        sigs = self.list_signatures(public_only=False)
+        by_name_k: Dict[str, set[str]] = defaultdict(set)
+        by_ext_id: Dict[str, str] = {}
+        person_keys: Dict[str, set[str]] = {}
+        for p in persons:
+            pid = str(p.get("person_id") or "")
+            if not pid:
+                continue
+            pks = {normalize_person_key(p.get("display_name"))} | {
+                normalize_person_key(a) for a in (p.get("alias_names") or [])
+            }
+            pks.discard("")
+            person_keys[pid] = pks
+            for k in pks:
+                by_name_k[k].add(pid)
+            for ex in (p.get("external_ids") or []):
+                plat = str(ex.get("platform") or "").strip().lower()
+                eid = str(ex.get("external_id") or "").strip()
+                if plat and eid:
+                    by_ext_id[f"{plat}::{eid}"] = pid
+
+        sig_by_pid: Dict[str, List[Dict[str, str]]] = defaultdict(list)
+        sig_by_name_k: Dict[str, List[Dict[str, str]]] = defaultdict(list)
+        for s in sigs:
+            entry = {
+                "signature_id": str(s.get("signature_id") or ""),
+                "item_title": str(s.get("item_title") or ""),
+                "linked_record_id": str(s.get("linked_record_id") or ""),
+            }
+            for sn in (s.get("signers") or []):
+                spid = str(sn.get("person_id") or "").strip()
+                if spid:
+                    sig_by_pid[spid].append(entry)
+                snk = normalize_person_key(sn.get("signer_name"))
+                if snk:
+                    sig_by_name_k[snk].append(entry)
+
+        return {
+            "by_name_k": dict(by_name_k),
+            "by_ext_id": by_ext_id,
+            "person_keys": person_keys,
+            "sig_by_pid": dict(sig_by_pid),
+            "sig_by_name_k": dict(sig_by_name_k),
+        }
 
     # ==================== 🚫 非相同創作者／排除自動匯入名單（儲存於 decisions 表） ====================
 
@@ -736,6 +897,7 @@ class CollectionRepository:
                         (sid, spid, sname, srole),
                     )
         saved = self.get_signature(sid, public_only=False)
+        self._invalidate_match_cache()
         return (saved or {**sig, "signature_id": sid, "visibility": vis}), prev_vis
 
     def _hydrate_sig_row(self, conn: Any, row: Any) -> Dict[str, Any]:
@@ -825,6 +987,7 @@ class CollectionRepository:
         with db_transaction(db_key) as conn:
             conn.execute("DELETE FROM signature_signers WHERE signature_id = ?", (sid,))
             conn.execute("DELETE FROM signatures WHERE signature_id = ?", (sid,))
+        self._invalidate_match_cache()
         return existing
 
     def convert_signed_books_to_signatures(self, sheet_state: Optional[Dict[str, Any]]) -> Dict[str, Any]:

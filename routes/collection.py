@@ -48,6 +48,15 @@ def _get_gas():
     return fn() if callable(fn) else None
 
 
+def _schedule_cloud_sync(reason: str = "") -> None:
+    fn = _ctx().get("schedule_collection_sync")
+    if callable(fn):
+        try:
+            fn(reason=reason)
+        except Exception:
+            pass
+
+
 def _is_public_mode() -> bool:
     return str(request.args.get("public_mode") or "").strip().lower() in ("1", "true", "yes")
 
@@ -163,6 +172,7 @@ def api_upsert_person():
     except ValueError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
     _logger().success("COLLECTION", "collection.person.save", f"已儲存創作人主檔：{saved['display_name']}")
+    _schedule_cloud_sync("person_save")
     return jsonify({"ok": True, "person": saved})
 
 
@@ -199,6 +209,7 @@ def api_delete_person(person_id: str):
         "collection.person.delete",
         f"已刪除創作人主檔：{existing['display_name']}" + ("（並加入自動匯入排除名單）" if ignore_flag else ""),
     )
+    _schedule_cloud_sync("person_delete")
     return jsonify({"ok": True, "deleted_id": person_id, "ignored": ignore_flag, "ignored_names": ignored_names})
 
 
@@ -246,7 +257,55 @@ def api_sync_persons_from_library():
         "collection.person.sync_library",
         f"已完成全書庫創作人匯入整合：新增 {res['created']} 位、補齊 {res['updated']} 位、略過排除名單 {res['skipped_ignored']} 項（共 {res['total_persons']} 位）",
     )
+    if res.get("created") or res.get("updated"):
+        _schedule_cloud_sync("person_sync_library")
     return jsonify(res)
+
+
+@bp.route("/api/persons/external_ids", methods=["GET", "POST"])
+def api_person_external_ids():
+    """查詢或綁定繪師／創作人外部站點 ID（獨立資料表 person_external_ids，同步備份至雲端 _人物外部ID）。"""
+    repo = CollectionRepository()
+    if request.method == "GET":
+        pid = str(request.args.get("person_id") or "").strip()
+        items = repo.list_person_external_ids(person_id=pid)
+        return jsonify({"ok": True, "external_ids": items, "count": len(items)})
+    data = request.get_json(silent=True) or {}
+    items_in = data.get("items") if isinstance(data.get("items"), list) else [data]
+    saved_list = []
+    for it in items_in:
+        if not isinstance(it, dict):
+            continue
+        try:
+            row = repo.upsert_person_external_id(
+                person_id=str(it.get("person_id") or ""),
+                artist_name=str(it.get("artist_name") or it.get("display_label") or ""),
+                platform=str(it.get("platform") or ""),
+                external_id=str(it.get("external_id") or ""),
+                profile_url=str(it.get("profile_url") or ""),
+                display_label=str(it.get("display_label") or it.get("artist_name") or ""),
+                auto_create_person=bool(it.get("auto_create_person", False)),
+            )
+            saved_list.append(row)
+        except ValueError as exc:
+            if len(items_in) == 1:
+                return jsonify({"ok": False, "error": str(exc)}), 400
+    if saved_list:
+        _logger().info(
+            "COLLECTION",
+            "collection.person.ext_id_save",
+            f"已綁定 {len(saved_list)} 筆創作人外部站點 ID",
+        )
+        _schedule_cloud_sync("person_ext_id")
+    return jsonify({"ok": True, "saved": saved_list, "count": len(saved_list)})
+
+
+@bp.route("/api/persons/external_ids/<int:ext_id>", methods=["DELETE"])
+def api_delete_person_external_id(ext_id: int):
+    ok = CollectionRepository().delete_person_external_id(ext_id)
+    if ok:
+        _schedule_cloud_sync("person_ext_id_delete")
+    return jsonify({"ok": True, "deleted": ok, "id": ext_id})
 
 
 @bp.route("/api/persons/ignored", methods=["GET"])
@@ -292,6 +351,7 @@ def api_merge_persons():
         "collection.person.merge",
         f"已合併創作人主檔 → {res['merged_person']['display_name']}（吸收 {res['absorbed_person_id']}）",
     )
+    _schedule_cloud_sync("person_merge")
     return jsonify(res)
 
 
@@ -312,6 +372,7 @@ def api_split_person_alias():
         "collection.person.split",
         f"已將別名拆分為獨立創作人：{res['new_person']['display_name']}",
     )
+    _schedule_cloud_sync("person_split")
     return jsonify(res)
 
 
@@ -385,6 +446,7 @@ def api_upsert_signature():
         "collection.signature.save",
         f"已儲存簽名收藏「{saved['item_title']}」（{vis_lbl}" + (f"・同步搬移 {moved_media} 張實拍圖" if moved_media else "") + "）",
     )
+    _schedule_cloud_sync("signature_save")
     return jsonify({"ok": True, "signature": saved, "moved_media": moved_media})
 
 
@@ -404,6 +466,7 @@ def api_delete_signature(signature_id: str):
         payload={"signature": deleted, "deleted_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")},
     )
     _logger().info("COLLECTION", "collection.signature.delete", f"已刪除簽名收藏：{deleted.get('item_title', '')}")
+    _schedule_cloud_sync("signature_delete")
     return jsonify({"ok": True, "deleted_id": signature_id, "undo_id": undo_id})
 
 
@@ -418,6 +481,8 @@ def api_convert_signed_books():
         "collection.signature.convert_books",
         f"已從既有簽名書轉換建立 {res['created']} 筆簽名收藏（略過已連動 {res['skipped']} 筆）",
     )
+    if res.get("created"):
+        _schedule_cloud_sync("signature_convert")
     return jsonify({"ok": True, **res})
 
 
@@ -459,39 +524,61 @@ def _person_to_sheet_row(p: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-@bp.route("/api/signatures/sync_cloud", methods=["POST"])
-def api_sync_collection_to_cloud():
+def _ext_id_to_sheet_row(e: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "person_id": str(e.get("person_id") or ""),
+        "platform": str(e.get("platform") or ""),
+        "external_id": str(e.get("external_id") or ""),
+        "profile_url": str(e.get("profile_url") or ""),
+        "display_label": str(e.get("display_label") or ""),
+        "updated_at": str(e.get("updated_at") or ""),
+    }
+
+
+def sync_all_collection_tables_to_cloud(gas: Any, logger: Any = None) -> Dict[str, Any]:
     """
-    將人物主檔與簽名收藏依隱私分流同步至 Google 試算表：
-    - 公開簽名 → 公開鎖定分頁「簽名收藏」
-    - 私密簽名 → 隱藏鎖定分頁「_簽名收藏_私密」
-    - 人物主檔 → 隱藏鎖定分頁「_人物主檔」
+    統一同步創作人與簽名四張雲端分頁（規則 #11 擴表首次啟動自動同步與手動同步共用）：
+    - 公開簽名 → 公開鎖定「簽名收藏」
+    - 私密簽名 → 隱藏鎖定「_簽名收藏_私密」
+    - 創作人主檔 → 公開鎖定「創作人主檔」（自動遷移舊隱藏 _人物主檔）
+    - 繪師／創作人外部站點 ID → 隱藏鎖定「_人物外部ID」
     """
-    gas = _get_gas()
-    if gas is None or not gas.is_configured():
-        return jsonify({"ok": False, "error": "尚未設定 Google Apps Script 網址"}), 400
     repo = CollectionRepository()
     pub_sigs = [_sig_to_sheet_row(s) for s in repo.list_signatures(public_only=False, visibility="public")]
     priv_sigs = [_sig_to_sheet_row(s) for s in repo.list_signatures(public_only=False, visibility="private")]
     persons = [_person_to_sheet_row(p) for p in repo.list_persons()]
+    ext_ids = [_ext_id_to_sheet_row(e) for e in repo.list_person_external_ids()]
 
-    try:
-        r_pub = gas.sync_hidden_table("signatures_public", pub_sigs)
-        r_priv = gas.sync_hidden_table("signatures_private", priv_sigs)
-        r_per = gas.sync_hidden_table("persons", persons)
-    except Exception as exc:
-        _logger().error("COLLECTION", "collection.sync_cloud.fail", f"創作人與簽名分流同步試算表失敗：{exc}")
-        return jsonify({"ok": False, "error": str(exc)}), 400
+    r_pub = gas.sync_hidden_table("signatures_public", pub_sigs)
+    r_priv = gas.sync_hidden_table("signatures_private", priv_sigs)
+    r_per = gas.sync_hidden_table("persons", persons)
+    r_ext = gas.sync_hidden_table("person_external_ids", ext_ids)
 
-    _logger().success(
-        "COLLECTION",
-        "collection.sync_cloud.done",
-        f"已完成雲端分流同步：公開簽名 {len(pub_sigs)} 筆（簽名收藏）、私密簽名 {len(priv_sigs)} 筆（_簽名收藏_私密 隱藏鎖定）、創作人 {len(persons)} 位（_人物主檔）",
-    )
-    return jsonify({
+    if logger is not None:
+        logger.success(
+            "COLLECTION",
+            "collection.sync_cloud.done",
+            f"已完成雲端分流同步：創作人 {len(persons)} 位（創作人主檔）、外部 ID {len(ext_ids)} 筆（_人物外部ID）、公開簽名 {len(pub_sigs)} 筆（簽名收藏）、私密簽名 {len(priv_sigs)} 筆（_簽名收藏_私密）",
+        )
+    return {
         "ok": True,
         "public_synced": len(pub_sigs),
         "private_synced": len(priv_sigs),
         "persons_synced": len(persons),
-        "results": {"public": r_pub, "private": r_priv, "persons": r_per},
-    })
+        "external_ids_synced": len(ext_ids),
+        "results": {"public": r_pub, "private": r_priv, "persons": r_per, "external_ids": r_ext},
+    }
+
+
+@bp.route("/api/signatures/sync_cloud", methods=["POST"])
+def api_sync_collection_to_cloud():
+    """將創作人總表、外部 ID 表與公開／私密簽名分流同步至 Google 試算表。"""
+    gas = _get_gas()
+    if gas is None or not gas.is_configured():
+        return jsonify({"ok": False, "error": "尚未設定 Google Apps Script 網址"}), 400
+    try:
+        res = sync_all_collection_tables_to_cloud(gas, logger=_logger())
+    except Exception as exc:
+        _logger().error("COLLECTION", "collection.sync_cloud.fail", f"創作人與簽名分流同步試算表失敗：{exc}")
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    return jsonify(res)

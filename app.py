@@ -49,7 +49,12 @@ from core.analytics import (
 from core.barcode_scanner import HardwareBarcodeScanner, extract_barcode_digits
 from core.calendar_ics import build_books_ics
 from core.config import export_portable_rules, get_sanitized_config, load_config, save_config
-from core.cover_resolver import resolve_missing_covers
+from core.cover_resolver import (
+    check_tw_cover_upgrade,
+    evaluate_jp_monitor_schedule,
+    is_jp_cover_url,
+    resolve_missing_covers,
+)
 from core.cover_vault import (
     _build_cover_request_headers,
     cover_key_for_book,
@@ -66,6 +71,7 @@ from core.cover_vault import (
     save_cover_from_url_or_page,
 )
 from core.db.memory_index import get_memory_index
+from core.db.migrations import CURRENT_SCHEMA_VERSION
 from core.doujin import (
     _collect_sheet_doujin_index,
     build_creator_circle_index,
@@ -143,10 +149,10 @@ from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible, is_gas_
 from core.tray import start_system_tray
 from routes import register_blueprints
 
-APP_VERSION = "5.0.1"
+APP_VERSION = "5.0.2"
 # 嚴格所需最新雲端 GAS 版號（獨立於 APP_VERSION：僅在 gas/Code.gs 實際有改動時才進版；
 # 兩端各自維持最新代號即可安全放行，不強迫未改 Code.gs 時也要同版號重貼！）
-REQUIRED_GAS_VERSION = "5.0.0"
+REQUIRED_GAS_VERSION = "5.0.2"
 
 # 背景長任務狀態（例如批量補齊舊書資訊）
 JOBS: Dict[str, Dict[str, Any]] = {}
@@ -178,6 +184,53 @@ def create_app() -> Flask:
         expected_gas_version=REQUIRED_GAS_VERSION,
     )
     job_manager = get_job_manager()
+
+    # ==================== 規則 #11：擴表／新分頁啟動自動同步 ＋ 防抖背景雲端同步 ====================
+    _col_sync_lock = threading.Lock()
+    _col_sync_timer: List[Any] = [None]
+
+    def _run_collection_cloud_sync_now(reason: str = "auto", mark_schema: bool = False) -> Dict[str, Any]:
+        gas = get_gas()
+        if not gas.is_configured():
+            return {"ok": False, "skipped": True, "reason": "not_configured"}
+        known_ver = _get_known_cloud_gas_version(live_probe=True)
+        if not is_gas_version_exact_match(known_ver, REQUIRED_GAS_VERSION):
+            return {"ok": False, "skipped": True, "reason": "gas_version_mismatch", "cloud_version": known_ver}
+        try:
+            from core.db.repositories.collection_repo import CollectionRepository as _CRepoBoot
+            from routes.collection import sync_all_collection_tables_to_cloud
+            if mark_schema:
+                st_cur = storage.get_kv("sheet_state") or {}
+                cfg_now = load_config()
+                _CRepoBoot().auto_sync_persons_from_library(st_cur, cfg_now.get("doujin_circles") or [])
+            res = sync_all_collection_tables_to_cloud(gas, logger=logger)
+            if mark_schema or res.get("ok"):
+                storage.set_kv("collection_cloud_synced_schema_v", CURRENT_SCHEMA_VERSION)
+            return res
+        except Exception as exc:
+            logger.warn("COLLECTION", "collection.auto_sync.warn", f"創作人與簽名背景自動同步暫緩（{reason}）：{exc}")
+            return {"ok": False, "error": str(exc)}
+
+    def _schedule_collection_cloud_sync(reason: str = "mutation", delay_sec: float = 8.0) -> None:
+        with _col_sync_lock:
+            old_t = _col_sync_timer[0]
+            if old_t is not None:
+                try:
+                    old_t.cancel()
+                except Exception:
+                    pass
+            t = threading.Timer(max(0.5, float(delay_sec)), lambda: _run_collection_cloud_sync_now(reason=reason, mark_schema=False))
+            t.daemon = True
+            _col_sync_timer[0] = t
+            t.start()
+
+    def run_startup_schema_cloud_sync(force: bool = False) -> Dict[str, Any]:
+        """規則 #11：凡經核准擴充資料表／新雲端分頁，第一次重啟程式後自動寫入雲端備份，免手動點按。"""
+        synced_v = int(storage.get_kv("collection_cloud_synced_schema_v") or 0)
+        if not force and synced_v >= CURRENT_SCHEMA_VERSION:
+            return {"ok": True, "skipped": True, "reason": "already_synced_current_schema", "schema_version": synced_v}
+        return _run_collection_cloud_sync_now(reason="startup_schema_upgrade", mark_schema=True)
+
     register_blueprints(
         app,
         {
@@ -187,6 +240,7 @@ def create_app() -> Flask:
             "sync_engine": sync_engine,
             "job_manager": job_manager,
             "get_logs_dir": lambda: get_logs_dir(),
+            "schedule_collection_sync": _schedule_collection_cloud_sync,
         },
     )
 
@@ -706,6 +760,11 @@ def create_app() -> Flask:
                                 "isbn": item.isbn or isbn,
                                 "title": title,
                                 "cover_url": item.image_url,
+                                "is_jp_cover": bool(item.cover_is_jp or is_jp_cover_url(item.image_url)),
+                                "prod_url": prod_url,
+                                "store": str(r.get("書店來源") or ""),
+                                "publisher": str(r.get("出版社") or ""),
+                                "publish_date": str(r.get("出版日") or ""),
                             }
 
                     meta_entry = None
@@ -799,6 +858,31 @@ def create_app() -> Flask:
                     pending_cloud_covs.clear()
                 except Exception:
                     pass
+            # 若本輪有新存下日文版臨時封面，自動納入 jp_cover_watchlist 持續背景監測換台版！
+            jp_newly_saved = [x for x in cover_url_updates if x.get("is_jp_cover")]
+            if jp_newly_saved:
+                try:
+                    wl_now = dict(storage.get_kv("jp_cover_watchlist") or {})
+                    now_s = datetime.now().isoformat(timespec="seconds")
+                    for ent_jp in jp_newly_saved:
+                        k_jp = str(ent_jp.get("cover_key") or "")
+                        if k_jp and k_jp not in wl_now:
+                            wl_now[k_jp] = {
+                                "cover_key": k_jp,
+                                "title": str(ent_jp.get("title") or ""),
+                                "isbn": str(ent_jp.get("isbn") or ""),
+                                "url": str(ent_jp.get("prod_url") or ""),
+                                "store": str(ent_jp.get("store") or ""),
+                                "publisher": str(ent_jp.get("publisher") or ""),
+                                "publish_date": str(ent_jp.get("publish_date") or ""),
+                                "jp_url": str(ent_jp.get("cover_url") or ""),
+                                "first_seen_at": now_s,
+                                "last_checked_at": now_s,
+                                "retired": False,
+                            }
+                    storage.set_kv("jp_cover_watchlist", wl_now)
+                except Exception:
+                    pass
             if covers_saved > 0 or meta_updated > 0:
                 _bump_local_data_seq()
 
@@ -833,11 +917,235 @@ def create_app() -> Flask:
                 f"處理 {processed_cnt} 本（新存永久封面 {covers_saved} 張・補齊欄位 {meta_updated} 本・"
                 f"已自動跳過同人本 {skipped_doujin} 本／手動鎖定封面 {skipped_custom} 本・尚餘 {res['remaining']} 本）",
             )
+            # 同步順道執行一輪「日文版→台版封面」自動背景巡檢（不阻塞主流程）
+            if not stopped:
+                try:
+                    run_jp_cover_upgrade_patrol(force_all=False, max_checks=20)
+                except Exception:
+                    pass
             return res
         finally:
             with drip_lock:
                 drip_status["running"] = False
                 drip_status["stop_requested"] = False
+
+    # ==================== v5.0.2：全書店／全出版社日文封面自動監測換台版（含回溯書架＋滿 210 天停止巡檢） ====================
+    jp_patrol_lock = threading.Lock()
+
+    def _sync_jp_cover_watchlist() -> Dict[str, Dict[str, Any]]:
+        """自動回溯現有書架（cover_source_urls）與每日新書（latest_fetch），將所有日文版封面納入監測清單（排除手動鎖定封面）。"""
+        wl: Dict[str, Dict[str, Any]] = dict(storage.get_kv("jp_cover_watchlist") or {})
+        custom_keys = set(storage.get_kv("custom_cover_keys") or [])
+        src_urls: Dict[str, str] = dict(storage.get_kv("cover_source_urls") or {})
+        state_cur = storage.get_kv("sheet_state") or {}
+        now_iso = datetime.now().isoformat(timespec="seconds")
+        dirty = False
+
+        # 移除已被使用者手動上傳／覆蓋鎖定的封面
+        for ck in list(wl.keys()):
+            if ck in custom_keys:
+                wl.pop(ck, None)
+                dirty = True
+
+        # 建立 ckey -> 書目中繼資料對照表（來自書庫三表）
+        row_by_ck: Dict[str, Dict[str, Any]] = {}
+        for field in ("purchased", "wishlist", "ebook_wishlist"):
+            for r in (state_cur.get(field) or []):
+                if not isinstance(r, dict) or _is_doujin_row_for_cover(r):
+                    continue
+                t = str(r.get("書名") or "").strip()
+                if not t:
+                    continue
+                rec_id = str(r.get("系統ID") or "").strip()
+                bk = str(r.get("辨識鍵") or t).strip()
+                isbn = normalize_isbn(str(r.get("ISBN") or ""))
+                ck = cover_key_for_book(isbn=isbn, book_key=bk, record_id=rec_id, title=t)
+                if ck:
+                    row_by_ck[ck] = {
+                        "cover_key": ck,
+                        "record_id": rec_id,
+                        "book_key": bk,
+                        "title": t,
+                        "isbn": isbn,
+                        "url": str(r.get("連結") or "").strip(),
+                        "store": str(r.get("書店來源") or "").strip(),
+                        "publisher": str(r.get("出版社") or "").strip(),
+                        "publish_date": str(r.get("出版日") or "").strip(),
+                    }
+
+        # 1. 回溯書架既有封面：凡 cover_source_urls 指向 AniList / openBD 等日文圖源者自動納入監測！
+        for ck, u in src_urls.items():
+            if ck in custom_keys or not is_jp_cover_url(str(u or "")):
+                continue
+            if ck in wl:
+                continue
+            meta = row_by_ck.get(ck)
+            if not meta:
+                continue
+            wl[ck] = {
+                **meta,
+                "jp_url": str(u),
+                "first_seen_at": now_iso,
+                "last_checked_at": "",
+                "retired": False,
+            }
+            dirty = True
+
+        # 2. 掃描最新抓書清單（latest_fetch）：凡使用日文版封面者納入監測
+        lf = storage.get_kv("latest_fetch") or {}
+        for b in (lf.get("books") or []):
+            if not isinstance(b, dict):
+                continue
+            img_u = str(b.get("image_url") or "")
+            if not (b.get("cover_is_jp") or is_jp_cover_url(img_u)):
+                continue
+            t = str(b.get("title") or "").strip()
+            isbn = normalize_isbn(str(b.get("isbn") or ""))
+            bk = str(b.get("book_key") or t).strip()
+            ck = cover_key_for_book(isbn=isbn, book_key=bk, title=t)
+            if not ck or ck in custom_keys or ck in wl:
+                continue
+            wl[ck] = {
+                "cover_key": ck,
+                "record_id": "",
+                "book_key": bk,
+                "title": t,
+                "isbn": isbn,
+                "url": str(b.get("url") or "").strip(),
+                "store": str(b.get("store") or "").strip(),
+                "publisher": str(b.get("publisher") or "").strip(),
+                "publish_date": str(b.get("publish_date") or "").strip(),
+                "original_name": str(b.get("original_name") or "").strip(),
+                "jp_url": img_u,
+                "first_seen_at": now_iso,
+                "last_checked_at": "",
+                "retired": False,
+            }
+            dirty = True
+
+        if dirty:
+            storage.set_kv("jp_cover_watchlist", wl)
+        return wl
+
+    def run_jp_cover_upgrade_patrol(force_all: bool = False, max_checks: int = 25) -> Dict[str, Any]:
+        """
+        v5.0.2 全自動背景日文版→台版封面升級巡檢：
+        - 0–180 天每 24h 檢查一次、180–210 天每 7 天低頻檢查、滿 210 天自動停止巡檢（retired=True）
+        - 找到真實台版封面時自動覆寫本機圖庫、更新 latest_fetch 與手機雲端索引並寫入 MEDIA LOG
+        """
+        if not jp_patrol_lock.acquire(blocking=False):
+            return {"ok": True, "busy": True}
+        try:
+            wl = _sync_jp_cover_watchlist()
+            custom_keys = set(storage.get_kv("custom_cover_keys") or [])
+            cfg = load_config()
+            scrapers = load_external_scrapers(cfg.get("enabled_scrapers"))
+            now_dt = datetime.now()
+            now_iso = now_dt.isoformat(timespec="seconds")
+
+            checked = 0
+            upgraded = 0
+            retired = 0
+            dirty = False
+            cloud_pushes: List[Dict[str, Any]] = []
+            upgraded_map: Dict[str, str] = {}
+
+            for ck, entry in list(wl.items()):
+                if not isinstance(entry, dict) or entry.get("retired"):
+                    continue
+                if ck in custom_keys:
+                    wl.pop(ck, None)
+                    dirty = True
+                    continue
+                sched = evaluate_jp_monitor_schedule(
+                    str(entry.get("first_seen_at") or now_iso),
+                    str(entry.get("last_checked_at") or ""),
+                    now=now_dt,
+                )
+                if sched == "retire":
+                    entry["retired"] = True
+                    entry["retired_at"] = now_iso
+                    retired += 1
+                    dirty = True
+                    logger.info(
+                        "MEDIA",
+                        "media.cover.jp_monitor_retired",
+                        f"已滿 210 天仍無台版封面，自動停止監測：{entry.get('title') or ck}",
+                    )
+                    continue
+                if not force_all and sched != "check":
+                    continue
+                if checked >= max_checks:
+                    break
+                checked += 1
+                tw_url, tw_src = check_tw_cover_upgrade(entry, scrapers)
+                if tw_url:
+                    # 覆寫本機永久圖庫（若有本機檔或屬書庫書）
+                    if resolve_local_cover_path(ck) or entry.get("record_id"):
+                        save_cover_from_url(tw_url, ck, overwrite=True)
+                    src_urls = dict(storage.get_kv("cover_source_urls") or {})
+                    src_urls[ck] = tw_url
+                    storage.set_kv("cover_source_urls", src_urls)
+                    cloud_pushes.append({
+                        "cover_key": ck,
+                        "record_id": str(entry.get("record_id") or ""),
+                        "book_key": str(entry.get("book_key") or ""),
+                        "isbn": str(entry.get("isbn") or ""),
+                        "title": str(entry.get("title") or ""),
+                        "cover_url": tw_url,
+                    })
+                    upgraded_map[ck] = tw_url
+                    wl.pop(ck, None)
+                    upgraded += 1
+                    dirty = True
+                    logger.success(
+                        "MEDIA",
+                        "media.cover.jp_upgraded_to_tw",
+                        f"🖼️ 已自動將《{entry.get('title') or ck}》由日文版封面升級為台版封面（來源：{tw_src}）",
+                    )
+                else:
+                    entry["last_checked_at"] = now_iso
+                    dirty = True
+
+            if dirty:
+                storage.set_kv("jp_cover_watchlist", wl)
+
+            # 同步更新 latest_fetch 內的封面網址
+            if upgraded_map:
+                lf = storage.get_kv("latest_fetch") or {}
+                if isinstance(lf, dict) and isinstance(lf.get("books"), list):
+                    lf_changed = False
+                    for b in lf["books"]:
+                        if not isinstance(b, dict):
+                            continue
+                        t = str(b.get("title") or "").strip()
+                        isbn = normalize_isbn(str(b.get("isbn") or ""))
+                        bk = str(b.get("book_key") or t).strip()
+                        bck = cover_key_for_book(isbn=isbn, book_key=bk, title=t)
+                        if bck in upgraded_map:
+                            b["image_url"] = upgraded_map[bck]
+                            b["cover_is_jp"] = False
+                            lf_changed = True
+                    if lf_changed:
+                        storage.set_kv("latest_fetch", lf)
+                try:
+                    _record_and_push_cover_urls(cloud_pushes, async_push=True)
+                    _bump_local_data_seq()
+                except Exception:
+                    pass
+
+            active_cnt = sum(1 for v in wl.values() if isinstance(v, dict) and not v.get("retired"))
+            retired_cnt = sum(1 for v in wl.values() if isinstance(v, dict) and v.get("retired"))
+            return {
+                "ok": True,
+                "checked": checked,
+                "upgraded": upgraded,
+                "retired_now": retired,
+                "active_count": active_cnt,
+                "retired_count": retired_cnt,
+            }
+        finally:
+            jp_patrol_lock.release()
 
     last_rev_check_ts = [0.0]
     rev_check_lock = threading.Lock()
@@ -3258,7 +3566,10 @@ def create_app() -> Flask:
             # v5.0.1（方案 B）：同步試算表後自動將新出現的作者／繪師／社團作者增量整合至創作人樞紐（嚴格跳過排除名單）
             try:
                 from core.db.repositories.collection_repo import CollectionRepository as _CRepo
-                _CRepo().auto_sync_persons_from_library(state, cfg_cur.get("doujin_circles") or [])
+                sync_res_p = _CRepo().auto_sync_persons_from_library(state, cfg_cur.get("doujin_circles") or [])
+                synced_v_now = int(storage.get_kv("collection_cloud_synced_schema_v") or 0)
+                if synced_v_now < CURRENT_SCHEMA_VERSION or (sync_res_p.get("created") or sync_res_p.get("updated")):
+                    _schedule_collection_cloud_sync("sheet_state_sync", delay_sec=5.0)
             except Exception:
                 pass
             # 若設定了額外分頁歸類，同步背景抓取動態額外分頁內容
@@ -3525,7 +3836,10 @@ def create_app() -> Flask:
             # v5.0.1（方案 B）：同步試算表後自動將新出現的作者／繪師／社團作者增量整合至創作人樞紐（嚴格跳過排除名單）
             try:
                 from core.db.repositories.collection_repo import CollectionRepository as _CRepo
-                _CRepo().auto_sync_persons_from_library(state, cfg_cur.get("doujin_circles") or [])
+                sync_res_p = _CRepo().auto_sync_persons_from_library(state, cfg_cur.get("doujin_circles") or [])
+                synced_v_now = int(storage.get_kv("collection_cloud_synced_schema_v") or 0)
+                if synced_v_now < CURRENT_SCHEMA_VERSION or (sync_res_p.get("created") or sync_res_p.get("updated")):
+                    _schedule_collection_cloud_sync("sheet_state_sync", delay_sec=5.0)
             except Exception:
                 pass
             # 若設定了額外分頁歸類，同步背景抓取動態額外分頁內容
@@ -7653,7 +7967,24 @@ def create_app() -> Flask:
     @app.route("/api/covers/stats", methods=["GET"])
     def api_cover_vault_stats():
         sched = storage.get_kv("orphan_cover_schedule") or {}
-        return jsonify({"ok": True, "vault": get_vault_stats(sched)})
+        wl = _sync_jp_cover_watchlist()
+        active_jp = sum(1 for v in wl.values() if isinstance(v, dict) and not v.get("retired"))
+        retired_jp = sum(1 for v in wl.values() if isinstance(v, dict) and v.get("retired"))
+        return jsonify({
+            "ok": True,
+            "vault": get_vault_stats(sched),
+            "jp_monitor": {"active_count": active_jp, "retired_count": retired_jp},
+        })
+
+    @app.route("/api/covers/jp_monitor/run", methods=["POST"])
+    def api_jp_cover_monitor_run():
+        """手動或排程觸發一次日文版→台版封面自動升級巡檢（滿 210 天自動停止巡檢）。"""
+        data = request.get_json(silent=True) or {}
+        res = run_jp_cover_upgrade_patrol(
+            force_all=bool(data.get("force_all", False)),
+            max_checks=max(1, min(int(data.get("max_checks") or 25), 100)),
+        )
+        return jsonify(res)
 
     @app.route("/api/covers/orphans", methods=["GET"])
     def api_cover_orphans():
@@ -8969,24 +9300,45 @@ def create_app() -> Flask:
 
     @app.route("/api/doujin/match", methods=["POST"])
     def api_doujin_match():
-        """供 Chrome/Edge 本機擴充套件在哈密瓜／虎之穴頁面即時查詢（v4.14.0 走 MemoryIndex 常駐快取，毫秒回應）。"""
+        """供 Chrome/Edge 本機擴充套件在哈密瓜／虎之穴頁面即時查詢（v5.0.2 走雙層 MemoryIndex 常駐快取，支援單批 150 本 < 30ms！）。"""
         data = request.get_json(force=True) or {}
         cfg = load_config()
         state = storage.get_kv("sheet_state") or {}
         circles = cfg.get("doujin_circles") or []
         d_settings = cfg.get("doujin_settings") or {}
-        sheet_idx = get_memory_index().get_doujin_sheet_index(
+        mem = get_memory_index()
+        sheet_idx = mem.get_doujin_sheet_index(
             storage._resolved_key,
             state,
             _collect_sheet_doujin_index,
         )
+        from core.db.repositories.collection_repo import CollectionRepository as _CRepoM
+        col_idx = mem.get_data_slot(
+            storage._resolved_key,
+            "collection_match_idx",
+            lambda: _CRepoM().build_fast_match_index(),
+        )
         if isinstance(data.get("items"), list):
             results = [
-                match_doujin_item(it, state, circles, d_settings, precomputed_index=sheet_idx)
-                for it in data["items"][:80]
+                match_doujin_item(
+                    it,
+                    state,
+                    circles,
+                    d_settings,
+                    precomputed_index=sheet_idx,
+                    precomputed_collection_index=col_idx,
+                )
+                for it in data["items"][:150]
             ]
             return jsonify({"ok": True, "results": results})
-        res = match_doujin_item(data, state, circles, d_settings, precomputed_index=sheet_idx)
+        res = match_doujin_item(
+            data,
+            state,
+            circles,
+            d_settings,
+            precomputed_index=sheet_idx,
+            precomputed_collection_index=col_idx,
+        )
         return jsonify(res)
 
     @app.route("/api/doujin/works/ingest", methods=["POST"])
@@ -13059,6 +13411,8 @@ loadQ();
 
     app.run_fetch_books = run_fetch_books  # type: ignore[attr-defined]
     app.run_daily_drip_backfill = run_daily_drip_backfill  # type: ignore[attr-defined]
+    app.run_jp_cover_upgrade_patrol = run_jp_cover_upgrade_patrol  # type: ignore[attr-defined]
+    app.run_startup_schema_cloud_sync = run_startup_schema_cloud_sync  # type: ignore[attr-defined]
     app.run_orphan_cover_reconcile = run_orphan_cover_reconcile  # type: ignore[attr-defined]
     app.sync_engine = sync_engine  # type: ignore[attr-defined]
     app.flush_doujin_circles_sync = _flush_pending_doujin_circles_sync  # type: ignore[attr-defined]
@@ -13117,6 +13471,10 @@ def main() -> None:
     threading.Timer(6.0, lambda: app.check_release_countdown(False)).start()  # type: ignore[attr-defined]
     # v4.1.0：開程式 18 秒後自動檢查今日是否尚未跑過每日滴灌，若尚未執行便依設定本數於背景自動補一批（一天最多 1 次）
     threading.Timer(18.0, lambda: app.run_daily_drip_backfill(False)).start()  # type: ignore[attr-defined]
+    # v5.0.2（規則 #11）：開程式 20 秒後檢查是否完成本版擴表首次自動雲端同步（創作人主檔／_人物外部ID／簽名收藏）
+    threading.Timer(20.0, lambda: app.run_startup_schema_cloud_sync(False)).start()  # type: ignore[attr-defined]
+    # v5.0.2：開程式 22 秒後自動執行日文版→台版封面背景巡檢（涵蓋書架既有日文封面，滿 210 天自動停止）
+    threading.Timer(22.0, lambda: app.run_jp_cover_upgrade_patrol(False, 25)).start()  # type: ignore[attr-defined]
     # v4.2.0：開程式 25 秒後自動檢查孤兒封面 48 小時刪除排程（安全防呆：空書單絕不刪除）
     threading.Timer(25.0, lambda: app.run_orphan_cover_reconcile(force=True)).start()  # type: ignore[attr-defined]
 

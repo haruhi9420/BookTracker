@@ -9,7 +9,7 @@ from typing import Optional, Set
 
 from core.db.connection import backup_db_file, db_transaction, get_db_path
 
-CURRENT_SCHEMA_VERSION = 1
+CURRENT_SCHEMA_VERSION = 2
 
 _MIGRATED_PATHS: Set[str] = set()
 _MIGRATION_LOCK = threading.Lock()
@@ -197,6 +197,22 @@ CREATE TABLE IF NOT EXISTS undo_snapshots (
 CREATE INDEX IF NOT EXISTS idx_undo_created ON undo_snapshots(created_at);
 """
 
+_V2_DDL = """
+CREATE TABLE IF NOT EXISTS person_external_ids (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    person_id TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    profile_url TEXT DEFAULT '',
+    display_label TEXT DEFAULT '',
+    updated_at TEXT NOT NULL,
+    UNIQUE(platform, external_id),
+    FOREIGN KEY (person_id) REFERENCES persons(person_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_person_ext_pid ON person_external_ids(person_id);
+CREATE INDEX IF NOT EXISTS idx_person_ext_plat ON person_external_ids(platform, external_id);
+"""
+
 
 def get_schema_version(db_path: Optional[str] = None) -> int:
     with db_transaction(db_path) as conn:
@@ -226,10 +242,17 @@ def ensure_db_migrated(db_path: Optional[str] = None, force: bool = False) -> in
             with db_transaction(resolved) as conn:
                 conn.executescript(_V1_DDL)
                 now = datetime.now().isoformat(timespec="seconds")
-                conn.execute(
-                    "INSERT OR REPLACE INTO schema_migrations (version, name, applied_at, backup_path) VALUES (?, ?, ?, ?)",
-                    (CURRENT_SCHEMA_VERSION, "v414_init_normalized_tables", now, bak_path),
-                )
+                if cur_ver < 1:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO schema_migrations (version, name, applied_at, backup_path) VALUES (?, ?, ?, ?)",
+                        (1, "v414_init_normalized_tables", now, bak_path),
+                    )
+                if cur_ver < 2:
+                    conn.executescript(_V2_DDL)
+                    conn.execute(
+                        "INSERT OR REPLACE INTO schema_migrations (version, name, applied_at, backup_path) VALUES (?, ?, ?, ?)",
+                        (2, "v502_add_person_external_ids", now, bak_path),
+                    )
         _MIGRATED_PATHS.add(resolved)
         return CURRENT_SCHEMA_VERSION
 

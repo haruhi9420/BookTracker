@@ -30,11 +30,28 @@ def _to_int_price(val: Any) -> Optional[int]:
 
 
 def is_placeholder_cover(url: str) -> bool:
-    """判斷封面圖片是否為空白、限制級遮罩圖或無效佔位圖。"""
+    """判斷封面圖片是否為空白、限制級遮罩圖或各書店／出版社無效佔位圖。"""
     u = (url or "").strip().lower()
     if not u:
         return True
-    return any(tok in u for tok in ("restricted.jpg", "restricted.png", "noimg", "no_image", "default_cover"))
+    return any(
+        tok in u
+        for tok in (
+            "restricted.jpg",
+            "restricted.png",
+            "noimg",
+            "noimage",
+            "no_image",
+            "default_cover",
+            "adult-mask",
+            "now_printing",
+            "coming_soon",
+            "comingsoon",
+            "not_available",
+            "placeholder",
+            "blank.gif",
+        )
+    )
 
 
 @dataclass
@@ -291,8 +308,8 @@ def deduplicate_books(
                     best.genre_tags.append(gt)
             if other.from_discord and best.store == "博客來":
                 best.from_discord = True
-            # 若主筆封面為空白或 restricted.jpg，自動改採其他書店的真實封面
-            if is_placeholder_cover(best.image_url) and not is_placeholder_cover(other.image_url):
+            # 若主筆封面為空白／佔位圖，或主筆為日文版臨時封面而其他書店已有真實台版封面，優先升級為台版封面！
+            if (is_placeholder_cover(best.image_url) or (best.cover_is_jp and not other.cover_is_jp)) and not is_placeholder_cover(other.image_url):
                 best.image_url = other.image_url
                 best.cover_is_jp = other.cover_is_jp
             # 若主筆定價等於優惠價（例如單靠折扣價推估）而其他書店有更精準的原定價

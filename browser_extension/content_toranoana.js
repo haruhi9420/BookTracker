@@ -439,18 +439,7 @@
     if (h1) h1.insertAdjacentElement("afterend", banner);
 
     if (works.length) {
-      const batch = await api("/api/doujin/match", "POST", { items: works.slice(0, 60) });
-      if (batch && batch.ok && Array.isArray(batch.results)) {
-        batch.results.forEach((r, i) => {
-          const li = cardEls[i];
-          if (!li || !r) return;
-          if (r.status === "purchased") {
-            li.insertAdjacentHTML("beforeend", `<span class="bt-ext-mini-tag owned">✅ 已購</span>`);
-          } else if (r.status === "wishlist") {
-            li.insertAdjacentHTML("beforeend", `<span class="bt-ext-mini-tag wl">🛒 待購</span>`);
-          }
-        });
-      }
+      await matchAndRenderToraOptionACards(works, cardEls);
     }
   }
 
@@ -731,8 +720,161 @@
     return true;
   });
 
+  // ==================== 2.5 v5.0.2 方案 A：虎之穴多本列表頁／繪師頁批次小字標記 ====================
+  function extractToraAuthorExtIdsFromCard(cardEl) {
+    const out = [];
+    const seen = new Set();
+    cardEl.querySelectorAll('a[name="product-list-actor"], a[href*="/cot/author/"], a[href*="/author/"]').forEach((a) => {
+      const href = String(a.getAttribute("href") || "");
+      const label = cleanAuthorName(a.getAttribute("title") || textOf(a));
+      let extId = "";
+      const mId = href.match(/\/author\/([^/?#]+)/i);
+      if (mId) extId = "id:" + decodeURIComponent(mId[1]);
+      else if (label) extId = "name:" + label.toLowerCase();
+      if (extId && !seen.has(extId)) {
+        seen.add(extId);
+        out.push({ platform: "toranoana", external_id: extId, display_label: label, profile_url: a.href || "" });
+      }
+    });
+    return out;
+  }
+
+  function renderOptionAToraCardSlot(cardEl, r, isCommercial) {
+    if (!cardEl || !r) return;
+    const oldSlot = cardEl.querySelector(":scope > .bt-card-slot");
+    if (oldSlot) oldSlot.remove();
+
+    const pills = [];
+    const aCnt = Number(r.artist_owned_count || 0);
+    const aSig = Number(r.artist_signed_count || 0);
+    const cCnt = isCommercial ? 0 : Number(r.circle_owned_count || 0);
+    const cSig = isCommercial ? 0 : Number(r.circle_signed_count || 0);
+    const aTitles = (r.artist_sample_titles || []).slice(0, 5);
+    const cTitles = (r.circle_sample_titles || []).slice(0, 5);
+
+    if (r.status === "purchased") {
+      pills.push(`<span class="bt-c-pill owned" title="書庫已購買本書">✅ 已購</span>`);
+    } else if (r.status === "wishlist") {
+      pills.push(`<span class="bt-c-pill wl" title="本書已在待購清單">🛒 待購</span>`);
+    }
+    if (aCnt > 0 || aSig > 0) {
+      const tip = `🎨 本頁繪師已收 ${aCnt} 本（含簽名 ${aSig} 件）` + (aTitles.length ? `\n${aTitles.join("\n")}` : "");
+      if (aSig > 0) {
+        pills.push(`<span class="bt-c-pill artist-sig" title="${esc(tip)}">繪:${aCnt || aSig} ✍${aSig}</span>`);
+      } else {
+        pills.push(`<span class="bt-c-pill artist" title="${esc(tip)}">繪:${aCnt}</span>`);
+      }
+    }
+    if (cCnt > 0) {
+      const tip = `🏢 此社團已收 ${cCnt} 本` + (cSig > 0 ? `（含簽名 ${cSig} 本）` : "") + (cTitles.length ? `\n${cTitles.join("\n")}` : "");
+      pills.push(`<span class="bt-c-pill circle" title="${esc(tip)}">社:${cCnt}</span>`);
+    }
+    if (!pills.length) return;
+    cardEl.insertAdjacentHTML("beforeend", `<div class="bt-card-slot">${pills.join("")}</div>`);
+  }
+
+  async function matchAndRenderToraOptionACards(items, cardEls) {
+    const CHUNK = 100;
+    for (let start = 0; start < items.length; start += CHUNK) {
+      const subItems = items.slice(start, start + CHUNK);
+      const subCards = cardEls.slice(start, start + CHUNK);
+      const batch = await api("/api/doujin/match", "POST", { items: subItems });
+      if (batch && batch.ok && Array.isArray(batch.results)) {
+        batch.results.forEach((r, idx) => {
+          const el = subCards[idx];
+          const it = subItems[idx];
+          if (el && r) renderOptionAToraCardSlot(el, r, Boolean(it && it.is_commercial));
+        });
+      }
+    }
+  }
+
+  function scanUnmatchedToraListCards() {
+    const candidates = [
+      ...document.querySelectorAll("ul.product-list-container > li.product-list-item, li.catalog-item-card, .product-list-item"),
+    ];
+    const items = [];
+    const cardEls = [];
+    candidates.forEach((el) => {
+      if (el.getAttribute("data-bt-matched") === "1") return;
+      const a = el.querySelector('a[href*="/item/"]');
+      if (!a) return;
+      const pm = String(a.getAttribute("href") || "").match(/\/item\/(\d+)/);
+      const pid = pm ? pm[1] : "";
+      if (!pid) return;
+      el.setAttribute("data-bt-matched", "1");
+
+      const title = textOf(el.querySelector(".product-list-title, h3")) || textOf(a);
+      const cirA = el.querySelector('a[href*="/cot/circle/"], a[name="product-list-circle"]');
+      let toraCircleId = "";
+      let circleName = "";
+      if (cirA) {
+        const cm = String(cirA.getAttribute("href") || "").match(/\/cot\/circle\/(\d+)/);
+        if (cm) toraCircleId = cm[1];
+        circleName = cleanCircleName(cirA.getAttribute("data-view-circle-name") || textOf(cirA));
+      }
+      const isCommercial = Boolean(circleName && isCommercialImprintName(circleName));
+      const authExtIds = extractToraAuthorExtIdsFromCard(el);
+      const authors = [];
+      authExtIds.forEach((ex) => {
+        if (ex.display_label && !authors.includes(ex.display_label)) authors.push(ex.display_label);
+      });
+
+      items.push({
+        store: "toranoana",
+        product_id: pid,
+        title: title || "",
+        circle_name: isCommercial ? "" : circleName,
+        tora_circle_id: isCommercial ? "" : toraCircleId,
+        is_commercial: isCommercial,
+        authors,
+        author_external_ids: authExtIds,
+        url: a.href,
+      });
+      cardEls.push(el);
+    });
+    return { items, cardEls };
+  }
+
+  async function handleToraListGridPage() {
+    if (/\/(cart|order|checkout|login|register)/i.test(location.pathname)) return;
+    // 若位於虎之穴繪師頁 (/cot/author/...)，自動綁定外部站點 ID
+    const mAu = location.pathname.match(/\/cot\/author\/([^/?#]+)/i);
+    if (mAu) {
+      const h1 = document.querySelector("h1.p-heading-01") || document.querySelector("h1");
+      const auName = cleanAuthorName(textOf(h1).replace(/\s*の商品一覧.*$/, "").trim());
+      const extId = "id:" + decodeURIComponent(mAu[1]);
+      if (auName) {
+        api("/api/persons/external_ids", "POST", {
+          artist_name: auName,
+          platform: "toranoana",
+          external_id: extId,
+          profile_url: location.href.split("#")[0],
+          display_label: auName,
+          auto_create_person: false,
+        });
+      }
+    }
+
+    const runScan = async () => {
+      const { items, cardEls } = scanUnmatchedToraListCards();
+      if (items.length) {
+        await matchAndRenderToraOptionACards(items, cardEls);
+      }
+    };
+    await runScan();
+
+    let obsTimer = null;
+    const obs = new MutationObserver(() => {
+      if (obsTimer) clearTimeout(obsTimer);
+      obsTimer = setTimeout(() => { runScan(); }, 300);
+    });
+    obs.observe(document.body, { childList: true, subtree: true });
+  }
+
   const p = location.pathname;
   if (/\/item\/\d+/.test(p)) handleDetailPage();
   else if (/\/cot\/circle\/\d+/.test(p)) handleCirclePage();
   else if (p.includes("/mypage/")) handleMyPageHistory();
+  else handleToraListGridPage();
 })();

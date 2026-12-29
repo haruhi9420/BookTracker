@@ -355,6 +355,14 @@
             ? `<div class="btc-meta">🏷️ 別名／筆名：${esc((p.alias_names || []).join("、"))}</div>`
             : "";
           const aff = p.affiliation ? `<div class="btc-meta">🏢 所屬／社團：${esc(p.affiliation)}</div>` : "";
+          const extBadges = (p.external_ids || []).length
+            ? `<div class="btc-chips">${(p.external_ids || []).map(ex => {
+                const pl = ex.platform === "melonbooks" ? "🍈 哈密瓜" : (ex.platform === "toranoana" ? "🐯 虎之穴" : esc(ex.platform));
+                return ex.profile_url
+                  ? `<a class="btc-chip" href="${esc(ex.profile_url)}" target="_blank" rel="noopener">${pl} ID ↗</a>`
+                  : `<span class="btc-chip">${pl}:${esc(ex.external_id)}</span>`;
+              }).join("")}</div>`
+            : "";
           const splitBtn = (p.alias_names || []).length
             ? `<button type="button" class="btn btn-sm" data-act="split" data-id="${esc(p.person_id)}" title="將誤合併的別名拆分為另一位獨立創作人">✂️ 拆分同名</button>`
             : "";
@@ -372,6 +380,7 @@
               </div>
               ${aliases}
               ${aff}
+              ${extBadges}
               ${p.note ? `<div class="btc-meta">📝 ${esc(p.note)}</div>` : ""}
               <div class="btc-actions">
                 <button type="button" class="btn btn-sm btn-primary" data-act="wall" data-id="${esc(p.person_id)}">🖼️ 一站式作品牆</button>
@@ -516,6 +525,11 @@
     if (linksObj.x || linksObj.twitter) linkBtns.push(`<a class="btc-chip" href="${esc(linksObj.x || linksObj.twitter)}" target="_blank" rel="noopener">𝕏 Twitter ↗</a>`);
     if (linksObj.youtube) linkBtns.push(`<a class="btc-chip" href="${esc(linksObj.youtube)}" target="_blank" rel="noopener">▶ YouTube ↗</a>`);
     if (linksObj.site) linkBtns.push(`<a class="btc-chip" href="${esc(linksObj.site)}" target="_blank" rel="noopener">🌐 官網 ↗</a>`);
+    (p.external_ids || []).forEach(ex => {
+      const pl = ex.platform === "melonbooks" ? "🍈 哈密瓜繪師頁" : (ex.platform === "toranoana" ? "🐯 虎之穴繪師頁" : esc(ex.platform));
+      if (ex.profile_url) linkBtns.push(`<a class="btc-chip" href="${esc(ex.profile_url)}" target="_blank" rel="noopener">${pl} ↗</a>`);
+      else linkBtns.push(`<span class="btc-chip">${pl}:${esc(ex.external_id)}</span>`);
+    });
 
     const comHtml = (data.commercial_books || []).length
       ? (data.commercial_books || []).map(b => `

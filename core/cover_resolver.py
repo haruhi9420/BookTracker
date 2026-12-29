@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 import json
 from pathlib import Path
 import re
@@ -19,12 +19,65 @@ from typing import Any, Dict, List, Optional, Tuple
 import xml.etree.ElementTree as ET
 import requests
 
+from core.cover_vault import extract_cover_url_from_page
 from core.models import BookItem, is_placeholder_cover
 from core.normalizer import parse_book_title
 from core.paths import get_data_dir
 from core.scraper_loader import LoadedScraper
 
 CACHE_VERSION = 3
+JP_COVER_DOMAINS = ("anilist.co", "openbd.jp", "hanmoto.com", "ndl.go.jp")
+JP_MONITOR_DAILY_DAYS = 180
+JP_MONITOR_STOP_DAYS = 210
+JP_RECHECK_DAILY_SEC = 86400
+JP_RECHECK_WEEKLY_SEC = 7 * 86400
+
+
+def is_jp_cover_url(url: str) -> bool:
+    """判斷封面網址是否為日文原版臨時圖源（AniList / openBD / NDL）。"""
+    u = (url or "").strip().lower()
+    if not u:
+        return False
+    return any(dom in u for dom in JP_COVER_DOMAINS)
+
+
+def _parse_iso_dt(raw: str) -> Optional[datetime]:
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    try:
+        return datetime.fromisoformat(s[:19])
+    except Exception:
+        try:
+            return datetime.strptime(s[:10], "%Y-%m-%d")
+        except Exception:
+            return None
+
+
+def evaluate_jp_monitor_schedule(
+    first_seen_at: str,
+    last_checked_at: str = "",
+    *,
+    now: Optional[datetime] = None,
+) -> str:
+    """
+    評估日文封面監測排程狀態：
+    - 超過 210 天（JP_MONITOR_STOP_DAYS）仍無法補台版 → 回傳 "retire"（停止監控巡檢）
+    - 0～180 天：每 24 小時背景檢查一次 → 到期回傳 "check"，否則 "wait"
+    - 180～210 天：降為每 7 天低頻檢查一次 → 到期回傳 "check"，否則 "wait"
+    """
+    cur = now or datetime.now()
+    first_dt = _parse_iso_dt(first_seen_at) or cur
+    age_days = max(0.0, (cur - first_dt).total_seconds() / 86400.0)
+    if age_days >= JP_MONITOR_STOP_DAYS:
+        return "retire"
+    last_dt = _parse_iso_dt(last_checked_at)
+    if last_dt is None:
+        return "check"
+    interval_sec = JP_RECHECK_WEEKLY_SEC if age_days >= JP_MONITOR_DAILY_DAYS else JP_RECHECK_DAILY_SEC
+    if (cur - last_dt).total_seconds() >= interval_sec:
+        return "check"
+    return "wait"
 
 
 def _cover_cache_path() -> Path:
@@ -228,19 +281,27 @@ def _lookup_google_books_cover(query: str, api_key: str) -> str:
     return ""
 
 
-def _inspect_store_meta(book: BookItem, eslite_mod: Any) -> Dict[str, Any]:
-    """階段 1：檢查金石堂是否 403 破圖，並向誠品查詢原書名與誠品封面。"""
+def _inspect_store_meta(
+    book: BookItem,
+    eslite_mod: Any,
+    extra_tw_scrapers: Optional[List[LoadedScraper]] = None,
+    *,
+    force_tw_recheck: bool = False,
+) -> Dict[str, Any]:
+    """階段 1：檢查原商品頁、金石堂 403、誠品原書名與所有台灣網路書店（誠品／金石堂／墊腳石／博客來）是否已提供台版封面。"""
     info = {
         "ks_broken": False,
         "ks_valid": False,
         "eslite_cover": "",
+        "tw_cover": "",
+        "tw_source": "",
         "eslite_restricted": False,
         "original_name": book.original_name or "",
         "is_eslite_preorder": False,
     }
 
-    # 1. 金石堂 /book/images/product/ 檢查是否為 HTTP 403 破圖
-    if not is_placeholder_cover(book.image_url):
+    # 1. 若目前已有非佔位、非日文版封面（且非強制重查台版），檢查是否有效
+    if not force_tw_recheck and not is_placeholder_cover(book.image_url) and not book.cover_is_jp and not is_jp_cover_url(book.image_url):
         low_img = book.image_url.lower()
         if "assets.kingstone.com.tw" in low_img:
             if _is_kingstone_url_broken(book.image_url):
@@ -255,8 +316,23 @@ def _inspect_store_meta(book: BookItem, eslite_mod: Any) -> Dict[str, Any]:
             info["ks_valid"] = True
             return info
 
+    # 1.5 原位置優先：若原商品連結（出版社官網或書店商品頁）現在已提供真實非佔位台版封面，直接採用！
+    if book.url and book.url.startswith(("http://", "https://")) and "eslite.com" not in book.url.lower():
+        try:
+            orig_page_img = extract_cover_url_from_page(book.url, timeout=7)
+            if (
+                orig_page_img
+                and not is_placeholder_cover(orig_page_img)
+                and not is_jp_cover_url(orig_page_img)
+                and not _is_kingstone_url_broken(orig_page_img)
+            ):
+                info["tw_cover"] = orig_page_img
+                info["tw_source"] = book.store or "原商品頁"
+        except Exception:
+            pass
+
     # 2. 誠品詳情 API
-    if eslite_mod and book.url and "eslite.com" in book.url.lower() and not info["original_name"]:
+    if eslite_mod and book.url and "eslite.com" in book.url.lower() and (not info["original_name"] or not info["tw_cover"]):
         fn = getattr(eslite_mod, "fetch_product_by_url", None)
         if callable(fn):
             det = fn(book.url) or {}
@@ -265,6 +341,9 @@ def _inspect_store_meta(book: BookItem, eslite_mod: Any) -> Dict[str, Any]:
             if det.get("image_url") and not is_placeholder_cover(det["image_url"]) and not info["eslite_cover"]:
                 info["eslite_cover"] = det["image_url"]
                 info["eslite_restricted"] = bool(det.get("is_restricted"))
+                if not _is_far_future_preorder(book.publish_date) and not info["tw_cover"]:
+                    info["tw_cover"] = det["image_url"]
+                    info["tw_source"] = "誠品線上"
 
     # 3. 誠品搜尋 API（依 ISBN 或書名＋集數）取原書名與誠品封面
     if eslite_mod and (not info["original_name"] or not info["eslite_cover"]):
@@ -309,10 +388,81 @@ def _inspect_store_meta(book: BookItem, eslite_mod: Any) -> Dict[str, Any]:
                         if h.get("image_url") and not is_placeholder_cover(h["image_url"]) and not info["eslite_cover"]:
                             info["eslite_cover"] = h["image_url"]
                             info["eslite_restricted"] = bool(h.get("is_restricted"))
+                            if not _is_far_future_preorder(book.publish_date) and not info["tw_cover"]:
+                                info["tw_cover"] = h["image_url"]
+                                info["tw_source"] = "誠品線上"
                 if info["eslite_cover"] and info["original_name"]:
                     break
 
+    # 4. 其他台灣網路書店補查（金石堂／墊腳石／博客來，特別用於各出版社官網缺圖或日文版升級台版！）
+    if not info["tw_cover"] and extra_tw_scrapers:
+        q_cands: List[str] = []
+        if book.isbn:
+            q_cands.append(book.isbn)
+        elif book.series_name:
+            vol_s = f" {int(book.volume_num)}" if (book.volume_num is not None and float(book.volume_num).is_integer()) else ""
+            q_cands.append(f"{book.series_name}{vol_s}".strip())
+        for sc in extra_tw_scrapers:
+            if not sc.module or sc.load_error or sc.store_id == "eslite":
+                continue
+            sfn = getattr(sc.module, "search_book", None)
+            if not callable(sfn):
+                continue
+            for q in q_cands:
+                try:
+                    hits = sfn(q, config={}, limit=4) or []
+                except Exception:
+                    hits = []
+                for h in hits:
+                    u_img = str(h.get("image_url") or "").strip()
+                    if not u_img or is_placeholder_cover(u_img) or is_jp_cover_url(u_img):
+                        continue
+                    h_isbn = re.sub(r"[^0-9Xx]", "", str(h.get("isbn") or "")).upper()
+                    same_isbn = bool(book.isbn and h_isbn == book.isbn)
+                    hp = parse_book_title(str(h.get("title") or ""))
+                    same_series = bool(book.series_key and hp.series_key and (book.series_key == hp.series_key or (len(book.series_key) >= 4 and (hp.series_key.startswith(book.series_key) or book.series_key.startswith(hp.series_key)))))
+                    same_vol = (book.volume_num is None and hp.volume_num is None) or (book.volume_num is not None and hp.volume_num is not None and abs(book.volume_num - hp.volume_num) <= 0.01)
+                    if not (same_isbn or (same_series and same_vol)):
+                        continue
+                    if _is_kingstone_url_broken(u_img):
+                        continue
+                    info["tw_cover"] = u_img
+                    info["tw_source"] = sc.store_name or sc.store_id
+                    break
+                if info["tw_cover"]:
+                    break
+            if info["tw_cover"]:
+                break
+
     return info
+
+
+def check_tw_cover_upgrade(meta: Dict[str, Any], scrapers: List[LoadedScraper]) -> Tuple[str, str]:
+    """
+    供背景監測呼叫：檢查單本目前使用日文版封面的書籍，其原出版社／書店頁或台灣網路書店是否已提供台版封面。
+    回傳 (tw_cover_url, source_label)；尚未有台版封面時回傳 ("", "")。
+    """
+    item = BookItem.from_raw({
+        "title": str(meta.get("title") or ""),
+        "isbn": str(meta.get("isbn") or ""),
+        "url": str(meta.get("url") or ""),
+        "store": str(meta.get("store") or ""),
+        "publisher": str(meta.get("publisher") or ""),
+        "publish_date": str(meta.get("publish_date") or ""),
+        "original_name": str(meta.get("original_name") or ""),
+        "image_url": "",
+    })
+    eslite_sc = next((s for s in scrapers if s.store_id == "eslite" and s.module and not s.load_error), None)
+    tw_scrapers = [s for s in scrapers if s.store_id in ("tcsb", "kingstone", "books") and s.module and not s.load_error]
+    info = _inspect_store_meta(item, eslite_sc.module if eslite_sc else None, extra_tw_scrapers=tw_scrapers, force_tw_recheck=True)
+    tw_u = str(info.get("tw_cover") or "").strip()
+    if tw_u and not is_placeholder_cover(tw_u) and not is_jp_cover_url(tw_u):
+        return tw_u, str(info.get("tw_source") or "台灣網路書店")
+    # 非遠期預購時誠品封面亦為真實台版封面
+    es_u = str(info.get("eslite_cover") or "").strip()
+    if es_u and not is_placeholder_cover(es_u) and not is_jp_cover_url(es_u) and not _is_far_future_preorder(item.publish_date):
+        return es_u, "誠品線上"
+    return "", ""
 
 
 def _resolve_one(book: BookItem, eslite_mod: Any, google_api_key: str = "") -> Dict[str, Any]:
@@ -357,32 +507,97 @@ def resolve_missing_covers(
     max_live_lookups: int = 180,
 ) -> int:
     """
-    對缺封面、限制級遮罩、金石堂 HTTP 403 破圖、以及誠品遠期預購佔位圖執行批次補圖。
-    回傳成功補到封面的本數。
+    全書店＋全出版社統一封面補圖與日文版→台版升級引擎（v5.0.2）：
+    1. 涵蓋全部 6 大出版社官網與全部網路書店：缺圖、佔位圖、限制級遮罩、金石堂 403 與誠品遠期預購圖，
+       先找原商品頁與台灣網路書店台版圖，若尚無則以日文原版封面（AniList / openBD / Google Books）補位。
+    2. 針對先前使用日文版封面（cover_is_jp=True）之快取項目，依「0–180 天每日、180–210 天每週、滿 210 天停檢」自動重查，
+       一旦原網站或任一台灣書店上架台版封面即自動升級替換！
     """
     cfg = config or {}
     google_key = str(cfg.get("google_books_api_key") or "").strip()
     eslite_sc = next((s for s in scrapers if s.store_id == "eslite" and s.module and not s.load_error), None)
     eslite_mod = eslite_sc.module if eslite_sc else None
+    tw_extra_scrapers = [s for s in scrapers if s.store_id in ("tcsb", "kingstone", "books") and s.module and not s.load_error]
 
     cache = _load_cover_cache()
-    targets: List[Tuple[str, BookItem]] = []
+    now_dt = datetime.now()
+    now_iso = now_dt.isoformat(timespec="seconds")
+
+    # 同系列原書名繼承字典（協助各出版社搶先預告書無誠品建檔時也能精準查到日文版封面！）
+    series_orig_map: Dict[str, str] = {}
+    for b in books:
+        if b.series_key and b.original_name:
+            series_orig_map.setdefault(b.series_key, b.original_name)
+    for k_c, v_c in cache.items():
+        if isinstance(v_c, dict) and v_c.get("series_key") and v_c.get("original_name"):
+            series_orig_map.setdefault(str(v_c["series_key"]), str(v_c["original_name"]))
+
+    targets: List[Tuple[str, BookItem, bool]] = []
     resolved_count = 0
+    cache_dirty = False
 
     for b in books:
+        if b.series_key and not b.original_name and b.series_key in series_orig_map:
+            b.original_name = series_orig_map[b.series_key]
+
         low_img = (b.image_url or "").lower()
+        # 若這次新抓到的書本已經帶有有效非佔位、非日文版封面，且快取裡原本是日文版 → 立刻升級快取！
+        ck = b.isbn or b.book_key
+        if (
+            not is_placeholder_cover(b.image_url)
+            and not b.cover_is_jp
+            and not is_jp_cover_url(b.image_url)
+            and "assets.kingstone.com.tw/book/images/product/" not in low_img
+            and not ("eslite.com" in low_img and _is_far_future_preorder(b.publish_date))
+        ):
+            if ck in cache and isinstance(cache[ck], dict) and cache[ck].get("cover_is_jp"):
+                cache[ck] = {
+                    "image_url": b.image_url,
+                    "cover_is_jp": False,
+                    "original_name": b.original_name or cache[ck].get("original_name", ""),
+                    "series_key": b.series_key,
+                    "ks_broken": False,
+                    "upgraded_at": now_iso,
+                }
+                cache_dirty = True
+            continue
+
         needs_check = (
             is_placeholder_cover(b.image_url)
+            or b.cover_is_jp
+            or is_jp_cover_url(b.image_url)
             or ("assets.kingstone.com.tw/book/images/product/" in low_img)
-            or ("eslite.com" in low_img and _is_far_future_preorder(b.publish_date) and bool(b.original_name))
+            or ("eslite.com" in low_img and _is_far_future_preorder(b.publish_date))
         )
         if not needs_check:
             continue
-        ck = b.isbn or b.book_key
+
         if ck in cache and isinstance(cache[ck], dict):
             c = cache[ck]
             if c.get("original_name") and not b.original_name:
                 b.original_name = c["original_name"]
+            if c.get("cover_is_jp") and not c.get("jp_retired"):
+                sched = evaluate_jp_monitor_schedule(
+                    str(c.get("first_jp_at") or now_iso),
+                    str(c.get("last_checked_at") or ""),
+                    now=now_dt,
+                )
+                if sched == "retire":
+                    c["jp_retired"] = True
+                    c["retired_at"] = now_iso
+                    cache_dirty = True
+                    if c.get("image_url"):
+                        b.image_url = c["image_url"]
+                        b.cover_is_jp = True
+                        resolved_count += 1
+                    continue
+                if sched == "check":
+                    # 到期重查是否有台版封面；保留舊日文版圖作失敗備援
+                    if c.get("image_url") and is_placeholder_cover(b.image_url):
+                        b.image_url = c["image_url"]
+                        b.cover_is_jp = True
+                    targets.append((ck, b, True))
+                    continue
             if c.get("image_url") and not is_placeholder_cover(c["image_url"]):
                 b.image_url = c["image_url"]
                 b.cover_is_jp = bool(c.get("cover_is_jp", False))
@@ -390,29 +605,34 @@ def resolve_missing_covers(
             elif c.get("ks_broken"):
                 b.image_url = ""
         else:
-            targets.append((ck, b))
+            targets.append((ck, b, False))
 
     if targets:
         batch = targets[:max_live_lookups]
-        # 階段 1：並行檢查金石堂 HEAD 狀態與誠品原書名
+        # 階段 1：並行檢查原商品頁、金石堂 HEAD 狀態、誠品原書名與台灣網路書店
         meta_map: Dict[str, Dict[str, Any]] = {}
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            fmap = {pool.submit(_inspect_store_meta, b, eslite_mod): (ck, b) for ck, b in batch}
+            fmap = {
+                pool.submit(_inspect_store_meta, b, eslite_mod, tw_extra_scrapers, force_tw_recheck=is_recheck): (ck, b, is_recheck)
+                for ck, b, is_recheck in batch
+            }
             for fut in as_completed(fmap):
-                ck, b = fmap[fut]
+                ck, b, _ = fmap[fut]
                 try:
                     meta_map[ck] = fut.result()
                 except Exception:
-                    meta_map[ck] = {"ks_valid": True, "ks_broken": False, "eslite_cover": "", "original_name": b.original_name or ""}
+                    meta_map[ck] = {"ks_valid": False, "ks_broken": False, "eslite_cover": "", "tw_cover": "", "original_name": b.original_name or ""}
 
-        # 階段 2：彙整需要查原版封面的原書名，交給 AniList 單次 8 本批次 GraphQL 查詢（零 429！）
+        # 階段 2：凡尚未找到真實台版封面者，彙整查詢詞交給 AniList 批次查詢（支援原書名或清理後系列名）
         ani_queries: List[str] = []
         ck_to_query: Dict[str, str] = {}
-        for ck, b in batch:
+        for ck, b, is_recheck in batch:
             info = meta_map.get(ck) or {}
-            if info.get("ks_valid"):
+            if info.get("ks_valid") or info.get("tw_cover"):
                 continue
-            orig = info.get("original_name") or ""
+            if is_recheck and b.image_url and is_jp_cover_url(b.image_url):
+                continue
+            orig = info.get("original_name") or b.original_name or series_orig_map.get(b.series_key, "")
             prefer_jp = (
                 _is_far_future_preorder(b.publish_date)
                 or info.get("ks_broken")
@@ -421,24 +641,26 @@ def resolve_missing_covers(
                 or info.get("eslite_restricted")
                 or not info.get("eslite_cover")
             )
-            if orig and prefer_jp:
-                q = _clean_anilist_query(orig)
+            if prefer_jp:
+                q_seed = orig or b.series_name
+                q = _clean_anilist_query(q_seed) if q_seed else ""
                 if q:
                     ck_to_query[ck] = q
                     ani_queries.append(q)
 
         ani_covers, had_rate_limit = _batch_lookup_anilist(ani_queries, batch_size=8) if ani_queries else ({}, False)
 
-        # 階段 3：套用最佳封面並寫入快取（若遇 429 限流則不寫空結果進快取，下次可自動補抓）
-        cache_dirty = False
-        for ck, b in batch:
+        # 階段 3：套用最佳封面並寫入快取（台版封面永遠優先於日文版！）
+        for ck, b, is_recheck in batch:
             info = meta_map.get(ck) or {}
-            orig = info.get("original_name") or ""
+            orig = info.get("original_name") or b.original_name or ""
             if orig and not b.original_name:
                 b.original_name = orig
+                if b.series_key:
+                    series_orig_map.setdefault(b.series_key, orig)
 
             if info.get("ks_valid"):
-                cache[ck] = {"image_url": b.image_url, "cover_is_jp": False, "original_name": orig, "ks_broken": False}
+                cache[ck] = {"image_url": b.image_url, "cover_is_jp": False, "original_name": orig, "series_key": b.series_key, "ks_broken": False}
                 cache_dirty = True
                 continue
 
@@ -446,9 +668,24 @@ def resolve_missing_covers(
             chosen_url = ""
             is_jp = False
 
-            if q and q in ani_covers:
+            # 台版封面優先（原商品頁／誠品／金石堂／墊腳石／博客來）
+            if info.get("tw_cover"):
+                chosen_url = info["tw_cover"]
+                is_jp = False
+            elif info.get("eslite_cover") and not _is_far_future_preorder(b.publish_date) and not info.get("eslite_restricted") and not b.is_restricted:
+                chosen_url = info["eslite_cover"]
+                is_jp = False
+            elif q and q in ani_covers:
                 chosen_url = ani_covers[q]
                 is_jp = True
+            elif is_recheck and b.image_url and is_jp_cover_url(b.image_url):
+                chosen_url = b.image_url
+                is_jp = True
+            elif orig and not info.get("eslite_cover"):
+                ob_u = _lookup_openbd_cover_by_jp_title(orig, b.author)
+                if ob_u:
+                    chosen_url = ob_u
+                    is_jp = True
             elif info.get("eslite_cover"):
                 chosen_url = info["eslite_cover"]
                 is_jp = False
@@ -460,29 +697,45 @@ def resolve_missing_covers(
                     is_jp = bool(orig)
 
             if chosen_url and not is_placeholder_cover(chosen_url):
+                prev_c = cache.get(ck) if isinstance(cache.get(ck), dict) else {}
                 b.image_url = chosen_url
                 b.cover_is_jp = is_jp
                 resolved_count += 1
-                cache[ck] = {"image_url": chosen_url, "cover_is_jp": is_jp, "original_name": orig, "ks_broken": bool(info.get("ks_broken"))}
+                entry = {
+                    "image_url": chosen_url,
+                    "cover_is_jp": is_jp,
+                    "original_name": orig,
+                    "series_key": b.series_key,
+                    "ks_broken": bool(info.get("ks_broken")),
+                    "last_checked_at": now_iso,
+                }
+                if is_jp:
+                    entry["first_jp_at"] = str(prev_c.get("first_jp_at") or now_iso)
+                    entry["jp_retired"] = False
+                cache[ck] = entry
                 cache_dirty = True
             else:
                 if info.get("ks_broken"):
                     b.image_url = ""
                 if not had_rate_limit:
-                    cache[ck] = {"image_url": "", "cover_is_jp": False, "original_name": orig, "ks_broken": bool(info.get("ks_broken"))}
+                    cache[ck] = {"image_url": "", "cover_is_jp": False, "original_name": orig, "series_key": b.series_key, "ks_broken": bool(info.get("ks_broken"))}
                     cache_dirty = True
 
-        if cache_dirty:
-            _save_cover_cache(cache)
+    if cache_dirty:
+        _save_cover_cache(cache)
 
-    # Layer 4 補強：同系列＋同集數（例如特裝版已有有效封面）互相共享給仍缺封面的普通版
-    valid_by_vol: Dict[str, str] = {}
+    # Layer 4 補強：同系列＋同集數（優先取台版封面）互相共享給仍缺封面的普通版
+    valid_by_vol: Dict[str, Tuple[str, bool]] = {}
     for b in books:
         if b.image_url and not is_placeholder_cover(b.image_url):
-            valid_by_vol.setdefault(b.base_volume_key, b.image_url)
+            cur_v = valid_by_vol.get(b.base_volume_key)
+            if cur_v is None or (cur_v[1] and not b.cover_is_jp):
+                valid_by_vol[b.base_volume_key] = (b.image_url, bool(b.cover_is_jp))
     for b in books:
         if is_placeholder_cover(b.image_url) and b.base_volume_key in valid_by_vol:
-            b.image_url = valid_by_vol[b.base_volume_key]
+            u_v, jp_v = valid_by_vol[b.base_volume_key]
+            b.image_url = u_v
+            b.cover_is_jp = jp_v
             resolved_count += 1
 
     return resolved_count

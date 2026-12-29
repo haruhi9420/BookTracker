@@ -1087,6 +1087,7 @@ def match_doujin_item(
     doujin_settings: Optional[Dict[str, Any]] = None,
     *,
     precomputed_index: Optional[Dict[str, Any]] = None,
+    precomputed_collection_index: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     供 Chrome/Edge 本機擴充套件在 Melonbooks／Toranoana 商品頁或社團頁即時比對本機書庫：
@@ -1158,42 +1159,74 @@ def match_doujin_item(
 
     book_status = "purchased" if exact_owned else ("wishlist" if exact_wl else "none")
 
-    # 2. 明確區分「🎨 本頁繪師已買（含簽名書／簽名館）」vs「🏢 社團已買」（v5.0.1 防重複買同繪師簽名本！）
-    # 注意：本頁繪師只比對「本頁實際標示的繪師（含創作人樞紐中確認為同一人的別名）」，
-    # 絕不把同社團其他合作繪師混進 artist_match，讓使用者一眼分辨合作本！
+    # 2. 明確區分「🎨 本頁繪師已買（含簽名書／簽名館）」vs「🏢 社團已買」（v5.0.2 支援 MemoryIndex O(1) ＋ 繪師外部 ID 比對！）
     page_author_keys: Set[str] = {normalize_doujin_key(a) for a in authors if normalize_doujin_key(a)}
     artist_alias_keys: Set[str] = set(page_author_keys)
+    raw_ext_ids = query.get("author_external_ids") if isinstance(query.get("author_external_ids"), list) else []
     artist_sig_vault_count = 0
     artist_sig_vault_titles: List[str] = []
     artist_sig_linked_rids: Set[str] = set()
     try:
         from core.db.repositories.collection_repo import CollectionRepository, normalize_person_key
-        crepo = CollectionRepository()
+        col_idx = precomputed_collection_index if isinstance(precomputed_collection_index, dict) else CollectionRepository().build_fast_match_index()
+        by_name_k = col_idx.get("by_name_k") or {}
+        by_ext_id = col_idx.get("by_ext_id") or {}
+        person_keys_map = col_idx.get("person_keys") or {}
+        sig_by_pid = col_idx.get("sig_by_pid") or {}
+        sig_by_name_k = col_idx.get("sig_by_name_k") or {}
+
         matched_pids: Set[str] = set()
+        # 優先透過獨立表 person_external_ids 精準命中（不受列表頁繪師名截斷影響！）
+        for ex in raw_ext_ids:
+            if not isinstance(ex, dict):
+                continue
+            plat = str(ex.get("platform") or "").strip().lower()
+            eid = str(ex.get("external_id") or "").strip()
+            if plat and eid:
+                pid_hit = by_ext_id.get(f"{plat}::{eid}")
+                if pid_hit:
+                    matched_pids.add(pid_hit)
+        # 再以本頁繪師名稱匹配創作人主檔與別名
+        pk_set: Set[str] = set()
         for a in authors:
-            for p in crepo.find_persons_by_name(a):
-                matched_pids.add(str(p.get("person_id") or ""))
-                for nm_x in [p.get("display_name")] + list(p.get("alias_names") or []):
-                    nk_x = normalize_doujin_key(nm_x)
-                    if nk_x:
-                        artist_alias_keys.add(nk_x)
-        if artist_alias_keys or matched_pids:
-            pk_set = {normalize_person_key(a) for a in authors if normalize_person_key(a)}
-            for sig in crepo.list_signatures(public_only=False):
-                hit_sig = False
-                for sn in (sig.get("signers") or []):
-                    spid = str(sn.get("person_id") or "").strip()
-                    snk = normalize_doujin_key(sn.get("signer_name"))
-                    spk = normalize_person_key(sn.get("signer_name"))
-                    if (spid and spid in matched_pids) or (snk and snk in artist_alias_keys) or (spk and spk in pk_set):
-                        hit_sig = True
-                        break
-                if hit_sig:
-                    lrid = str(sig.get("linked_record_id") or "").strip()
-                    if lrid:
-                        artist_sig_linked_rids.add(lrid)
-                    artist_sig_vault_count += 1
-                    artist_sig_vault_titles.append(str(sig.get("item_title") or ""))
+            pk = normalize_person_key(a)
+            if pk:
+                pk_set.add(pk)
+                matched_pids |= set(by_name_k.get(pk) or set())
+
+        # 展開命中的創作人全部別名鍵
+        for pid_h in matched_pids:
+            for pk_x in (person_keys_map.get(pid_h) or set()):
+                pk_set.add(pk_x)
+                artist_alias_keys.add(pk_x)
+
+        seen_sig_ids: Set[str] = set()
+        for pid_h in matched_pids:
+            for se in (sig_by_pid.get(pid_h) or []):
+                sid = se.get("signature_id") or ""
+                if sid and sid in seen_sig_ids:
+                    continue
+                if sid:
+                    seen_sig_ids.add(sid)
+                lrid = str(se.get("linked_record_id") or "").strip()
+                if lrid:
+                    artist_sig_linked_rids.add(lrid)
+                artist_sig_vault_count += 1
+                if se.get("item_title"):
+                    artist_sig_vault_titles.append(str(se["item_title"]))
+        for pk_x in pk_set:
+            for se in (sig_by_name_k.get(pk_x) or []):
+                sid = se.get("signature_id") or ""
+                if sid and sid in seen_sig_ids:
+                    continue
+                if sid:
+                    seen_sig_ids.add(sid)
+                lrid = str(se.get("linked_record_id") or "").strip()
+                if lrid:
+                    artist_sig_linked_rids.add(lrid)
+                artist_sig_vault_count += 1
+                if se.get("item_title"):
+                    artist_sig_vault_titles.append(str(se["item_title"]))
     except Exception:
         pass
 

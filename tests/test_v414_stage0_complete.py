@@ -193,7 +193,7 @@ def test_v414_routes_and_gas_schema_28_cols(tmp_path, monkeypatch):
     # 檢查 GAS v4.14.0 28 欄、隱藏鎖定備份表、配額與 Drive 分塊函式皆齊備
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for token in (
-        'const GAS_VERSION = "5.0.0";',
+        'const GAS_VERSION = "5.0.2";',
         '"作品群組"',
         "const COL_WORK_GROUP = 27;",
         'const SHEET_SIGNATURES_PUBLIC = "簽名收藏";',
@@ -202,7 +202,8 @@ def test_v414_routes_and_gas_schema_28_cols(tmp_path, monkeypatch):
         'const SHEET_SERIES_RELATIONS = "_系列關係";',
         'const SHEET_DECISIONS = "_決策紀錄";',
         'const SHEET_SOURCE_LINKS = "_來源指紋";',
-        'const SHEET_PERSONS = "_人物主檔";',
+        'const SHEET_PERSONS = "創作人主檔";',
+        'const SHEET_PERSON_EXTERNAL_IDS = "_人物外部ID";',
         "function getSheetQuota_(",
         "function driveBackupUpload_(",
         "function driveBackupFinalize_(",
