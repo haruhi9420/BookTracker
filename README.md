@@ -1,7 +1,7 @@
 # 📚 BookTracker 追書小幫手
 
-![Version](https://img.shields.io/badge/version-v5.0.12-blue?style=flat-square)
-![GAS](https://img.shields.io/badge/Google%20Apps%20Script-v5.0.6-16a34a?style=flat-square)
+![Version](https://img.shields.io/badge/version-v5.0.13-blue?style=flat-square)
+![GAS](https://img.shields.io/badge/Google%20Apps%20Script-v5.0.7-16a34a?style=flat-square)
 ![Extension](https://img.shields.io/badge/Browser%20Extension-v5.0.5-f59e0b?style=flat-square)
 ![CI](https://github.com/haruhi9420/BookTracker/actions/workflows/ci.yml/badge.svg)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square)
@@ -45,11 +45,11 @@
 ## 🚀 5 分鐘快速開始（全新使用者）
 
 ### 步驟 1：下載並解壓縮程式
-前往右側 **[Releases](../../releases)** 下載最新版 `BookTracker_v5.0.12_Windows.zip`，解壓縮至任一資料夾（例如 `D:\BookTracker\`），免安裝 Python。
+前往右側 **[Releases](../../releases)** 下載最新版 `BookTracker_v5.0.13_Windows.zip`，解壓縮至任一資料夾（例如 `D:\BookTracker\`），免安裝 Python。
 
 ### 步驟 2：建立空白 Google 試算表並部署 Apps Script（一次設定）
 1. 在你的 Google 雲端硬碟新建一份 **全新空白 Google 試算表**（免手動建立任何分頁，系統連線後會自動建立標準 28 欄工作表、獨立公開分頁 `同人社團`、`簽名收藏`、`創作人主檔`，以及 `_人物外部ID` 等隱藏鎖定備份分頁）。
-2. 點選上方選單 **擴充功能（Extensions）→ Apps Script**，將資料夾內 `gas/Code.gs`（`v5.0.6`）全部貼上並按 `Ctrl + S` 儲存。
+2. 點選上方選單 **擴充功能（Extensions）→ Apps Script**，將資料夾內 `gas/Code.gs`（`v5.0.7`）全部貼上並按 `Ctrl + S` 儲存。
 3. 點右上角 **部署（Deploy）→ 新增部署作業（New deployment）** → 類型選 **網頁應用程式（Web app）**：
    - 執行身分（Execute as）：**我（Me）**
    - 誰可以存取（Who has access）：**所有人（Anyone）**
@@ -183,10 +183,10 @@ BookTracker/
 ├── scripts/                 # 建置輔助腳本（build_gas.py 單檔編譯與同步守門）
 ├── browser_extension/       # Chrome / Edge Manifest V3 伴侶擴充套件（v5.0.5：6 大站點・博客來代搜・台灣角川 403 代抓・方案 A 小字標記）
 ├── scrapers/                # 11 個商業書店外掛爬蟲 ＋ scrapers/doujin/（哈密瓜・虎之穴熱抽換爬蟲，免重包 .exe）
-├── gas/                     # Google Apps Script 橋接腳本（Code.gs v5.0.6）與部署教學（SETUP.md）
+├── gas/                     # Google Apps Script 橋接腳本（Code.gs v5.0.7）與部署教學（SETUP.md）
 ├── web/                     # 電腦端 4 大商業主題介面（index.html ＋ web/js/ 獨立功能模組）
 ├── docs/                    # 完整圖文使用說明書（使用說明書.md ＋ PDF）、架構設計四件套（architecture/）與去識別化截圖
-└── tests/                   # 197 項自動化測試與 18 項架構／資料字典／路由與寫入閘道守門測試（GitHub Actions CI 驗證）
+└── tests/                   # 198 項自動化測試與 19 項架構／資料字典／路由與寫入閘道守門測試（GitHub Actions CI 驗證）
 ```
 
 ---
@@ -194,6 +194,11 @@ BookTracker/
 <details>
 <summary>📜 展開檢視版本更新紀錄（Changelog）</summary>
 
+- **v5.0.13（2026-12-30，需同步更新 GAS v5.0.7；伴侶擴充套件維持 v5.0.5 免重載）**：
+  - **📱 徹底修復手機端書架封面展示跑版 ＋ 6 項行動版樣式契約修復（`mobile_src/` → GAS `v5.0.7`）**：
+    - 修復「🖼️ 書架 → 📦 套書」封面卡片 class 不對齊導致封面原圖撐爆三欄網格與螢幕寬度的問題，改採標準 `.shelf-card`＋`.shelf-cov`（`aspect-ratio: 2/3; overflow: hidden`）＋`object-fit: cover` 滿版裁切與 `minmax(0, 1fr)` 三欄鎖寬，缺圖或載入中顯示整齊書封佔位卡片並掛載右上角冊數與右下角 `✍️`／`🏁` 徽章；
+    - 修復電腦端同步之 `series_cover_overrides` 物件結構（`{cover_url}`）相容解析；
+    - 一併補齊手機端 `.basket-bar.show`（修正待購勾選購物籃浮動列未顯示）、修正 `.sig-card` 縱向排版與 `.priv` 私密框線、補齊全站 `.tag`／`.stat-val`／`.stat-lbl` 與 `--m-border` 主題變數，並於 `tests/test_architecture_guards.py` 新增手機端 CSS 與標記契約永久守門測試。
 - **v5.0.12（2026-12-30，免重貼 GAS 與擴充套件・維持 GAS v5.0.6 與伴侶套件 v5.0.5）**：
   - **⚡ 統一書名／追蹤狀態／取消書剔除／還原中心全面 Local-First 秒存**：`POST /api/sheet/normalize_books`、`/api/sheet/tracked/update`、`/api/sheet/undo_restore`（欄位／搬移還原）與 `/api/doujin/purge_cancelled` 全面升級為先寫 SQLite ＋ `undo_snapshots` ＋ `decisions` 並排入 `CloudWriteGateway` 背景批次寫回，整理精靈回存由 15～45 秒驟降至 **< 0.2 秒**，前端不再卡等 `loadCachedBooks` 立即重繪最新整理清單。
   - **🚦 全系統雲端寫入與背景執行緒 100% 收斂（`app.py` 裸 `threading.Thread(` 全面歸零）**：擴充 `CloudWriteGateway` 完整涵蓋 P3 `settings_backup`／`tracked_series` 與 P4 `cover_urls`（自動合併多筆去重批次）／`mobile_newbooks`（手機新書快照）；將 `app.py` 殘留全部背景直打 GAS 與 36 處裸 `threading.Thread(` 全數收攏至 `CloudWriteGateway` 與 `core/job_manager.py`（互斥鎖＋`trace_id`＋統一 LOG）。

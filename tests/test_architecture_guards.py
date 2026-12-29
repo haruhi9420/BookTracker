@@ -180,8 +180,8 @@ def test_guard_heavy_write_actions_and_gas_single_sheet_protection():
 
 
 def test_guard_all_component_versions_aligned():
-    assert app_mod.APP_VERSION == "5.0.12"
-    assert app_mod.REQUIRED_GAS_VERSION == "5.0.6"
+    assert app_mod.APP_VERSION == "5.0.13"
+    assert app_mod.REQUIRED_GAS_VERSION == "5.0.7"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     assert f"v{app_mod.APP_VERSION}" in html
@@ -602,6 +602,30 @@ def test_guard_app_py_no_unapproved_direct_gas_writes_or_bare_threads():
     dict_src = (ROOT / "docs" / "architecture" / "04_資料字典表.md").read_text(encoding="utf-8")
     for ch in ("settings_backup", "tracked_series", "doujin_circles", "hidden_table", "cover_urls", "mobile_newbooks"):
         assert f"`{ch}`" in dict_src, f"04_資料字典表.md 漏登錄 CloudWriteGateway 通道：`{ch}`"
+
+
+def test_guard_mobile_css_and_markup_contract():
+    """
+    v5.0.13 守門：確保手機端（mobile_src/）書架封面卡片與全站共用樣式 100% 契約對齊，
+    徹底杜絕封面原圖撐爆格線、購物籃彈不出、簽名卡橫擠或遺失 CSS 變數。
+    """
+    css = (ROOT / "mobile_src" / "styles.css").read_text(encoding="utf-8")
+    shelf_js = (ROOT / "mobile_src" / "views" / "bookshelf.js").read_text(encoding="utf-8")
+
+    # 1. 書架三欄網格必須使用 minmax(0,1fr) 防爆寬，且封面 img 必被限制為 cover 滿版
+    assert "repeat(3,minmax(0,1fr))" in css, "mobile_src/styles.css .shelf-grid 必須使用 repeat(3,minmax(0,1fr)) 防止圖片撐爆螢幕！"
+    assert ".shelf-cov img{" in css and "object-fit:cover" in css
+    assert "aspect-ratio:2/3" in css
+
+    # 2. bookshelf.js 嚴禁直接把 class='shelf-cov' 掛在 <img> 上（必須包在 <div class='shelf-cov'> 內）
+    assert "<img class='shelf-cov" not in shelf_js, "bookshelf.js 禁止將 shelf-cov 直接掛在 <img>，必須以 <div class='shelf-cov'> 容器包覆！"
+    assert "class='shelf-card'" in shelf_js and "class='shelf-cov" in shelf_js and "class='shelf-info'" in shelf_js
+    assert "rawOv.cover_url" in shelf_js, "bookshelf.js 必須相容電腦端物件格式的 series_cover_overrides"
+
+    # 3. 購物籃浮動列、標籤、統計卡與私密簽名卡樣式必齊備
+    for required_rule in (".basket-bar.show{display:flex}", ".tag{", ".stat-val{", ".stat-lbl{", ".sig-card.priv", "--m-border:var(--m-bd)"):
+        assert required_rule in css, f"mobile_src/styles.css 缺少必要契約樣式：{required_rule}"
+
 
 
 

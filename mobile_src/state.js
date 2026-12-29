@@ -373,19 +373,32 @@ function _proxyFetchAndCache(imgEl, url, ck) {
         idbPutCover(ck, slim);
         imgEl.onerror = null;
         imgEl.src = slim;
+        imgEl.classList.add("loaded");
       });
+    } else {
+      imgEl.classList.remove("loaded");
+      imgEl.style.display = "none";
     }
-  }).withFailureHandler(function () { delete _inflightCov[ck]; }).mobileProxyCover(url);
+  }).withFailureHandler(function () {
+    delete _inflightCov[ck];
+    imgEl.classList.remove("loaded");
+    imgEl.style.display = "none";
+  }).mobileProxyCover(url);
 }
 
 function loadCoverIntoImg(imgEl, url, cacheKey) {
   if (!imgEl || !url) return;
   const ck = cacheKey || url;
   idbGetCover(ck).then(function (cached) {
-    if (cached) { imgEl.src = cached; return; }
+    if (cached) {
+      imgEl.src = cached;
+      imgEl.classList.add("loaded");
+      return;
+    }
     imgEl.referrerPolicy = "no-referrer";
-    imgEl.src = url;
+    imgEl.onload = function () { imgEl.classList.add("loaded"); };
     imgEl.onerror = function () { _proxyFetchAndCache(imgEl, url, ck); };
+    imgEl.src = url;
   });
 }
 

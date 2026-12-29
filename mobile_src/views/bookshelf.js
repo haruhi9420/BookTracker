@@ -131,23 +131,34 @@ function renderMobilePurchased() {
     order.sort(function (a, b) { return groups[b].length - groups[a].length || a.localeCompare(b, "zh-Hant"); });
 
     let html = "<div class='shelf-grid'>";
-    order.slice(0, _purLimit).forEach(function (sn, idx) {
+    order.slice(0, _purLimit).forEach(function (sn) {
       const list = groups[sn];
       const rep = list[0];
-      let covUrl = (_seriesCovOv && _seriesCovOv[sn]) ? _seriesCovOv[sn] : "";
+      const rawOv = _seriesCovOv && _seriesCovOv[sn];
+      let covUrl = typeof rawOv === "string" ? rawOv : (rawOv && rawOv.cover_url ? String(rawOv.cover_url) : "");
       if (!covUrl) {
         for (let k = 0; k < list.length; k++) { if (list[k].cover_url) { covUrl = list[k].cover_url; break; } }
       }
       const sens = _mSafeMode && isMobileSensitive(rep, classifyMobileCat(rep, getBookAttrs(rep)));
-      const covBox = _showCovers
-        ? (covUrl
-          ? "<img class='shelf-cov" + (sens ? " blur" : "") + "' referrerpolicy='no-referrer' data-src='" + escAttr(covUrl) + "' alt='' />"
-          : "<div class='shelf-cov-ph'>📘</div>")
-        : "";
-      html += "<div class='shelf-tile' onclick=\"openSeriesDrawer('" + escAttr(sn) + "')\">" +
+      const hasSigned = list.some(function (x) { return isMobileSignedBook(x); });
+      const hasDone = list.some(function (x) { return isMobileCompletedBook(x); });
+      const brBadges = (hasSigned ? "<span>✍️</span>" : "") + (hasDone ? "<span>🏁</span>" : "");
+      let covBox = "";
+      if (_showCovers) {
+        const imgTag = covUrl
+          ? "<img referrerpolicy='no-referrer' loading='lazy' data-src='" + escAttr(covUrl) + "' alt='' onload=\"this.classList.add('loaded')\" />"
+          : "";
+        covBox = "<div class='shelf-cov" + (sens ? " blur" : "") + "'>" +
+          "<div class='no-cov'><span class='ph-ico'>📘</span><span class='ph-t'>" + esc(sn) + "</span></div>" +
+          imgTag +
+          "<span class='shelf-cnt'>" + list.length + " 冊</span>" +
+          (brBadges ? "<div class='shelf-bdg-br'>" + brBadges + "</div>" : "") +
+          "</div>";
+      }
+      html += "<div class='shelf-card' onclick=\"openSeriesDrawer('" + escAttr(sn) + "')\">" +
         covBox +
-        "<div class='shelf-meta'>" +
-        "<div class='shelf-title'>" + esc(sn) + "</div>" +
+        "<div class='shelf-info'>" +
+        "<div class='shelf-t'>" + esc(sn) + "</div>" +
         "<div class='shelf-sub'>" + list.length + " 冊" + (rep.publisher ? " · " + esc(rep.publisher) : "") + "</div>" +
         "</div></div>";
     });
@@ -281,7 +292,7 @@ function openEditBookSheet(sheetType, bookKey) {
     "<label style='font-size:.82rem;font-weight:700;display:flex;align-items:center;gap:4px;'><input type='checkbox' id='ed-completed'" + (isMobileCompletedBook(it) ? " checked" : "") + " style='width:16px;height:16px;margin:0;' /> 🏁 完結卷</label>" +
     "</div>" +
     "<div class='row' style='margin-top:8px;'>" +
-    "<button type='button' class='btn btn-pri' style='flex:2;' onclick=\"saveEditBookSheet('" + escAttr(sheetType) + "','" + escAttr(bookKey) + "')\">💾 儲存變更至雲端 27 欄</button>" +
+    "<button type='button' class='btn btn-pri' style='flex:2;' onclick=\"saveEditBookSheet('" + escAttr(sheetType) + "','" + escAttr(bookKey) + "')\">💾 儲存變更至雲端 28 欄</button>" +
     "<button type='button' class='btn btn-red' style='flex:1;' onclick=\"deleteBookFromModal('" + escAttr(sheetType) + "','" + escAttr(bookKey) + "')\">🗑️ 刪除</button>" +
     "</div>";
   openSheet("✏️ 編輯書籍資訊", body);
