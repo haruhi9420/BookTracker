@@ -1,7 +1,7 @@
 # 📚 BookTracker 追書小幫手
 
-![Version](https://img.shields.io/badge/version-v5.0.7-blue?style=flat-square)
-![GAS](https://img.shields.io/badge/Google%20Apps%20Script-v5.0.5-16a34a?style=flat-square)
+![Version](https://img.shields.io/badge/version-v5.0.8-blue?style=flat-square)
+![GAS](https://img.shields.io/badge/Google%20Apps%20Script-v5.0.6-16a34a?style=flat-square)
 ![Extension](https://img.shields.io/badge/Browser%20Extension-v5.0.5-f59e0b?style=flat-square)
 ![CI](https://github.com/haruhi9420/BookTracker/actions/workflows/ci.yml/badge.svg)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat-square)
@@ -45,11 +45,11 @@
 ## 🚀 5 分鐘快速開始（全新使用者）
 
 ### 步驟 1：下載並解壓縮程式
-前往右側 **[Releases](../../releases)** 下載最新版 `BookTracker_v5.0.7_Windows.zip`，解壓縮至任一資料夾（例如 `D:\BookTracker\`），免安裝 Python。
+前往右側 **[Releases](../../releases)** 下載最新版 `BookTracker_v5.0.8_Windows.zip`，解壓縮至任一資料夾（例如 `D:\BookTracker\`），免安裝 Python。
 
 ### 步驟 2：建立空白 Google 試算表並部署 Apps Script（一次設定）
 1. 在你的 Google 雲端硬碟新建一份 **全新空白 Google 試算表**（免手動建立任何分頁，系統連線後會自動建立標準 28 欄工作表、獨立公開分頁 `同人社團`、`簽名收藏`、`創作人主檔`，以及 `_人物外部ID` 等隱藏鎖定備份分頁）。
-2. 點選上方選單 **擴充功能（Extensions）→ Apps Script**，將資料夾內 `gas/Code.gs`（`v5.0.5`）全部貼上並按 `Ctrl + S` 儲存。
+2. 點選上方選單 **擴充功能（Extensions）→ Apps Script**，將資料夾內 `gas/Code.gs`（`v5.0.6`）全部貼上並按 `Ctrl + S` 儲存。
 3. 點右上角 **部署（Deploy）→ 新增部署作業（New deployment）** → 類型選 **網頁應用程式（Web app）**：
    - 執行身分（Execute as）：**我（Me）**
    - 誰可以存取（Who has access）：**所有人（Anyone）**
@@ -76,13 +76,13 @@ flowchart LR
         S3["USB-COM / HID 條碼槍<br/>＋ Chrome / Edge 伴侶套件 (v5.0.5)<br/>(6 大站點查重・博客來代搜・角川403代抓・方案A小字標記)"]
     end
 
-    subgraph Core["⚡ BookTracker.exe v5.0.7（Local-First・SQLite WAL・全方位收藏資訊庫）"]
+    subgraph Core["⚡ BookTracker.exe v5.0.8（Local-First・SQLite WAL・全方位收藏資訊庫）"]
         C1["SQLite WAL 正規化主庫 (Schema v2・MemoryIndex <1ms)<br/>CloudWriteGateway 寫入閘道・規則#11 擴表首次自動同步"]
         C2["標準 28 欄 (A–AB)・🧭 系列關係中心 (合併墓碑/作品群組)<br/>👤 創作人共通樞紐・✍️ 簽名收藏館 (公開/私密實體隔離)"]
         C3["三區永久 WebP 圖庫・日文封面單集補位與 210 天背景換台版<br/>50MB/500MB LOG 封存・Google Drive 每日加密備份"]
     end
 
-    subgraph Cloud["☁️ 個人 Google 試算表（Apps Script v5.0.5）"]
+    subgraph Cloud["☁️ 個人 Google 試算表（Apps Script v5.0.6）"]
         G1["3 張標準 28 欄主書單＋追蹤系列＋同人社團＋簽名收藏＋創作人主檔<br/>＋隱藏鎖定備份表 (_簽名收藏_私密/_人物外部ID等)＋Drive 分塊備份"]
         G2["📱 行動 5 分頁模組化 App (?page=mobile)<br/>書架／查書／待購／✨收藏(1B PIN私密鎖)／更多・Bottom Sheet"]
     end
@@ -183,10 +183,10 @@ BookTracker/
 ├── scripts/                 # 建置輔助腳本（build_gas.py 單檔編譯與同步守門）
 ├── browser_extension/       # Chrome / Edge Manifest V3 伴侶擴充套件（v5.0.5：6 大站點・博客來代搜・台灣角川 403 代抓・方案 A 小字標記）
 ├── scrapers/                # 11 個商業書店外掛爬蟲 ＋ scrapers/doujin/（哈密瓜・虎之穴熱抽換爬蟲，免重包 .exe）
-├── gas/                     # Google Apps Script 橋接腳本（Code.gs v5.0.5）與部署教學（SETUP.md）
+├── gas/                     # Google Apps Script 橋接腳本（Code.gs v5.0.6）與部署教學（SETUP.md）
 ├── web/                     # 電腦端 4 大商業主題介面（index.html ＋ web/js/ 獨立功能模組）
 ├── docs/                    # 完整圖文使用說明書（使用說明書.md ＋ PDF）、架構設計四件套（architecture/）與去識別化截圖
-└── tests/                   # 182 項自動化測試與 16 項架構／資料字典／路由與 mobile_src 同步守門測試（GitHub Actions CI 驗證）
+└── tests/                   # 184 項自動化測試與 17 項架構／資料字典／路由與寫入閘道守門測試（GitHub Actions CI 驗證）
 ```
 
 ---
@@ -194,6 +194,10 @@ BookTracker/
 <details>
 <summary>📜 展開檢視版本更新紀錄（Changelog）</summary>
 
+- **v5.0.8（2026-12-30，需同步更新 GAS v5.0.6；伴侶擴充套件維持 v5.0.5 免重載）**：
+  - **⚡ 根治創作人／簽名同步 45 秒逾時（GAS 單頁保護鎖 `v5.0.6`）**：`gas/Code.gs` `syncHiddenTable_()` 改用輕量 `ensureSingleSheetProtected_(sh)`（僅保護本次寫入之單一分頁、已鎖即跳過，不再重掃全試算表 17 頁），單表同步由 20～50 秒驟降至 **1～3 秒**。
+  - **🚦 全收藏表收口至統一 `CloudWriteGateway` P3 通道 ＋ 精準分表推送**：移除獨立 `threading.Timer` 與直呼 `gas.sync_hidden_table`，全面經由 `CloudWriteGateway` `hidden_table` 通道排隊、同表自動折疊最新快照、依異動只推變動分頁（如刪除創作人只推 `persons`＋`person_external_ids`），失敗自動退避重試不漏單。
+  - **🛡️ 補齊 `_HEAVY_WRITE_ACTIONS` 防疊鎖 ＋ 全面封口架構守門測試**：將 `sync_hidden_table` 等全部重型批次寫入納入 `120s` 逾時停重試清單；`tests/test_architecture_guards.py` 擴大封鎖全部 19 個雲端寫入直呼並新增 `test_guard_heavy_write_actions_and_gas_single_sheet_protection` 永久守門。
 - **v5.0.7（2026-12-30，免重貼 GAS 與擴充套件・維持 GAS v5.0.5 與伴侶套件 v5.0.5）**：
   - **🖼️ 過濾出版社 LOGO 佔位圖並自動切換日文版封面**：強化 `is_placeholder_cover()` 攔截 `logo_tongli`、各出版社網站 LOGO／`favicon`／通用分享圖，並於補圖引擎自動略過非單書之索引／分類頁（如 `/NovelIndex/`），舊快取若曾誤存 LOGO 會自動廢棄重抓日文版封面。
   - **📋 查無日文版封面誠實寫入 `MEDIA` LOG 明細**：補圖完成後凡仍查無台版且撈不到日文版封面之新書，一律透過統一 `core/logger.py` 寫入 `MEDIA` 模組 `WARN` LOG（`cover_resolver.jp_not_found`），逐筆列出書名、出版社／來源、出版日與未命中原因。
