@@ -44,9 +44,9 @@ def test_v505_mobile_src_modules_and_build_script():
     assert spec and spec.loader
     spec.loader.exec_module(mod)
 
-    compiled = mod.compile_mobile_html("5.0.5")
+    compiled = mod.compile_mobile_html("5.0.6")
     for token in (
-        "v5.0.5",
+        "v5.0.6",
         'id="mpanel-col"',
         'id="mtab-col"',
         "openCreatorSheet",
@@ -64,7 +64,7 @@ def test_v505_gas_privacy_1b_and_collection_contracts():
 
     # 1. 後端 API 契約
     for tok in (
-        'const GAS_VERSION = "5.0.5";',
+        'const GAS_VERSION = "5.0.6";',
         'const PROP_MOBILE_PRIV_PIN_HASH = "bt_mobile_private_pin_hash";',
         "function _hashMobilePin_(pin)",
         "Utilities.DigestAlgorithm.SHA_256",

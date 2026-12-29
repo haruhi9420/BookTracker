@@ -46,7 +46,7 @@ def test_gateway_coalescing_anti_loop_and_circuit_breaker(tmp_path):
         storage=st,
         gas_factory=lambda: _FakeGas(),
         cfg_loader=lambda: {"doujin_circles": [{"circle_name": "C1"}, {"circle_name": "C2"}]},
-        expected_gas_version="5.0.5",
+        expected_gas_version="5.0.6",
     )
 
     # 1. 防迴圈：source="cloud" 絕不入列
@@ -137,7 +137,7 @@ def test_async_nonblocking_ingest_and_memory_index_match(tmp_path, monkeypatch):
 
     st = LocalStorage(str(tmp_path / "data" / "booktracker.db"))
     st.set_kv("sheet_state", {
-        "version": "5.0.5",
+        "version": "5.0.6",
         "revision": 1,
         "purchased": [
             {"書名": "測試同人本 (01)", "社團": "FastCircle", "繪師": "FastArtist", "連結": "https://www.melonbooks.co.jp/detail/detail.php?product_id=111"},
@@ -170,3 +170,66 @@ def test_async_nonblocking_ingest_and_memory_index_match(tmp_path, monkeypatch):
     # 驗證 /api/sync/reset_breaker 端點可正常呼叫
     r_rst = client.post("/api/sync/reset_breaker", json={"auto_flush": False}).get_json()
     assert r_rst["ok"] is True and r_rst["sync"]["breaker_open"] is False
+
+
+
+def test_v508_hidden_table_gateway_coalescing_and_targeted_person_delete(tmp_path, monkeypatch):
+    """v5.0.8：驗證收藏分頁全數收口至 CloudWriteGateway P3 hidden_table 通道（同表折疊、person_delete 只推 2 表、不繞道）。"""
+    import app as app_mod
+    import core.config as cfg_mod
+    import core.logger as log_mod
+    import core.paths as paths_mod
+    from core.db.repositories.collection_repo import CollectionRepository
+    from routes.collection import resolve_collection_tables_for_reason
+
+    (tmp_path / "data").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "logs").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(paths_mod, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(paths_mod, "get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr(paths_mod, "get_logs_dir", lambda: tmp_path / "logs")
+    monkeypatch.setattr(cfg_mod, "get_config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr(app_mod, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(app_mod, "get_logs_dir", lambda: tmp_path / "logs")
+    monkeypatch.setattr(log_mod, "_GLOBAL_LOGGER", log_mod.ActionLogger(logs_dir=tmp_path / "logs"))
+    cfg_mod.save_config({"gas_url": "https://script.google.com/macros/s/demo/exec"})
+
+    # 1. 驗證精準分表對應
+    assert resolve_collection_tables_for_reason("person_delete") == ("persons", "person_external_ids")
+    assert resolve_collection_tables_for_reason("signature_save") == ("signatures_public", "signatures_private")
+    assert resolve_collection_tables_for_reason("person_ext_id") == ("person_external_ids",)
+
+    synced_calls = []
+
+    class _FakeGas508:
+        def is_configured(self):
+            return True
+
+        def check_revision(self):
+            return {"ok": True, "version": app_mod.REQUIRED_GAS_VERSION, "revision": 1}
+
+        def sync_hidden_table(self, table_name, rows):
+            synced_calls.append((table_name, len(rows)))
+            return {"table_name": table_name, "rows": len(rows)}
+
+    monkeypatch.setattr(app_mod, "GasClient", lambda *a, **k: _FakeGas508())
+    flask_app = app_mod.create_app()
+    client = flask_app.test_client()
+
+    repo = CollectionRepository()
+    p1 = repo.upsert_person({"display_name": "測試繪師甲", "roles": ["繪師"]})
+    p2 = repo.upsert_person({"display_name": "測試繪師乙", "roles": ["繪師"]})
+
+    # 連續刪除兩位創作人：只會入列 persons ＋ person_external_ids，且兩次自動折疊成各 1 筆！
+    r1 = client.delete(f"/api/persons/{p1['person_id']}")
+    r2 = client.delete(f"/api/persons/{p2['person_id']}")
+    assert r1.status_code == 200 and r2.status_code == 200
+
+    sync_eng = flask_app.config["BT_CTX"]["sync_engine"]
+    pending = sync_eng._queue_repo.list_pending(channel="hidden_table")
+    pending_tables = sorted(str((it.get("payload") or {}).get("table_name") or "") for it in pending)
+    assert pending_tables == ["person_external_ids", "persons"]
+
+    # 透過單一 Worker 沖刷，確認只推送這 2 張表（絕不無故重推簽名表！）
+    ok, err = sync_eng.flush_channel_now("hidden_table")
+    assert ok is True and err == ""
+    assert sorted(t for t, _ in synced_calls) == ["person_external_ids", "persons"]

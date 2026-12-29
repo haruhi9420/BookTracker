@@ -14,6 +14,8 @@ _SAFE_RETRY_ACTIONS = {
 _HEAVY_WRITE_ACTIONS = {
     "init_sheets", "replace_wishlist", "merge_purchased", "refresh_and_fix_sheets",
     "add_books", "sync_tracked_series", "sync_doujin_circles", "apply_sync_batch",
+    "sync_hidden_table", "batch_normalize_and_delete", "batch_delete_books",
+    "batch_update_books", "reset_purchased_media", "drive_backup_finalize",
 }
 
 

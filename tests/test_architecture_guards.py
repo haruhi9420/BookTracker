@@ -119,14 +119,27 @@ def test_guard_no_undefined_variables_in_app_and_routes():
 
 
 def test_guard_routes_no_direct_gas_sheet_mutations():
+    """守門（v5.0.8 全面封口）：禁止任何 routes/*.py 繞過 CloudWriteGateway 直呼雲端寫入方法。"""
     forbidden_calls = (
         ".add_books(",
+        ".replace_wishlist(",
+        ".transfer_purchased(",
+        ".revert_purchased(",
         ".update_book(",
         ".batch_update_books(",
         ".delete_books(",
         ".batch_delete_books(",
+        ".batch_normalize_and_delete(",
+        ".restore_rows(",
+        ".move_wishlist_target(",
+        ".batch_move_wishlist(",
         ".merge_purchased(",
+        ".sync_tracked_series(",
         ".sync_doujin_circles(",
+        ".sync_hidden_table(",
+        ".save_settings_backup(",
+        ".update_cover_urls(",
+        ".reset_purchased_media(",
     )
     for fp in sorted((ROOT / "routes").glob("*.py")):
         src = fp.read_text(encoding="utf-8")
@@ -134,9 +147,41 @@ def test_guard_routes_no_direct_gas_sheet_mutations():
             assert pat not in src, f"{fp.name} 違反單向寫入閘道紅線，禁止直呼 {pat}"
 
 
+def test_guard_heavy_write_actions_and_gas_single_sheet_protection():
+    """守門（v5.0.8）：所有重型批次／整表寫入必納入 _HEAVY_WRITE_ACTIONS（120s 且逾時停重試防疊鎖），且 GAS syncHiddenTable_ 僅保護單頁不重掃全表。"""
+    import core.gas_client as gc_mod
+
+    required_heavy = {
+        "init_sheets",
+        "replace_wishlist",
+        "merge_purchased",
+        "refresh_and_fix_sheets",
+        "add_books",
+        "sync_tracked_series",
+        "sync_doujin_circles",
+        "apply_sync_batch",
+        "sync_hidden_table",
+        "batch_normalize_and_delete",
+        "batch_delete_books",
+        "batch_update_books",
+        "reset_purchased_media",
+        "drive_backup_finalize",
+    }
+    missing = sorted(required_heavy - set(gc_mod._HEAVY_WRITE_ACTIONS))
+    assert not missing, f"core/gas_client.py _HEAVY_WRITE_ACTIONS 漏列重型寫入：{missing}"
+
+    gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
+    assert "function ensureSingleSheetProtected_(sh)" in gas_src
+    s_idx = gas_src.index("function syncHiddenTable_(")
+    s_end = gas_src.index("function getOrCreateBackupFolder_(", s_idx)
+    sync_hidden_body = gas_src[s_idx:s_end]
+    assert "ensureSingleSheetProtected_(sh)" in sync_hidden_body
+    assert "setSheetProtection_(true)" not in sync_hidden_body, "syncHiddenTable_ 禁止重掃全表 setSheetProtection_(true)"
+
+
 def test_guard_all_component_versions_aligned():
-    assert app_mod.APP_VERSION == "5.0.7"
-    assert app_mod.REQUIRED_GAS_VERSION == "5.0.5"
+    assert app_mod.APP_VERSION == "5.0.8"
+    assert app_mod.REQUIRED_GAS_VERSION == "5.0.6"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     assert f"v{app_mod.APP_VERSION}" in html

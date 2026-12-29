@@ -156,10 +156,10 @@ from core.tray import start_system_tray
 from routes import register_blueprints
 from routes.lookup import get_books_ext_search_relay
 
-APP_VERSION = "5.0.7"
+APP_VERSION = "5.0.8"
 # 嚴格所需最新雲端 GAS 版號（獨立於 APP_VERSION：僅在 gas/Code.gs 實際有改動時才進版；
 # 兩端各自維持最新代號即可安全放行，不強迫未改 Code.gs 時也要同版號重貼！）
-REQUIRED_GAS_VERSION = "5.0.5"
+REQUIRED_GAS_VERSION = "5.0.6"
 
 
 def _parse_semver_tuple(ver_str: str) -> tuple:
@@ -188,10 +188,7 @@ def create_app() -> Flask:
     )
     job_manager = get_job_manager()
 
-    # ==================== 規則 #11：擴表／新分頁啟動自動同步 ＋ 防抖背景雲端同步 ====================
-    _col_sync_lock = threading.Lock()
-    _col_sync_timer: List[Any] = [None]
-
+    # ==================== 規則 #11：擴表／新分頁啟動自動同步 ＋ 統一經由 CloudWriteGateway P3 通道排程 ====================
     def _run_collection_cloud_sync_now(reason: str = "auto", mark_schema: bool = False) -> Dict[str, Any]:
         gas = get_gas()
         if not gas.is_configured():
@@ -206,26 +203,32 @@ def create_app() -> Flask:
                 st_cur = storage.get_kv("sheet_state") or {}
                 cfg_now = load_config()
                 _CRepoBoot().auto_sync_persons_from_library(st_cur, cfg_now.get("doujin_circles") or [])
-            res = sync_all_collection_tables_to_cloud(gas, logger=logger)
+            res = sync_all_collection_tables_to_cloud(sync_engine, logger=logger, reason=reason, flush_now=True)
             if mark_schema or res.get("ok"):
                 storage.set_kv("collection_cloud_synced_schema_v", CURRENT_SCHEMA_VERSION)
             return res
         except Exception as exc:
-            logger.warn("COLLECTION", "collection.auto_sync.warn", f"創作人與簽名背景自動同步暫緩（{reason}）：{exc}")
+            logger.warn("COLLECTION", "collection.auto_sync.warn", f"創作人與簽名背景自動同步暫緩（{reason}，已保留於寫入閘道佇列待重試）：{exc}")
             return {"ok": False, "error": str(exc)}
 
     def _schedule_collection_cloud_sync(reason: str = "mutation", delay_sec: float = 8.0) -> None:
-        with _col_sync_lock:
-            old_t = _col_sync_timer[0]
-            if old_t is not None:
-                try:
-                    old_t.cancel()
-                except Exception:
-                    pass
-            t = threading.Timer(max(0.5, float(delay_sec)), lambda: _run_collection_cloud_sync_now(reason=reason, mark_schema=False))
-            t.daemon = True
-            _col_sync_timer[0] = t
-            t.start()
+        """v5.0.8：廢除獨立 threading.Timer 繞道，一律依異動原因將受影響分頁入列 CloudWriteGateway P3 通道！"""
+        try:
+            gas = get_gas()
+            if not gas.is_configured():
+                return
+            from routes.collection import resolve_collection_tables_for_reason, sync_all_collection_tables_to_cloud
+            tables = resolve_collection_tables_for_reason(reason)
+            sync_all_collection_tables_to_cloud(
+                sync_engine,
+                logger=logger,
+                tables=tables,
+                reason=reason,
+                flush_now=False,
+                delay_sec=delay_sec,
+            )
+        except Exception as exc:
+            logger.warn("COLLECTION", "collection.auto_sync.warn", f"創作人與簽名寫入閘道排程失敗（{reason}）：{exc}")
 
     def run_startup_schema_cloud_sync(force: bool = False) -> Dict[str, Any]:
         """規則 #11：凡經核准擴充資料表／新雲端分頁，第一次重啟程式後自動寫入雲端備份，免手動點按。"""

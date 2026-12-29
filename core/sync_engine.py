@@ -222,6 +222,36 @@ class LocalFirstSyncEngine:
                     self._schedule_timer_locked(delay=eff_delay)
         return rec
 
+    def enqueue_hidden_table(
+        self,
+        table_name: str,
+        *,
+        rows: Optional[List[Dict[str, Any]]] = None,
+        reason: str = "",
+        delay_sec: float = 8.0,
+        immediate: bool = False,
+        source: str = "desktop",
+        trace_id: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """v5.0.8：將單張擴充／隱藏分頁同步納入 CloudWriteGateway P3 佇列（同表自動折疊最新快照，嚴防搶鎖與漏單）。"""
+        tname = str(table_name or "").strip()
+        if not tname:
+            return None
+        payload: Dict[str, Any] = {"table_name": tname}
+        if rows is not None:
+            payload["rows"] = rows
+        return self.enqueue_snapshot(
+            channel="hidden_table",
+            payload=payload,
+            priority=3,
+            coalesce_key=f"hidden_table:{tname}",
+            delay_sec=delay_sec,
+            immediate=immediate,
+            source=source,
+            reason=reason or tname,
+            trace_id=trace_id,
+        )
+
     def is_flushing(self) -> bool:
         with self._lock:
             return bool(self._flushing)
@@ -793,7 +823,24 @@ class LocalFirstSyncEngine:
         failed_ids: List[str] = []
         last_err = ""
 
-        for item in gw_ops:
+        # 同優先級之 hidden_table 維持穩定標準順序（簽名公開→私密→創作人→外部ID）
+        _hidden_order = {
+            "signatures_public": 0,
+            "signatures_private": 1,
+            "persons": 2,
+            "person_external_ids": 3,
+        }
+        ordered_ops = sorted(
+            gw_ops,
+            key=lambda it: (
+                int(it.get("priority") or 3),
+                _hidden_order.get(str((it.get("payload") or {}).get("table_name") or ""), 99)
+                if str(it.get("channel") or "").strip().lower() == "hidden_table"
+                else 50,
+            ),
+        )
+
+        for item in ordered_ops:
             oid = str(item.get("op_id") or "")
             ch = str(item.get("channel") or "").strip().lower()
             payload = item.get("payload") or {}
@@ -822,6 +869,21 @@ class LocalFirstSyncEngine:
                     entries = payload.get("entries") or []
                     if entries:
                         gas.update_cover_urls(entries)
+                    ok_ids.append(oid)
+                elif ch == "hidden_table":
+                    tname = str(payload.get("table_name") or "").strip()
+                    if tname:
+                        rows = payload.get("rows")
+                        if rows is None:
+                            from routes.collection import build_collection_table_rows
+                            rows = build_collection_table_rows(tname)
+                        gas.sync_hidden_table(tname, rows or [])
+                        if self.logger:
+                            self.logger.info(
+                                "COLLECTION",
+                                "collection.sync_cloud.table_done",
+                                f"☁️ 寫入閘道已完成分頁同步 [{tname}]（{reason}）：共 {len(rows or [])} 筆",
+                            )
                     ok_ids.append(oid)
                 else:
                     ok_ids.append(oid)
@@ -869,6 +931,12 @@ class LocalFirstSyncEngine:
         with self._lock:
             if self._flushing:
                 return False, "同步閘道忙碌中"
+            if self._timer is not None:
+                try:
+                    self._timer.cancel()
+                except Exception:
+                    pass
+                self._timer = None
             gw_ops = self._queue_repo.list_pending(channel=channel)
             if not gw_ops:
                 return True, ""

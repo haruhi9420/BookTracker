@@ -535,49 +535,115 @@ def _ext_id_to_sheet_row(e: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def sync_all_collection_tables_to_cloud(gas: Any, logger: Any = None) -> Dict[str, Any]:
+ALL_COLLECTION_CLOUD_TABLES = (
+    "signatures_public",
+    "signatures_private",
+    "persons",
+    "person_external_ids",
+)
+
+_REASON_TO_COLLECTION_TABLES = {
+    "person_ext_id": ("person_external_ids",),
+    "person_ext_id_delete": ("person_external_ids",),
+    "person_save": ("persons", "person_external_ids"),
+    "person_delete": ("persons", "person_external_ids"),
+    "person_sync_library": ("persons", "person_external_ids"),
+    "person_merge": ("persons", "person_external_ids"),
+    "person_split": ("persons", "person_external_ids"),
+    "signature_save": ("signatures_public", "signatures_private"),
+    "signature_delete": ("signatures_public", "signatures_private"),
+    "signature_convert": ("signatures_public", "signatures_private", "persons"),
+}
+
+
+def resolve_collection_tables_for_reason(reason: str = "") -> tuple:
+    """依異動原因精準決定需要同步的雲端分頁，避免刪 1 筆創作人卻重推全部 4 張表。"""
+    key = str(reason or "").strip().lower()
+    return _REASON_TO_COLLECTION_TABLES.get(key, ALL_COLLECTION_CLOUD_TABLES)
+
+
+def build_collection_table_rows(table_name: str, repo: Optional[CollectionRepository] = None) -> List[Dict[str, Any]]:
+    """依標準分頁名從 SQLite 現場組裝最新雲端列（供 CloudWriteGateway P3 通道推播時讀取最新狀態）。"""
+    r = repo or CollectionRepository()
+    t = str(table_name or "").strip()
+    if t == "signatures_public":
+        return [_sig_to_sheet_row(s) for s in r.list_signatures(public_only=False, visibility="public")]
+    if t == "signatures_private":
+        return [_sig_to_sheet_row(s) for s in r.list_signatures(public_only=False, visibility="private")]
+    if t == "persons":
+        return [_person_to_sheet_row(p) for p in r.list_persons()]
+    if t == "person_external_ids":
+        return [_ext_id_to_sheet_row(e) for e in r.list_person_external_ids()]
+    return []
+
+
+def sync_all_collection_tables_to_cloud(
+    sync_engine: Any,
+    logger: Any = None,
+    *,
+    tables: Optional[List[str] | tuple] = None,
+    reason: str = "manual",
+    flush_now: bool = True,
+    delay_sec: float = 8.0,
+) -> Dict[str, Any]:
     """
-    統一同步創作人與簽名四張雲端分頁（規則 #11 擴表首次啟動自動同步與手動同步共用）：
+    v5.0.8：統一經由 CloudWriteGateway（P3 hidden_table 通道）同步創作人與簽名雲端分頁：
+    - 嚴禁繞道直呼底層 GasClient 寫入方法，確保與主書單排隊不搶鎖、同表折疊最新快照、失敗自動退避重試！
     - 公開簽名 → 公開鎖定「簽名收藏」
     - 私密簽名 → 隱藏鎖定「_簽名收藏_私密」
     - 創作人主檔 → 公開鎖定「創作人主檔」（自動遷移舊隱藏 _人物主檔）
     - 繪師／創作人外部站點 ID → 隱藏鎖定「_人物外部ID」
     """
     repo = CollectionRepository()
-    pub_sigs = [_sig_to_sheet_row(s) for s in repo.list_signatures(public_only=False, visibility="public")]
-    priv_sigs = [_sig_to_sheet_row(s) for s in repo.list_signatures(public_only=False, visibility="private")]
-    persons = [_person_to_sheet_row(p) for p in repo.list_persons()]
-    ext_ids = [_ext_id_to_sheet_row(e) for e in repo.list_person_external_ids()]
+    target_tables = tuple(tables) if tables else ALL_COLLECTION_CLOUD_TABLES
+    counts = {
+        "signatures_public": len(repo.list_signatures(public_only=False, visibility="public")),
+        "signatures_private": len(repo.list_signatures(public_only=False, visibility="private")),
+        "persons": len(repo.list_persons()),
+        "person_external_ids": len(repo.list_person_external_ids()),
+    }
 
-    r_pub = gas.sync_hidden_table("signatures_public", pub_sigs)
-    r_priv = gas.sync_hidden_table("signatures_private", priv_sigs)
-    r_per = gas.sync_hidden_table("persons", persons)
-    r_ext = gas.sync_hidden_table("person_external_ids", ext_ids)
-
-    if logger is not None:
-        logger.success(
-            "COLLECTION",
-            "collection.sync_cloud.done",
-            f"已完成雲端分流同步：創作人 {len(persons)} 位（創作人主檔）、外部 ID {len(ext_ids)} 筆（_人物外部ID）、公開簽名 {len(pub_sigs)} 筆（簽名收藏）、私密簽名 {len(priv_sigs)} 筆（_簽名收藏_私密）",
+    for tname in target_tables:
+        sync_engine.enqueue_hidden_table(
+            tname,
+            reason=reason,
+            delay_sec=(30.0 if flush_now else delay_sec),
+            immediate=False,
         )
+
+    if flush_now:
+        ok, err = sync_engine.flush_channel_now("hidden_table", wait_timeout=15.0)
+        if not ok:
+            raise RuntimeError(err or "雲端寫入閘道同步收藏分頁失敗")
+        if logger is not None:
+            logger.success(
+                "COLLECTION",
+                "collection.sync_cloud.done",
+                f"已完成雲端分流同步（經寫入閘道）：創作人 {counts['persons']} 位（創作人主檔）、外部 ID {counts['person_external_ids']} 筆（_人物外部ID）、公開簽名 {counts['signatures_public']} 筆（簽名收藏）、私密簽名 {counts['signatures_private']} 筆（_簽名收藏_私密）",
+            )
+
     return {
         "ok": True,
-        "public_synced": len(pub_sigs),
-        "private_synced": len(priv_sigs),
-        "persons_synced": len(persons),
-        "external_ids_synced": len(ext_ids),
-        "results": {"public": r_pub, "private": r_priv, "persons": r_per, "external_ids": r_ext},
+        "queued": not flush_now,
+        "tables": list(target_tables),
+        "public_synced": counts["signatures_public"] if "signatures_public" in target_tables else 0,
+        "private_synced": counts["signatures_private"] if "signatures_private" in target_tables else 0,
+        "persons_synced": counts["persons"] if "persons" in target_tables else 0,
+        "external_ids_synced": counts["person_external_ids"] if "person_external_ids" in target_tables else 0,
     }
 
 
 @bp.route("/api/signatures/sync_cloud", methods=["POST"])
 def api_sync_collection_to_cloud():
-    """將創作人總表、外部 ID 表與公開／私密簽名分流同步至 Google 試算表。"""
+    """將創作人總表、外部 ID 表與公開／私密簽名經由統一 CloudWriteGateway 分流同步至 Google 試算表。"""
     gas = _get_gas()
     if gas is None or not gas.is_configured():
         return jsonify({"ok": False, "error": "尚未設定 Google Apps Script 網址"}), 400
+    sync_engine = _ctx().get("sync_engine")
+    if sync_engine is None:
+        return jsonify({"ok": False, "error": "雲端寫入閘道尚未就緒"}), 500
     try:
-        res = sync_all_collection_tables_to_cloud(gas, logger=_logger())
+        res = sync_all_collection_tables_to_cloud(sync_engine, logger=_logger(), reason="manual", flush_now=True)
     except Exception as exc:
         _logger().error("COLLECTION", "collection.sync_cloud.fail", f"創作人與簽名分流同步試算表失敗：{exc}")
         return jsonify({"ok": False, "error": str(exc)}), 400

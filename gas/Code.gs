@@ -11,7 +11,7 @@
  * 2. 右上角「部署」->「管理部署作業」-> 鉛筆編輯 -> 版本選「新版本」->「部署」（原 /exec 網址不變！）。
  */
 
-const GAS_VERSION = "5.0.5";
+const GAS_VERSION = "5.0.6";
 const API_TOKEN = "";
 // （選填）若需啟用 Google Custom Search API 作為最後一層搜尋備援，請填入 API Key 與搜尋引擎 ID（留空即不啟用）
 const GOOGLE_CSE_API_KEY = "";
@@ -3136,6 +3136,27 @@ function isSheetProtectionEnabled_() {
  * - 啟用時：保護全部標準與系統分頁（setWarningOnly(true) 讓試算表擁有者手滑誤刪／誤改時立即跳警告，
  *   且在「待購買清單」「電子書待購買清單」自動放行 A2:A 勾選欄，打勾完全無阻！）
  */
+function ensureSingleSheetProtected_(sh) {
+  if (!sh) return false;
+  const descPrefix = "[BookTracker保護鎖]";
+  const existing = sh.getProtections(SpreadsheetApp.ProtectionType.SHEET) || [];
+  for (let j = 0; j < existing.length; j++) {
+    if (String(existing[j].getDescription() || "").indexOf(descPrefix) === 0) {
+      return false; // 該分頁已受保護，直接跳過（免重掃整本試算表 17 頁）
+    }
+  }
+  const p = sh.protect().setDescription(descPrefix + " 防止誤改或誤刪資料（可隨時透過選單或網頁暫時解除）");
+  p.setWarningOnly(true);
+  const name = sh.getName();
+  if (name === SHEET_WISHLIST || name === SHEET_EBOOK_WISHLIST) {
+    try {
+      const maxR = Math.max(2, sh.getMaxRows());
+      p.setUnprotectedRanges([sh.getRange(2, 1, maxR - 1, 1)]);
+    } catch (_) {}
+  }
+  return true;
+}
+
 function setSheetProtection_(enabled) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const targetNames = [
@@ -5590,7 +5611,7 @@ function buildMobileScannerHtml_() {
     "    <div class=\"m-brand\">\n",
     "      <span id=\"m-sync-dot\" class=\"m-sync-dot\" title=\"同步狀態\"></span>\n",
     "      <span class=\"m-brand-t\">📚 BookTracker</span>\n",
-    "      <span id=\"m-ver-tag\" style=\"font-size:.66rem;color:var(--m-muted);font-weight:700;\">v5.0.5</span>\n",
+    "      <span id=\"m-ver-tag\" style=\"font-size:.66rem;color:var(--m-muted);font-weight:700;\">v5.0.6</span>\n",
     "    </div>\n",
     "    <div class=\"m-top-acts\">\n",
     "      <button type=\"button\" id=\"m-priv-pill\" class=\"m-icon-btn\" onclick=\"toggleMobilePrivacy()\" title=\"切換公開展示／PIN 解鎖私密簽名\">🛡️ 公開</button>\n",
@@ -8010,7 +8031,7 @@ function syncHiddenTable_(tableName, rows) {
     try { sh.showSheet(); } catch (_) {}
   }
   if (isSheetProtectionEnabled_()) {
-    try { setSheetProtection_(true); } catch (_) {}
+    try { ensureSingleSheetProtected_(sh); } catch (_) {}
   }
   return { table_name: tableName, sheet_name: spec.name, hidden: spec.hidden, rows: out.length };
 }
