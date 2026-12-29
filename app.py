@@ -154,11 +154,12 @@ from core.storage import LocalStorage
 from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible, is_gas_version_exact_match
 from core.tray import start_system_tray
 from routes import register_blueprints
+from routes.lookup import get_books_ext_search_relay
 
-APP_VERSION = "5.0.3"
+APP_VERSION = "5.0.4"
 # 嚴格所需最新雲端 GAS 版號（獨立於 APP_VERSION：僅在 gas/Code.gs 實際有改動時才進版；
 # 兩端各自維持最新代號即可安全放行，不強迫未改 Code.gs 時也要同版號重貼！）
-REQUIRED_GAS_VERSION = "5.0.2"
+REQUIRED_GAS_VERSION = "5.0.4"
 
 
 def _parse_semver_tuple(ver_str: str) -> tuple:
@@ -2861,37 +2862,76 @@ def create_app() -> Flask:
                 if r.status_code != 200:
                     return ("讀冊生活", hits_out)
                 sp = BeautifulSoup(r.text, "html.parser")
-                for blk in sp.select(".bookCaption")[:4]:
-                    a = blk.find("a", href=re.compile(r"/products/\d+"))
-                    if not a:
-                        continue
-                    t_title = a.get_text(" ", strip=True)
+                # v5.0.4：優先解析讀冊新版 <div class="media" data-TITLE_MAIN=...> 結構
+                for blk in sp.select("div.media[data-title_main], div.media[data-TITLE_MAIN]")[:4]:
+                    t_title = str(blk.get("data-title_main") or blk.get("data-TITLE_MAIN") or "").strip()
                     if not t_title or "資料搜尋中" in t_title:
                         continue
-                    href = str(a.get("href") or "")
-                    full_url = href if href.startswith("http") else f"https://www.taaze.tw{href}"
-                    txt = blk.get_text(" ", strip=True)
-                    m_au = re.search(r"作者[：:]\s*([^\s出版]{1,40})", txt)
-                    m_pd = re.search(r"出版日期[：:]\s*(\d{4}[/-]\d{1,2}[/-]\d{1,2})", txt)
-                    m_pub = re.search(r"出版社[：:]\s*([^\s「」『』]{2,30})", txt)
-                    m_pr = re.search(r"(?:特價|優惠價|定價)\s*[：:]?\s*(?:NT\$|\$)?\s*(\d{2,5})", txt)
-                    p_val = int(m_pr.group(1)) if m_pr else None
+                    a = blk.find("a", href=re.compile(r"/products/\d+"))
+                    href = str(a.get("href") or "") if a else ""
+                    full_url = href if href.startswith("http") else (f"https://www.taaze.tw{href}" if href else tz_url)
+                    pub_s = str(blk.get("data-pubnm_main") or blk.get("data-PUBNM_MAIN") or "").strip()
+                    lp_raw = str(blk.get("data-listprice_28") or "").strip()
+                    sp_raw = str(blk.get("data-saleprice_28") or "").strip()
+                    lp_val = int(lp_raw) if lp_raw.isdigit() else None
+                    sp_val = int(sp_raw) if sp_raw.isdigit() else lp_val
+                    au_el = blk.select_one(".author")
+                    au_s = re.sub(r"^作者[：:]\s*", "", au_el.get_text(" ", strip=True)).strip() if au_el else ""
+                    txt_m = blk.get_text(" ", strip=True)
+                    m_pd = re.search(r"出版日期[：:]\s*(\d{4}[/-]\d{1,2}[/-]\d{1,2})", txt_m)
+                    cov_el = blk.find(attrs={"data-bg_url": True})
+                    cov_u = str(cov_el.get("data-bg_url") or "").strip() if cov_el else ""
+                    if cov_u.startswith("//"):
+                        cov_u = "https:" + cov_u
                     item = BookItem.from_raw(
                         {
                             "title": t_title,
-                            "author": m_au.group(1).strip() if m_au else "",
-                            "publisher": m_pub.group(1).strip() if m_pub else "",
+                            "author": au_s,
+                            "publisher": pub_s,
                             "publish_date": m_pd.group(1).replace("/", "-") if m_pd else "",
-                            "list_price": p_val,
-                            "sale_price": p_val,
+                            "list_price": lp_val,
+                            "sale_price": sp_val,
                             "isbn": (q_digits or norm_isbn) if is_isbn_query else "",
                             "store": "讀冊生活",
                             "url": full_url,
+                            "image_url": cov_u,
                         },
                         default_store="讀冊生活",
                         physical_publishers=phys_pubs_local,
                     )
                     hits_out.append(item.to_dict())
+                if not hits_out:
+                    for blk in sp.select(".bookCaption")[:4]:
+                        a = blk.find("a", href=re.compile(r"/products/\d+"))
+                        if not a:
+                            continue
+                        t_title = a.get_text(" ", strip=True)
+                        if not t_title or "資料搜尋中" in t_title:
+                            continue
+                        href = str(a.get("href") or "")
+                        full_url = href if href.startswith("http") else f"https://www.taaze.tw{href}"
+                        txt = blk.get_text(" ", strip=True)
+                        m_au = re.search(r"作者[：:]\s*([^\s出版]{1,40})", txt)
+                        m_pd = re.search(r"出版日期[：:]\s*(\d{4}[/-]\d{1,2}[/-]\d{1,2})", txt)
+                        m_pub = re.search(r"出版社[：:]\s*([^\s「」『』]{2,30})", txt)
+                        m_pr = re.search(r"(?:特價|優惠價|定價)\s*[：:]?\s*(?:NT\$|\$)?\s*(\d{2,5})", txt)
+                        p_val = int(m_pr.group(1)) if m_pr else None
+                        item = BookItem.from_raw(
+                            {
+                                "title": t_title,
+                                "author": m_au.group(1).strip() if m_au else "",
+                                "publisher": m_pub.group(1).strip() if m_pub else "",
+                                "publish_date": m_pd.group(1).replace("/", "-") if m_pd else "",
+                                "list_price": p_val,
+                                "sale_price": p_val,
+                                "isbn": (q_digits or norm_isbn) if is_isbn_query else "",
+                                "store": "讀冊生活",
+                                "url": full_url,
+                            },
+                            default_store="讀冊生活",
+                            physical_publishers=phys_pubs_local,
+                        )
+                        hits_out.append(item.to_dict())
             except Exception:
                 pass
             return ("讀冊生活", hits_out)
@@ -2943,8 +2983,64 @@ def create_app() -> Flask:
                 pass
             return ("Google 搜尋 (CSE)", hits_out)
 
+        def _run_tongli_code() -> tuple:
+            """v5.0.4：支援直接以東立書號（例：NE0204001A）查詢東立官網詳情頁。"""
+            hits_out: List[Dict[str, Any]] = []
+            m_bd = re.match(r"^([A-Z]{2}\d{5,8}[A-Z]?)$", q, re.IGNORECASE)
+            if not m_bd:
+                return ("東立官網", hits_out)
+            try:
+                from bs4 import BeautifulSoup
+                bd = m_bd.group(1).upper()
+                tl_url = f"https://www.tongli.com.tw/BooksDetail.aspx?Bd={urllib.parse.quote(bd)}"
+                r_tl = requests.get(tl_url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}, timeout=8)
+                if r_tl.status_code == 200:
+                    sp_tl = BeautifulSoup(r_tl.text, "html.parser")
+                    og_t = sp_tl.find("meta", attrs={"property": "og:title"})
+                    raw_og = str(og_t.get("content") or "").strip() if og_t else ""
+                    if raw_og and not raw_og.startswith("東立"):
+                        tl_title, tl_au = raw_og, ""
+                        if " - " in raw_og:
+                            parts = raw_og.rsplit(" - ", 1)
+                            tl_title, tl_au = parts[0].strip(), parts[1].strip()
+                        og_i = sp_tl.find("meta", attrs={"property": "og:image"})
+                        img_u = str(og_i.get("content") or "").strip() if og_i else ""
+                        dt_el = sp_tl.find(id="ContentPlaceHolder1_UplineDate")
+                        isb_el = sp_tl.find(id="ContentPlaceHolder1_ISBN")
+                        pr_el = sp_tl.find(id="ContentPlaceHolder1_Price")
+                        pr_m = re.search(r"(\d{2,5})", pr_el.get_text(" ", strip=True)) if pr_el else None
+                        lp_v = int(pr_m.group(1)) if pr_m else None
+                        item = BookItem.from_raw(
+                            {
+                                "title": tl_title,
+                                "author": tl_au,
+                                "publisher": "東立",
+                                "publish_date": (dt_el.get_text(strip=True).replace("/", "-") if dt_el else ""),
+                                "list_price": lp_v,
+                                "sale_price": lp_v,
+                                "isbn": normalize_isbn(isb_el.get_text(strip=True) if isb_el else ""),
+                                "store": "東立官網",
+                                "url": tl_url,
+                                "image_url": img_u,
+                            },
+                            default_store="東立官網",
+                            physical_publishers=phys_pubs_local,
+                        )
+                        hits_out.append(item.to_dict())
+            except Exception:
+                pass
+            return ("東立官網", hits_out)
+
+        def _run_books_ext_relay() -> tuple:
+            """v5.0.4（方案 B）：若瀏覽器伴侶套件在線，並行透過使用者 Chrome Session 代搜博客來（完全避開 403）。"""
+            relay = get_books_ext_search_relay()
+            if not relay.is_online():
+                return ("博客來(套件代搜)", [])
+            items_ext, _ = relay.enqueue_and_wait(q, q_digits or norm_isbn, timeout_sec=6.5)
+            return ("博客來(套件代搜)", items_ext)
+
         tasks = []
-        with ThreadPoolExecutor(max_workers=9) as pool:
+        with ThreadPoolExecutor(max_workers=11) as pool:
             for sc in scrapers:
                 if sc.enabled and sc.supports_search and sc.module and not sc.load_error:
                     sources_tried.append(sc.store_name)
@@ -2955,6 +3051,12 @@ def create_app() -> Flask:
                 tasks.append(pool.submit(_run_sanmin))
                 tasks.append(pool.submit(_run_taaze))
                 tasks.append(pool.submit(_run_google_books))
+                if re.match(r"^[A-Z]{2}\d{5,8}[A-Z]?$", q, re.IGNORECASE):
+                    sources_tried.append("東立官網")
+                    tasks.append(pool.submit(_run_tongli_code))
+                if get_books_ext_search_relay().is_online():
+                    sources_tried.append("博客來(套件代搜)")
+                    tasks.append(pool.submit(_run_books_ext_relay))
                 if is_isbn_query:
                     tasks.append(pool.submit(_run_kingstone_detail_fallback))
                 target_jp_isbn = q_digits or norm_isbn
@@ -2987,7 +3089,7 @@ def create_app() -> Flask:
         # 保留各書店獨立候選（同店內才去重），並標註每筆資料完整度分數，供使用者跨書店比對資料量！
         per_store_candidates: List[Dict[str, Any]] = []
         per_source_counts: Dict[str, int] = {}
-        store_order = list(priority) + ["三民網路書店", "讀冊生活", "國圖ISBN庫", "博客來(快取)", "openBD(日本)", "Google Books", "Google 搜尋 (CSE)", "我的書單(同系列+1)"]
+        store_order = list(priority) + ["博客來(套件代搜)", "東立官網", "三民網路書店", "讀冊生活", "國圖ISBN庫", "博客來(快取)", "openBD(日本)", "Google Books", "Google 搜尋 (CSE)", "我的書單(同系列+1)"]
 
         def _srank(sn: str) -> int:
             try:

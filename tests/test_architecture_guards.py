@@ -135,14 +135,14 @@ def test_guard_routes_no_direct_gas_sheet_mutations():
 
 
 def test_guard_all_component_versions_aligned():
-    assert app_mod.APP_VERSION == "5.0.3"
-    assert app_mod.REQUIRED_GAS_VERSION == "5.0.2"
+    assert app_mod.APP_VERSION == "5.0.4"
+    assert app_mod.REQUIRED_GAS_VERSION == "5.0.4"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     assert f"v{app_mod.APP_VERSION}" in html
 
     manifest = json.loads((ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "5.0.2"
+    assert manifest["version"] == "5.0.4"
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     assert f'const GAS_VERSION = "{app_mod.REQUIRED_GAS_VERSION}";' in gas_src

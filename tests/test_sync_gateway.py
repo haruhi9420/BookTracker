@@ -46,7 +46,7 @@ def test_gateway_coalescing_anti_loop_and_circuit_breaker(tmp_path):
         storage=st,
         gas_factory=lambda: _FakeGas(),
         cfg_loader=lambda: {"doujin_circles": [{"circle_name": "C1"}, {"circle_name": "C2"}]},
-        expected_gas_version="5.0.2",
+        expected_gas_version="5.0.4",
     )
 
     # 1. 防迴圈：source="cloud" 絕不入列
@@ -137,7 +137,7 @@ def test_async_nonblocking_ingest_and_memory_index_match(tmp_path, monkeypatch):
 
     st = LocalStorage(str(tmp_path / "data" / "booktracker.db"))
     st.set_kv("sheet_state", {
-        "version": "5.0.2",
+        "version": "5.0.4",
         "revision": 1,
         "purchased": [
             {"書名": "測試同人本 (01)", "社團": "FastCircle", "繪師": "FastArtist", "連結": "https://www.melonbooks.co.jp/detail/detail.php?product_id=111"},

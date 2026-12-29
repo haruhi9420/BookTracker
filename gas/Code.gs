@@ -11,7 +11,7 @@
  * 2. 右上角「部署」->「管理部署作業」-> 鉛筆編輯 -> 版本選「新版本」->「部署」（原 /exec 網址不變！）。
  */
 
-const GAS_VERSION = "5.0.2";
+const GAS_VERSION = "5.0.4";
 const API_TOKEN = "";
 // （選填）若需啟用 Google Custom Search API 作為最後一層搜尋備援，請填入 API Key 與搜尋引擎 ID（留空即不啟用）
 const GOOGLE_CSE_API_KEY = "";
@@ -387,6 +387,12 @@ function normalizeDateJs_(raw) {
     const mm = ("0" + parseInt(m[2], 10)).slice(-2);
     const dd = ("0" + parseInt(m[3], 10)).slice(-2);
     return m[1] + "-" + mm + "-" + dd;
+  }
+  const mUs = s.match(/^(\d{1,2})\/(\d{1,2})\/(20\d{2}|19\d{2})(?:\s|$)/);
+  if (mUs) {
+    const mmUs = ("0" + parseInt(mUs[1], 10)).slice(-2);
+    const ddUs = ("0" + parseInt(mUs[2], 10)).slice(-2);
+    return mUs[3] + "-" + mmUs + "-" + ddUs;
   }
   if (/^[A-Za-z]{3}\s+[A-Za-z]{3}\s+\d{1,2}\s+\d{4}/.test(s)) {
     const d = new Date(s);
@@ -4014,7 +4020,7 @@ function searchMySheetSeriesGas_(rawQuery) {
 }
 
 
-function lookupOnlineBooksGas_(rawQuery, originalIsbn, compareAll) {
+function lookupOnlineBooksGas_(rawQuery, originalIsbn, compareAll, diagOut) {
   const q = String(rawQuery || "").trim();
   const normOrig = normalizeIsbnJs_(originalIsbn || "");
   const qIsbn = normalizeIsbnJs_(q);
@@ -4022,6 +4028,10 @@ function lookupOnlineBooksGas_(rawQuery, originalIsbn, compareAll) {
   const fallbackQs = isIsbnQuery ? [] : buildFallbackQueriesGas_(q);
   const candidates = [];
   const seenInStore = {};
+  const diagList = Array.isArray(diagOut) ? diagOut : [];
+  function recDiag_(store, status, count) {
+    diagList.push({ store: store, status: String(status || ""), count: Number(count || 0) });
+  }
 
   function pushCand_(c) {
     if (!c || !c.title) return;
@@ -4031,183 +4041,264 @@ function lookupOnlineBooksGas_(rawQuery, originalIsbn, compareAll) {
     candidates.push(scoreCandidateGas_(c));
   }
 
-  // 1. 誠品線上公開搜尋 API（查無時自動以剝雜訊關鍵字降級重搜）
-  try {
-    const esQs = [q].concat(fallbackQs);
-    for (let qi = 0; qi < esQs.length; qi++) {
-      const esUrl = "https://athena.eslite.com/api/v2/search?q=" + encodeURIComponent(esQs[qi]) + "&size=5&start=0&sell_out=0,1";
-      const resp = UrlFetchApp.fetch(esUrl, {
+  // 0. 東立官網書號直查（例：NE0204001A / IC0123001）
+  const tongliCodeMatch = q.match(/^([A-Z]{2}\d{5,8}[A-Z]?)$/i);
+  if (tongliCodeMatch) {
+    let tlStatus = "0";
+    let tlCnt = 0;
+    try {
+      const bdCode = tongliCodeMatch[1].toUpperCase();
+      const tlUrl = "https://www.tongli.com.tw/BooksDetail.aspx?Bd=" + encodeURIComponent(bdCode);
+      const tlResp = UrlFetchApp.fetch(tlUrl, {
         muteHttpExceptions: true,
         followRedirects: true,
-        headers: { "User-Agent": "Mozilla/5.0 BookTracker/2.5" }
+        headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36" }
       });
-      if (resp.getResponseCode() === 200) {
-        const data = JSON.parse(resp.getContentText() || "{}");
-        const hits = (data.hits && data.hits.hit) ? data.hits.hit : [];
-        if (hits.length > 0) {
-          for (let i = 0; i < hits.length; i++) {
-            const f = hits[i].fields || hits[i] || {};
-            const title = String(f.name || "").trim();
-            if (!title) continue;
-            const ve = parseVolAndEditionGas_(title);
-            const author = Array.isArray(f.author) ? f.author.join(" / ") : String(f.author || "");
-            let img = String(f.product_photo_url || "").trim();
-            if (img && img.indexOf("http") !== 0) img = "https://s.eslite.com" + (img.charAt(0) === "/" ? "" : "/") + img;
-            let purl = String(f.url || "").trim();
-            if (purl && purl.indexOf("http") !== 0) purl = "https://www.eslite.com" + (purl.charAt(0) === "/" ? "" : "/") + purl;
-            const lp = normalizePriceJs_(f.mprice);
-            const sp = normalizePriceJs_(f.final_price || f.mprice);
-            pushCand_({
-              title: title,
-              volume: ve.volume,
-              edition: ve.edition,
-              author: author,
-              publisher: normalizePublisherJs_(f.manufacturer || ""),
-              publish_date: normalizeDateJs_(f.manufacturer_date || ""),
-              list_price: lp,
-              sale_price: sp || lp,
-              isbn: normalizeIsbnJs_(f.isbn || (isIsbnQuery ? normOrig : "")),
-              store: "誠品線上",
-              url: purl,
-              image_url: img
-            });
+      tlStatus = String(tlResp.getResponseCode());
+      if (tlResp.getResponseCode() === 200) {
+        const tHtml = tlResp.getContentText() || "";
+        const mOgT = tHtml.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i);
+        const rawOgT = mOgT ? mOgT[1].trim() : "";
+        if (rawOgT && rawOgT.indexOf("東立") !== 0) {
+          let tlTitle = rawOgT;
+          let tlAu = "";
+          const dashIdx = rawOgT.lastIndexOf(" - ");
+          if (dashIdx > 2) {
+            tlTitle = rawOgT.substring(0, dashIdx).trim();
+            tlAu = rawOgT.substring(dashIdx + 3).trim();
           }
-          break;
+          const mImg = tHtml.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i);
+          const mDate = tHtml.match(/id=["']ContentPlaceHolder1_UplineDate["'][^>]*>([^<]+)</i);
+          const mIsbn = tHtml.match(/id=["']ContentPlaceHolder1_ISBN["'][^>]*>([^<]+)</i);
+          const mPrice = tHtml.match(/id=["']ContentPlaceHolder1_Price["'][^>]*>([^<]+)</i);
+          const lp = mPrice ? normalizePriceJs_(mPrice[1]) : "";
+          const ve = parseVolAndEditionGas_(tlTitle);
+          pushCand_({
+            title: tlTitle,
+            volume: ve.volume,
+            edition: ve.edition,
+            author: tlAu,
+            publisher: "東立",
+            publish_date: mDate ? normalizeDateJs_(mDate[1]) : "",
+            list_price: lp,
+            sale_price: lp,
+            isbn: normalizeIsbnJs_(mIsbn ? mIsbn[1] : ""),
+            store: "東立官網",
+            url: tlUrl,
+            image_url: mImg ? mImg[1].trim() : ""
+          });
+          tlCnt = 1;
         }
       }
+    } catch (err) {
+      tlStatus = "ERR";
+      Logger.log("Tongli code lookup error: " + err);
     }
-  } catch (err) {
-    Logger.log("Eslite lookup error: " + err);
+    recDiag_("東立官網", tlStatus, tlCnt);
   }
 
-  // 2. 金石堂搜尋（容錯輕量解析＋降級重搜）
-  try {
-    const ksQs = [q].concat(fallbackQs.slice(0, 2));
-    for (let qi = 0; qi < ksQs.length; qi++) {
-      const ksUrl = "https://www.kingstone.com.tw/search/key/" + encodeURIComponent(ksQs[qi]);
-      const resp = UrlFetchApp.fetch(ksUrl, {
-        muteHttpExceptions: true,
-        followRedirects: true,
-        headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" }
-      });
-      if (resp.getResponseCode() === 200) {
-        const html = resp.getContentText() || "";
-        const cards = html.split(/class="displayunit"/i).slice(1, 5);
-        if (cards.length > 0) {
-          for (let i = 0; i < cards.length; i++) {
-            const blk = cards[i];
-            const mTitle = blk.match(/class="pdnamebox"[^>]*>[\s\S]*?<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i);
-            if (!mTitle) continue;
-            const rawHref = mTitle[1];
-            const title = mTitle[2].replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
-            if (!title) continue;
-            const mAu = blk.match(/class="author"[^>]*>([\s\S]*?)<\/div>/i);
-            const author = mAu ? mAu[1].replace(/<[^>]+>/g, "").replace(/作者[:：]?/g, "").replace(/\s+/g, " ").trim() : "";
-            const mPub = blk.match(/class="pub"[^>]*>([\s\S]*?)<\/div>/i);
-            const pub = mPub ? normalizePublisherJs_(mPub[1].replace(/<[^>]+>/g, "").replace(/出版社[:：]?/g, "").trim()) : "";
-            const mDate = blk.match(/(\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2})/);
-            const mPrice = blk.match(/class="sale_price"[^>]*>[\s\S]*?(\d{2,5})/i) || blk.match(/(\d{2,5})\s*元/);
-            const mImg = blk.match(/data-src="([^"]+)"/i) || blk.match(/<img[^>]+src="(https?:\/\/[^"]+\.(?:jpg|jpeg|png|webp)[^"]*)"/i);
-            const ve = parseVolAndEditionGas_(title);
-            const sp = mPrice ? normalizePriceJs_(mPrice[1]) : "";
-            pushCand_({
-              title: title,
-              volume: ve.volume,
-              edition: ve.edition,
-              author: author,
-              publisher: pub,
-              publish_date: mDate ? normalizeDateJs_(mDate[1]) : "",
-              list_price: sp,
-              sale_price: sp,
-              isbn: isIsbnQuery ? normOrig : "",
-              store: "金石堂",
-              url: rawHref.indexOf("http") === 0 ? rawHref : ("https://www.kingstone.com.tw" + rawHref),
-              image_url: mImg ? mImg[1] : ""
-            });
-          }
-          break;
-        } else {
-          // 金石堂單本 ISBN 命中時可能直跳詳情頁（/basic/...），解析 JSON-LD 或 og:title
-          let ksDetailHit = false;
-          const ldMatches = html.match(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi) || [];
-          for (let li = 0; li < ldMatches.length; li++) {
-            const inner = ldMatches[li].replace(/^<script[^>]*>|<\/script>$/gi, "").trim();
-            try {
-              const obj = JSON.parse(inner);
-              const arr = Array.isArray(obj) ? obj : [obj];
-              for (let ai = 0; ai < arr.length; ai++) {
-                const it = arr[ai] || {};
-                const tp = String(it["@type"] || "");
-                if (tp !== "Book" && tp !== "Product") continue;
-                const dTitle = String(it.name || "").trim();
-                if (!dTitle) continue;
-                const ve = parseVolAndEditionGas_(dTitle);
-                const auObj = it.author;
-                const dAu = Array.isArray(auObj)
-                  ? auObj.map(function (x) { return typeof x === "string" ? x : (x && x.name || ""); }).filter(Boolean).join(" / ")
-                  : (typeof auObj === "string" ? auObj : (auObj && auObj.name || ""));
-                const pubObj = it.publisher;
-                const dPub = normalizePublisherJs_(typeof pubObj === "string" ? pubObj : (pubObj && pubObj.name || ""));
-                const off = Array.isArray(it.offers) ? (it.offers[0] || {}) : (it.offers || {});
-                const sp = normalizePriceJs_(off.price || off.lowPrice);
-                const dImg = Array.isArray(it.image) ? String(it.image[0] || "") : String(it.image || "");
-                pushCand_({
-                  title: dTitle,
-                  volume: ve.volume,
-                  edition: ve.edition,
-                  author: dAu,
-                  publisher: dPub,
-                  publish_date: normalizeDateJs_(it.datePublished || ""),
-                  list_price: sp,
-                  sale_price: sp,
-                  isbn: normalizeIsbnJs_(it.isbn || (isIsbnQuery ? normOrig : "")),
-                  store: "金石堂",
-                  url: String(it.url || ksUrl),
-                  image_url: dImg
-                });
-                ksDetailHit = true;
-              }
-            } catch (_) {}
-          }
-          if (!ksDetailHit && isIsbnQuery) {
-            const mOg = html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i);
-            const rawOg = mOg ? mOg[1].replace(/\s*[-－|｜]\s*金石堂.*$/, "").trim() : "";
-            if (rawOg && rawOg.indexOf("搜尋") < 0 && rawOg.indexOf("找不到") < 0) {
-              const ve = parseVolAndEditionGas_(rawOg);
-              const mOgImg = html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i);
+  // 1. 誠品線上公開搜尋 API（v5.0.4：標準瀏覽器 UA、陣列型 manufacturer 拆解、美式日期轉標準格式）
+  {
+    let esStatus = "0";
+    let esCnt = 0;
+    try {
+      const esQs = [q].concat(fallbackQs);
+      for (let qi = 0; qi < esQs.length; qi++) {
+        const esUrl = "https://athena.eslite.com/api/v2/search?q=" + encodeURIComponent(esQs[qi]) + "&size=5&start=0&sell_out=0,1";
+        const resp = UrlFetchApp.fetch(esUrl, {
+          muteHttpExceptions: true,
+          followRedirects: true,
+          headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36" }
+        });
+        esStatus = String(resp.getResponseCode());
+        if (resp.getResponseCode() === 200) {
+          const data = JSON.parse(resp.getContentText() || "{}");
+          const hits = (data.hits && data.hits.hit) ? data.hits.hit : [];
+          if (hits.length > 0) {
+            for (let i = 0; i < hits.length; i++) {
+              const f = hits[i].fields || hits[i] || {};
+              const title = String(Array.isArray(f.name) ? (f.name[0] || "") : (f.name || "")).trim();
+              if (!title) continue;
+              const ve = parseVolAndEditionGas_(title);
+              const author = Array.isArray(f.author) ? f.author.join(" / ") : String(f.author || "");
+              const rawPub = Array.isArray(f.manufacturer) ? (f.manufacturer[0] || "") : (f.manufacturer || "");
+              const rawIsbn = Array.isArray(f.isbn) ? (f.isbn[0] || "") : (f.isbn || "");
+              let img = String(Array.isArray(f.product_photo_url) ? (f.product_photo_url[0] || "") : (f.product_photo_url || "")).trim();
+              if (img && img.indexOf("http") !== 0) img = "https://s.eslite.com" + (img.charAt(0) === "/" ? "" : "/") + img;
+              let purl = String(Array.isArray(f.url) ? (f.url[0] || "") : (f.url || "")).trim();
+              if (purl && purl.indexOf("http") !== 0) purl = "https://www.eslite.com" + (purl.charAt(0) === "/" ? "" : "/") + purl;
+              const lp = normalizePriceJs_(f.mprice);
+              const sp = normalizePriceJs_(f.final_price || f.mprice);
               pushCand_({
-                title: rawOg,
+                title: title,
                 volume: ve.volume,
                 edition: ve.edition,
-                author: "",
-                publisher: "",
-                publish_date: "",
-                list_price: "",
-                sale_price: "",
-                isbn: normOrig || qIsbn,
-                store: "金石堂",
-                url: ksUrl,
-                image_url: mOgImg ? mOgImg[1] : ""
+                author: author,
+                publisher: normalizePublisherJs_(rawPub),
+                publish_date: normalizeDateJs_(f.manufacturer_date || ""),
+                list_price: lp,
+                sale_price: sp || lp,
+                isbn: normalizeIsbnJs_(rawIsbn || (isIsbnQuery ? (qIsbn || normOrig) : "")),
+                store: "誠品線上",
+                url: purl,
+                image_url: img
               });
-              ksDetailHit = true;
+              esCnt++;
             }
+            break;
           }
-          if (ksDetailHit) break;
         }
       }
+    } catch (err) {
+      esStatus = "ERR";
+      Logger.log("Eslite lookup error: " + err);
     }
-  } catch (err) {
-    Logger.log("Kingstone lookup error: " + err);
+    recDiag_("誠品(GAS)", esStatus, esCnt);
   }
 
-  // 2.5 國圖 ISBN 書目庫（isbn.ncl.edu.tw，涵蓋全台所有申請過 ISBN 之漫畫／輕小說／冷門絕版書）
+  // 2. 金石堂搜尋（v5.0.4：修正 displayunit 多 class 與新版封面擷取）
+  {
+    let ksStatus = "0";
+    let ksCnt = 0;
+    try {
+      const ksQs = [q].concat(fallbackQs.slice(0, 2));
+      for (let qi = 0; qi < ksQs.length; qi++) {
+        const ksUrl = "https://www.kingstone.com.tw/search/key/" + encodeURIComponent(ksQs[qi]);
+        const resp = UrlFetchApp.fetch(ksUrl, {
+          muteHttpExceptions: true,
+          followRedirects: true,
+          headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36" }
+        });
+        ksStatus = String(resp.getResponseCode());
+        if (resp.getResponseCode() === 200) {
+          const html = resp.getContentText() || "";
+          const cards = html.split(/class=["'][^"']*\bdisplayunit\b[^"']*["']/i).slice(1, 5);
+          if (cards.length > 0) {
+            for (let i = 0; i < cards.length; i++) {
+              const blk = cards[i];
+              const mTitle = blk.match(/class=["'][^"']*pdnamebox[^"']*["'][^>]*>[\s\S]*?<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/i)
+                || blk.match(/<a[^>]+href=["'](\/basic\/[^"']+)["'][^>]*>[\s\S]*?alt=["']([^"']+)["']/i);
+              if (!mTitle) continue;
+              const rawHref = mTitle[1].replace(/&amp;/g, "&");
+              const title = mTitle[2].replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+              if (!title) continue;
+              const mAu = blk.match(/class=["'][^"']*author[^"']*["'][^>]*>([\s\S]*?)<\/(?:div|span)>/i);
+              const author = mAu ? mAu[1].replace(/<[^>]+>/g, "").replace(/作者[:：]?/g, "").replace(/\s+/g, " ").trim() : "";
+              const mPub = blk.match(/class=["'][^"']*pub[^"']*["'][^>]*>([\s\S]*?)<\/(?:div|span)>/i);
+              const pub = mPub ? normalizePublisherJs_(mPub[1].replace(/<[^>]+>/g, "").replace(/出版社[:：]?/g, "").trim()) : "";
+              const mDate = blk.match(/(\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2})/);
+              const mPrice = blk.match(/class=["'][^"']*sale_price[^"']*["'][^>]*>[\s\S]*?(\d{2,5})/i) || blk.match(/(\d{2,5})\s*元/);
+              const mImg = blk.match(/(https?:\/\/assets\.kingstone\.com\.tw\/prodassets\/[^"'\s)]+\.(?:jpg|jpeg|png|webp))/i)
+                || blk.match(/data-src=["'](https?:\/\/[^"']+\.(?:jpg|jpeg|png|webp)[^"']*)["']/i);
+              const ve = parseVolAndEditionGas_(title);
+              const sp = mPrice ? normalizePriceJs_(mPrice[1]) : "";
+              pushCand_({
+                title: title,
+                volume: ve.volume,
+                edition: ve.edition,
+                author: author,
+                publisher: pub,
+                publish_date: mDate ? normalizeDateJs_(mDate[1]) : "",
+                list_price: sp,
+                sale_price: sp,
+                isbn: isIsbnQuery ? (qIsbn || normOrig) : "",
+                store: "金石堂",
+                url: rawHref.indexOf("http") === 0 ? rawHref : ("https://www.kingstone.com.tw" + rawHref),
+                image_url: mImg ? mImg[1] : ""
+              });
+              ksCnt++;
+            }
+            if (ksCnt > 0) break;
+          } else {
+            // 金石堂單本 ISBN 命中時可能直跳詳情頁（/basic/...），解析 JSON-LD 或 og:title
+            let ksDetailHit = false;
+            const ldMatches = html.match(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi) || [];
+            for (let li = 0; li < ldMatches.length; li++) {
+              const inner = ldMatches[li].replace(/^<script[^>]*>|<\/script>$/gi, "").trim();
+              try {
+                const obj = JSON.parse(inner);
+                const arr = Array.isArray(obj) ? obj : [obj];
+                for (let ai = 0; ai < arr.length; ai++) {
+                  const it = arr[ai] || {};
+                  const tp = String(it["@type"] || "");
+                  if (tp !== "Book" && tp !== "Product") continue;
+                  const dTitle = String(it.name || "").trim();
+                  if (!dTitle) continue;
+                  const ve = parseVolAndEditionGas_(dTitle);
+                  const auObj = it.author;
+                  const dAu = Array.isArray(auObj)
+                    ? auObj.map(function (x) { return typeof x === "string" ? x : (x && x.name || ""); }).filter(Boolean).join(" / ")
+                    : (typeof auObj === "string" ? auObj : (auObj && auObj.name || ""));
+                  const pubObj = it.publisher;
+                  const dPub = normalizePublisherJs_(typeof pubObj === "string" ? pubObj : (pubObj && pubObj.name || ""));
+                  const off = Array.isArray(it.offers) ? (it.offers[0] || {}) : (it.offers || {});
+                  const sp = normalizePriceJs_(off.price || off.lowPrice);
+                  const dImg = Array.isArray(it.image) ? String(it.image[0] || "") : String(it.image || "");
+                  pushCand_({
+                    title: dTitle,
+                    volume: ve.volume,
+                    edition: ve.edition,
+                    author: dAu,
+                    publisher: dPub,
+                    publish_date: normalizeDateJs_(it.datePublished || ""),
+                    list_price: sp,
+                    sale_price: sp,
+                    isbn: normalizeIsbnJs_(it.isbn || (isIsbnQuery ? (qIsbn || normOrig) : "")),
+                    store: "金石堂",
+                    url: String(it.url || ksUrl),
+                    image_url: dImg
+                  });
+                  ksCnt++;
+                  ksDetailHit = true;
+                }
+              } catch (_) {}
+            }
+            if (!ksDetailHit && isIsbnQuery) {
+              const mOg = html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i);
+              const rawOg = mOg ? mOg[1].replace(/\s*[-－|｜]\s*金石堂.*$/, "").trim() : "";
+              if (rawOg && rawOg.indexOf("搜尋") < 0 && rawOg.indexOf("找不到") < 0) {
+                const ve = parseVolAndEditionGas_(rawOg);
+                const mOgImg = html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i);
+                pushCand_({
+                  title: rawOg,
+                  volume: ve.volume,
+                  edition: ve.edition,
+                  author: "",
+                  publisher: "",
+                  publish_date: "",
+                  list_price: "",
+                  sale_price: "",
+                  isbn: normOrig || qIsbn,
+                  store: "金石堂",
+                  url: ksUrl,
+                  image_url: mOgImg ? mOgImg[1] : ""
+                });
+                ksCnt++;
+                ksDetailHit = true;
+              }
+            }
+            if (ksDetailHit) break;
+          }
+        }
+      }
+    } catch (err) {
+      ksStatus = "ERR";
+      Logger.log("Kingstone lookup error: " + err);
+    }
+    recDiag_("金石堂", ksStatus, ksCnt);
+  }
+
+  // 2.5 國圖 ISBN 書目庫（v5.0.4：修復 &ensp; / &emsp; 導致序號被誤濾成 0 筆之 Bug）
   if (isIsbnQuery || compareAll || candidates.length < 2) {
+    let nclStatus = "0";
+    let nclCnt = 0;
     try {
       const nclInit = UrlFetchApp.fetch("https://isbn.ncl.edu.tw/NEW_ISBNNet/H30_SearchBooks.php?&Pfuncid=281&Pact=init4Simple", {
         muteHttpExceptions: true,
         followRedirects: true,
         headers: { "User-Agent": "Mozilla/5.0 BookTracker/" + GAS_VERSION }
       });
+      nclStatus = String(nclInit.getResponseCode());
       if (nclInit.getResponseCode() === 200) {
         const initHtml = nclInit.getContentText() || "";
         const mTok = initHtml.match(/name=["']csrftoken["'][^>]*value=["']([^"']+)["']/i) ||
@@ -4243,22 +4334,27 @@ function lookupOnlineBooksGas_(rawQuery, originalIsbn, compareAll) {
           },
           payload: { "_b64": b64Val }
         });
+        nclStatus = String(nclResp.getResponseCode());
         if (nclResp.getResponseCode() === 200) {
           const nHtml = nclResp.getContentText() || "";
           const rbIdx = nHtml.indexOf("ResultBox");
           const slice = rbIdx >= 0 ? nHtml.substring(rbIdx, rbIdx + 24000) : "";
           const trMatches = slice.match(/<tr[\s\S]*?<\/tr>/gi) || [];
-          let nclCnt = 0;
           for (let ti = 0; ti < trMatches.length && nclCnt < 4; ti++) {
             const tds = trMatches[ti].match(/<td[^>]*>([\s\S]*?)<\/td>/gi) || [];
             if (tds.length < 6) continue;
             const cleanTd_ = function (s) {
-              return String(s || "").replace(/<[^>]+>/g, " ").replace(/&nbsp;/gi, " ").replace(/\s+/g, " ").trim();
+              return String(s || "")
+                .replace(/<[^>]+>/g, " ")
+                .replace(/&(?:nbsp|ensp|emsp|thinsp|#160|#8194|#8195);/gi, " ")
+                .replace(/&amp;/gi, "&")
+                .replace(/\s+/g, " ")
+                .trim();
             };
-            const idxText = cleanTd_(tds[0]);
-            if (!/^\d+$/.test(idxText)) continue;
+            const idxText = cleanTd_(tds[0]).replace(/[^\d]/g, "");
+            if (!idxText || !/^\d+$/.test(idxText)) continue;
             const nTitle = cleanTd_(tds[2]);
-            if (!nTitle) continue;
+            if (!nTitle || nTitle === "書名") continue;
             const nAuthor = cleanTd_(tds[3]);
             const nPub = normalizePublisherJs_(cleanTd_(tds[4]));
             let nDate = cleanTd_(tds[5]);
@@ -4290,12 +4386,16 @@ function lookupOnlineBooksGas_(rawQuery, originalIsbn, compareAll) {
         }
       }
     } catch (err) {
+      nclStatus = "ERR";
       Logger.log("NCL ISBN lookup error: " + err);
     }
+    recDiag_("國圖", nclStatus, nclCnt);
   }
 
   // 2.6 三民網路書店（sanmin.com.tw）
   if (isIsbnQuery || compareAll || candidates.length < 2) {
+    let smStatus = "0";
+    let smCnt = 0;
     try {
       const smUrl = isIsbnQuery
         ? ("https://www.sanmin.com.tw/search/index/?ct=ISBN&qu=" + encodeURIComponent(qIsbn || normOrig || q))
@@ -4303,8 +4403,9 @@ function lookupOnlineBooksGas_(rawQuery, originalIsbn, compareAll) {
       const smResp = UrlFetchApp.fetch(smUrl, {
         muteHttpExceptions: true,
         followRedirects: true,
-        headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" }
+        headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36" }
       });
+      smStatus = String(smResp.getResponseCode());
       if (smResp.getResponseCode() === 200) {
         const sHtml = smResp.getContentText() || "";
         const blocks = sHtml.split(/<div\s+class=["']Info["']>/i).slice(1, 5);
@@ -4314,7 +4415,7 @@ function lookupOnlineBooksGas_(rawQuery, originalIsbn, compareAll) {
                      blk.match(/<a[^>]+href=["'](\/product\/index\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/i);
           if (!mT) continue;
           const href = mT[1];
-          const sTitle = mT[2].replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+          const sTitle = mT[2].replace(/<[^>]+>/g, "").replace(/^\d+\.\s*/, "").replace(/\s+/g, " ").trim();
           if (!sTitle) continue;
           const mDate = blk.match(/class=["'][^"']*PublishDate[^"']*["'][^>]*>[\s\S]*?(\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2})/i);
           const mAu = blk.match(/class=["'][^"']*Author[^"']*["'][^>]*>([\s\S]*?)<\/span>\s*<\/span>/i) ||
@@ -4340,60 +4441,107 @@ function lookupOnlineBooksGas_(rawQuery, originalIsbn, compareAll) {
             url: href.indexOf("http") === 0 ? href : ("https://www.sanmin.com.tw" + href),
             image_url: ""
           });
+          smCnt++;
         }
       }
     } catch (err) {
+      smStatus = "ERR";
       Logger.log("Sanmin lookup error: " + err);
     }
+    recDiag_("三民", smStatus, smCnt);
   }
 
-  // 2.7 讀冊生活 TAAZE（taaze.tw，涵蓋大量新書與二手絕版書目）
+  // 2.7 讀冊生活 TAAZE（v5.0.4：升級解析新版 <div class="media" data-TITLE_MAIN=...> 結構並相容舊版）
   if (isIsbnQuery || compareAll || candidates.length < 2) {
+    let tzStatus = "0";
+    let tzCnt = 0;
     try {
       const tzUrl = "https://www.taaze.tw/rwd_searchResult.html?keyType%5B%5D=0&keyword%5B%5D=" + encodeURIComponent(isIsbnQuery ? (qIsbn || normOrig || q) : q);
       const tzResp = UrlFetchApp.fetch(tzUrl, {
         muteHttpExceptions: true,
         followRedirects: true,
         validateHttpsCertificates: false,
-        headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" }
+        headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36" }
       });
+      tzStatus = String(tzResp.getResponseCode());
       if (tzResp.getResponseCode() === 200) {
         const tHtml = tzResp.getContentText() || "";
-        const blocks = tHtml.split(/class=["'][^"']*bookCaption[^"']*["']/i).slice(1, 5);
-        for (let bi = 0; bi < blocks.length; bi++) {
-          const blk = blocks[bi];
-          const mT = blk.match(/<a[^>]+href=["'](https?:\/\/www\.taaze\.tw\/products\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/i) ||
-                     blk.match(/<a[^>]+href=["'](\/products\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/i);
-          if (!mT) continue;
-          const href = mT[1];
-          const tTitle = mT[2].replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+        const mediaBlocks = tHtml.split(/<div\s+class=["']media["'][^>]*onMouseDown=/i).slice(1, 5);
+        for (let bi = 0; bi < mediaBlocks.length; bi++) {
+          const blk = mediaBlocks[bi];
+          const mAttrT = blk.match(/data-TITLE_MAIN=['"]([^'"]+)['"]/i);
+          const mHref = blk.match(/href=["'](https?:\/\/www\.taaze\.tw\/products\/\d+\.html|\/products\/\d+\.html)["']/i);
+          const tTitle = mAttrT ? mAttrT[1].replace(/\s+/g, " ").trim() : "";
           if (!tTitle || tTitle.indexOf("資料搜尋中") >= 0) continue;
-          const txt = blk.replace(/<[^>]+>/g, " ").replace(/&nbsp;/gi, " ").replace(/\s+/g, " ");
-          const mAu = txt.match(/作者[：:]\s*([^\s出版]{1,40})/);
-          const mDate = txt.match(/出版日期[：:]\s*(\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2})/);
-          const mPub = txt.match(/出版社[：:]\s*([^\s「」『』]{2,30})/);
-          const mPrice = txt.match(/(?:特價|優惠價|定價)\s*[:：]?\s*(?:NT\$|\$)?\s*(\d{2,5})/);
-          const sp = mPrice ? normalizePriceJs_(mPrice[1]) : "";
+          const mAttrPub = blk.match(/data-PUBNM_MAIN=['"]([^'"]+)['"]/i);
+          const mAttrLp = blk.match(/data-listprice_28=['"](\d+)['"]/i);
+          const mAttrSp = blk.match(/data-saleprice_28=['"](\d+)['"]/i);
+          const mBg = blk.match(/data-bg_url=['"]([^'"]+)['"]/i);
+          let tImg = mBg ? mBg[1].trim() : "";
+          if (tImg.indexOf("//") === 0) tImg = "https:" + tImg;
+          const mAuBlk = blk.match(/class=['"]author['"][^>]*>([\s\S]*?)<\/div>/i);
+          const tAu = mAuBlk ? mAuBlk[1].replace(/<[^>]+>/g, " ").replace(/作者[：:]/g, "").replace(/\s+/g, " ").trim() : "";
+          const mDate = blk.match(/出版日期[：:]\s*(\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2})/);
+          const lp = mAttrLp ? normalizePriceJs_(mAttrLp[1]) : "";
+          const sp = mAttrSp ? normalizePriceJs_(mAttrSp[1]) : lp;
+          const href = mHref ? mHref[1] : "";
           const ve = parseVolAndEditionGas_(tTitle);
           pushCand_({
             title: tTitle,
             volume: ve.volume,
             edition: ve.edition,
-            author: mAu ? mAu[1].trim() : "",
-            publisher: mPub ? normalizePublisherJs_(mPub[1].trim()) : "",
+            author: tAu,
+            publisher: mAttrPub ? normalizePublisherJs_(mAttrPub[1].trim()) : "",
             publish_date: mDate ? normalizeDateJs_(mDate[1]) : "",
-            list_price: sp,
+            list_price: lp,
             sale_price: sp,
             isbn: isIsbnQuery ? (qIsbn || normOrig) : "",
             store: "讀冊生活",
-            url: href.indexOf("http") === 0 ? href : ("https://www.taaze.tw" + href),
-            image_url: ""
+            url: href ? (href.indexOf("http") === 0 ? href : ("https://www.taaze.tw" + href)) : tzUrl,
+            image_url: tImg
           });
+          tzCnt++;
+        }
+        if (tzCnt === 0) {
+          const blocks = tHtml.split(/class=["'][^"']*bookCaption[^"']*["']/i).slice(1, 5);
+          for (let bi = 0; bi < blocks.length; bi++) {
+            const blk = blocks[bi];
+            const mT = blk.match(/<a[^>]+href=["'](https?:\/\/www\.taaze\.tw\/products\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/i) ||
+                       blk.match(/<a[^>]+href=["'](\/products\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/i);
+            if (!mT) continue;
+            const href = mT[1];
+            const tTitle = mT[2].replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+            if (!tTitle || tTitle.indexOf("資料搜尋中") >= 0) continue;
+            const txt = blk.replace(/<[^>]+>/g, " ").replace(/&nbsp;/gi, " ").replace(/\s+/g, " ");
+            const mAu = txt.match(/作者[：:]\s*([^\s出版]{1,40})/);
+            const mDate = txt.match(/出版日期[：:]\s*(\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2})/);
+            const mPub = txt.match(/出版社[：:]\s*([^\s「」『』]{2,30})/);
+            const mPrice = txt.match(/(?:特價|優惠價|定價)\s*[:：]?\s*(?:NT\$|\$)?\s*(\d{2,5})/);
+            const sp = mPrice ? normalizePriceJs_(mPrice[1]) : "";
+            const ve = parseVolAndEditionGas_(tTitle);
+            pushCand_({
+              title: tTitle,
+              volume: ve.volume,
+              edition: ve.edition,
+              author: mAu ? mAu[1].trim() : "",
+              publisher: mPub ? normalizePublisherJs_(mPub[1].trim()) : "",
+              publish_date: mDate ? normalizeDateJs_(mDate[1]) : "",
+              list_price: sp,
+              sale_price: sp,
+              isbn: isIsbnQuery ? (qIsbn || normOrig) : "",
+              store: "讀冊生活",
+              url: href.indexOf("http") === 0 ? href : ("https://www.taaze.tw" + href),
+              image_url: ""
+            });
+            tzCnt++;
+          }
         }
       }
     } catch (err) {
+      tzStatus = "ERR";
       Logger.log("Taaze lookup error: " + err);
     }
+    recDiag_("讀冊", tzStatus, tzCnt);
   }
 
   // 3. openBD 日本官方書目庫（支援 9784／9794／4 開頭日文原版書）
@@ -4640,11 +4788,13 @@ function mobileLookupBook(rawQuery) {
 function mobileSearchOnline(keyword, originalIsbn) {
   const kw = String(keyword || "").trim();
   if (!kw) return { ok: false, error: "請輸入書名或 ISBN 關鍵字" };
-  const cands = lookupOnlineBooksGas_(kw, originalIsbn || "", true);
+  const diag = [];
+  const cands = lookupOnlineBooksGas_(kw, originalIsbn || "", true, diag);
   return {
     ok: true,
     candidates: cands,
-    online_book: cands.length ? cands[0] : null
+    online_book: cands.length ? cands[0] : null,
+    diagnostics: diag
   };
 }
 
@@ -5985,17 +6135,27 @@ function buildMobileScannerHtml_() {
     "  runLocal_();",
     "}",
     "function doSmartSearch(val){doSearch(val, true);}",
+    "let _onlineDiag=[];",
+    "function _mobNormPubDirect(raw){let s=String(Array.isArray(raw)?(raw[0]||''):(raw||'')).trim(); if(/東立/.test(s))return '東立'; if(/角川/.test(s))return '台灣角川'; if(/青文/.test(s))return '青文'; if(/尖端/.test(s))return '尖端'; if(/東販/.test(s))return '台灣東販'; if(/長鴻/.test(s))return '長鴻'; return s.replace(/(?:股份有限公司|有限公司|出版社|出版)$/g,'').trim();}",
+    "function _mobNormDateDirect(raw){const s=String(raw||'').trim(); const m=s.match(/(20\\d{2}|19\\d{2})[-/](\\d{1,2})[-/](\\d{1,2})/); if(m)return m[1]+'-'+('0'+m[2]).slice(-2)+'-'+('0'+m[3]).slice(-2); const mu=s.match(/^(\\d{1,2})\\/(\\d{1,2})\\/(20\\d{2}|19\\d{2})/); if(mu)return mu[3]+'-'+('0'+mu[1]).slice(-2)+'-'+('0'+mu[2]).slice(-2); return '';}",
+    "function _mobScoreDirect(c){const checks=[['作者',!!c.author],['出版社',!!c.publisher],['出版日',!!c.publish_date],['價錢',!!(c.sale_price||c.list_price)],['ISBN',!!c.isbn],['封面',!!c.image_url],['連結',!!c.url]]; c.filled_fields=checks.filter(function(x){return x[1];}).map(function(x){return x[0];}); c.missing_fields=checks.filter(function(x){return !x[1];}).map(function(x){return x[0];}); c.completeness_score=c.filled_fields.length; c.completeness_max=checks.length; return c;}",
+    "async function fetchMobileDirectSources(q,isbn){const out=[]; const diag=[]; try{const r=await fetch('https://athena.eslite.com/api/v2/search?q='+encodeURIComponent(q)+'&size=5&start=0&sell_out=0,1'); let cnt=0; if(r.ok){const d=await r.json(); const hits=(d&&d.hits&&d.hits.hit)?d.hits.hit:[]; hits.forEach(function(h){const f=(h&&h.fields)||h||{}; const t=String(Array.isArray(f.name)?(f.name[0]||''):(f.name||'')).trim(); if(!t)return; const au=Array.isArray(f.author)?f.author.join(' / '):String(f.author||''); let img=String(Array.isArray(f.product_photo_url)?(f.product_photo_url[0]||''):(f.product_photo_url||'')).trim(); if(img&&img.indexOf('http')!==0)img='https://s.eslite.com'+(img.charAt(0)==='/'?'':'/')+img; let u=String(Array.isArray(f.url)?(f.url[0]||''):(f.url||'')).trim(); if(u&&u.indexOf('http')!==0)u='https://www.eslite.com'+(u.charAt(0)==='/'?'':'/')+u; const lp=parseInt(String(f.mprice||'').replace(/[^\\d]/g,''),10)||''; const sp=parseInt(String(f.final_price||f.mprice||'').replace(/[^\\d]/g,''),10)||lp; const rawI=String(Array.isArray(f.isbn)?(f.isbn[0]||''):(f.isbn||isbn||'')).replace(/[^0-9Xx]/g,'').toUpperCase(); const mv=t.match(/(?:[（(\\[]\\s*0*(\\d{1,3}(?:\\.\\d+)?)\\s*[）)\\]]|\\s+0*(\\d{1,3}(?:\\.\\d+)?)(?:\\s*[:：]|\\s*$))/); const ed=/首刷附錄版/.test(t)?'首刷附錄版':(/首刷限定版/.test(t)?'首刷限定版':(/首刷特裝版/.test(t)?'首刷特裝版':(/特裝版/.test(t)?'特裝版':(/限定版/.test(t)?'限定版':'普通版')))); out.push(_mobScoreDirect({title:t,volume:mv?(mv[1]||mv[2]||''):'',edition:ed,author:au,publisher:_mobNormPubDirect(f.manufacturer),publish_date:_mobNormDateDirect(f.manufacturer_date),list_price:lp,sale_price:sp,isbn:rawI,store:'誠品線上(手機直連)',url:u,image_url:img})); cnt++;});} diag.push({store:'手機直連誠品',status:String(r.status),count:cnt});}catch(_){diag.push({store:'手機直連誠品',status:'ERR',count:0});} const jp=String(isbn||'').trim(); if(jp&&(jp.indexOf('9784')===0||jp.indexOf('9794')===0)){try{const r2=await fetch('https://api.openbd.jp/v1/get?isbn='+encodeURIComponent(jp)); let cnt2=0; if(r2.ok){const arr=await r2.json(); (arr||[]).forEach(function(e){if(!e||!e.summary||!e.summary.title)return; const sm=e.summary; let pd=String(sm.pubdate||''); if(/^\\d{8}$/.test(pd))pd=pd.substr(0,4)+'-'+pd.substr(4,2)+'-'+pd.substr(6,2); out.push(_mobScoreDirect({title:String(sm.title||'').trim(),volume:String(sm.volume||''),edition:'普通版',author:String(sm.author||''),publisher:String(sm.publisher||''),publish_date:pd,list_price:'',sale_price:'',isbn:jp,store:'openBD(手機直連)',url:'https://www.hanmoto.com/bd/isbn/'+jp,image_url:String(sm.cover||'')})); cnt2++;});} diag.push({store:'手機直連openBD',status:String(r2.status),count:cnt2});}catch(_){diag.push({store:'手機直連openBD',status:'ERR',count:0});}} return {candidates:out,diagnostics:diag};}",
+    "function _mergeMobileCands(directCands,gasCands){const all=(directCands||[]).concat(gasCands||[]); const out=[]; const seen={}; all.forEach(function(c){if(!c||!c.title)return; const k=(c.store||'')+'::'+(c.isbn||c.title.toLowerCase()); if(seen[k])return; seen[k]=true; out.push(c);}); out.sort(function(a,b){return (Number(b.completeness_score||0)-Number(a.completeness_score||0));}); return out.slice(0,14);}",
+    "function _fmtMobileDiag(diagArr){if(!diagArr||!diagArr.length)return ''; return '<div style=\"font-size:.7rem;color:var(--m-muted);margin-top:4px;word-break:break-all;\">📡 書源診斷：'+diagArr.map(function(d){return esc(d.store)+':'+(d.count>0?('<b>'+d.count+'</b>'):('0('+esc(d.status)+')'));}).join('｜')+'</div>';}",
     "function doOnlineLookup(qRaw){",
     "  const q=String(qRaw||document.getElementById('q').value||'').trim(); if(!q)return;",
     "  const qd=q.toLowerCase().replace(/[^0-9x]/g,''); const isbn=(qd.length===13||qd.length===10)?qd:'';",
-    "  document.getElementById('out').innerHTML=\"<div class='card'>🌐 正在跨 7 大書庫反查（誠品／金石堂／國圖 ISBN／三民／讀冊／Google Books／openBD）...</div>\";",
-    "  google.script.run.withSuccessHandler(function(r){const cands=(r&&r.ok&&r.candidates)?r.candidates:[]; _onlineCands=cands; _origIsbn=isbn; _selIdx=cands.length?0:-1; renderEntryCard(cands.length?'🔎 已跨書庫查得 '+cands.length+' 筆資料（請比對並核對後錄入）':'🟢 線上各書庫暫無此條碼（可點 Google 搜尋捷徑、搜同名普通版或手填）', cands.length?'res-blue':'res-green', cands[0]||{title:(isbn?'':q),isbn:isbn,edition:'普通版'});}).withFailureHandler(function(err){document.getElementById('out').innerHTML=\"<div class='res-box res-red'>❌ 連網查詢失敗：\"+esc(err)+\"</div>\";}).mobileSearchOnline(q,isbn);",
+    "  document.getElementById('out').innerHTML=\"<div class='card'>🌐 正在並行反查（手機台灣 IP 直連誠品/openBD ＋ GAS 金石堂／讀冊／國圖／三民／東立書號）...</div>\";",
+    "  const directP=fetchMobileDirectSources(q,isbn);",
+    "  const gasP=new Promise(function(resolve){google.script.run.withSuccessHandler(function(r){resolve(r||{ok:false,candidates:[],diagnostics:[]});}).withFailureHandler(function(err){resolve({ok:false,candidates:[],diagnostics:[{store:'GAS後端',status:String(err||'ERR'),count:0}]});}).mobileSearchOnline(q,isbn);});",
+    "  Promise.all([directP,gasP]).then(function(pair){const dRes=pair[0]||{candidates:[],diagnostics:[]}; const gRes=pair[1]||{candidates:[],diagnostics:[]}; const cands=_mergeMobileCands(dRes.candidates,gRes.candidates); _onlineCands=cands; _onlineDiag=(dRes.diagnostics||[]).concat(gRes.diagnostics||[]); _origIsbn=isbn; _selIdx=cands.length?0:-1; renderEntryCard(cands.length?'🔎 已跨書庫查得 '+cands.length+' 筆資料（請比對並核對後錄入）':'🟢 線上各書庫暫無此條碼（可點博客來／Google 捷徑、搜同名普通版或手填）', cands.length?'res-blue':'res-green', cands[0]||{title:(isbn?'':q),isbn:isbn,edition:'普通版'});});",
     "}",
     "function openManualWithQuery(qRaw,isbnRaw){_onlineCands=[]; _origIsbn=isbnRaw||''; _selIdx=-1; renderEntryCard('✍️ 手動錄入（保留已掃條碼／書名・免等連網）','res-blue',{title:(isbnRaw?'':(qRaw||'')),isbn:(isbnRaw||''),edition:'普通版'});}",
     "function buildChipsHtml(id,list){return \"<div class='chips'>\"+list.map(function(v){return \"<button type='button' class='chip' onclick=\\\"setChip('\"+id+\"','\"+v+\"')\\\">\"+v+\"</button>\";}).join('')+'</div>';}",
     "function buildCompareHtml(){",
-    "  if(!_onlineCands.length)return '';",
-    "  let h=\"<div style='font-size:.76rem;font-weight:700;color:#fcd34d;margin-top:5px;'>📊 各書店資料量比對（共 \"+_onlineCands.length+\" 筆）：</div><div class='cmp-list'>\";",
+    "  const diagH=_fmtMobileDiag(_onlineDiag);",
+    "  if(!_onlineCands.length)return diagH;",
+    "  let h=\"<div style='font-size:.76rem;font-weight:700;color:#fcd34d;margin-top:5px;'>📊 各書店資料量比對（共 \"+_onlineCands.length+\" 筆）：</div>\"+diagH+\"<div class='cmp-list'>\";",
     "  _onlineCands.forEach(function(c,i){",
     "    const sc=c.completeness_score||0, sm=c.completeness_max||7; const scCls=sc>=6?'bdg-g':(sc>=4?'bdg-b':'bdg-a');",
     "    const okH=(c.filled_fields||[]).map(function(f){return \"<span class='fok'>✅\"+esc(f)+'</span>';}).join('');",
@@ -6016,13 +6176,13 @@ function buildMobileScannerHtml_() {
     "  setV('add-store',b.store||'',true); setV('add-url',b.url||'',false); setV('add-img',b.image_url||'',false);",
     "}",
     "function applyCand(i,onlyMissing){if(!_onlineCands[i])return; _selIdx=i; const pres=document.getElementById('chk-m-pres')&&document.getElementById('chk-m-pres').checked; fillOnlineForm(_onlineCands[i],!!onlyMissing,!!pres); const w=document.getElementById('m-cmp-wrap'); if(w)w.innerHTML=buildCompareHtml();}",
-    "function reSearchByKeyword(){const kw=(document.getElementById('re-kw').value||'').trim(); if(!kw){alert('請先輸入關鍵字');return;} const btn=document.getElementById('btn-re-kw'); btn.disabled=true; btn.textContent='⏳'; const curIsbn=(document.getElementById('add-isbn').value||'').trim()||_origIsbn; google.script.run.withSuccessHandler(function(r){btn.disabled=false; btn.textContent='🔎 搜全庫'; if(r&&r.ok&&r.candidates&&r.candidates.length){_onlineCands=r.candidates; _selIdx=-1; const w=document.getElementById('m-cmp-wrap'); if(w)w.innerHTML=buildCompareHtml();}else alert('查無相符書目');}).withFailureHandler(function(e){btn.disabled=false;btn.textContent='🔎 搜全庫';alert('搜尋失敗：'+e);}).mobileSearchOnline(kw,curIsbn);}",
+    "function reSearchByKeyword(){const kw=(document.getElementById('re-kw').value||'').trim(); if(!kw){alert('請先輸入關鍵字');return;} const btn=document.getElementById('btn-re-kw'); btn.disabled=true; btn.textContent='⏳'; const curIsbn=(document.getElementById('add-isbn').value||'').trim()||_origIsbn; const qd=kw.toLowerCase().replace(/[^0-9x]/g,''); const kwIsbn=(qd.length===13||qd.length===10)?qd:curIsbn; const dP=fetchMobileDirectSources(kw,kwIsbn); const gP=new Promise(function(resolve){google.script.run.withSuccessHandler(function(r){resolve(r||{ok:false,candidates:[],diagnostics:[]});}).withFailureHandler(function(e){resolve({ok:false,candidates:[],diagnostics:[{store:'GAS後端',status:String(e||'ERR'),count:0}]});}).mobileSearchOnline(kw,curIsbn);}); Promise.all([dP,gP]).then(function(pair){btn.disabled=false; btn.textContent='🔎 搜全庫'; const cands=_mergeMobileCands(pair[0].candidates,pair[1].candidates); _onlineCands=cands; _onlineDiag=(pair[0].diagnostics||[]).concat(pair[1].diagnostics||[]); _selIdx=-1; const w=document.getElementById('m-cmp-wrap'); if(w)w.innerHTML=buildCompareHtml(); if(!cands.length)alert('查無相符書目（可檢視下方書源診斷列）');});}",
     "function copyLastMobile(){if(!_lastBook)return; setChip('add-author',_lastBook.author||''); setChip('add-illustrator',_lastBook.illustrator||''); setChip('add-circle',_lastBook.circle||''); setChip('add-pub',_lastBook.publisher||''); setChip('add-store',_lastBook.store||''); setChip('add-ed',_lastBook.edition||'普通版'); setChip('add-note',_lastBook.note||'');}",
     "function renderEntryCard(headerText,boxCls,initBook){",
     "  let h=\"<div class='res-box \"+boxCls+\"'><strong>\"+headerText+\"</strong><div class='item'>\";",
     "  h+=\"<div class='cover-row'><div id='m-cover-wrap'></div><div class='col'>\";",
-    "  h+=\"<label class='flbl'>🔎 跨 7 大書庫／我的書單反查：</label><div class='row'><input id='re-kw' placeholder='搜同名普通版或 9784 日文 ISBN...' style='margin-bottom:0'/><button id='btn-re-kw' class='btn btn-purple' style='flex:0 0 82px;padding:7px' onclick='reSearchByKeyword()'>🔎 搜全庫</button></div>\";",
-    "  if(_origIsbn)h+=\"<a href='https://www.google.com/search?q=\"+encodeURIComponent(_origIsbn)+\"' target='_blank' rel='noopener' class='btn btn-sm btn-gray' style='display:inline-block;margin-top:5px;text-decoration:none;'>🔎 Google 搜條碼 \"+esc(_origIsbn)+\" ↗</a>\";",
+    "  h+=\"<label class='flbl'>🔎 跨書庫／東立書號／我的書單反查：</label><div class='row'><input id='re-kw' placeholder='搜同名普通版、東立書號 NE... 或 9784...' style='margin-bottom:0'/><button id='btn-re-kw' class='btn btn-purple' style='flex:0 0 82px;padding:7px' onclick='reSearchByKeyword()'>🔎 搜全庫</button></div>\";",
+    "  if(_origIsbn)h+=\"<div class='row' style='margin-top:5px;'><a href='https://search.books.com.tw/search/query/key/\"+encodeURIComponent(_origIsbn)+\"/cat/all' target='_blank' rel='noopener' class='btn btn-sm btn-teal' style='flex:1;text-align:center;text-decoration:none;'>📚 博客來搜 \"+esc(_origIsbn)+\" ↗</a><a href='https://www.google.com/search?q=\"+encodeURIComponent(_origIsbn)+\"' target='_blank' rel='noopener' class='btn btn-sm btn-gray' style='flex:1;text-align:center;text-decoration:none;'>🔎 Google ↗</a></div>\";",
     "  h+=\"<label class='chk-lbl'><input type='checkbox' id='chk-m-pres' checked/> 🛡️ 防蓋寫：保留已填條碼／版本／來源／價錢</label>\";",
     "  if(_lastBook)h+=\"<button type='button' class='btn btn-sm btn-gray' style='margin-bottom:4px' onclick='copyLastMobile()'>📋 套用上一筆</button>\";",
     "  h+='</div></div><div id=\"m-cmp-wrap\">'+buildCompareHtml()+'</div>';",
@@ -6068,6 +6228,7 @@ function buildMobileScannerHtml_() {
     "  const qEsc=esc(res.query||'').replace(/'/g,\"\\\\'\"); const iEsc=esc(res.isbn||'').replace(/'/g,\"\\\\'\");",
     "  html=\"<div class='res-box res-green'><strong>🟢 表單內無此書紀錄（純本機 0 消耗比對完成）</strong><div class='item'><div class='meta'>已比對本機快取 <strong>已購 \"+_purData.length+\" 本</strong> ＋ <strong>待購 \"+(_wlData.physical.length+_wlData.ebook.length)+\" 本</strong>，皆查無「<strong>\"+esc(res.query||'')+\"</strong>」。</div><div class='stack'>\";",
     "  html+=\"<button class='btn btn-blue' onclick=\\\"doOnlineLookup('\"+qEsc+\"')\\\">🌐 連網搜尋 7 大書庫並核對錄入（消耗外部查詢）</button>\";",
+    "  html+=\"<a class='btn btn-teal' style='text-decoration:none;display:block;' href='https://search.books.com.tw/search/query/key/\"+encodeURIComponent(res.query||'')+\"/cat/all' target='_blank' rel='noopener'>📚 開博客來搜此條碼／書名（新分頁）↗</a>\";",
     "  html+=\"<a class='btn btn-purple' style='text-decoration:none;display:block;' href='https://www.google.com/search?q=\"+encodeURIComponent(res.query||'')+\"' target='_blank' rel='noopener'>🔎 用 Google 搜尋此條碼／書名（新分頁）↗</a>\";",
     "  html+=\"<button class='btn btn-teal' onclick=\\\"openManualWithQuery('\"+qEsc+\"','\"+iEsc+\"')\\\">✍️ 直接手動錄入（保留此條碼／書名・免等連網）</button>\";",
     "  html+=\"<button class='btn btn-gray' onclick=\\\"syncOfflineCache(false,function(){doSearch('\"+qEsc+\"');},false)\\\">🔄 檢查雲端變動後再查一次</button>\";",

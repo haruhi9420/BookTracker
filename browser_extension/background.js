@@ -1159,17 +1159,162 @@ async function runBooksComBackgroundPipeline() {
   }
 }
 
+// ==================== v5.0.4（方案 B）：博客來即時條碼／書名代搜中繼 ====================
+function parseBooksComSearchHtmlBg(html, queryIsbn = "") {
+  const out = [];
+  const seenUrl = new Set();
+  const s = String(html || "");
+  if (!s) return out;
+  const blocks = s.split(/<div[^>]+class=["'][^"']*\btable-td\b[^"']*["'][^>]*>/i).slice(1, 10);
+  const scanBlocks = blocks.length ? blocks : s.split(/<tr[^>]*id=["']itemlist_/i).slice(1, 10);
+
+  for (const blk of scanBlocks) {
+    const mLink = blk.match(/<h4[^>]*>[\s\S]*?<a[^>]+href=["']([^"']*books\.com\.tw\/(?:redirect\/move\/key\/[^"']+|products\/[^"']+))["'][^>]*>([\s\S]*?)<\/a>/i)
+      || blk.match(/<a[^>]+href=["'](https?:\/\/www\.books\.com\.tw\/products\/[A-Za-z0-9]+[^"']*)["'][^>]*title=["']([^"']+)["']/i)
+      || blk.match(/<a[^>]+href=["'](\/\/www\.books\.com\.tw\/products\/[A-Za-z0-9]+[^"']*)["'][^>]*>([\s\S]*?)<\/a>/i);
+    if (!mLink) continue;
+    let rawHref = String(mLink[1] || "").replace(/&amp;/g, "&").trim();
+    if (rawHref.startsWith("//")) rawHref = "https:" + rawHref;
+    let prodUrl = rawHref;
+    const mProdId = rawHref.match(/\/products\/([A-Za-z0-9]{6,20})/i) || blk.match(/books\.com\.tw\/products\/([A-Za-z0-9]{6,20})/i);
+    if (mProdId) prodUrl = `https://www.books.com.tw/products/${mProdId[1]}`;
+    if (!prodUrl || seenUrl.has(prodUrl)) continue;
+    const title = _stripHtmlTagsBg(mLink[2] || "").trim();
+    if (!title || title.length < 2) continue;
+    seenUrl.add(prodUrl);
+
+    const mAu = blk.match(/author\/[^"']*["'][^>]*>([\s\S]*?)<\/a>/i);
+    const author = mAu ? _stripHtmlTagsBg(mAu[1]).trim() : "";
+    const mPub = blk.match(/pub_main\/[^"']*["'][^>]*>([\s\S]*?)<\/a>/i)
+      || blk.match(/出版社[：:]\s*(?:<[^>]+>)*\s*([^<\r\n]+)/i);
+    const publisher = mPub ? _stripHtmlTagsBg(mPub[1]).trim() : "";
+    const mDate = blk.match(/出版日期[：:]\s*(\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2})/) || blk.match(/(\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2})/);
+    const pubDate = mDate ? mDate[1].replace(/\//g, "-") : "";
+    const mSp = blk.match(/<strong>(\d{2,5})<\/strong>\s*元/i) || blk.match(/優惠價[\s\S]{0,60}?(\d{2,5})\s*元/i);
+    const mLp = blk.match(/定價[\s\S]{0,40}?(\d{2,5})\s*元/i);
+    const sp = mSp ? mSp[1] : (mLp ? mLp[1] : "");
+    const lp = mLp ? mLp[1] : sp;
+    const mImg = blk.match(/(?:data-src|src)=["'](https?:\/\/im[12]\.book\.com\.tw\/image\/getImage\?[^"']+|https?:\/\/[^"']+\.(?:jpg|jpeg|png|webp)[^"']*)["']/i);
+    const img = mImg ? mImg[1].replace(/&amp;/g, "&") : "";
+
+    out.push({
+      title,
+      author,
+      publisher,
+      publish_date: pubDate,
+      list_price: lp,
+      sale_price: sp,
+      isbn: String(queryIsbn || ""),
+      store: "博客來(套件代搜)",
+      url: prodUrl,
+      image_url: img,
+    });
+    if (out.length >= 4) break;
+  }
+  return out;
+}
+
+let _booksRelayPolling = false;
+async function pollBooksSearchRelayOnce() {
+  if (_booksRelayPolling) return;
+  _booksRelayPolling = true;
+  try {
+    const qRes = await callLocalApi("/api/books/ext_search_books_queue?limit=2", "GET").catch(() => null);
+    if (!qRes || !qRes.ok || !Array.isArray(qRes.tasks) || !qRes.tasks.length) return;
+
+    const st = await chrome.storage.local.get(["bt_books_cf_blocked_ts"]).catch(() => ({}));
+    const lastCfTs = Number(st.bt_books_cf_blocked_ts || 0);
+    const inCfCooldown = lastCfTs > 0 && (Date.now() - lastCfTs) < 60 * 60 * 1000;
+
+    for (const task of qRes.tasks) {
+      const reqId = String(task.req_id || "").trim();
+      const query = String(task.query || "").trim();
+      const isbn = String(task.isbn || "").trim();
+      if (!reqId || !query) continue;
+
+      if (inCfCooldown) {
+        await callLocalApi("/api/books/ext_search_books_result", "POST", { req_id: reqId, status: "blocked", blocked: true, items: [] }).catch(() => null);
+        continue;
+      }
+
+      try {
+        const sUrl = `https://search.books.com.tw/search/query/key/${encodeURIComponent(query)}/cat/all`;
+        const resp = await fetch(sUrl, { credentials: "include" });
+        if (resp.status === 403 || resp.headers.get("cf-mitigated")) {
+          await chrome.storage.local.set({ bt_books_cf_blocked_ts: Date.now() }).catch(() => null);
+          await callLocalApi("/api/books/ext_search_books_result", "POST", { req_id: reqId, status: "blocked", blocked: true, items: [] }).catch(() => null);
+          continue;
+        }
+        if (!resp.ok) {
+          await callLocalApi("/api/books/ext_search_books_result", "POST", { req_id: reqId, status: `http_${resp.status}`, items: [] }).catch(() => null);
+          continue;
+        }
+        const html = await resp.text();
+        if (/Just a moment|cf-browser-verification|challenge-platform/i.test(html.slice(0, 4000))) {
+          await chrome.storage.local.set({ bt_books_cf_blocked_ts: Date.now() }).catch(() => null);
+          await callLocalApi("/api/books/ext_search_books_result", "POST", { req_id: reqId, status: "blocked", blocked: true, items: [] }).catch(() => null);
+          continue;
+        }
+        const items = parseBooksComSearchHtmlBg(html, isbn);
+        // 若為 ISBN 精準搜尋且首筆為商品頁，補抓一次詳情頁補齊完整作者／繪師／ISBN／出版日
+        if (isbn && items.length >= 1 && items[0].url && items[0].url.includes("/products/")) {
+          try {
+            const pResp = await fetch(items[0].url, { credentials: "include" });
+            if (pResp.ok) {
+              const pHtml = await pResp.text();
+              if (!/Just a moment|cf-browser-verification/i.test(pHtml.slice(0, 3000))) {
+                const det = parseBooksComProductHtmlBg(pHtml, items[0].url);
+                if (det.ok) {
+                  if (det.isbn) items[0].isbn = det.isbn;
+                  if (det.author) items[0].author = det.author;
+                  if (det.illustrator) items[0].illustrator = det.illustrator;
+                  if (det.publisher) items[0].publisher = det.publisher;
+                  if (det.publish_date) items[0].publish_date = det.publish_date;
+                  if (det.list_price) items[0].list_price = det.list_price;
+                  if (det.sale_price) items[0].sale_price = det.sale_price;
+                  if (det.image_url) items[0].image_url = det.image_url;
+                }
+              }
+            }
+          } catch (_) {}
+        }
+        await callLocalApi("/api/books/ext_search_books_result", "POST", {
+          req_id: reqId,
+          status: items.length ? "ok" : "empty",
+          items,
+        }).catch(() => null);
+      } catch (err) {
+        await callLocalApi("/api/books/ext_search_books_result", "POST", {
+          req_id: reqId,
+          status: "error",
+          items: [],
+        }).catch(() => null);
+      }
+    }
+  } finally {
+    _booksRelayPolling = false;
+  }
+}
+
+setInterval(() => {
+  pollBooksSearchRelayOnce().catch(() => null);
+}, 2500);
+
 chrome.runtime.onInstalled.addListener(() => {
   chrome.alarms.create("bt_doujin_idle_crawl", { periodInMinutes: 2 });
-  // v4.4.7 / v4.13.3：每次安裝或按「↻ 重新載入」時立刻主動報到版本號並同步規則 Manifest
+  chrome.alarms.create("bt_books_search_relay", { periodInMinutes: 1 });
+  // v4.4.7 / v4.13.3 / v5.0.4：每次安裝或按「↻ 重新載入」時立刻主動報到版本號並同步規則 Manifest
   callLocalApi("/api/doujin/ping", "GET").catch(() => null);
   syncRulesManifestBg(true).catch(() => null);
+  pollBooksSearchRelayOnce().catch(() => null);
 });
 
 chrome.runtime.onStartup.addListener(() => {
   chrome.alarms.create("bt_doujin_idle_crawl", { periodInMinutes: 2 });
+  chrome.alarms.create("bt_books_search_relay", { periodInMinutes: 1 });
   callLocalApi("/api/doujin/ping", "GET").catch(() => null);
   syncRulesManifestBg(false).catch(() => null);
+  pollBooksSearchRelayOnce().catch(() => null);
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
@@ -1179,6 +1324,8 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     syncRulesManifestBg(false).catch(() => null);
     runOneIdleCrawlStep();
     runBooksComBackgroundPipeline().catch(() => null);
+  } else if (alarm.name === "bt_books_search_relay") {
+    pollBooksSearchRelayOnce().catch(() => null);
   } else if (alarm.name === "bt_audit_keepalive") {
     runAuditBackgroundLoop();
   }
