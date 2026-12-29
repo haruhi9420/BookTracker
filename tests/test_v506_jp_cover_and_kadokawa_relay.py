@@ -154,39 +154,17 @@ def test_v506_kadokawa_403_falls_back_to_extension_then_eslite(tmp_path, monkeyp
     th.join(timeout=3.0)
     assert len(res_ext["books"]) == 1
     assert res_ext["books"][0]["store"] == "台灣角川官網(套件同步)"
-    assert "瀏覽器擴充套件同步" in res_ext["warning"]
+    # 真實自角川官網透過套件抓回資料 → 亮綠燈不跳警示（warning == ""）
+    assert res_ext["warning"] == ""
 
-    # 情境 2：擴充套件離線 → 零延遲跳過並優雅降級為誠品 API 台灣角川預購補位！
+    # 情境 2：直連 403 且擴充套件離線 → 誠實回傳空書單與 warning（維持監控告警有效，絕不拿誠品資料冒充角川！）
     offline_relay = lookup_mod.KadokawaExtFetchRelay()
     monkeypatch.setattr(lookup_mod, "_KADOKAWA_RELAY", offline_relay)
     monkeypatch.setattr(lookup_mod, "get_kadokawa_ext_fetch_relay", lambda: offline_relay)
 
-    def _fake_eslite_get(url, *args, **kwargs):
-        return SimpleNamespace(
-            status_code=200,
-            json=lambda: {
-                "products": [{
-                    "name": "黎明魔法學院 (03)",
-                    "author": "測試作者B",
-                    "manufacturer": "台灣角川股份有限公司",
-                    "manufacturer_date": "04/15/2027",
-                    "price": 260,
-                    "final_price": 234,
-                    "isbn13": "9786260000333",
-                    "eslite_sn": "2682999999001",
-                    "product_photo_url": "https://s.eslite.com/kado_eslite.jpg",
-                    "original_name": "夜明けの魔法学院 3",
-                }]
-            },
-        )
-
-    monkeypatch.setattr(kado_mod.requests, "get", _fake_eslite_get)
-    res_es = kado_mod.fetch_new_books(categories=["輕小說"], limit_per_category=12)
-    assert len(res_es["books"]) == 1
-    assert res_es["books"][0]["store"] == "台灣角川(誠品備援)"
-    assert res_es["books"][0]["publish_date"] == "2027-04-15"
-    assert res_es["books"][0]["original_name"] == "夜明けの魔法学院 3"
-    assert "誠品 API 補位" in res_es["warning"]
+    res_fail = kado_mod.fetch_new_books(categories=["輕小說"], limit_per_category=12)
+    assert res_fail["books"] == []
+    assert "403" in res_fail["warning"] and "瀏覽器套件離線" in res_fail["warning"]
 
 
 def test_v506_extension_kadokawa_relay_static_contracts():
