@@ -1,10 +1,15 @@
 # ===== 個人機密設定與本機資料（嚴格禁止上傳至 GitHub）=====
 config.json
+config.legacy.json
+*.legacy.json
 config.json.bak
 config.json.tmp
+*.bak
+*.btenc
 data/
 logs/
 exports/
+backups/
 *.db
 *.db-wal
 *.db-shm

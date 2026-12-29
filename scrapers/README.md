@@ -11,13 +11,18 @@
 | `discord_books.py` | 博客來（Discord 速報） | 透過官方唯讀 Discord Bot 讀取博客來速報 Embed，未設定 Token／頻道時自動靜默跳過，並交由瀏覽器伴侶套件自動補全詳情 |
 | `eslite.py` | 誠品線上 | 誠品輕小說與漫畫新書 API |
 | `kingstone.py` | 金石堂 | 金石堂輕小說與漫畫新書清單 |
-| `tcsb.py` | 墊腳石 | 墊腳石 `/api/products` 商品 API ＋ SSR `銷售重點` 6 執行緒快取補齊（含作者、出版社、出版日、13 碼 ISBN） |
+| `tcsb.py` | 墊腳石 | 墊腳石 `/api/products` 商品 API ＋ SSR `銷售重點` 6 執行緒快取補齊（`v1.1.0` 支援 13 碼 ISBN 與台灣特裝版 `471` 條碼，與台灣角川官網自動去重） |
 | `tongli_official.py` | 東立官網 | 東立本月新書、預定出書表與輕小說官方 `.ics` 行事曆 |
 | `kadokawa_official.py` | 台灣角川官網 | 台灣角川官方新刊、預購與特裝版資訊 |
 | `chingwin_official.py` | 青文官網 | 青文出版預定表與預購新書 |
 | `spp_official.py` | 尖端官網 | 尖端即將上市與特裝預購 |
 | `egmanga_official.py` | 長鴻官網 | 長鴻新刊月表與預告 |
 | `tohan_official.py` | 台灣東販官網 | 台灣東販本月新刊與預購 |
+
+## 外附同人站點爬蟲（`scrapers/doujin/`，v4.14.0+ 熱抽換）
+除上述 11 個商業書店模組外，`scrapers/doujin/` 亦支援獨立外附與熱重載（改版免重包 `BookTracker.exe`）：
+- `scrapers/doujin/melonbooks.py`：哈密瓜商品詳情、社團主頁、社團作品清單與無遮罩封面解析器。
+- `scrapers/doujin/toranoana.py`：虎之穴（含 R18）商品詳情、社團主頁與作品解析器。
 
 ## 內建可供外部 `.py` 模組直接 `import` 的套件
 主程式 `.exe` 已預先打包以下常用爬蟲套件，你的電腦**不需要安裝 Python** 即可在這些 `.py` 檔中使用：
