@@ -26,6 +26,7 @@ from core.paths import get_data_dir
 from core.scraper_loader import LoadedScraper
 
 CACHE_VERSION = 3
+EMPTY_CACHE_TTL_SEC = 86400
 JP_COVER_DOMAINS = ("anilist.co", "openbd.jp", "hanmoto.com", "ndl.go.jp")
 JP_MONITOR_DAILY_DAYS = 180
 JP_MONITOR_STOP_DAYS = 210
@@ -207,12 +208,20 @@ def _batch_lookup_anilist(queries: List[str], batch_size: int = 8) -> Tuple[Dict
                     continue
                 m = meds[0]
                 native = re.sub(r"[\s~～:：\-–—]+", "", str((m.get("title") or {}).get("native") or "")).lower()
+                romaji = re.sub(r"[\s~～:：\-–—]+", "", str((m.get("title") or {}).get("romaji") or "")).lower()
                 q_norm = re.sub(r"[\s~～:：\-–—]+", "", q).lower()
                 if native and q_norm:
                     head_q = q_norm[: min(4, len(q_norm))]
                     head_n = native[: min(4, len(native))]
-                    if head_q not in native and head_n not in q_norm:
-                        continue
+                    has_kana = bool(re.search(r"[\u3040-\u30ff]", q_norm))
+                    if head_q not in native and head_n not in q_norm and (not romaji or head_q not in romaji):
+                        # 若查詢詞為繁體中文（無日文假名），放寬為檢查與日文原名至少 2 個以上漢字重疊（防誤判又不誤殺）
+                        if has_kana:
+                            continue
+                        q_han = set(re.findall(r"[\u4e00-\u9fff]", q_norm))
+                        n_han = set(re.findall(r"[\u4e00-\u9fff]", native))
+                        if len(q_han & n_han) < 2:
+                            continue
                 ci = m.get("coverImage") or {}
                 u = str(ci.get("large") or ci.get("medium") or "").strip()
                 if u.startswith("http"):
@@ -226,36 +235,48 @@ def _batch_lookup_anilist(queries: List[str], batch_size: int = 8) -> Tuple[Dict
     return found, had_rate_limit
 
 
-def _lookup_openbd_cover_by_jp_title(original_name: str, author: str = "") -> str:
-    """備援：透過日本 NDL Search 查日版 ISBN，再向 openBD 查詢官方日版封面。"""
-    if not original_name or len(original_name.strip()) < 2:
+def _lookup_openbd_cover_by_jp_title(
+    original_name: str,
+    author: str = "",
+    volume_num: Optional[float] = None,
+) -> str:
+    """備援：透過日本 NDL Search 查日版 ISBN，再向 openBD 查詢官方日版封面（優先精準帶集數查單行本）。"""
+    clean_orig = _clean_anilist_query(original_name) or (original_name or "").strip()
+    if not clean_orig or len(clean_orig) < 2:
         return ""
-    try:
-        params: Dict[str, Any] = {"title": original_name.strip(), "cnt": 5}
-        if author:
-            params["creator"] = author.split("/")[0].strip()
-        r = requests.get("https://ndlsearch.ndl.go.jp/api/opensearch", params=params, timeout=8)
-        if r.status_code != 200 or "<item>" not in r.text:
-            return ""
-        root = ET.fromstring(r.text)
-        isbns: List[str] = []
-        for item in root.findall(".//item")[:5]:
-            for el in item.findall("{http://purl.org/dc/elements/1.1/}identifier"):
-                clean = re.sub(r"[^0-9]", "", el.text or "")
-                if len(clean) == 13 and clean.startswith("978") and clean not in isbns:
-                    isbns.append(clean)
-        if not isbns:
-            return ""
-        ob = requests.get("https://api.openbd.jp/v1/get", params={"isbn": ",".join(isbns[:5])}, timeout=8)
-        if ob.status_code != 200:
-            return ""
-        for rec in ob.json() or []:
-            if isinstance(rec, dict):
-                cover = str((rec.get("summary") or {}).get("cover") or "").strip()
-                if cover.startswith("http"):
-                    return cover
-    except Exception:
-        pass
+    search_titles: List[str] = []
+    if volume_num is not None and float(volume_num).is_integer() and int(volume_num) > 0:
+        search_titles.append(f"{clean_orig} {int(volume_num)}")
+    if clean_orig not in search_titles:
+        search_titles.append(clean_orig)
+
+    for title_q in search_titles:
+        try:
+            params: Dict[str, Any] = {"title": title_q, "cnt": 6}
+            if author:
+                params["creator"] = author.split("/")[0].strip()
+            r = requests.get("https://ndlsearch.ndl.go.jp/api/opensearch", params=params, timeout=8)
+            if r.status_code != 200 or "<item>" not in r.text:
+                continue
+            root = ET.fromstring(r.text)
+            isbns: List[str] = []
+            for item in root.findall(".//item")[:6]:
+                for el in item.findall("{http://purl.org/dc/elements/1.1/}identifier"):
+                    clean = re.sub(r"[^0-9]", "", el.text or "")
+                    if len(clean) == 13 and clean.startswith("978") and clean not in isbns:
+                        isbns.append(clean)
+            if not isbns:
+                continue
+            ob = requests.get("https://api.openbd.jp/v1/get", params={"isbn": ",".join(isbns[:6])}, timeout=8)
+            if ob.status_code != 200:
+                continue
+            for rec in ob.json() or []:
+                if isinstance(rec, dict):
+                    cover = str((rec.get("summary") or {}).get("cover") or "").strip()
+                    if cover.startswith("http"):
+                        return cover
+        except Exception:
+            continue
     return ""
 
 
@@ -357,6 +378,9 @@ def _inspect_store_meta(
                 q_name = f"{book.series_name}{vol_s}".strip()
                 if q_name not in q_list:
                     q_list.append(q_name)
+                # v5.0.6：追加純系列名查詢，協助搶先預告新卷從同系列舊集數借得日文原名 (original_name)
+                if book.series_name.strip() and book.series_name.strip() not in q_list:
+                    q_list.append(book.series_name.strip())
             for q in q_list:
                 hits = sfn(q, config={}, limit=5) or []
                 for h in hits:
@@ -382,8 +406,13 @@ def _inspect_store_meta(
                             and abs(book.volume_num - hp.volume_num) <= 0.01
                         )
                     )
+                    # v5.0.6：只要同系列即可先借日文原書名（去除舊集數尾數），絕不借錯集數的台版封面！
+                    if same_series and h.get("original_name") and not info["original_name"]:
+                        borrowed_orig = _clean_anilist_query(str(h["original_name"]).strip()) or str(h["original_name"]).strip()
+                        if borrowed_orig:
+                            info["original_name"] = borrowed_orig
                     if same_isbn or (same_series and same_vol):
-                        if h.get("original_name") and not info["original_name"]:
+                        if h.get("original_name"):
                             info["original_name"] = str(h["original_name"]).strip()
                         if h.get("image_url") and not is_placeholder_cover(h["image_url"]) and not info["eslite_cover"]:
                             info["eslite_cover"] = h["image_url"]
@@ -481,13 +510,13 @@ def _resolve_one(book: BookItem, eslite_mod: Any, google_api_key: str = "") -> D
         or not info["eslite_cover"]
     )
     if orig and prefer_jp:
+        ob_u = _lookup_openbd_cover_by_jp_title(orig, book.author, volume_num=book.volume_num)
+        if ob_u:
+            return {"image_url": ob_u, "cover_is_jp": True, "original_name": orig, "ks_broken": info["ks_broken"]}
         q = _clean_anilist_query(orig)
         ani_map, _ = _batch_lookup_anilist([q])
         if q in ani_map:
             return {"image_url": ani_map[q], "cover_is_jp": True, "original_name": orig, "ks_broken": info["ks_broken"]}
-        ob_u = _lookup_openbd_cover_by_jp_title(orig, book.author)
-        if ob_u:
-            return {"image_url": ob_u, "cover_is_jp": True, "original_name": orig, "ks_broken": info["ks_broken"]}
         if google_api_key:
             gb_u = _lookup_google_books_cover(f'intitle:"{orig}"', google_api_key)
             if gb_u:
@@ -602,8 +631,13 @@ def resolve_missing_covers(
                 b.image_url = c["image_url"]
                 b.cover_is_jp = bool(c.get("cover_is_jp", False))
                 resolved_count += 1
-            elif c.get("ks_broken"):
-                b.image_url = ""
+            else:
+                # v5.0.6：空快取改為 24 小時 TTL（舊版無時間戳者自動過期重查，不再永久鎖死在文字封面）
+                empty_dt = _parse_iso_dt(str(c.get("empty_checked_at") or ""))
+                if empty_dt is None or (now_dt - empty_dt).total_seconds() >= EMPTY_CACHE_TTL_SEC:
+                    targets.append((ck, b, False))
+                elif c.get("ks_broken"):
+                    b.image_url = ""
         else:
             targets.append((ck, b, False))
 
@@ -675,26 +709,47 @@ def resolve_missing_covers(
             elif info.get("eslite_cover") and not _is_far_future_preorder(b.publish_date) and not info.get("eslite_restricted") and not b.is_restricted:
                 chosen_url = info["eslite_cover"]
                 is_jp = False
+            elif orig and (
+                _is_far_future_preorder(b.publish_date)
+                or info.get("ks_broken")
+                or info.get("is_eslite_preorder")
+                or b.is_restricted
+                or info.get("eslite_restricted")
+                or not info.get("eslite_cover")
+            ):
+                # v5.0.6：有日文原名時優先以「原書名＋集數」查 openBD/NDL 精準單集封面，再退回 AniList 系列圖
+                ob_u = _lookup_openbd_cover_by_jp_title(orig, b.author, volume_num=b.volume_num)
+                if ob_u:
+                    chosen_url = ob_u
+                    is_jp = True
+                elif q and q in ani_covers:
+                    chosen_url = ani_covers[q]
+                    is_jp = True
+                elif is_recheck and b.image_url and is_jp_cover_url(b.image_url):
+                    chosen_url = b.image_url
+                    is_jp = True
+                elif info.get("eslite_cover"):
+                    chosen_url = info["eslite_cover"]
+                    is_jp = False
+                elif google_key:
+                    gb_u = _lookup_google_books_cover(f'intitle:"{orig}"', google_key)
+                    if gb_u:
+                        chosen_url = gb_u
+                        is_jp = True
             elif q and q in ani_covers:
                 chosen_url = ani_covers[q]
                 is_jp = True
             elif is_recheck and b.image_url and is_jp_cover_url(b.image_url):
                 chosen_url = b.image_url
                 is_jp = True
-            elif orig and not info.get("eslite_cover"):
-                ob_u = _lookup_openbd_cover_by_jp_title(orig, b.author)
-                if ob_u:
-                    chosen_url = ob_u
-                    is_jp = True
             elif info.get("eslite_cover"):
                 chosen_url = info["eslite_cover"]
                 is_jp = False
-            elif google_key and (orig or b.isbn):
-                gb_q = f'intitle:"{orig}"' if orig else f"isbn:{b.isbn}"
-                gb_u = _lookup_google_books_cover(gb_q, google_key)
+            elif google_key and b.isbn:
+                gb_u = _lookup_google_books_cover(f"isbn:{b.isbn}", google_key)
                 if gb_u:
                     chosen_url = gb_u
-                    is_jp = bool(orig)
+                    is_jp = False
 
             if chosen_url and not is_placeholder_cover(chosen_url):
                 prev_c = cache.get(ck) if isinstance(cache.get(ck), dict) else {}
@@ -718,7 +773,14 @@ def resolve_missing_covers(
                 if info.get("ks_broken"):
                     b.image_url = ""
                 if not had_rate_limit:
-                    cache[ck] = {"image_url": "", "cover_is_jp": False, "original_name": orig, "series_key": b.series_key, "ks_broken": bool(info.get("ks_broken"))}
+                    cache[ck] = {
+                        "image_url": "",
+                        "cover_is_jp": False,
+                        "original_name": orig,
+                        "series_key": b.series_key,
+                        "ks_broken": bool(info.get("ks_broken")),
+                        "empty_checked_at": now_iso,
+                    }
                     cache_dirty = True
 
     if cache_dirty:

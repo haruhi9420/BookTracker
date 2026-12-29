@@ -198,3 +198,151 @@ def api_ext_search_books_request():
         "items": items,
         "count": len(items),
     })
+
+
+class KadokawaExtFetchRelay:
+    """電腦端 ↔ 瀏覽器伴侶套件之台灣角川官網分類代抓中繼（v5.0.6：直連遇 403 時自動委由 Chrome Session 抓取）。"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pending: List[Dict[str, Any]] = []
+        self._waiters: Dict[str, Dict[str, Any]] = {}
+        self._last_poll_ts: float = 0.0
+
+    def touch_heartbeat(self) -> None:
+        with self._lock:
+            self._last_poll_ts = time.time()
+
+    def is_online(self, max_age_sec: float = 90.0) -> bool:
+        with self._lock:
+            return self._last_poll_ts > 0 and (time.time() - self._last_poll_ts) <= max_age_sec
+
+    def enqueue_and_wait(
+        self,
+        plan: List[Tuple[str, str]],
+        *,
+        limit: int = 24,
+        timeout_sec: float = 11.0,
+        force_wait: bool = False,
+    ) -> Tuple[List[Dict[str, Any]], str]:
+        if not plan:
+            return [], "empty_plan"
+        if not force_wait and not self.is_online():
+            return [], "extension_offline"
+
+        req_id = f"kado_{uuid.uuid4().hex[:10]}"
+        ev = threading.Event()
+        now = time.time()
+        entry = {
+            "req_id": req_id,
+            "plan": [{"slug": str(slug), "label": str(label)} for slug, label in plan],
+            "limit": max(8, min(36, int(limit or 24))),
+            "created_at": now,
+        }
+        waiter = {
+            "event": ev,
+            "items": [],
+            "status": "timeout",
+            "created_at": now,
+        }
+        with self._lock:
+            self._pending = [p for p in self._pending if (now - float(p.get("created_at") or 0)) < 45.0]
+            self._pending.append(entry)
+            self._waiters[req_id] = waiter
+
+        ev.wait(timeout=max(0.2, float(timeout_sec)))
+
+        with self._lock:
+            w = self._waiters.pop(req_id, waiter)
+            self._pending = [p for p in self._pending if p.get("req_id") != req_id]
+        return list(w.get("items") or []), str(w.get("status") or "timeout")
+
+    def pop_pending(self, limit: int = 2) -> List[Dict[str, Any]]:
+        self.touch_heartbeat()
+        now = time.time()
+        with self._lock:
+            self._pending = [p for p in self._pending if (now - float(p.get("created_at") or 0)) < 45.0]
+            taken = self._pending[:max(1, min(5, int(limit or 2)))]
+            self._pending = self._pending[len(taken):]
+            return taken
+
+    def submit_result(
+        self,
+        req_id: str,
+        items: List[Dict[str, Any]],
+        *,
+        status: str = "ok",
+    ) -> bool:
+        self.touch_heartbeat()
+        rid = str(req_id or "").strip()
+        if not rid:
+            return False
+        with self._lock:
+            w = self._waiters.get(rid)
+            if not w:
+                return False
+            w["items"] = list(items or [])
+            w["status"] = str(status or "ok")
+            w["event"].set()
+            return True
+
+
+_KADOKAWA_RELAY = KadokawaExtFetchRelay()
+
+
+def get_kadokawa_ext_fetch_relay() -> KadokawaExtFetchRelay:
+    return _KADOKAWA_RELAY
+
+
+@bp.route("/api/books/ext_fetch_kadokawa_queue", methods=["GET"])
+def api_ext_fetch_kadokawa_queue():
+    """供瀏覽器伴侶擴充套件輪詢領取「台灣角川官網 403 降級代抓」任務。"""
+    try:
+        limit = int(request.args.get("limit", "2") or 2)
+    except Exception:
+        limit = 2
+    tasks = _KADOKAWA_RELAY.pop_pending(limit=limit)
+    return jsonify({"ok": True, "tasks": tasks})
+
+
+@bp.route("/api/books/ext_fetch_kadokawa_result", methods=["POST"])
+def api_ext_fetch_kadokawa_result():
+    """接收瀏覽器伴侶擴充套件代抓台灣角川官網的解析書單，喚醒等待中的爬蟲。"""
+    data = request.get_json(silent=True) or {}
+    req_id = str(data.get("req_id") or "").strip()
+    if not req_id:
+        return jsonify({"ok": False, "error": "缺少 req_id"}), 400
+    raw_items = data.get("items") if isinstance(data.get("items"), list) else []
+    status = str(data.get("status") or ("blocked" if data.get("blocked") else "ok")).strip()
+    cleaned: List[Dict[str, Any]] = []
+    seen_urls = set()
+    for raw in raw_items[:96]:
+        if not isinstance(raw, dict):
+            continue
+        title = str(raw.get("title") or "").strip()
+        url = str(raw.get("url") or "").strip()
+        if not title or (url and url in seen_urls):
+            continue
+        if url:
+            seen_urls.add(url)
+        cleaned.append({
+            "title": title,
+            "author": str(raw.get("author") or "").strip(),
+            "publisher": "台灣角川",
+            "category": str(raw.get("category") or "輕小說").strip(),
+            "publish_date": str(raw.get("publish_date") or "").strip(),
+            "list_price": raw.get("list_price"),
+            "sale_price": raw.get("sale_price") or raw.get("list_price"),
+            "store": "台灣角川官網(套件同步)",
+            "url": url,
+            "image_url": str(raw.get("image_url") or "").strip(),
+            "isbn": normalize_isbn(str(raw.get("isbn") or "")),
+        })
+
+    matched = _KADOKAWA_RELAY.submit_result(req_id, cleaned, status=status)
+    _logger().info(
+        "EXTENSION",
+        "extension.kadokawa_fetch.result",
+        f"🧩 擴充套件台灣角川官網代抓回報（{req_id}｜狀態：{status}｜取得 {len(cleaned)} 筆）",
+    )
+    return jsonify({"ok": True, "matched": matched, "count": len(cleaned)})

@@ -184,7 +184,7 @@ def test_v504_gas_and_extension_static_contracts():
         assert tok in gas_src, f"gas/Code.gs 缺少 v5.0.4 必要片段：{tok}"
 
     manifest = json.loads((ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "5.0.4"
+    assert manifest["version"] == "5.0.5"
     assert "https://search.books.com.tw/*" in manifest["host_permissions"]
 
     bg_js = (ROOT / "browser_extension" / "background.js").read_text(encoding="utf-8")

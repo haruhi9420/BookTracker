@@ -1296,17 +1296,161 @@ async function pollBooksSearchRelayOnce() {
   }
 }
 
+// ==================== v5.0.6：台灣角川官網 403 退回瀏覽器伴侶套件代抓中繼 ====================
+function parseKadokawaCategoryHtmlBg(html, categoryLabel = "輕小說", limit = 24) {
+  const src = String(html || "");
+  if (!src) return [];
+  const items = [];
+  const seen = new Set();
+  const blocks = src.split(/<div[^>]+class="[^"]*\bproduct-item\b[^"]*"[^>]*>/i).slice(1);
+  for (const blk of blocks) {
+    const chunk = blk.slice(0, 6000);
+    const mHref = chunk.match(/href="([^"]*\/products\/[^"]+)"/i);
+    if (!mHref) continue;
+    let url = mHref[1].replace(/&amp;/g, "&").trim();
+    if (url.startsWith("/")) url = "https://www.kadokawa.com.tw" + url;
+    if (seen.has(url)) continue;
+
+    let rawTitle = "";
+    const mT = chunk.match(/class="[^"]*(?:product-title|title)[^"]*"[^>]*>([\s\S]*?)<\/(?:div|a|span|h\d)>/i)
+      || chunk.match(/title="([^"]+)"/i);
+    if (mT) rawTitle = mT[1].replace(/<[^>]+>/g, " ").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/\s+/g, " ").trim();
+    if (!rawTitle || /(?:周邊|壓克力|掛軸|抱枕|滑鼠墊|胸章|立牌)/.test(rawTitle)) continue;
+
+    let pubDate = "";
+    const mDt = rawTitle.match(/(20\d{2})\s*年\s*(\d{1,2})\s*月\s*(上旬|中旬|下旬)?/);
+    if (mDt) {
+      const day = mDt[3] === "上旬" ? 5 : (mDt[3] === "中旬" ? 15 : 25);
+      pubDate = `${mDt[1]}-${String(mDt[2]).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+    }
+    const title = rawTitle
+      .replace(/^[✨🔥🌟📣🎬🎁💥]+\s*/, "")
+      .replace(/^預購[-－:：\s]*/, "")
+      .replace(/【[^】]*(?:出貨|發售|預購)[^】]*】/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!title) continue;
+
+    const mIsbn = url.match(/\/products\/((?:97[89]|471)\d{10})/);
+    const isbn = mIsbn ? mIsbn[1] : "";
+
+    const priceNums = [];
+    const reP = /NT\$\s*([\d,]+)/g;
+    let mp;
+    while ((mp = reP.exec(chunk)) !== null) {
+      const n = parseInt(mp[1].replace(/,/g, ""), 10);
+      if (!isNaN(n) && n > 0) priceNums.push(n);
+    }
+    const listPrice = priceNums.length ? Math.max(...priceNums) : null;
+    const salePrice = priceNums.length ? Math.min(...priceNums) : null;
+
+    let imgUrl = "";
+    const mImg = chunk.match(/data-src="([^"]+)"/i)
+      || chunk.match(/background-image:\s*url\(['"]?(https?:\/\/[^'")]+)/i)
+      || chunk.match(/<img[^>]+src="([^"]+)"/i);
+    if (mImg) {
+      imgUrl = mImg[1].replace(/&amp;/g, "&").trim();
+      if (imgUrl.startsWith("//")) imgUrl = "https:" + imgUrl;
+    }
+
+    seen.add(url);
+    items.push({
+      title,
+      author: "",
+      publisher: "台灣角川",
+      category: categoryLabel,
+      publish_date: pubDate,
+      list_price: listPrice,
+      sale_price: salePrice,
+      url,
+      image_url: imgUrl,
+      isbn,
+    });
+    if (items.length >= limit) break;
+  }
+  return items;
+}
+
+let _kadokawaRelayPolling = false;
+async function pollKadokawaRelayOnce() {
+  if (_kadokawaRelayPolling) return;
+  _kadokawaRelayPolling = true;
+  try {
+    const qRes = await callLocalApi("/api/books/ext_fetch_kadokawa_queue?limit=1", "GET").catch(() => null);
+    if (!qRes || !qRes.ok || !Array.isArray(qRes.tasks) || !qRes.tasks.length) return;
+
+    const st = await chrome.storage.local.get(["bt_kado_waf_blocked_ts"]).catch(() => ({}));
+    const lastBlk = Number(st.bt_kado_waf_blocked_ts || 0);
+    const inCooldown = lastBlk > 0 && (Date.now() - lastBlk) < 30 * 60 * 1000;
+
+    for (const task of qRes.tasks) {
+      const reqId = String(task.req_id || "").trim();
+      const plan = Array.isArray(task.plan) ? task.plan : [];
+      const limit = Math.max(8, Math.min(36, Number(task.limit || 24)));
+      if (!reqId || !plan.length) continue;
+
+      if (inCooldown) {
+        await callLocalApi("/api/books/ext_fetch_kadokawa_result", "POST", { req_id: reqId, status: "blocked", blocked: true, items: [] }).catch(() => null);
+        continue;
+      }
+
+      const collected = [];
+      const seenUrls = new Set();
+      let blocked = false;
+      for (const step of plan) {
+        const slug = String(step.slug || "").trim();
+        const label = String(step.label || "輕小說").trim();
+        if (!slug) continue;
+        try {
+          const url = `https://www.kadokawa.com.tw/categories/${encodeURIComponent(slug)}?page=1&sort_by=newest&order_by=desc`;
+          const resp = await fetch(url, { credentials: "include" });
+          if (resp.status === 403 || resp.headers.get("cf-mitigated")) {
+            blocked = true;
+            await chrome.storage.local.set({ bt_kado_waf_blocked_ts: Date.now() }).catch(() => null);
+            break;
+          }
+          if (!resp.ok) continue;
+          const html = await resp.text();
+          if (/The site is now busy|Just a moment|cf-browser-verification/i.test(html.slice(0, 4000))) {
+            blocked = true;
+            await chrome.storage.local.set({ bt_kado_waf_blocked_ts: Date.now() }).catch(() => null);
+            break;
+          }
+          const parsed = parseKadokawaCategoryHtmlBg(html, label, limit);
+          for (const it of parsed) {
+            if (!seenUrls.has(it.url)) {
+              seenUrls.add(it.url);
+              collected.push(it);
+            }
+          }
+        } catch (_) {}
+      }
+
+      await callLocalApi("/api/books/ext_fetch_kadokawa_result", "POST", {
+        req_id: reqId,
+        status: collected.length ? "ok" : (blocked ? "blocked" : "empty"),
+        blocked: blocked && !collected.length,
+        items: collected,
+      }).catch(() => null);
+    }
+  } finally {
+    _kadokawaRelayPolling = false;
+  }
+}
+
 setInterval(() => {
   pollBooksSearchRelayOnce().catch(() => null);
+  pollKadokawaRelayOnce().catch(() => null);
 }, 2500);
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.alarms.create("bt_doujin_idle_crawl", { periodInMinutes: 2 });
   chrome.alarms.create("bt_books_search_relay", { periodInMinutes: 1 });
-  // v4.4.7 / v4.13.3 / v5.0.4：每次安裝或按「↻ 重新載入」時立刻主動報到版本號並同步規則 Manifest
+  // v4.4.7 / v4.13.3 / v5.0.4 / v5.0.6：每次安裝或按「↻ 重新載入」時立刻主動報到版本號並同步規則 Manifest
   callLocalApi("/api/doujin/ping", "GET").catch(() => null);
   syncRulesManifestBg(true).catch(() => null);
   pollBooksSearchRelayOnce().catch(() => null);
+  pollKadokawaRelayOnce().catch(() => null);
 });
 
 chrome.runtime.onStartup.addListener(() => {
@@ -1315,6 +1459,7 @@ chrome.runtime.onStartup.addListener(() => {
   callLocalApi("/api/doujin/ping", "GET").catch(() => null);
   syncRulesManifestBg(false).catch(() => null);
   pollBooksSearchRelayOnce().catch(() => null);
+  pollKadokawaRelayOnce().catch(() => null);
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
@@ -1326,6 +1471,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     runBooksComBackgroundPipeline().catch(() => null);
   } else if (alarm.name === "bt_books_search_relay") {
     pollBooksSearchRelayOnce().catch(() => null);
+    pollKadokawaRelayOnce().catch(() => null);
   } else if (alarm.name === "bt_audit_keepalive") {
     runAuditBackgroundLoop();
   }
