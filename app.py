@@ -151,6 +151,12 @@ from core.scheduler import (
 )
 from core.job_manager import get_job_manager
 from core.rules import RuleEngine
+from core.rules.title import (
+    BOOK_FLAG_FIELDS,
+    is_signed_book_title,
+    normalize_signed_flag,
+    resolve_book_flag_updates,
+)
 from core.scraper_loader import get_doujin_scraper, load_doujin_scrapers, load_external_scrapers
 from core.storage import LocalStorage
 from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible, is_gas_version_exact_match
@@ -158,7 +164,7 @@ from core.tray import start_system_tray
 from routes import register_blueprints
 from routes.lookup import get_books_ext_search_relay
 
-APP_VERSION = "5.0.14"
+APP_VERSION = "5.0.15"
 # 嚴格所需最新雲端 GAS 版號（獨立於 APP_VERSION：僅在 gas/Code.gs 實際有改動時才進版；
 # 兩端各自維持最新代號即可安全放行，不強迫未改 Code.gs 時也要同版號重貼！）
 REQUIRED_GAS_VERSION = "5.0.8"
@@ -1603,8 +1609,14 @@ def create_app() -> Flask:
             b["media_type"] = inc_mt
             ser_val = str(b.get("series_name") or b.get("系列名") or "").strip() or parse_book_title(title).series_name
             b["series_name"] = ser_val
-            signed_val = "是" if str(b.get("signed_book") or b.get("簽名書") or "").strip().lower() in ("是", "true", "1", "yes", "y", "簽名", "簽名書") else ""
-            comp_val = normalize_completed_flag(b.get("completed_book") or b.get("完結") or b.get("is_completed") or "") or ("是" if is_final_volume_title(title) else "")
+            inc_flags = dict(b)
+            if "signed_book" not in inc_flags and "簽名書" in inc_flags:
+                inc_flags["signed_book"] = inc_flags.get("簽名書")
+            if "completed_book" not in inc_flags and "完結" in inc_flags:
+                inc_flags["completed_book"] = inc_flags.get("完結")
+            flag_upd_row, _ = resolve_book_flag_updates(existing_row=None, orig_title=title, new_title=title, incoming=inc_flags, auto_lock=True)
+            signed_val = flag_upd_row.get("signed_book", "")
+            comp_val = flag_upd_row.get("completed_book", "")
             b["signed_book"] = signed_val
             b["completed_book"] = comp_val
             new_row = {
@@ -1701,8 +1713,14 @@ def create_app() -> Flask:
             b["media_type"] = mt
             ser_val = str(b.get("series_name") or b.get("系列名") or "").strip() or parse_book_title(title).series_name
             b["series_name"] = ser_val
-            signed_val = "是" if str(b.get("signed_book") or b.get("簽名書") or "").strip().lower() in ("是", "true", "1", "yes", "y", "簽名", "簽名書") else ""
-            comp_val = normalize_completed_flag(b.get("completed_book") or b.get("完結") or b.get("is_completed") or "") or ("是" if is_final_volume_title(title) else "")
+            inc_flags = dict(b)
+            if "signed_book" not in inc_flags and "簽名書" in inc_flags:
+                inc_flags["signed_book"] = inc_flags.get("簽名書")
+            if "completed_book" not in inc_flags and "完結" in inc_flags:
+                inc_flags["completed_book"] = inc_flags.get("完結")
+            flag_upd_row, _ = resolve_book_flag_updates(existing_row=None, orig_title=title, new_title=title, incoming=inc_flags, auto_lock=True)
+            signed_val = flag_upd_row.get("signed_book", "")
+            comp_val = flag_upd_row.get("completed_book", "")
             b["signed_book"] = signed_val
             b["completed_book"] = comp_val
             row = {
@@ -4811,14 +4829,15 @@ def create_app() -> Flask:
         new_title_val = str(updates.get("title") or orig_title or "").strip()
         new_bk_val = str(updates.get("book_key") or book_key or new_title_val).strip()
 
-        if "completed_book" in updates:
-            updates["completed_book"] = normalize_completed_flag(updates.get("completed_book"))
-        elif (
-            matched_row is not None
-            and not normalize_completed_flag(matched_row.get("完結"))
-            and is_final_volume_title(str(updates.get("title") or orig_title or ""))
-        ):
-            updates["completed_book"] = "是"
+        # v5.0.15：透過統一旗標註冊表（BOOK_FLAG_FIELDS）處理簽名書／完結卷正規化與自動鎖存
+        flag_upd_edit, _ = resolve_book_flag_updates(
+            existing_row=matched_row,
+            orig_title=orig_title,
+            new_title=new_title_val,
+            incoming=updates,
+            auto_lock=True,
+        )
+        updates.update(flag_upd_edit)
         use_local_first = (
             bool(data.get("local_first"))
             or (sync_engine.is_enabled() and is_gas_v4_compatible(str(state.get("version") or "")))
@@ -5386,8 +5405,7 @@ def create_app() -> Flask:
                 if ed_val:
                     updates["edition"] = ed_val
             if signed_book is not None:
-                sb_raw = str(signed_book).strip().lower()
-                updates["signed_book"] = "是" if sb_raw in ("是", "true", "1", "yes", "y", "signed", "簽名", "簽名書") else ""
+                updates["signed_book"] = normalize_signed_flag(signed_book)
             if completed_book is not None:
                 updates["completed_book"] = normalize_completed_flag(completed_book)
             if book_category is not None:
@@ -6752,6 +6770,15 @@ def create_app() -> Flask:
             payload = item.to_dict()
             rec_id = generate_record_id()
             payload["record_id"] = rec_id
+            # v5.0.15：統一旗標註冊表（尊重使用者勾選／取消；未明確傳入時依嚴格規則偵測）
+            bc_flag_in = dict(book)
+            if "signed_book" not in bc_flag_in and "signed_book" in data:
+                bc_flag_in["signed_book"] = data.get("signed_book")
+            if "completed_book" not in bc_flag_in and "completed_book" in data:
+                bc_flag_in["completed_book"] = data.get("completed_book")
+            bc_flags, _ = resolve_book_flag_updates(existing_row=None, orig_title=title, new_title=title, incoming=bc_flag_in, auto_lock=True)
+            payload["signed_book"] = bc_flags.get("signed_book", "")
+            payload["completed_book"] = bc_flags.get("completed_book", "")
 
             if mode == "new_wishlist":
                 target_sheet = str(data.get("target_sheet") or "auto").strip()
@@ -6821,6 +6848,8 @@ def create_app() -> Flask:
                     "ISBN": item.isbn,
                     "辨識鍵": item.book_key,
                     "系統ID": rec_id,
+                    "簽名書": payload.get("signed_book", ""),
+                    "完結": payload.get("completed_book", ""),
                 })
                 storage.set_kv("sheet_state", state)
                 _schedule_bg_sheet_refresh()
@@ -7243,14 +7272,16 @@ def create_app() -> Flask:
                 "book_key": new_book_key,
                 "series_name": new_series,
             }
-            # v4.10.0 / v4.12.4：若前端整理精靈有明確送出 completed_book，嚴格尊重使用者勾選／取消；
-            # 舊呼叫端未傳該鍵時，仍於改名前自動偵測原／新書名完結字樣鎖存至第 26 欄「Z 完結」。
-            explicit_completed = ("completed_book" in it) or ("new_completed" in it)
-            if explicit_completed:
-                raw_comp = it.get("completed_book") if "completed_book" in it else ("是" if it.get("new_completed") else "")
-                updates["completed_book"] = normalize_completed_flag(raw_comp)
-            elif is_final_volume_title(orig_title) or is_final_volume_title(new_title):
-                updates["completed_book"] = "是"
+            # v5.0.15：透過統一旗標註冊表（BOOK_FLAG_FIELDS）同時處理 signed_book（Y 簽名書）與 completed_book（Z 完結）：
+            # 若前端整理精靈明確送出該鍵則嚴格尊重使用者勾選／取消；否則自動偵測原／新書名鎖存。
+            flag_upd_init, _ = resolve_book_flag_updates(
+                existing_row=None,
+                orig_title=orig_title,
+                new_title=new_title,
+                incoming=it,
+                auto_lock=True,
+            )
+            updates.update(flag_upd_init)
             # v3.0.5：採單次原子請求 batch_normalize_and_delete，於記憶體同時定位刪除與更新，保留精準 row_num！
             gas_items.append({
                 "sheet_type": stype,
@@ -7272,7 +7303,7 @@ def create_app() -> Flask:
                 "orig_date": orig_date,
                 "orig_note": orig_note,
                 "updates": updates,
-                "_explicit_completed": explicit_completed,
+                "_raw_item": dict(it),
             })
 
         if not gas_items and not gas_delete_items:
@@ -7369,8 +7400,15 @@ def create_app() -> Flask:
                 pre_upd_indices[st_k].add(hit_u)
                 r_orig = rows[hit_u]
                 upd = pspec["updates"]
-                if not pspec.get("_explicit_completed") and normalize_completed_flag(r_orig.get("完結")) == "是":
-                    upd["completed_book"] = "是"
+                flag_upd_row, flag_rev_row = resolve_book_flag_updates(
+                    existing_row=r_orig,
+                    orig_title=str(r_orig.get("書名") or pspec.get("orig_title") or ""),
+                    new_title=str(upd.get("title") or ""),
+                    incoming=pspec.get("_raw_item"),
+                    auto_lock=True,
+                    preserve_existing=True,
+                )
+                upd.update(flag_upd_row)
                 rid_u = str(r_orig.get("系統ID") or "").strip()
                 rev_u_norm: Dict[str, Any] = {
                     "title": str(r_orig.get("書名") or pspec.get("orig_title") or ""),
@@ -7379,8 +7417,7 @@ def create_app() -> Flask:
                     "book_key": str(r_orig.get("辨識鍵") or pspec.get("book_key") or ""),
                     "series_name": str(r_orig.get("系列名") or ""),
                 }
-                if "completed_book" in upd:
-                    rev_u_norm["completed_book"] = normalize_completed_flag(r_orig.get("完結"))
+                rev_u_norm.update(flag_rev_row)
                 snap_revert_updates.append({
                     "sheet_type": st_k,
                     "record_id": rid_u,
@@ -7441,8 +7478,10 @@ def create_app() -> Flask:
                         rows[hit_i]["辨識鍵"] = upd["book_key"]
                         if upd.get("series_name"):
                             rows[hit_i]["系列名"] = upd["series_name"]
-                        if "completed_book" in upd:
-                            rows[hit_i]["完結"] = upd["completed_book"]
+                        for fspec in BOOK_FLAG_FIELDS:
+                            fk = str(fspec["key"])
+                            if fk in upd:
+                                rows[hit_i][str(fspec["sheet_col"])] = upd[fk]
                         # v4.15.0：自動寫入決策紀錄（record_id + title_hash），避免已整理過書籍下次重複浮出
                         try:
                             rid_norm = str(rows[hit_i].get("系統ID") or "").strip()
@@ -7565,6 +7604,16 @@ def create_app() -> Flask:
             updated_cnt = int(upd_res.get("updated", len(gas_items))) if gas_items else 0
             deleted_cnt = int(del_res.get("deleted", len(gas_delete_items))) if gas_delete_items else 0
             del_titles = [d["orig_title"] for d in gas_delete_items if d.get("orig_title")]
+            signed_cnt = sum(1 for p in local_patches if p["updates"].get("signed_book") == "是")
+            comp_cnt = sum(1 for p in local_patches if p["updates"].get("completed_book") == "是")
+            flag_note = ""
+            if signed_cnt or comp_cnt:
+                fparts = []
+                if signed_cnt:
+                    fparts.append(f"簽名書 {signed_cnt} 本")
+                if comp_cnt:
+                    fparts.append(f"完結卷 {comp_cnt} 本")
+                flag_note = f"（含 {'、'.join(fparts)}）"
             detail_parts = []
             if del_titles:
                 detail_parts.append("永久刪除：" + "、".join(del_titles[:10]))
@@ -7572,9 +7621,9 @@ def create_app() -> Flask:
                 "SERIES",
                 "sheet.normalize_books.local" if use_lf_norm else "sheet.normalize_books.done",
                 (
-                    f"⚡ 書名一致化本機秒存完成（排隊同步雲端）：更新 {updated_cnt} 本、刪除 {deleted_cnt} 本，追蹤系列現為 {len(idx['tracked_list'])} 個"
+                    f"⚡ 書名一致化本機秒存完成（排隊同步雲端）：更新 {updated_cnt} 本{flag_note}、刪除 {deleted_cnt} 本，追蹤系列現為 {len(idx['tracked_list'])} 個"
                     if use_lf_norm
-                    else f"書名／集數整理完成：更新 {updated_cnt} 本、刪除 {deleted_cnt} 本，追蹤系列現為 {len(idx['tracked_list'])} 個"
+                    else f"書名／集數整理完成：更新 {updated_cnt} 本{flag_note}、刪除 {deleted_cnt} 本，追蹤系列現為 {len(idx['tracked_list'])} 個"
                 ),
                 "\n".join(detail_parts),
             )
@@ -9930,6 +9979,9 @@ def create_app() -> Flask:
             d["record_id"] = rec_id
             d["purchased_date"] = order_date or today
             d["target_sheet"] = "ebook" if is_ebook_item else "physical"
+            dj_flags, _ = resolve_book_flag_updates(existing_row=None, orig_title=title, new_title=title, incoming=raw, auto_lock=True)
+            d["signed_book"] = dj_flags.get("signed_book", "")
+            d["completed_book"] = dj_flags.get("completed_book", "")
             payload_books.append(d)
 
             ckey = cover_key_for_book(isbn=d.get("isbn", ""), book_key=d.get("book_key", ""), title=title, record_id=rec_id)
@@ -12749,6 +12801,7 @@ def create_app() -> Flask:
                 list_key = "ebook_wishlist" if target_sheet_code == "ebook" else "wishlist"
                 dest_label = "電子書待購買清單" if target_sheet_code == "ebook" else "待購買清單（實體）"
 
+        ext_flags, _ = resolve_book_flag_updates(existing_row=None, orig_title=bi.title, new_title=bi.title, incoming=data, auto_lock=True)
         row_dict = {
             "已購買": False,
             "購買日期": today_str if target_sheet_code == "purchased" else "",
@@ -12775,7 +12828,8 @@ def create_app() -> Flask:
             "辨識鍵": bi.book_key,
             "系統ID": rec_id,
             "系列名": bi.series_name or "",
-            "簽名書": "",
+            "簽名書": ext_flags.get("signed_book", ""),
+            "完結": ext_flags.get("completed_book", ""),
         }
         gas_payload_book = {
             "title": bi.title,
@@ -12795,6 +12849,8 @@ def create_app() -> Flask:
             "book_key": bi.book_key,
             "record_id": rec_id,
             "series_name": bi.series_name or "",
+            "signed_book": ext_flags.get("signed_book", ""),
+            "completed_book": ext_flags.get("completed_book", ""),
             "target_sheet": target_sheet_code,
             "purchased_date": today_str if target_sheet_code == "purchased" else "",
         }
@@ -13072,10 +13128,16 @@ def create_app() -> Flask:
                 if next_ser:
                     updates["series_name"] = next_ser
 
-            old_comp = normalize_completed_flag(matched_row.get("完結")) if matched_row is not None else ""
-            should_lock_comp = bool(old_comp == "是" or is_final_volume_title(orig_title) or is_final_volume_title(new_title))
-            if should_lock_comp:
-                updates["completed_book"] = "是"
+            # v5.0.15：透過統一旗標註冊表自動鎖存完結卷（Z）與親筆簽名書（Y），並完整記入復原快照
+            aff_flag_upd, aff_flag_rev = resolve_book_flag_updates(
+                existing_row=matched_row,
+                orig_title=orig_title,
+                new_title=new_title,
+                incoming=it,
+                auto_lock=True,
+                preserve_existing=True,
+            )
+            updates.update(aff_flag_upd)
 
             gas_items.append({
                 "sheet_type": st_code,
@@ -13094,9 +13156,11 @@ def create_app() -> Flask:
                 if sync_series and next_ser:
                     matched_row["系列名"] = next_ser
                     rev_u["series_name"] = old_ser
-                if should_lock_comp:
-                    matched_row["完結"] = "是"
-                    rev_u["completed_book"] = old_comp
+                for fspec in BOOK_FLAG_FIELDS:
+                    fk = str(fspec["key"])
+                    if fk in aff_flag_upd:
+                        matched_row[str(fspec["sheet_col"])] = aff_flag_upd[fk]
+                        rev_u[fk] = aff_flag_rev.get(fk, "")
                 revert_updates.append({
                     "sheet_type": st_code,
                     "record_id": final_rid,

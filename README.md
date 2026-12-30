@@ -1,6 +1,6 @@
 # 📚 BookTracker 追書小幫手
 
-![Version](https://img.shields.io/badge/version-v5.0.14-blue?style=flat-square)
+![Version](https://img.shields.io/badge/version-v5.0.15-blue?style=flat-square)
 ![GAS](https://img.shields.io/badge/Google%20Apps%20Script-v5.0.8-16a34a?style=flat-square)
 ![Extension](https://img.shields.io/badge/Browser%20Extension-v5.0.6-f59e0b?style=flat-square)
 ![CI](https://github.com/haruhi9420/BookTracker/actions/workflows/ci.yml/badge.svg)
@@ -181,18 +181,23 @@ BookTracker/
 │   └── ...                  # sync_engine（CloudWriteGateway）、logger（50MB/500MB 封存）、job_manager、media_vault、export_service、cover_resolver 等
 ├── mobile_src/              # 手機端模組化原始碼（index.html、styles.css、state.js、views/*.js），由 scripts/build_gas.py 編譯進 Code.gs
 ├── scripts/                 # 建置輔助腳本（build_gas.py 單檔編譯與同步守門）
-├── browser_extension/       # Chrome / Edge Manifest V3 伴侶擴充套件（v5.0.5：6 大站點・博客來代搜・台灣角川 403 代抓・方案 A 小字標記）
+├── browser_extension/       # Chrome / Edge Manifest V3 伴侶擴充套件（v5.0.6：6 大站點・博客來代搜・台灣角川 403 代抓・方案 A 小字標記）
 ├── scrapers/                # 11 個商業書店外掛爬蟲 ＋ scrapers/doujin/（哈密瓜・虎之穴熱抽換爬蟲，免重包 .exe）
 ├── gas/                     # Google Apps Script 橋接腳本（Code.gs v5.0.8）與部署教學（SETUP.md）
 ├── web/                     # 電腦端 4 大商業主題介面（index.html ＋ web/js/ 獨立功能模組）
 ├── docs/                    # 完整圖文使用說明書（使用說明書.md ＋ PDF）、架構設計四件套（architecture/）與去識別化截圖
-└── tests/                   # 204 項自動化測試與 24 項架構／資料字典／規則管線／寫入閘道守門測試（GitHub Actions CI 驗證）
+└── tests/                   # 210+ 項自動化測試與 25 項架構／資料字典／統一旗標／規則管線／寫入閘道守門測試（GitHub Actions CI 驗證）
 ```
 
 ---
 
 <details>
 <summary>📜 展開檢視版本更新紀錄（Changelog）</summary>
+
+- **v5.0.15（2026-12-31，免重貼 GAS 與擴充套件・維持 GAS v5.0.8 與伴侶套件 v5.0.6）**：
+  - **✍️ 書籍狀態旗標統一註冊表（`BOOK_FLAG_FIELDS`）＋ 一致性整理精靈簽名書標記**：於 `core/rules/title.py` 建立單一真相源旗標註冊表（`signed_book` → `Y 簽名書`、`completed_book` → `Z 完結`）與統一解析函式 `resolve_book_flag_updates()`，透過 `RuleEngine.export_manifest()["book_flags"]` 驅動全端 UI 與所有寫入入口。
+  - **🎯 嚴格親筆簽名偵測（零誤判排除）**：僅針對明確親筆簽名標記（`直筆サイン入(り)`、`サイン本`、`サイン入り`、`親筆簽名`、`簽名本`、`簽名書`、`簽名版`）自動點亮並於一致化步驟 2 自動清理書名括號前綴；明確排除 `当選者用`、`抽選`、`サイン会応募用`、`応募用`、`複製サイン`、`印刷サイン` 等易誤判字樣（避免錯估，仍可手動一鍵切換）。
+  - **🔗 全 6 大桌面寫入入口同步串接 ＋ 完整復原與稽核軌跡**：涵蓋書名一致化精靈（步驟 2／步驟 3 雙向 `✍️ 簽名`／`🏁 完結` 切換與預覽）、條碼／手動核對入庫視窗（新增 `✍️ 簽名書` 與 `🏁 完結卷` 核取方塊）、前後綴批次清理（自動鎖存 `Y 簽名書` ＋ `Z 完結`）、單筆／批次編輯與同人／套件匯入；全數納入 `undo_snapshots` 本機還原、`CloudWriteGateway` 雲端同步與標準 LOG 紀錄，並新增 `test_guard_book_flag_fields_consistency` 永久架構守門測試。
 
 - **v5.0.14（2026-12-30，同步更新 GAS v5.0.8 與伴侶擴充套件 v5.0.6）**：
   - **📐 四端統一規則真相源（`rules_manifest`）徹底閉環**：補全 `core/doujin.py` 繁／日職稱雜訊表（含 `角色原案`／`人物設定`／`人設`／`作者`／`繪師` 等）並統一由 `RuleEngine.export_manifest()` 匯出 `creators`（職稱詞＋前綴正則＋`ignored_persons` 排除名單）與 `category.sensitive_regex`；`export_portable_rules()` 正式內嵌 `rules_manifest` 至雲端 `_BookTracker設定備份`，電腦前端 `web/index.html`、瀏覽器伴侶套件 `common.js`（`v5.0.6`）與 GAS 手機端（`v5.0.8`）全面消費同一份規則快照，徹底根治手機端「原作／角色原案」或已排除創作者原地復活。

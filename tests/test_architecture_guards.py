@@ -180,7 +180,7 @@ def test_guard_heavy_write_actions_and_gas_single_sheet_protection():
 
 
 def test_guard_all_component_versions_aligned():
-    assert app_mod.APP_VERSION == "5.0.14"
+    assert app_mod.APP_VERSION == "5.0.15"
     assert app_mod.REQUIRED_GAS_VERSION == "5.0.8"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
@@ -775,8 +775,55 @@ def test_guard_architecture_docs_no_obsolete_names_and_sync_routes():
         assert fp.name in d01, f"01_目錄結構圖.md 漏列實際路由檔：routes/{fp.name}"
         assert f"routes/{fp.name}" in d03, f"03_關係表總表漏列實際路由檔：routes/{fp.name}"
 
-    for tok in ("rules_manifest", "ignored_persons", "decisions", "series_relations", "source_links", "category_overrides"):
+    for tok in ("rules_manifest", "ignored_persons", "decisions", "series_relations", "source_links", "category_overrides", "BOOK_FLAG_FIELDS"):
         assert tok in d04, f"04_資料字典表.md 漏登錄標準契約名詞：{tok}"
+
+
+def test_guard_book_flag_fields_consistency():
+    """
+    v5.0.15 守門（紅線 #1 ＋ 節點 A）：強制驗證全系統書籍狀態旗標統一註冊表（BOOK_FLAG_FIELDS）端到端一致：
+    1. RuleEngine.export_manifest()["book_flags"] 必須輸出全部註冊欄位與簽名偵測／排除／去除正則；
+    2. web/index.html 必須消費 book_flags、renderBookFlagToggleBtn、toggleNbRowSigned、toggleNbStep3Signed 與 #bv-signed-book/#bv-completed-book；
+    3. app.py 全部 6 大寫入入口必須統一經由 resolve_book_flag_updates() 或 normalize_signed_flag()，不得各自手寫散落字串清單；
+    4. 04_資料字典表.md 必須登錄 BOOK_FLAG_FIELDS 與每個旗標的英文 updates 鍵與中文欄名。
+    """
+    from core.rules import RuleEngine
+    from core.rules.title import BOOK_FLAG_FIELDS
+
+    manifest = RuleEngine.export_manifest({})
+    bf = manifest.get("book_flags") or {}
+    fields = bf.get("fields") or []
+    assert len(fields) >= 2
+    manifest_keys = {f["key"] for f in fields}
+    reg_keys = {f["key"] for f in BOOK_FLAG_FIELDS}
+    assert manifest_keys == reg_keys, f"book_flags 註冊表與 manifest 不一致：{reg_keys} vs {manifest_keys}"
+    assert bf.get("signed_detect_regex") and bf.get("signed_exclude_regex") and bf.get("signed_strip_regex")
+
+    html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    for token in (
+        "m.book_flags",
+        "isSignedTitleJs",
+        "stripSignedMarkersJs",
+        "renderBookFlagToggleBtn",
+        "toggleNbRowSigned",
+        "toggleNbStep3Signed",
+        "bv-signed-book",
+        "bv-completed-book",
+    ):
+        assert token in html, f"web/index.html 缺少統一書籍旗標介面元件或函式：{token}"
+
+    app_src = (ROOT / "app.py").read_text(encoding="utf-8")
+    assert "resolve_book_flag_updates(" in app_src
+    assert app_src.count("resolve_book_flag_updates(") >= 7, (
+        "app.py 全 6 大寫入入口必須全面透過 resolve_book_flag_updates() 處理旗標"
+    )
+    assert "normalize_signed_flag(" in app_src
+
+    d04 = (ROOT / "docs" / "architecture" / "04_資料字典表.md").read_text(encoding="utf-8")
+    assert "BOOK_FLAG_FIELDS" in d04
+    for f in BOOK_FLAG_FIELDS:
+        assert f["key"] in d04 and f["sheet_col"] in d04, f"04_資料字典表.md 缺少旗標 {f}"
+
 
 
 

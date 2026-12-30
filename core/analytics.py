@@ -31,6 +31,7 @@ from core.normalizer import (
     parse_book_note_tags,
     resolve_series_alias,
 )
+from core.rules.title import is_signed_book_title, normalize_signed_flag
 
 
 def _norm_match_str(s: str) -> str:
@@ -1254,6 +1255,8 @@ def find_similar_book_groups(
                 "store": str(r.get("書店來源") or "").strip(),
                 "note": str(r.get("備註") or "").strip(),
                 "orig_series": str(r.get("系列名") or "").strip(),
+                "orig_signed": normalize_signed_flag(r.get("簽名書")),
+                "is_signed": normalize_signed_flag(r.get("簽名書")) == "是" or is_signed_book_title(title),
                 "orig_completed": normalize_completed_flag(r.get("完結")),
                 "is_completed": normalize_completed_flag(r.get("完結")) == "是" or is_final_volume_title(title),
                 "parsed_series": str(r.get("系列名") or "").strip() or p.series_name or title,

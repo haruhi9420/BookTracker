@@ -118,3 +118,76 @@ def test_rules_manifest_and_evaluate_api(tmp_path, monkeypatch):
     assert ev["is_doujin"] is True
     assert ev["illustrator"] == "測試畫師"
     assert ev["target_sheet"] == "ebook"
+
+
+def test_golden_signed_book_title_detection_and_strip():
+    """v5.0.15：嚴格親筆簽名偵測（零誤判排除）與書名括號簽名標記去除。"""
+    from core.rules.title import (
+        is_signed_book_title,
+        normalize_signed_flag,
+        resolve_book_flag_updates,
+        strip_signed_title_markers,
+    )
+
+    # 1. 明確親筆簽名 → 必命中 True，且成對括號標記可乾淨去除
+    positives = [
+        ("【サイン本】測試作品名稱 (01)", "測試作品名稱 (01)"),
+        ("【直筆サイン入り】測試作品名稱 (02)", "測試作品名稱 (02)"),
+        ("【直筆サイン入】測試作品名稱", "測試作品名稱"),
+        ("測試作品名稱 (簽名版)", "測試作品名稱"),
+        ("測試作品名稱（簽名書）", "測試作品名稱"),
+        ("測試作品名稱【親筆簽名】", "測試作品名稱"),
+        ("【サイン入り】測試畫集", "測試畫集"),
+    ]
+    for raw, expected_clean in positives:
+        assert is_signed_book_title(raw) is True, f"應命中親筆簽名：{raw}"
+        assert strip_signed_title_markers(raw) == expected_clean
+
+    # 2. 明確排除（当選者用／抽選／應募用／複製簽／印刷簽）→ 必回傳 False 且原文不動
+    negatives = [
+        "【当選者用】測試抽獎商品 (01)",
+        "【サイン会応募用商品】測試作品名稱 (03)",
+        "【応募用】測試作品名稱 (04)",
+        "【抽選】測試限量特典本",
+        "【複製サイン入り】測試作品名稱 (05)",
+        "測試作品名稱（印刷サイン本）",
+        "測試作品名稱 (複製簽名版)",
+        "測試作品名稱（印刷簽名書）",
+        "測試一般作品名稱 (01)",
+    ]
+    for raw in negatives:
+        assert is_signed_book_title(raw) is False, f"不應誤判為親筆簽名：{raw}"
+        assert strip_signed_title_markers(raw) == raw
+
+    # 3. 複合情況：【当選者用】與【直筆サイン入り】並存 → 命中 True，且只移除【直筆サイン入り】保留【当選者用】
+    combo = "【当選者用】【直筆サイン入り】測試複合商品"
+    assert is_signed_book_title(combo) is True
+    assert strip_signed_title_markers(combo) == "【当選者用】測試複合商品"
+
+    # 4. normalize_signed_flag 與 resolve_book_flag_updates 行為驗證
+    assert normalize_signed_flag("是") == "是"
+    assert normalize_signed_flag(True) == "是"
+    assert normalize_signed_flag("") == ""
+    assert normalize_signed_flag(False) == ""
+
+    upd, rev = resolve_book_flag_updates(
+        existing_row={"書名": "【サイン本】測試作品 (01)", "簽名書": "", "完結": ""},
+        orig_title="【サイン本】測試作品 (01)",
+        new_title="測試作品 (01)",
+        incoming={},
+        auto_lock=True,
+    )
+    assert upd == {"signed_book": "是"}
+    assert rev == {"signed_book": ""}
+
+    # 使用者明確取消勾選時嚴格尊重
+    upd_off, rev_off = resolve_book_flag_updates(
+        existing_row={"書名": "【サイン本】測試作品 (01)", "簽名書": "是", "完結": ""},
+        orig_title="【サイン本】測試作品 (01)",
+        new_title="測試作品 (01)",
+        incoming={"signed_book": ""},
+        auto_lock=True,
+    )
+    assert upd_off == {"signed_book": ""}
+    assert rev_off == {"signed_book": "是"}
+

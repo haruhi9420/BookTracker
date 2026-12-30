@@ -3650,6 +3650,49 @@
       border-color: #d97706;
       color: #92400e;
     }
+    .nb-sign-btn {
+      padding: 4px 8px;
+      border-radius: 7px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-inset);
+      color: var(--muted);
+      font-size: 0.75rem;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all 0.14s;
+    }
+    .nb-sign-btn:hover:not(:disabled) {
+      border-color: #ec4899;
+      color: #fbcfe8;
+    }
+    .nb-sign-btn.is-on {
+      border-color: #ec4899;
+      background: linear-gradient(135deg, rgba(236, 72, 153, 0.3), rgba(190, 24, 93, 0.38));
+      color: #fce7f3;
+    }
+    html[data-theme="light"] .nb-sign-btn {
+      background: #f8fafc;
+      border-color: #cbd5e1;
+      color: #475569;
+    }
+    html[data-theme="light"] .nb-sign-btn:hover:not(:disabled) {
+      background: #fce7f3;
+      border-color: #db2777;
+      color: #9d174d;
+    }
+    html[data-theme="light"] .nb-sign-btn.is-on {
+      background: #fce7f3;
+      border-color: #db2777;
+      color: #9d174d;
+    }
+    .nb-flag-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      align-items: center;
+      justify-content: center;
+    }
     .nb-series-done-banner {
       display: none;
       margin-bottom: 10px;
@@ -3674,7 +3717,7 @@
       <div class="header-top-row">
         <div class="brand" style="margin-bottom:0;">
           📚 BookTracker 追書小幫手
-          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v5.0.14</span>
+          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v5.0.15</span>
         </div>
         <div class="header-actions" style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
           <select id="sel-theme-style" class="theme-style-sel" onchange="setThemeStyle(this.value, true)" title="自由切換 4 套商業級網站視覺風格（自動記憶）">
@@ -5643,7 +5686,7 @@
             <button type="button" id="btn-nb-apply-fmt" class="btn btn-sm btn-primary">⚡ 一鍵套用至全部</button>
           </div>
           <div style="font-size:0.76rem;color:var(--muted);">
-            💡 提示：每列「<strong>新集數</strong>／<strong>新版本</strong>／<strong>新書名</strong>」皆可逐筆微調，並可直接勾選 <strong>🏁 完結</strong>（寫入獨立第 26 欄 <code>Z 完結</code>，步驟 3 亦可最後修正或取消並自動連動追蹤系列為 🏆 已完結）；若發現其中混有續作／前作／外傳，點右側 <strong>🧭 拆出群組</strong> 可立即歸入下方系列關係中心同作品群組並從本排抽離；重複錄入可點 <strong>🗑️ 刪除</strong>。
+            💡 提示：每列「<strong>新集數</strong>／<strong>新版本</strong>／<strong>新書名</strong>」皆可逐筆微調，並可直接切換 <strong>✍️ 簽名</strong>（寫入獨立第 25 欄 <code>Y 簽名書</code>；含明確親筆簽名標記如 <code>【サイン本】</code>、<code>【直筆サイン入り】</code> 將自動點亮並去除書名前綴，<code>【当選者用】</code> 則不自動誤判）與 <strong>🏁 完結</strong>（寫入獨立第 26 欄 <code>Z 完結</code>，步驟 3 亦可最後修正或取消並自動連動追蹤系列為 🏆 已完結）；若混有續作／前作／外傳，點右側 <strong>🧭 拆出群組</strong> 可立即歸入下方系列關係中心同作品群組。
           </div>
         </div>
 
@@ -5656,7 +5699,7 @@
                 <th style="width:92px;">新集數</th>
                 <th style="width:102px;">新版本</th>
                 <th>新書名（可逐字微調）</th>
-                <th style="width:88px;text-align:center;">完結標記</th>
+                <th style="width:104px;text-align:center;">狀態標記</th>
                 <th style="width:120px;text-align:center;">操作</th>
               </tr>
             </thead>
@@ -5708,8 +5751,8 @@
                   <th style="width:96px;">分頁</th>
                   <th style="width:36%;">原本書名（原集數／版本）</th>
                   <th style="width:28px;text-align:center;">➜</th>
-                  <th>更新後書名（新集數／版本／完結標記）</th>
-                  <th style="width:112px;text-align:center;">最後修正</th>
+                  <th>更新後書名（新集數／版本／簽名與完結標記）</th>
+                  <th style="width:120px;text-align:center;">最後修正</th>
                 </tr>
               </thead>
               <tbody id="nb-diff-tbody"></tbody>
@@ -5881,6 +5924,15 @@
         <div class="bv-field full">
           <label for="bv-note">備註</label>
           <input type="text" id="bv-note" placeholder="可填活動名稱、附錄贈品等，留空預設「手動／條碼核對入庫」" />
+        </div>
+        <div class="bv-field full" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:7px 10px;border-radius:9px;border:1px solid var(--border);background:var(--surface-inset);">
+          <span style="font-size:0.78rem;font-weight:700;color:var(--muted);">📌 書籍狀態旗標：</span>
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:0.82rem;cursor:pointer;font-weight:700;">
+            <input type="checkbox" id="bv-signed-book" /> ✍️ 簽名書（獨立欄位 Y）
+          </label>
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:0.82rem;cursor:pointer;font-weight:700;">
+            <input type="checkbox" id="bv-completed-book" /> 🏁 完結卷（獨立欄位 Z）
+          </label>
         </div>
       </div>
 
@@ -11343,6 +11395,22 @@
       if (!onlyMissing || !(document.getElementById("bv-url").value || "").trim()) {
         document.getElementById("bv-url").value = b.url || "";
       }
+      const bvSignedEl = document.getElementById("bv-signed-book");
+      if (bvSignedEl && (!onlyMissing || !bvSignedEl.checked)) {
+        const rawSign = b.signed_book !== undefined ? b.signed_book : b["簽名書"];
+        const hasExplicitSign = rawSign !== undefined && rawSign !== null && String(rawSign).trim() !== "";
+        bvSignedEl.checked = hasExplicitSign
+          ? ["是", "true", "1", "yes", "y", "signed", "簽名", "簽名書"].includes(String(rawSign).trim().toLowerCase())
+          : isSignedTitleJs(b.title || document.getElementById("bv-title")?.value || "");
+      }
+      const bvCompEl = document.getElementById("bv-completed-book");
+      if (bvCompEl && (!onlyMissing || !bvCompEl.checked)) {
+        const rawComp = b.completed_book !== undefined ? b.completed_book : b["完結"];
+        const hasExplicitComp = rawComp !== undefined && rawComp !== null && String(rawComp).trim() !== "";
+        bvCompEl.checked = hasExplicitComp
+          ? ["是", "true", "1", "yes", "y", "完", "完結", "已完結"].includes(String(rawComp).trim().toLowerCase())
+          : isFinalVolumeTitleJs(b.title || document.getElementById("bv-title")?.value || "");
+      }
       const linkRow = document.getElementById("bv-link-row");
       const finalUrl = document.getElementById("bv-url").value;
       if (finalUrl) {
@@ -11435,6 +11503,10 @@
         if (el) el.value = "";
       });
       document.getElementById("bv-edition").value = "普通版";
+      const bvSignedReset = document.getElementById("bv-signed-book");
+      if (bvSignedReset) bvSignedReset.checked = false;
+      const bvCompReset = document.getElementById("bv-completed-book");
+      if (bvCompReset) bvCompReset.checked = false;
       _setBvCoverPreview("");
     }
 
@@ -11579,6 +11651,8 @@
         note: document.getElementById("bv-note").value.trim(),
         url: document.getElementById("bv-url").value.trim(),
         image_url: document.getElementById("bv-image-url").value.trim(),
+        signed_book: document.getElementById("bv-signed-book")?.checked ? "是" : "",
+        completed_book: document.getElementById("bv-completed-book")?.checked ? "是" : "",
       };
       const btns = ["btn-bv-commit-phys", "btn-bv-commit-ebook", "btn-bv-commit-wish"].map(id => document.getElementById(id));
       btns.forEach(b => b.disabled = true);
@@ -11600,6 +11674,10 @@
           document.getElementById("bv-title").value = "";
           document.getElementById("bv-isbn").value = "";
           document.getElementById("bv-url").value = "";
+          const bvSNext = document.getElementById("bv-signed-book");
+          if (bvSNext) bvSNext.checked = false;
+          const bvCNext = document.getElementById("bv-completed-book");
+          if (bvCNext) bvCNext.checked = false;
           _setBvCoverPreview("");
           const vNum = parseInt(bookPayload.volume_label, 10);
           document.getElementById("bv-vol").value = (!isNaN(vNum) && vNum > 0) ? String(vNum + 1) : "";
@@ -12856,6 +12934,9 @@
         const names = [...new Set(picked.map(b => b.parsed_series).filter(Boolean))].sort((a, b) => a.length - b.length);
         master = names[0] || "";
       }
+      if (master && isSignedTitleJs(master)) {
+        master = stripSignedMarkersJs(master);
+      }
       const mInp = document.getElementById("nb-master-series");
       if (mInp) mInp.value = master;
       const fmt = document.getElementById("nb-vol-fmt")?.value || "space_paren_pad";
@@ -12864,7 +12945,11 @@
       nbWizard.draftRows = picked.map(b => {
         const vol = String(b.orig_vol || b.vol_guess || "").trim();
         const ed = String(b.orig_edition || "普通版").trim() || "普通版";
-        const newT = master ? _nbBuildTitle(master, vol, ed, b.orig_title, fmt, keepSuf) : b.orig_title;
+        const origSigned = String(b.orig_signed || "").trim() === "是";
+        const detectedSigned = Boolean(b.is_signed) || isSignedTitleJs(b.orig_title);
+        const initSigned = origSigned || detectedSigned;
+        const cleanTitleForBuild = detectedSigned ? stripSignedMarkersJs(b.orig_title) : b.orig_title;
+        const newT = master ? _nbBuildTitle(master, vol, ed, cleanTitleForBuild, fmt, keepSuf) : cleanTitleForBuild;
         const origComp = String(b.orig_completed || "").trim() === "是";
         const initComp = origComp || Boolean(b.is_completed);
         return {
@@ -12876,6 +12961,7 @@
           orig_vol: b.orig_vol,
           orig_edition: b.orig_edition,
           orig_isbn: b.orig_isbn,
+          orig_signed: origSigned,
           orig_completed: origComp,
           book_key: b.book_key,
           date: b.date || "",
@@ -12889,6 +12975,7 @@
           new_vol: vol,
           new_edition: ed,
           new_title: newT,
+          new_signed: initSigned,
           new_completed: initComp,
           mark_delete: false,
         };
@@ -12904,6 +12991,7 @@
           r.new_title !== r.orig_title
           || r.new_vol !== r.orig_vol
           || r.new_edition !== r.orig_edition
+          || Boolean(r.new_signed) !== Boolean(r.orig_signed)
           || Boolean(r.new_completed) !== Boolean(r.orig_completed)
         )
       );
@@ -12914,14 +13002,16 @@
       if (!btn) return;
       const delCnt = nbWizard.draftRows.filter(r => r.mark_delete).length;
       const renCnt = nbWizard.draftRows.filter(_nbIsRowModified).length;
+      const signCnt = nbWizard.draftRows.filter(r => !r.mark_delete && r.new_signed).length;
       const compCnt = nbWizard.draftRows.filter(r => !r.mark_delete && r.new_completed).length;
+      const signTag = signCnt > 0 ? `｜✍️ 簽名 ${signCnt} 本` : "";
       const compTag = compCnt > 0 ? `｜🏁 完結 ${compCnt} 本` : "";
       if (delCnt > 0) {
         btn.className = "btn btn-danger";
-        btn.textContent = `🚨 下一步：最終確認（修改 ${renCnt} 本${compTag}｜🗑️ 刪除 ${delCnt} 本）→`;
+        btn.textContent = `🚨 下一步：最終確認（修改 ${renCnt} 本${signTag}${compTag}｜🗑️ 刪除 ${delCnt} 本）→`;
       } else {
         btn.className = "btn btn-primary";
-        btn.textContent = `📋 下一步：檢視最終逐筆比對清單（修改 ${renCnt} 本${compTag}）→`;
+        btn.textContent = `📋 下一步：檢視最終逐筆比對清單（修改 ${renCnt} 本${signTag}${compTag}）→`;
       }
     }
 
@@ -12951,7 +13041,10 @@
           <td><input type="text" class="nb-row-ed" data-idx="${i}" value="${esc(r.new_edition)}" ${isDel ? "disabled" : ""} placeholder="普通版" style="width:96px;padding:5px 7px;font-size:0.82rem;" /></td>
           <td><input type="text" class="nb-row-title ${!isDel && r.new_title !== r.orig_title ? "nb-changed-input" : ""}" data-idx="${i}" value="${esc(r.new_title)}" ${isDel ? "disabled" : ""} style="width:100%;min-width:200px;padding:5px 8px;font-size:0.84rem;" /></td>
           <td style="text-align:center;">
-            <button type="button" class="nb-comp-btn ${r.new_completed ? "is-on" : ""}" ${isDel ? "disabled" : ""} title="${r.new_completed ? "已標記為完結卷（點此取消）" : "點此標記為最後一集／完結卷（寫入第 26 欄 Z 完結）"}" onclick="toggleNbRowCompleted(${i})">${r.new_completed ? "🏁 已完結" : "☐ 完結"}</button>
+            <div class="nb-flag-stack">
+              ${renderBookFlagToggleBtn("signed_book", r.new_signed, `toggleNbRowSigned(${i})`, { disabled: isDel })}
+              ${renderBookFlagToggleBtn("completed_book", r.new_completed, `toggleNbRowCompleted(${i})`, { disabled: isDel })}
+            </div>
           </td>
           <td style="text-align:center;">
             <div style="display:flex;gap:4px;justify-content:center;align-items:center;flex-wrap:wrap;">
@@ -12974,7 +13067,8 @@
           if (master) {
             const fmt = document.getElementById("nb-vol-fmt")?.value || "space_paren_pad";
             const keepSuf = document.getElementById("chk-nb-keep-suffix")?.checked !== false;
-            row.new_title = _nbBuildTitle(master, row.new_vol, row.new_edition, row.orig_title, fmt, keepSuf);
+            const baseTitle = row.new_signed ? stripSignedMarkersJs(row.orig_title) : row.orig_title;
+            row.new_title = _nbBuildTitle(master, row.new_vol, row.new_edition, baseTitle, fmt, keepSuf);
             const tEl = tbody.querySelector(`.nb-row-title[data-idx="${i}"]`);
             if (tEl) {
               tEl.value = row.new_title;
@@ -13004,6 +13098,16 @@
       });
       _nbUpdateStep2NextBtn();
     }
+
+    window.toggleNbRowSigned = (i) => {
+      const row = nbWizard.draftRows[i];
+      if (!row || row.mark_delete) return;
+      row.new_signed = !row.new_signed;
+      if (row.new_signed && isSignedTitleJs(row.new_title)) {
+        row.new_title = stripSignedMarkersJs(row.new_title);
+      }
+      renderNbPreviewTable();
+    };
 
     window.toggleNbRowCompleted = (i) => {
       const row = nbWizard.draftRows[i];
@@ -13107,7 +13211,8 @@
       if (!master) return showToast("請先在上方輸入「統一主系列名」", true);
       const fmt = document.getElementById("nb-vol-fmt")?.value || "space_paren_pad";
       const keepSuf = document.getElementById("chk-nb-keep-suffix")?.checked !== false;
-      row.new_title = _nbBuildTitle(master, row.new_vol, row.new_edition, row.orig_title, fmt, keepSuf);
+      const baseTitle = row.new_signed ? stripSignedMarkersJs(row.orig_title) : row.orig_title;
+      row.new_title = _nbBuildTitle(master, row.new_vol, row.new_edition, baseTitle, fmt, keepSuf);
       renderNbPreviewTable();
     };
 
@@ -13119,7 +13224,8 @@
       let appliedCnt = 0;
       nbWizard.draftRows.forEach(r => {
         if (r.mark_delete) return;
-        r.new_title = _nbBuildTitle(master, r.new_vol, r.new_edition, r.orig_title, fmt, keepSuf);
+        const baseTitle = r.new_signed ? stripSignedMarkersJs(r.orig_title) : r.orig_title;
+        r.new_title = _nbBuildTitle(master, r.new_vol, r.new_edition, baseTitle, fmt, keepSuf);
         appliedCnt++;
       });
       renderNbPreviewTable();
@@ -13174,10 +13280,19 @@
         renSec.style.display = "block";
         const purCnt = changed.filter(r => r.sheet_type === "purchased").length;
         const wlCnt = changed.length - purCnt;
+        const signCnt = changed.filter(r => r.new_signed).length;
         const compCnt = changed.filter(r => r.new_completed).length;
         document.getElementById("nb-diff-summary").innerHTML =
-          `✏️ 準備修改 <strong>${changed.length} 本</strong> 書籍名稱／集數／完結狀態（📚 已購買 <strong>${purCnt} 本</strong>${wlCnt ? ` ＋ 🛒 待購買 <strong>${wlCnt} 本</strong>` : ""}${compCnt ? ` ｜ 🏁 含完結 <strong>${compCnt} 本</strong>` : ""}）。請逐筆核對（可於最右側即時修正或取消完結標記）：`;
+          `✏️ 準備修改 <strong>${changed.length} 本</strong> 書籍名稱／集數／狀態旗標（📚 已購買 <strong>${purCnt} 本</strong>${wlCnt ? ` ＋ 🛒 待購買 <strong>${wlCnt} 本</strong>` : ""}${signCnt ? ` ｜ ✍️ 含簽名書 <strong>${signCnt} 本</strong>` : ""}${compCnt ? ` ｜ 🏁 含完結 <strong>${compCnt} 本</strong>` : ""}）。請逐筆核對（可於最右側即時修正或取消簽名／完結標記）：`;
         document.getElementById("nb-diff-tbody").innerHTML = changed.map(r => {
+          let signBadge = "";
+          if (r.new_signed && !r.orig_signed) {
+            signBadge = ` <span class="badge badge-purple">✍️ 新增簽名標記</span>`;
+          } else if (r.new_signed) {
+            signBadge = ` <span class="badge badge-purple">✍️ 已標簽名</span>`;
+          } else if (r.orig_signed && !r.new_signed) {
+            signBadge = ` <span class="badge badge-red">↩️ 取消簽名標記</span>`;
+          }
           let compBadge = "";
           if (r.new_completed && !r.orig_completed) {
             compBadge = ` <span class="badge badge-amber">🏁 新增完結標記</span>`;
@@ -13192,15 +13307,18 @@
             <td>${_nbSheetBadgeHtml(r.sheet_type)}</td>
             <td class="wrap" style="font-size:0.82rem;color:#cbd5e1;">
               <div style="text-decoration:${r.new_title !== r.orig_title ? "line-through" : "none"};opacity:0.85;">${esc(r.orig_title)}</div>
-              <div style="font-size:0.74rem;color:var(--muted);">集數：<code>${esc(r.orig_vol || "空")}</code>｜版本：${esc(r.orig_edition || "普通版")}${r.orig_completed ? "｜原：🏁 完結" : ""}</div>
+              <div style="font-size:0.74rem;color:var(--muted);">集數：<code>${esc(r.orig_vol || "空")}</code>｜版本：${esc(r.orig_edition || "普通版")}${r.orig_signed ? "｜原：✍️ 簽名" : ""}${r.orig_completed ? "｜原：🏁 完結" : ""}</div>
             </td>
             <td style="text-align:center;color:#4ade80;font-weight:900;">➜</td>
             <td class="wrap" style="font-size:0.84rem;">
-              <div style="font-weight:800;color:#86efac;">${esc(r.new_title)}${compBadge}</div>
+              <div style="font-weight:800;color:#86efac;">${esc(r.new_title)}${signBadge}${compBadge}</div>
               <div style="font-size:0.74rem;color:#fde68a;">集數：<code>${esc(r.new_vol || "空")}</code>${r.new_vol !== r.orig_vol ? " ✨" : ""}｜版本：${esc(r.new_edition || "普通版")}${r.new_edition !== r.orig_edition ? " ✨" : ""}</div>
             </td>
             <td style="text-align:center;">
-              <button type="button" class="nb-comp-btn ${r.new_completed ? "is-on" : ""}" onclick="toggleNbStep3Completed('${uidEsc}')" title="${r.new_completed ? "點此立即取消這本書的完結標記" : "點此立即補標這本書為完結卷"}">${r.new_completed ? "↩️ 取消完結" : "🏁 補標完結"}</button>
+              <div class="nb-flag-stack">
+                ${renderBookFlagToggleBtn("signed_book", r.new_signed, `toggleNbStep3Signed('${uidEsc}')`, { step3: true })}
+                ${renderBookFlagToggleBtn("completed_book", r.new_completed, `toggleNbStep3Completed('${uidEsc}')`, { step3: true })}
+              </div>
             </td>
           </tr>
           `;
@@ -13211,6 +13329,15 @@
       _nbRefreshStep3SeriesDoneBanner();
       _nbRefreshCommitBtnState();
     }
+
+    window.toggleNbStep3Signed = (uid) => {
+      const row = nbWizard.draftRows.find(r => r.uid === uid && !r.mark_delete);
+      if (!row) return;
+      row.new_signed = !row.new_signed;
+      renderNbPreviewTable();
+      _nbRenderStep3DiffTable();
+      showToast(row.new_signed ? `✍️ 已補標簽名書：《${row.new_title}》` : `↩️ 已取消簽名標記：《${row.new_title}》`);
+    };
 
     window.toggleNbStep3Completed = (uid) => {
       const row = nbWizard.draftRows.find(r => r.uid === uid && !r.mark_delete);
@@ -13376,6 +13503,7 @@
               new_volume_label: r.new_vol,
               new_edition: r.new_edition,
               new_series: masterSeriesVal,
+              signed_book: r.new_signed ? "是" : "",
               completed_book: r.new_completed ? "是" : "",
             })),
             delete_items: nbWizard.deleteRows.map(r => ({
@@ -14518,12 +14646,58 @@
       return "manga";
     }
 
-    // v5.0.14：全站前端統一消費 /api/rules/manifest（紅線 #1 規則唯一真相源）
+    // v5.0.14 / v5.0.15：全站前端統一消費 /api/rules/manifest（紅線 #1 規則唯一真相源＋BOOK_FLAG_FIELDS）
     window.BT_RULES_MANIFEST = null;
     let _btRoleLabelSet = null;
     let _btRolePrefixRe = null;
     let _btIgnoredCreatorKeys = new Set();
     let _btSensitiveRe = null;
+    let _btBookFlagFields = [
+      { key: "signed_book", sheet_col: "簽名書", col_letter: "Y", icon: "✍️", label: "簽名", active_label: "已標簽名", field_label: "簽名書", auto_strip_on_normalize: true },
+      { key: "completed_book", sheet_col: "完結", col_letter: "Z", icon: "🏁", label: "完結", active_label: "已完結", field_label: "完結卷", auto_strip_on_normalize: false },
+    ];
+    let _btSignedExcludeRe = /(?:複製|印刷)\s*(?:サイン入り?|サイン本|サイン|簽名本|簽名書|簽名版|簽名)|サイン会応募用(?:商品)?|応募用(?:商品)?|当選者用|抽選/gi;
+    let _btSignedDetectRe = /(?:直筆\s*サイン(?:入り?)?|サイン本|サイン入り|親筆簽名|簽名本|簽名書|簽名版)/i;
+    let _btSignedStripRe = /\s*(?:【\s*(?:直筆\s*サイン(?:入り?)?|サイン本|サイン入り|親筆簽名|簽名本|簽名書|簽名版)\s*】|[\(（\[『「]\s*(?:直筆\s*サイン(?:入り?)?|サイン本|サイン入り|親筆簽名|簽名本|簽名書|簽名版)\s*[\)）\]』」])\s*/gi;
+
+    function isSignedTitleJs(title) {
+      const raw = String(title || "").normalize("NFKC").trim();
+      if (!raw) return false;
+      const masked = raw.replace(_btSignedExcludeRe, " ");
+      return _btSignedDetectRe.test(masked);
+    }
+
+    function stripSignedMarkersJs(title) {
+      const raw = String(title || "").trim();
+      if (!raw || !isSignedTitleJs(raw)) return raw;
+      const cleaned = raw.replace(_btSignedStripRe, " ").replace(/([】』」])\s+/g, "$1").replace(/\s{2,}/g, " ").trim();
+      return cleaned || raw;
+    }
+
+    function isFinalVolumeTitleJs(title) {
+      const raw = String(title || "").trim();
+      if (!raw) return false;
+      return /(?:[\(（\[【]\s*(?:完|完結|全|最終[巻卷]|end)\s*[\)）\]】]|\s完\s*$)/i.test(raw);
+    }
+
+    function getBookFlagSpec(key) {
+      return _btBookFlagFields.find(f => f.key === key) || null;
+    }
+
+    function renderBookFlagToggleBtn(flagKey, isOn, onclickExpr, opts) {
+      const spec = getBookFlagSpec(flagKey);
+      if (!spec) return "";
+      const o = opts || {};
+      const cls = flagKey === "signed_book" ? "nb-sign-btn" : "nb-comp-btn";
+      const dis = o.disabled ? "disabled" : "";
+      const labelHtml = o.step3
+        ? (isOn ? `↩️ 取消${spec.label}` : `${spec.icon} 補標${spec.label}`)
+        : (isOn ? `${spec.icon} ${spec.active_label}` : `☐ ${spec.label}`);
+      const tip = isOn
+        ? `已標記為${spec.field_label}（獨立欄位 ${spec.col_letter} ${spec.sheet_col}，點此取消）`
+        : `點此標記為${spec.field_label}（寫入獨立欄位 ${spec.col_letter} ${spec.sheet_col}）`;
+      return `<button type="button" class="${cls} ${isOn ? "is-on" : ""}" ${dis} title="${esc(tip)}" onclick="${onclickExpr}">${labelHtml}</button>`;
+    }
 
     function _normManifestKeyJs(s) {
       return String(s || "").normalize("NFKC").trim().toLowerCase().replace(/[\s\u3000・·\-－_＿:：()（）\[\]【】/／\\]+/g, "");
@@ -14546,6 +14720,19 @@
       const sPat = m.category && m.category.sensitive_regex;
       if (sPat) {
         try { _btSensitiveRe = new RegExp(String(sPat), "i"); } catch (_) { _btSensitiveRe = null; }
+      }
+      const bf = m.book_flags || {};
+      if (Array.isArray(bf.fields) && bf.fields.length) {
+        _btBookFlagFields = bf.fields;
+      }
+      if (bf.signed_exclude_regex) {
+        try { _btSignedExcludeRe = new RegExp(String(bf.signed_exclude_regex), "gi"); } catch (_) {}
+      }
+      if (bf.signed_detect_regex) {
+        try { _btSignedDetectRe = new RegExp(String(bf.signed_detect_regex), "i"); } catch (_) {}
+      }
+      if (bf.signed_strip_regex) {
+        try { _btSignedStripRe = new RegExp(String(bf.signed_strip_regex), "gi"); } catch (_) {}
       }
     }
 
