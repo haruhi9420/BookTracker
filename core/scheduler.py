@@ -338,7 +338,7 @@ class AutoRefreshManager:
         """受執行緒鎖＋跨行程檔案鎖雙重保護的抓書入口，避免主程式與 Windows 排程同時重複抓書。"""
         if not self._fetch_lock.acquire(blocking=False):
             self._logger.warn(
-                "抓書",
+                "FETCH",
                 "fetch.skipped_busy",
                 f"已有抓取任務正在執行中（來源：{self._current_trigger}），略過重複觸發（{trigger}）",
             )
@@ -347,7 +347,7 @@ class AutoRefreshManager:
         if lock_file is None:
             self._fetch_lock.release()
             self._logger.warn(
-                "抓書",
+                "FETCH",
                 "fetch.skipped_cross_process",
                 f"偵測到另一支 BookTracker 行程正在抓書（data/fetch.lock），略過重複觸發（{trigger}）",
             )
@@ -390,19 +390,19 @@ class AutoRefreshManager:
             ar = cfg.get("auto_refresh") or {}
             if not ar.get("on_startup_enabled", True):
                 self._last_auto_note = "方案 A（啟動自動刷新）已關閉"
-                self._logger.info("排程", "startup_refresh.disabled", "方案 A（啟動自動刷新）目前為關閉狀態")
+                self._logger.info("SYSTEM", "startup_refresh.disabled", "方案 A（啟動自動刷新）目前為關閉狀態")
                 return
             last_at = self._get_last_fetched_at()
             stale_h = ar.get("on_startup_stale_hours", 12)
             should_run, reason = should_trigger_startup_refresh(last_at, stale_h)
             self._last_auto_note = reason
             if should_run:
-                self._logger.info("排程", "startup_refresh.trigger", f"方案 A 觸發：{reason}")
+                self._logger.info("SYSTEM", "startup_refresh.trigger", f"方案 A 觸發：{reason}")
                 self.run_fetch_exclusive("startup_auto")
             else:
-                self._logger.info("排程", "startup_refresh.skip", f"方案 A 檢查：{reason}")
+                self._logger.info("SYSTEM", "startup_refresh.skip", f"方案 A 檢查：{reason}")
         except Exception as exc:
-            self._logger.error("排程", "startup_refresh.error", f"方案 A 啟動檢查發生例外：{exc}")
+            self._logger.error("SYSTEM", "startup_refresh.error", f"方案 A 啟動檢查發生例外：{exc}")
 
     def _in_app_loop(self) -> None:
         while not self._stop_event.wait(30.0):
@@ -414,10 +414,10 @@ class AutoRefreshManager:
                 if should_run:
                     self._last_daily_run_date = datetime.now().strftime("%Y-%m-%d")
                     self._last_auto_note = reason
-                    self._logger.info("排程", "in_app_scheduler.trigger", f"方案 B 觸發：{reason}")
+                    self._logger.info("SYSTEM", "in_app_scheduler.trigger", f"方案 B 觸發：{reason}")
                     self.run_fetch_exclusive("in_app_timer")
             except Exception as exc:
-                self._logger.error("排程", "in_app_scheduler.error", f"方案 B 內建排程迴圈發生例外：{exc}")
+                self._logger.error("SYSTEM", "in_app_scheduler.error", f"方案 B 內建排程迴圈發生例外：{exc}")
 
     def get_status(self) -> Dict[str, Any]:
         cfg = load_config()

@@ -209,7 +209,11 @@ def api_delete_person(person_id: str):
         "collection.person.delete",
         f"已刪除創作人主檔：{existing['display_name']}" + ("（並加入自動匯入排除名單）" if ignore_flag else ""),
     )
-    _schedule_cloud_sync("person_delete")
+    _schedule_cloud_sync("person_delete_ignore" if ignore_flag else "person_delete")
+    if ignore_flag:
+        se = _ctx().get("sync_engine")
+        if se is not None:
+            se.enqueue_settings_backup(reason="person_delete_ignore", delay_sec=5.0)
     return jsonify({"ok": True, "deleted_id": person_id, "ignored": ignore_flag, "ignored_names": ignored_names})
 
 
@@ -325,6 +329,10 @@ def api_add_ignored_person():
     except ValueError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
     _logger().info("COLLECTION", "collection.person.ignore", f"已加入自動匯入排除名單：{res['name']}")
+    _schedule_cloud_sync("person_ignore")
+    se = _ctx().get("sync_engine")
+    if se is not None:
+        se.enqueue_settings_backup(reason="person_ignore", delay_sec=5.0)
     return jsonify(res)
 
 
@@ -333,6 +341,10 @@ def api_remove_ignored_person(name_key: str):
     ok = CollectionRepository().unignore_person_name(name_key)
     if ok:
         _logger().info("COLLECTION", "collection.person.unignore", f"已自排除名單還原：{name_key}")
+        _schedule_cloud_sync("person_unignore")
+        se = _ctx().get("sync_engine")
+        if se is not None:
+            se.enqueue_settings_backup(reason="person_unignore", delay_sec=5.0)
     return jsonify({"ok": True, "removed": ok, "name_key": name_key})
 
 
@@ -547,6 +559,9 @@ _REASON_TO_COLLECTION_TABLES = {
     "person_ext_id_delete": ("person_external_ids",),
     "person_save": ("persons", "person_external_ids"),
     "person_delete": ("persons", "person_external_ids"),
+    "person_delete_ignore": ("persons", "person_external_ids", "decisions"),
+    "person_ignore": ("decisions",),
+    "person_unignore": ("decisions",),
     "person_sync_library": ("persons", "person_external_ids"),
     "person_merge": ("persons", "person_external_ids"),
     "person_split": ("persons", "person_external_ids"),

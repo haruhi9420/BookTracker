@@ -169,7 +169,7 @@ def test_v506_kadokawa_403_falls_back_to_extension_then_eslite(tmp_path, monkeyp
 
 def test_v506_extension_kadokawa_relay_static_contracts():
     manifest = json.loads((ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "5.0.5"
+    assert manifest["version"] == "5.0.6"
     assert "https://www.kadokawa.com.tw/*" in manifest["host_permissions"]
 
     bg_js = (ROOT / "browser_extension" / "background.js").read_text(encoding="utf-8")
@@ -183,7 +183,7 @@ def test_v506_extension_kadokawa_relay_static_contracts():
 
 
 def test_v507_logo_placeholder_blocked_and_unresolved_jp_logged(tmp_path, monkeypatch):
-    """v5.0.7：驗證出版社 LOGO 佔位圖（如 logo_tongli.jpg）與索引頁不覆蓋日文版封面，且查無日文版時於 MEDIA LOG 逐筆提出。"""
+    """v5.0.8：驗證出版社 LOGO 佔位圖（如 logo_tongli.jpg）與索引頁不覆蓋日文版封面，且查無日文版時於 MEDIA LOG 逐筆提出。"""
     from core.models import is_placeholder_cover
 
     _setup_env(tmp_path, monkeypatch)
@@ -194,7 +194,7 @@ def test_v507_logo_placeholder_blocked_and_unresolved_jp_logged(tmp_path, monkey
     assert is_placeholder_cover("https://www.example.com/img/brand-logo.webp") is True
     assert is_placeholder_cover("https://www.tongli.com.tw/ComicImages/Images/NE0001/NE0001001A.jpg") is False
 
-    # 2. 預先在快取裡塞入舊版誤存的 logo_tongli.jpg，驗證 v5.0.7 自動廢棄並改抓日文版封面，
+    # 2. 預先在快取裡塞入舊版誤存的 logo_tongli.jpg，驗證 v5.0.8 自動廢棄並改抓日文版封面，
     #    同時不對 /NovelIndex/ 索引頁執行 extract_cover_url_from_page！
     b_logo = BookItem.from_raw({
         "title": "星塵見習生物語 13",

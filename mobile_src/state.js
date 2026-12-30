@@ -26,6 +26,11 @@ let _seriesCovOv = {};
 let _djAffixRules = { enabled: true, prefixes: ["【サイン本】", "【当選者用】"], suffixes: [] };
 let _commAffixRules = { enabled: true, prefixes: [], suffixes: [] };
 let _nbSnap = null;
+let _rulesManifest = null;
+let _creatorRoleSetMob = null;
+let _creatorPrefixReMob = null;
+let _ignoredCreatorKeyMapMob = {};
+let _sensitiveContentReMob = null;
 
 let _mTab = "scan";
 let _isSyncing = false;
@@ -117,12 +122,94 @@ function closeSheet() {
   if (m) m.classList.remove("open");
 }
 
+const _FALLBACK_ROLE_LABELS_MOB = {
+  "原作": 1, "原案": 1, "原著": 1, "作者": 1, "著者": 1, "文": 1, "著": 1,
+  "作畫": 1, "作画": 1, "漫畫": 1, "漫画": 1, "漫畫家": 1, "漫画家": 1,
+  "繪者": 1, "绘者": 1, "繪師": 1, "绘师": 1, "插畫": 1, "插画": 1, "插圖": 1, "插图": 1,
+  "圖": 1, "图": 1, "繪": 1, "絵": 1, "畫家": 1, "画家": 1, "原作插畫": 1, "原作插画": 1,
+  "角色原案": 1, "角色設計": 1, "角色设计": 1, "人物原案": 1, "人物設定": 1, "人物设定": 1, "人設": 1, "人设": 1,
+  "キャラクター原案": 1, "キャラ原案": 1, "キャラクターデザイン": 1, "キャラデザイン": 1, "イラスト": 1, "イラストレーター": 1,
+  "監修": 1, "監製": 1, "總監修": 1, "構成": 1, "漫畫構成": 1, "協力": 1, "編劇": 1, "腳本": 1, "劇本": 1,
+  "譯者": 1, "翻譯": 1, "編輯部": 1, "編集部": 1, "不詳": 1, "未知": 1, "無": 1, "合著": 1, "多人": 1
+};
+const _FALLBACK_ROLE_PREFIX_RE_MOB = /^(?:キャラクター原案|キャラ原案|キャラクターデザイン|キャラデザイン|角色原案協力|角色原案|角色設計|人物原案|人物設定|漫畫構成|原作插畫|原作|原著|原案|作者|著者|人設|作畫|作画|漫畫|漫画|繪者|繪師|插畫|插圖|畫家|監修|監製|構成|譯者|翻譯|文|著|圖|繪|絵)\s*[:：／/・\s]+\s*/i;
+
+function _normCreatorNoiseKeyMob(s) {
+  return String(s || "").normalize("NFKC").trim().toLowerCase().replace(/[\s\u3000・･\-－_＿:：()（）\[\]【】/／\\]+/g, "");
+}
+
+function _applyMobileRulesManifest(manifest, ignoredList) {
+  _rulesManifest = (manifest && typeof manifest === "object") ? manifest : null;
+  const cr = (_rulesManifest && _rulesManifest.creators) || {};
+  if (Array.isArray(cr.role_labels) && cr.role_labels.length) {
+    const rset = {};
+    cr.role_labels.forEach(function (lbl) {
+      const k = _normCreatorNoiseKeyMob(lbl);
+      if (k) rset[k] = 1;
+    });
+    _creatorRoleSetMob = rset;
+  } else {
+    _creatorRoleSetMob = null;
+  }
+  _creatorPrefixReMob = null;
+  if (cr.role_prefix_regex) {
+    try { _creatorPrefixReMob = new RegExp(String(cr.role_prefix_regex), "i"); } catch (_) { _creatorPrefixReMob = null; }
+  }
+  const igMap = {};
+  const addIg = function (arr) {
+    if (!Array.isArray(arr)) return;
+    arr.forEach(function (x) {
+      const k = _normCreatorNoiseKeyMob(x);
+      if (k) igMap[k] = 1;
+    });
+  };
+  addIg(cr.ignored_persons);
+  addIg(cr.ignored_person_keys);
+  addIg(ignoredList);
+  _ignoredCreatorKeyMapMob = igMap;
+
+  _sensitiveContentReMob = null;
+  const sPat = _rulesManifest && _rulesManifest.category && _rulesManifest.category.sensitive_regex;
+  if (sPat) {
+    try { _sensitiveContentReMob = new RegExp(String(sPat), "i"); } catch (_) { _sensitiveContentReMob = null; }
+  }
+}
+
+function isCreatorRoleNoiseMob(name) {
+  const k = _normCreatorNoiseKeyMob(name);
+  if (!k) return true;
+  if (_creatorRoleSetMob) return !!_creatorRoleSetMob[k];
+  return !!_FALLBACK_ROLE_LABELS_MOB[k] || !!_FALLBACK_ROLE_LABELS_MOB[String(name || "").trim()];
+}
+
+function isIgnoredCreatorMob(name) {
+  const k = _normCreatorNoiseKeyMob(name);
+  if (!k) return true;
+  return !!_ignoredCreatorKeyMapMob[k];
+}
+
 function splitCreatorNamesMob(raw) {
   const s = String(raw || "").trim();
   if (!s) return [];
-  return s.split(/[,，、\/／\n;；|｜]+/).map(function (x) {
-    return x.replace(/^(?:原作|原案|作者|著者|文|著|作畫|漫畫|繪者|繪師|插畫|插圖|圖|角色原案|人設|監修)\s*[:：／/]\s*/i, "").trim();
-  }).filter(Boolean);
+  const pfxRe = _creatorPrefixReMob || _FALLBACK_ROLE_PREFIX_RE_MOB;
+  const out = [];
+  const seen = {};
+  s.split(/[,，、\/／\n;；|｜]+/).forEach(function (part) {
+    let cleaned = String(part || "").replace(/\s*[（(][ァ-ヶー・･\u3040-\u309f\s　]+[）)]\s*$/, "").trim();
+    for (let i = 0; i < 3; i++) {
+      const nxt = cleaned.replace(pfxRe, "").trim();
+      if (nxt === cleaned) break;
+      cleaned = nxt;
+    }
+    cleaned = cleaned.replace(/^[\s：:()（）\[\]【】]+|[\s：:()（）\[\]【】]+$/g, "").trim();
+    if (!cleaned || isCreatorRoleNoiseMob(cleaned) || isIgnoredCreatorMob(cleaned)) return;
+    const k = _normCreatorNoiseKeyMob(cleaned);
+    if (k && !seen[k]) {
+      seen[k] = 1;
+      out.push(cleaned);
+    }
+  });
+  return out;
 }
 
 function renderCreatorPillsMob(raw, icon) {
@@ -266,7 +353,9 @@ function classifyMobileCat(x, t) {
 
 function isMobileSensitive(x, cat) {
   if (cat === "doujin") return true;
-  return /(?:\(限\)|（限）|限制級|R18|R-18|18禁|成人|melonbooks|toranoana|哈密瓜|虎之穴)/i.test([x.title, x.edition, x.note, x.store, x.url].join(" "));
+  const hay = [x.title, x.edition, x.note, x.store, x.url].join(" ");
+  if (_sensitiveContentReMob) return _sensitiveContentReMob.test(hay);
+  return /(?:\(限\)|（限）|限制級|R18|R-18|18禁|成人|melonbooks|toranoana|哈密瓜|虎之穴)/i.test(hay);
 }
 
 function localFuzzyHit(qRaw, haystack, isbnVal) {
@@ -423,6 +512,7 @@ function applySnapToMem(snap) {
   _seriesCovOv = snap.series_cover_overrides || {};
   if (snap.doujin_affix_rules) _djAffixRules = snap.doujin_affix_rules;
   if (snap.commercial_affix_rules) _commAffixRules = snap.commercial_affix_rules;
+  _applyMobileRulesManifest(snap.rules_manifest, snap.ignored_persons);
   _nbSnap = snap.newbooks_snap || null;
 }
 

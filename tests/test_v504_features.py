@@ -169,7 +169,7 @@ def test_desktop_taaze_new_dom_and_tongli_code_lookup(tmp_path, monkeypatch):
 def test_v504_gas_and_extension_static_contracts():
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for tok in (
-        'const GAS_VERSION = "5.0.7";',
+        'const GAS_VERSION = "5.0.8";',
         "fetchMobileDirectSources",
         "athena.eslite.com/api/v2/search",
         "api.openbd.jp/v1/get",
@@ -184,7 +184,7 @@ def test_v504_gas_and_extension_static_contracts():
         assert tok in gas_src, f"gas/Code.gs 缺少 v5.0.4 必要片段：{tok}"
 
     manifest = json.loads((ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "5.0.5"
+    assert manifest["version"] == "5.0.6"
     assert "https://search.books.com.tw/*" in manifest["host_permissions"]
 
     bg_js = (ROOT / "browser_extension" / "background.js").read_text(encoding="utf-8")

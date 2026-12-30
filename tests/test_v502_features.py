@@ -109,7 +109,9 @@ def test_v502_schema_v2_person_external_ids_and_rule11_startup_auto_sync(tmp_pat
     synced_keys = [k for k, _ in synced_tables]
     for tbl in expected_tables:
         assert tbl in synced_keys, f"首次啟動同步缺少分頁：{tbl}（實際：{synced_keys}）"
-    assert synced_keys[-4:] == expected_tables
+    assert synced_keys[:4] == expected_tables
+    for extra_tbl in ("decisions", "series_relations", "source_links", "category_overrides"):
+        assert extra_tbl in synced_keys, f"v5.0.14 首次啟動同步缺少隱藏表：{extra_tbl}"
     assert st.get_kv("collection_cloud_synced_schema_v") == CURRENT_SCHEMA_VERSION
 
     # 第二次啟動自動略過（不重複浪費雲端配額）

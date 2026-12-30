@@ -59,6 +59,17 @@ def _enqueue_cloud_ops(ops: List[Dict[str, Any]]) -> None:
         se.enqueue(op)
 
 
+def _enqueue_hidden_table(table_name: str, reason: str = "") -> None:
+    """v5.0.14：統一透過 CloudWriteGateway P3 通道同步 _系列關係／_決策紀錄／_來源指紋至雲端。"""
+    se = _sync_engine()
+    if se is None or not table_name:
+        return
+    try:
+        se.enqueue_hidden_table(table_name, reason=reason or table_name, delay_sec=6.0)
+    except Exception:
+        pass
+
+
 def _row_media_kind(row: Dict[str, Any], sheet_type: str) -> str:
     m = str(row.get("載體類型") or "").strip()
     if "實體+電子" in m or ("實體" in m and "電子" in m):
@@ -426,6 +437,7 @@ def api_series_merge_dual():
         },
     ])
 
+    _enqueue_hidden_table("source_links", reason="merge_dual")
     _logger().success(
         "SERIES",
         "series.book.merge_dual",
@@ -516,6 +528,7 @@ def api_series_upsert_group():
             updated_books = len(ops)
             _enqueue_cloud_ops(ops)
 
+    _enqueue_hidden_table("series_relations", reason="group_save")
     _logger().success(
         "SERIES",
         "series.group.save",
@@ -547,6 +560,7 @@ def api_series_delete_group(group_id: str):
             updated_books = len(ops)
             _enqueue_cloud_ops(ops)
 
+    _enqueue_hidden_table("series_relations", reason="group_delete")
     _logger().info(
         "SERIES",
         "series.group.delete",
@@ -579,6 +593,7 @@ def api_series_decide():
                     str(b.get("volume") or ""),
                 )
                 marked += 1
+        _enqueue_hidden_table("decisions", reason="book_normalized")
         _logger().success("SERIES", "series.decide.book_normalized", f"已將 {marked} 本書標記為一致化確認（未異動書名前不再重複提醒）")
         return jsonify({"ok": True, "decision_type": dtype, "marked_count": marked})
 
@@ -620,6 +635,9 @@ def api_series_decide():
                     extra["updated_books"] = len(ops)
             extra["group"] = grp
 
+        _enqueue_hidden_table("decisions", reason=dtype)
+        if dtype == "series_franchise":
+            _enqueue_hidden_table("series_relations", reason=dtype)
         _logger().success("SERIES", f"series.decide.{dtype}", f"已記錄系列決策（{dtype}）：{sa} ↔ {sb}")
         return jsonify({"ok": True, "decision_key": dkey, "decision_type": dtype, **extra})
 
@@ -635,6 +653,7 @@ def api_series_decide_revoke():
     ok = DecisionsRepository().delete_decision(dk)
     if not ok:
         return jsonify({"ok": False, "error": f"找不到決策紀錄：{dk}"}), 404
+    _enqueue_hidden_table("decisions", reason="decision_revoke")
     _logger().info("SERIES", "series.decide.revoke", f"已撤銷決策紀錄：{dk}")
     return jsonify({"ok": True, "revoked": dk})
 

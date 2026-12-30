@@ -78,6 +78,10 @@ class _SpyGas:
         self.calls.append(("sync_mobile_newbooks", payload))
         return {"ok": True}
 
+    def sync_hidden_table(self, table_name: str, rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+        self.calls.append(("sync_hidden_table", (table_name, list(rows))))
+        return {"ok": True, "table": table_name, "count": len(rows)}
+
     def batch_update_books(self, items: List[Dict[str, Any]]) -> Dict[str, Any]:
         self.calls.append(("batch_update_books", list(items)))
         return {"ok": True, "updated": len(items)}

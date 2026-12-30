@@ -11,7 +11,7 @@
  * 2. 右上角「部署」->「管理部署作業」-> 鉛筆編輯 -> 版本選「新版本」->「部署」（原 /exec 網址不變！）。
  */
 
-const GAS_VERSION = "5.0.7";
+const GAS_VERSION = "5.0.8";
 const API_TOKEN = "";
 // （選填）若需啟用 Google Custom Search API 作為最後一層搜尋備援，請填入 API Key 與搜尋引擎 ID（留空即不啟用）
 const GOOGLE_CSE_API_KEY = "";
@@ -5027,10 +5027,18 @@ function mobileGetWishlists() {
   let seriesCatOverrides = {};
   let customShelfCats = [];
   let seriesCovOverrides = {};
+  let rulesManifestMob = null;
+  let ignoredPersonsMob = [];
   let doujinCirclesMob = readDoujinCirclesSheet_(ss);
   try {
     const bk = loadSettingsBackup_();
     const snap = bk && bk.found && bk.snapshot;
+    if (snap && snap.rules_manifest && typeof snap.rules_manifest === "object") {
+      rulesManifestMob = snap.rules_manifest;
+      if (rulesManifestMob.creators && Array.isArray(rulesManifestMob.creators.ignored_persons)) {
+        ignoredPersonsMob = ignoredPersonsMob.concat(rulesManifestMob.creators.ignored_persons);
+      }
+    }
     if (!doujinCirclesMob.length && snap && Array.isArray(snap.doujin_circles)) {
       doujinCirclesMob = snap.doujin_circles.map(function (c) {
         return {
@@ -5077,6 +5085,31 @@ function mobileGetWishlists() {
   try { webAppUrl = ScriptApp.getService().getUrl() || ""; } catch (_) {}
   const personsMob = _readPersonsSheet_(ss);
   const pubSigsMob = _readSignaturesSheet_(ss, SHEET_SIGNATURES_PUBLIC, "public");
+  try {
+    const decSh = ss.getSheetByName(SHEET_DECISIONS);
+    if (decSh && decSh.getLastRow() > 1) {
+      const decVals = decSh.getRange(2, 1, decSh.getLastRow() - 1, DECISIONS_HEADERS.length).getValues();
+      for (let di = 0; di < decVals.length; di++) {
+        if (String(decVals[di][1] || "").trim() === "person_ignored") {
+          try {
+            const pObj = JSON.parse(String(decVals[di][3] || "{}"));
+            if (pObj && pObj.name) ignoredPersonsMob.push(String(pObj.name).trim());
+            if (pObj && pObj.name_key) ignoredPersonsMob.push(String(pObj.name_key).trim());
+          } catch (_) {
+            const dkRaw = String(decVals[di][0] || "").replace(/^person_ignored:/, "").trim();
+            if (dkRaw) ignoredPersonsMob.push(dkRaw);
+          }
+        }
+      }
+    }
+  } catch (_) {}
+  const _igSeenMob = {};
+  ignoredPersonsMob = ignoredPersonsMob.filter(function (x) {
+    const s = String(x || "").trim();
+    if (!s || _igSeenMob[s]) return false;
+    _igSeenMob[s] = true;
+    return true;
+  });
   let hasPrivPin = false;
   try { hasPrivPin = !!PropertiesService.getDocumentProperties().getProperty(PROP_MOBILE_PRIV_PIN_HASH); } catch (_) {}
 
@@ -5103,6 +5136,8 @@ function mobileGetWishlists() {
     doujin_circles: doujinCirclesMob,
     persons: personsMob,
     signatures_public: pubSigsMob,
+    rules_manifest: rulesManifestMob,
+    ignored_persons: ignoredPersonsMob,
     has_private_pin: hasPrivPin
   };
 }
@@ -5622,7 +5657,7 @@ function buildMobileScannerHtml_() {
     "    <div class=\"m-brand\">\n",
     "      <span id=\"m-sync-dot\" class=\"m-sync-dot\" title=\"同步狀態\"></span>\n",
     "      <span class=\"m-brand-t\">📚 BookTracker</span>\n",
-    "      <span id=\"m-ver-tag\" style=\"font-size:.66rem;color:var(--m-muted);font-weight:700;\">v5.0.7</span>\n",
+    "      <span id=\"m-ver-tag\" style=\"font-size:.66rem;color:var(--m-muted);font-weight:700;\">v5.0.8</span>\n",
     "    </div>\n",
     "    <div class=\"m-top-acts\">\n",
     "      <button type=\"button\" id=\"m-priv-pill\" class=\"m-icon-btn\" onclick=\"toggleMobilePrivacy()\" title=\"切換公開展示／PIN 解鎖私密簽名\">🛡️ 公開</button>\n",
@@ -5800,6 +5835,11 @@ function buildMobileScannerHtml_() {
     "let _djAffixRules = { enabled: true, prefixes: [\"【サイン本】\", \"【当選者用】\"], suffixes: [] };\n",
     "let _commAffixRules = { enabled: true, prefixes: [], suffixes: [] };\n",
     "let _nbSnap = null;\n",
+    "let _rulesManifest = null;\n",
+    "let _creatorRoleSetMob = null;\n",
+    "let _creatorPrefixReMob = null;\n",
+    "let _ignoredCreatorKeyMapMob = {};\n",
+    "let _sensitiveContentReMob = null;\n",
     "\n",
     "let _mTab = \"scan\";\n",
     "let _isSyncing = false;\n",
@@ -5891,12 +5931,94 @@ function buildMobileScannerHtml_() {
     "  if (m) m.classList.remove(\"open\");\n",
     "}\n",
     "\n",
+    "const _FALLBACK_ROLE_LABELS_MOB = {\n",
+    "  \"原作\": 1, \"原案\": 1, \"原著\": 1, \"作者\": 1, \"著者\": 1, \"文\": 1, \"著\": 1,\n",
+    "  \"作畫\": 1, \"作画\": 1, \"漫畫\": 1, \"漫画\": 1, \"漫畫家\": 1, \"漫画家\": 1,\n",
+    "  \"繪者\": 1, \"绘者\": 1, \"繪師\": 1, \"绘师\": 1, \"插畫\": 1, \"插画\": 1, \"插圖\": 1, \"插图\": 1,\n",
+    "  \"圖\": 1, \"图\": 1, \"繪\": 1, \"絵\": 1, \"畫家\": 1, \"画家\": 1, \"原作插畫\": 1, \"原作插画\": 1,\n",
+    "  \"角色原案\": 1, \"角色設計\": 1, \"角色设计\": 1, \"人物原案\": 1, \"人物設定\": 1, \"人物设定\": 1, \"人設\": 1, \"人设\": 1,\n",
+    "  \"キャラクター原案\": 1, \"キャラ原案\": 1, \"キャラクターデザイン\": 1, \"キャラデザイン\": 1, \"イラスト\": 1, \"イラストレーター\": 1,\n",
+    "  \"監修\": 1, \"監製\": 1, \"總監修\": 1, \"構成\": 1, \"漫畫構成\": 1, \"協力\": 1, \"編劇\": 1, \"腳本\": 1, \"劇本\": 1,\n",
+    "  \"譯者\": 1, \"翻譯\": 1, \"編輯部\": 1, \"編集部\": 1, \"不詳\": 1, \"未知\": 1, \"無\": 1, \"合著\": 1, \"多人\": 1\n",
+    "};\n",
+    "const _FALLBACK_ROLE_PREFIX_RE_MOB = /^(?:キャラクター原案|キャラ原案|キャラクターデザイン|キャラデザイン|角色原案協力|角色原案|角色設計|人物原案|人物設定|漫畫構成|原作插畫|原作|原著|原案|作者|著者|人設|作畫|作画|漫畫|漫画|繪者|繪師|插畫|插圖|畫家|監修|監製|構成|譯者|翻譯|文|著|圖|繪|絵)\\s*[:：／/・\\s]+\\s*/i;\n",
+    "\n",
+    "function _normCreatorNoiseKeyMob(s) {\n",
+    "  return String(s || \"\").normalize(\"NFKC\").trim().toLowerCase().replace(/[\\s\\u3000・･\\-－_＿:：()（）\\[\\]【】/／\\\\]+/g, \"\");\n",
+    "}\n",
+    "\n",
+    "function _applyMobileRulesManifest(manifest, ignoredList) {\n",
+    "  _rulesManifest = (manifest && typeof manifest === \"object\") ? manifest : null;\n",
+    "  const cr = (_rulesManifest && _rulesManifest.creators) || {};\n",
+    "  if (Array.isArray(cr.role_labels) && cr.role_labels.length) {\n",
+    "    const rset = {};\n",
+    "    cr.role_labels.forEach(function (lbl) {\n",
+    "      const k = _normCreatorNoiseKeyMob(lbl);\n",
+    "      if (k) rset[k] = 1;\n",
+    "    });\n",
+    "    _creatorRoleSetMob = rset;\n",
+    "  } else {\n",
+    "    _creatorRoleSetMob = null;\n",
+    "  }\n",
+    "  _creatorPrefixReMob = null;\n",
+    "  if (cr.role_prefix_regex) {\n",
+    "    try { _creatorPrefixReMob = new RegExp(String(cr.role_prefix_regex), \"i\"); } catch (_) { _creatorPrefixReMob = null; }\n",
+    "  }\n",
+    "  const igMap = {};\n",
+    "  const addIg = function (arr) {\n",
+    "    if (!Array.isArray(arr)) return;\n",
+    "    arr.forEach(function (x) {\n",
+    "      const k = _normCreatorNoiseKeyMob(x);\n",
+    "      if (k) igMap[k] = 1;\n",
+    "    });\n",
+    "  };\n",
+    "  addIg(cr.ignored_persons);\n",
+    "  addIg(cr.ignored_person_keys);\n",
+    "  addIg(ignoredList);\n",
+    "  _ignoredCreatorKeyMapMob = igMap;\n",
+    "\n",
+    "  _sensitiveContentReMob = null;\n",
+    "  const sPat = _rulesManifest && _rulesManifest.category && _rulesManifest.category.sensitive_regex;\n",
+    "  if (sPat) {\n",
+    "    try { _sensitiveContentReMob = new RegExp(String(sPat), \"i\"); } catch (_) { _sensitiveContentReMob = null; }\n",
+    "  }\n",
+    "}\n",
+    "\n",
+    "function isCreatorRoleNoiseMob(name) {\n",
+    "  const k = _normCreatorNoiseKeyMob(name);\n",
+    "  if (!k) return true;\n",
+    "  if (_creatorRoleSetMob) return !!_creatorRoleSetMob[k];\n",
+    "  return !!_FALLBACK_ROLE_LABELS_MOB[k] || !!_FALLBACK_ROLE_LABELS_MOB[String(name || \"\").trim()];\n",
+    "}\n",
+    "\n",
+    "function isIgnoredCreatorMob(name) {\n",
+    "  const k = _normCreatorNoiseKeyMob(name);\n",
+    "  if (!k) return true;\n",
+    "  return !!_ignoredCreatorKeyMapMob[k];\n",
+    "}\n",
+    "\n",
     "function splitCreatorNamesMob(raw) {\n",
     "  const s = String(raw || \"\").trim();\n",
     "  if (!s) return [];\n",
-    "  return s.split(/[,，、\\/／\\n;；|｜]+/).map(function (x) {\n",
-    "    return x.replace(/^(?:原作|原案|作者|著者|文|著|作畫|漫畫|繪者|繪師|插畫|插圖|圖|角色原案|人設|監修)\\s*[:：／/]\\s*/i, \"\").trim();\n",
-    "  }).filter(Boolean);\n",
+    "  const pfxRe = _creatorPrefixReMob || _FALLBACK_ROLE_PREFIX_RE_MOB;\n",
+    "  const out = [];\n",
+    "  const seen = {};\n",
+    "  s.split(/[,，、\\/／\\n;；|｜]+/).forEach(function (part) {\n",
+    "    let cleaned = String(part || \"\").replace(/\\s*[（(][ァ-ヶー・･\\u3040-\\u309f\\s　]+[）)]\\s*$/, \"\").trim();\n",
+    "    for (let i = 0; i < 3; i++) {\n",
+    "      const nxt = cleaned.replace(pfxRe, \"\").trim();\n",
+    "      if (nxt === cleaned) break;\n",
+    "      cleaned = nxt;\n",
+    "    }\n",
+    "    cleaned = cleaned.replace(/^[\\s：:()（）\\[\\]【】]+|[\\s：:()（）\\[\\]【】]+$/g, \"\").trim();\n",
+    "    if (!cleaned || isCreatorRoleNoiseMob(cleaned) || isIgnoredCreatorMob(cleaned)) return;\n",
+    "    const k = _normCreatorNoiseKeyMob(cleaned);\n",
+    "    if (k && !seen[k]) {\n",
+    "      seen[k] = 1;\n",
+    "      out.push(cleaned);\n",
+    "    }\n",
+    "  });\n",
+    "  return out;\n",
     "}\n",
     "\n",
     "function renderCreatorPillsMob(raw, icon) {\n",
@@ -6040,7 +6162,9 @@ function buildMobileScannerHtml_() {
     "\n",
     "function isMobileSensitive(x, cat) {\n",
     "  if (cat === \"doujin\") return true;\n",
-    "  return /(?:\\(限\\)|（限）|限制級|R18|R-18|18禁|成人|melonbooks|toranoana|哈密瓜|虎之穴)/i.test([x.title, x.edition, x.note, x.store, x.url].join(\" \"));\n",
+    "  const hay = [x.title, x.edition, x.note, x.store, x.url].join(\" \");\n",
+    "  if (_sensitiveContentReMob) return _sensitiveContentReMob.test(hay);\n",
+    "  return /(?:\\(限\\)|（限）|限制級|R18|R-18|18禁|成人|melonbooks|toranoana|哈密瓜|虎之穴)/i.test(hay);\n",
     "}\n",
     "\n",
     "function localFuzzyHit(qRaw, haystack, isbnVal) {\n",
@@ -6197,6 +6321,7 @@ function buildMobileScannerHtml_() {
     "  _seriesCovOv = snap.series_cover_overrides || {};\n",
     "  if (snap.doujin_affix_rules) _djAffixRules = snap.doujin_affix_rules;\n",
     "  if (snap.commercial_affix_rules) _commAffixRules = snap.commercial_affix_rules;\n",
+    "  _applyMobileRulesManifest(snap.rules_manifest, snap.ignored_persons);\n",
     "  _nbSnap = snap.newbooks_snap || null;\n",
     "}\n",
     "\n",
@@ -7520,6 +7645,8 @@ function buildMobileScannerHtml_() {
     "  function ensureCreator(name) {\n",
     "    const clean = String(name || \"\").trim();\n",
     "    if (!clean) return null;\n",
+    "    if (typeof isCreatorRoleNoiseMob === \"function\" && isCreatorRoleNoiseMob(clean)) return null;\n",
+    "    if (typeof isIgnoredCreatorMob === \"function\" && isIgnoredCreatorMob(clean)) return null;\n",
     "    const nk = _normCreatorKeyMob(clean);\n",
     "    if (!nk) return null;\n",
     "    const targetKey = aliasToKey[nk] || nk;\n",

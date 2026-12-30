@@ -13,6 +13,8 @@
   let _cachedManifest = null;
   let _compiledImprintRegexes = null;
   let _exactCommercialKeys = null;
+  let _creatorRoleLabelSet = null;
+  let _creatorRolePrefixRe = null;
 
   function normalizeDoujinKey(raw) {
     return cleanCircleName(raw)
@@ -46,6 +48,24 @@
     addList(d.commercial_brands);
     addList(d.commercial_imprint_overrides);
     _exactCommercialKeys = exactSet.size ? exactSet : null;
+
+    // v5.0.14：同步消費 /api/rules/manifest creators 職稱雜訊規則
+    const cr = manifest.creators || {};
+    if (Array.isArray(cr.role_labels) && cr.role_labels.length) {
+      const rSet = new Set();
+      cr.role_labels.forEach((lbl) => {
+        const k = normalizeDoujinKey(lbl);
+        if (k) rSet.add(k);
+      });
+      _creatorRoleLabelSet = rSet.size ? rSet : null;
+    }
+    if (cr.role_prefix_regex) {
+      try {
+        _creatorRolePrefixRe = new RegExp(String(cr.role_prefix_regex), "i");
+      } catch (_) {
+        _creatorRolePrefixRe = null;
+      }
+    }
   }
 
   function refreshManifest() {
@@ -141,7 +161,16 @@
   function cleanAuthorName(raw) {
     let s = String(raw || "").replace(/[\u00a0\u3000]+/g, " ").replace(/\s+/g, " ").trim();
     s = s.replace(/\s*[（(][ァ-ヶー・･\u3040-\u309f\s　]+[）)]\s*$/, "").trim();
+    if (_creatorRolePrefixRe) {
+      for (let i = 0; i < 3; i++) {
+        const nxt = s.replace(_creatorRolePrefixRe, "").trim();
+        if (nxt === s) break;
+        s = nxt;
+      }
+    }
+    s = s.replace(/^[\s：:()（）\[\]【】]+|[\s：:()（）\[\]【】]+$/g, "").trim();
     if (!s || s === "-" || s === "―" || s === "－") return "";
+    if (_creatorRoleLabelSet && _creatorRoleLabelSet.has(normalizeDoujinKey(s))) return "";
     return s;
   }
 

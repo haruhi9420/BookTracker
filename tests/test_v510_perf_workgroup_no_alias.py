@@ -264,12 +264,12 @@ def test_v510_scheme_b_retire_series_aliases_migration_and_ui(tmp_path, monkeypa
 
     # 檢查前端 UI 標記與方案 B 清除完整性
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert "v5.0.13" in html
+    assert "v5.0.14" in html
     assert 'id="eb-work-group"' in html
     assert 'id="eb-series-group-hint"' in html
     assert "updateEditBookSeriesGroupHint" in html
     assert "normalizeSearchTextJs" in html
-    assert "Promise.all([loadCachedSheetState(), loadCachedBooks()])" in html
+    assert "Promise.all([refreshRulesManifest(), loadCachedSheetState(), loadCachedBooks()])" in html
     assert 'id="merge-series-modal"' not in html
     assert 'id="btn-open-merge-wizard"' not in html
 

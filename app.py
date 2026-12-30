@@ -158,10 +158,10 @@ from core.tray import start_system_tray
 from routes import register_blueprints
 from routes.lookup import get_books_ext_search_relay
 
-APP_VERSION = "5.0.13"
+APP_VERSION = "5.0.14"
 # 嚴格所需最新雲端 GAS 版號（獨立於 APP_VERSION：僅在 gas/Code.gs 實際有改動時才進版；
 # 兩端各自維持最新代號即可安全放行，不強迫未改 Code.gs 時也要同版號重貼！）
-REQUIRED_GAS_VERSION = "5.0.7"
+REQUIRED_GAS_VERSION = "5.0.8"
 
 
 def _parse_semver_tuple(ver_str: str) -> tuple:
@@ -244,9 +244,27 @@ def create_app() -> Flask:
     def run_startup_schema_cloud_sync(force: bool = False) -> Dict[str, Any]:
         """規則 #11：凡經核准擴充資料表／新雲端分頁，第一次重啟程式後自動寫入雲端備份，免手動點按。"""
         synced_v = int(storage.get_kv("collection_cloud_synced_schema_v") or 0)
-        if not force and synced_v >= CURRENT_SCHEMA_VERSION:
-            return {"ok": True, "skipped": True, "reason": "already_synced_current_schema", "schema_version": synced_v}
-        return _run_collection_cloud_sync_now(reason="startup_schema_upgrade", mark_schema=True)
+        hidden_v = int(storage.get_kv("hidden_tables_synced_v") or 0)
+        target_hidden_v = 2  # v5.0.14：納入 decisions / series_relations / source_links / category_overrides ＋ rules_manifest
+        need_col = force or synced_v < CURRENT_SCHEMA_VERSION
+        need_hid = force or hidden_v < target_hidden_v
+        if not need_col and not need_hid:
+            return {"ok": True, "skipped": True, "reason": "already_synced_current_schema", "schema_version": synced_v, "hidden_tables_synced_v": hidden_v}
+        res_col: Dict[str, Any] = {"ok": True}
+        if need_col:
+            res_col = _run_collection_cloud_sync_now(reason="startup_schema_upgrade", mark_schema=True)
+        if need_hid:
+            gas = get_gas()
+            if gas.is_configured():
+                known_ver = _get_known_cloud_gas_version(live_probe=True)
+                if is_gas_version_exact_match(known_ver, REQUIRED_GAS_VERSION):
+                    for extra_tbl in ("decisions", "series_relations", "source_links", "category_overrides"):
+                        sync_engine.enqueue_hidden_table(extra_tbl, reason="startup_hidden_tables_sync", delay_sec=3.0)
+                    sync_engine.enqueue_settings_backup(reason="startup_rules_manifest_sync", delay_sec=4.0)
+                    ok_h, _err_h = sync_engine.flush_channel_now("hidden_table", wait_timeout=20.0)
+                    if ok_h:
+                        storage.set_kv("hidden_tables_synced_v", target_hidden_v)
+        return res_col
 
     register_blueprints(
         app,
@@ -261,9 +279,18 @@ def create_app() -> Flask:
         },
     )
 
-    # ==================== v4.3.2 方案 A：嚴格 GAS 版本一致安全閘門（不符即鎖定所有表單改動） ====================
+    # ==================== v4.3.2 / v5.0.14 方案 A：嚴格 GAS 版本一致安全閘門（涵蓋全系統雲端寫入端點） ====================
     _SHEET_MUTATING_PATHS = {
         "/api/books/submit",
+        "/api/books/ext_quick_add",
+        "/api/books/affix/settings",
+        "/api/books/affix/commit_strip",
+        "/api/books/category_override",
+        "/api/books/custom_categories",
+        "/api/books/series_cover",
+        "/api/books/swap_creator_role",
+        "/api/covers/override",
+        "/api/covers/push_to_cloud",
         "/api/sheet/init",
         "/api/sheet/sort",
         "/api/sheet/refresh_fix",
@@ -283,7 +310,6 @@ def create_app() -> Flask:
         "/api/sheet/lend_book",
         "/api/sheet/sync_tracked",
         "/api/sheet/tracked/update",
-        "/api/sheet/manual_add",
         "/api/sheet/reset_purchased_media",
         "/api/sync/flush",
         "/api/sync/missing_resolve",
@@ -293,15 +319,28 @@ def create_app() -> Flask:
         "/api/doujin/purge_cancelled",
         "/api/doujin/apply_store_audit",
         "/api/doujin/start_local_audit",
-        "/api/books/ext_quick_add",
-        "/api/books/affix/commit_strip",
+        "/api/doujin/circles/sync_sheet",
         "/api/beta/photo/confirm",
         "/api/config/cloud_backup",
         "/api/series/merge_dual",
         "/api/series/group",
         "/api/series/decide",
+        "/api/series/decide/revoke",
+        "/api/persons",
+        "/api/persons/sync_from_library",
+        "/api/persons/external_ids",
+        "/api/persons/ignored",
+        "/api/persons/merge",
+        "/api/persons/split",
+        "/api/signatures",
+        "/api/signatures/convert_from_books",
         "/api/signatures/sync_cloud",
     }
+    _SHEET_MUTATING_DELETE_PREFIXES = (
+        "/api/series/group/",
+        "/api/persons/",
+        "/api/signatures/",
+    )
 
     def _get_known_cloud_gas_version(live_probe: bool = False) -> str:
         state_obj = storage.get_kv("sheet_state") or {}
@@ -323,8 +362,11 @@ def create_app() -> Flask:
 
     @app.before_request
     def _enforce_strict_gas_version_gate():
-        is_mutating_series_del = (request.method == "DELETE" and request.path.startswith("/api/series/group/"))
-        if not is_mutating_series_del and (request.method != "POST" or request.path not in _SHEET_MUTATING_PATHS):
+        is_mutating_del = (
+            request.method == "DELETE"
+            and any(request.path.startswith(pfx) for pfx in _SHEET_MUTATING_DELETE_PREFIXES)
+        )
+        if not is_mutating_del and (request.method != "POST" or request.path not in _SHEET_MUTATING_PATHS):
             return None
         # 唯讀預覽／測試模式不攔截
         body_peek = request.get_json(silent=True) or {}
@@ -354,7 +396,7 @@ def create_app() -> Flask:
             sync_engine._cloud_gas_version = cloud_ver
             sync_engine._state = "upgrade_required"
             sync_engine._last_error = msg
-            logger.warn("安全閘門", "gas.version_mismatch_blocked", f"已攔截寫入請求 {request.path}：{msg}")
+            logger.warn("SYSTEM", "gas.version_mismatch_blocked", f"已攔截寫入請求 {request.path}：{msg}")
             return jsonify({
                 "ok": False,
                 "gas_version_mismatch": True,
@@ -435,7 +477,7 @@ def create_app() -> Flask:
                 return jsonify({"ok": False, "error": f"HTTP {exc.code}：{exc.description}"}), exc.code
             return exc
         if request.path.startswith("/api/"):
-            logger.error("系統", "api.unhandled_error", f"{request.path} 發生例外：{type(exc).__name__}: {exc}")
+            logger.error("SYSTEM", "api.unhandled_error", f"{request.path} 發生例外：{type(exc).__name__}: {exc}")
             return jsonify({"ok": False, "error": f"本機處理異常（{type(exc).__name__}）：{exc}"}), 500
         raise exc
 
@@ -1341,13 +1383,13 @@ def create_app() -> Flask:
             if res.get("deleted_count", 0) > 0:
                 mb = res.get("freed_bytes", 0) / (1024 * 1024)
                 logger.info(
-                    "封面",
+                    "MEDIA",
                     "cover_vault.orphan_cleaned",
                     f"🧹 已自動清理 {res['deleted_count']} 張逾 2 天未使用的孤兒封面圖檔（釋放 {mb:.2f} MB）",
                 )
             elif res.get("newly_scheduled", 0) > 0:
                 logger.info(
-                    "封面",
+                    "MEDIA",
                     "cover_vault.orphan_scheduled",
                     f"⏳ 偵測到 {res['newly_scheduled']} 張閒置封面圖檔，已排入 2 天後自動刪除排程（期間書單救回將自動取消）",
                 )
@@ -1455,7 +1497,7 @@ def create_app() -> Flask:
                     f"✅ 雲端自動對帳結果：試算表版本戳已前進（v#{pre_rev} → v#{cloud_rev}），"
                     f"代表「{op_label}」其實已在雲端完成！系統已自動同步最新書單，請勿重複送出。"
                 )
-                logger.warn("試算表", "sheet.reconcile.applied", msg)
+                logger.warn("BOOKS", "sheet.reconcile.applied", msg)
                 return {"reconciled": True, "cloud_applied": True, "cloud_revision": cloud_rev, "message": msg}
             msg = (
                 f"🛡️ 雲端自動對帳結果：試算表版本戳維持 v#{cloud_rev or pre_rev}（完全未變動），"
@@ -1489,7 +1531,7 @@ def create_app() -> Flask:
                 f"🛡️ 執行「{op_label}」前需先將本機尚待上傳的 {fl.get('pending_count', 0)} 筆變更同步上雲端，"
                 f"但目前推送失敗（{fl.get('error', '無法連線')}）。已中止操作以保護您的本機新紀錄，請待連線恢復後重試！"
             )
-            logger.warn("同步", "sync.heavy_op.flush_blocked", err_msg)
+            logger.warn("SYNC", "sync.heavy_op.flush_blocked", err_msg)
             return False, err_msg
         return True, ""
 
@@ -1720,7 +1762,7 @@ def create_app() -> Flask:
             fl = sync_engine.flush_before_pull_or_heavy_op(wait_timeout=8.0)
             if not fl.get("ok") or sync_engine.has_pending():
                 logger.warn(
-                    "同步",
+                    "SYNC",
                     "sheet.state.push_before_pull_guard",
                     f"🛡️ 先推再拉保護：本機尚有 {len(sync_engine.get_outbox())} 筆待上傳變更，暫保留本機快取不覆蓋",
                 )
@@ -1732,7 +1774,7 @@ def create_app() -> Flask:
                 return storage.get_kv("sheet_state", {}) or {}
             return _save_sheet_state_with_meta(state)
         except Exception as exc:
-            logger.warn("試算表", "sheet.state.fallback", f"即時讀取 Google 試算表失敗，暫改用本機快取：{exc}")
+            logger.warn("BOOKS", "sheet.state.fallback", f"即時讀取 Google 試算表失敗，暫改用本機快取：{exc}")
             return storage.get_kv("sheet_state", {}) or {}
 
     def _schedule_bg_sheet_refresh(reason: str = "legacy_fallback") -> None:
@@ -1781,7 +1823,7 @@ def create_app() -> Flask:
                 if not cached or (cloud_rev > 0 and cloud_rev != local_rev):
                     fresh = refresh_sheet_state_safe()
                     logger.info(
-                        "試算表",
+                        "BOOKS",
                         "sheet.revision.synced",
                         f"偵測到雲端表單已更新（v#{local_rev} → v#{cloud_rev or fresh.get('revision', '?')}），已自動同步最新書單！",
                     )
@@ -1900,7 +1942,7 @@ def create_app() -> Flask:
         phys_pubs, ebook_pubs, def_target = _routing_cfg(cfg)
 
         logger.info(
-            "抓書",
+            "FETCH",
             "fetch_books.start",
             f"開始抓取最新新書（觸發：{trig_label}｜分類：{'、'.join(categories)}｜上限 {limit}）",
         )
@@ -1926,7 +1968,7 @@ def create_app() -> Flask:
                 if not _dtok or not _dchs:
                     continue
             if sc.load_error or not sc.module:
-                logger.error("抓書", f"scraper.{sc.store_id}.load_error", f"外部模組 {sc.store_name} 載入失敗", str(sc.load_error or ""))
+                logger.error("FETCH", f"scraper.{sc.store_id}.load_error", f"外部模組 {sc.store_name} 載入失敗", str(sc.load_error or ""))
                 store_reports.append({
                     "store_id": sc.store_id,
                     "store_name": sc.store_name,
@@ -1983,7 +2025,7 @@ def create_app() -> Flask:
                 )
                 if err is not None:
                     logger.error(
-                        "抓書",
+                        "FETCH",
                         f"scraper.{sc_obj.store_id}.error",
                         f"{sc_obj.store_name} 執行模組發生例外（{dt_sc:.1f}s）：{err}",
                         tb_txt,
@@ -2001,14 +2043,14 @@ def create_app() -> Flask:
                     raw_items.extend(parsed_list)
                     if warn:
                         logger.warn(
-                            "抓書",
+                            "FETCH",
                             f"scraper.{sc_obj.store_id}.warn",
                             f"{sc_obj.store_name} 抓取完成：{len(parsed_list)} 筆（{dt_sc:.1f}s，含提示）",
                             warn,
                         )
                     else:
                         logger.info(
-                            "抓書",
+                            "FETCH",
                             f"scraper.{sc_obj.store_id}.ok",
                             f"{sc_obj.store_name} 抓取成功：{len(parsed_list)} 筆（{dt_sc:.1f}s）",
                         )
@@ -2045,9 +2087,9 @@ def create_app() -> Flask:
                     if item.isbn:
                         discord_got_isbn += 1
                 except Exception as exc:
-                    logger.warn("Discord", "discord.isbn_enrich.error", f"補查《{item.title[:28]}》ISBN 失敗：{exc}")
+                    logger.warn("FETCH", "discord.isbn_enrich.error", f"補查《{item.title[:28]}》ISBN 失敗：{exc}")
         if discord_need_isbn > 0:
-            logger.info("Discord", "discord.isbn_enrich.done", f"Discord 博客來新書跨店反查 ISBN：{discord_got_isbn}/{discord_need_isbn} 本成功補齊")
+            logger.info("FETCH", "discord.isbn_enrich.done", f"Discord 博客來新書跨店反查 ISBN：{discord_got_isbn}/{discord_need_isbn} 本成功補齊")
 
         # v4.0.0 / v4.12.2 單店失敗保留舊快取 ＋ 博客來多來源（直爬／Discord 速報／瀏覽器套件）合併為單一書源
         prev_latest = storage.get_kv("latest_fetch") or {}
@@ -2139,7 +2181,7 @@ def create_app() -> Flask:
                                     + f"（已沿用上次離線快取 {prev_cnt} 筆）"
                                 )
                     logger.warn(
-                        "抓書",
+                        "FETCH",
                         "fetch_books.store_fallback",
                         f"部分書店本次異常／0 筆，已自動沿用上次本機離線快取 {len(fallback_items)} 筆以免新書頁消失",
                     )
@@ -2153,20 +2195,20 @@ def create_app() -> Flask:
             default_target_sheet=def_target,
             dedup_priority=cfg.get("dedup_priority"),
         )
-        logger.info("抓書", "fetch_books.dedup", f"三層去重合併完成：原始 {len(raw_items)} 筆 → 去重 {len(deduped)} 筆")
+        logger.info("FETCH", "fetch_books.dedup", f"三層去重合併完成：原始 {len(raw_items)} 筆 → 去重 {len(deduped)} 筆")
 
         # 四層封面補圖（對缺封面／restricted.jpg 書籍用誠品日文原名補日版封面，含本機快取）
         t_cov = time.monotonic()
         try:
             cov_stats = resolve_missing_covers(deduped, scrapers, config=cfg) or {}
             logger.info(
-                "封面",
+                "MEDIA",
                 "cover_resolver.done",
                 f"四層封面補圖完成（{time.monotonic() - t_cov:.1f}s）",
                 json.dumps(cov_stats, ensure_ascii=False) if isinstance(cov_stats, dict) and cov_stats else "",
             )
         except Exception as exc:
-            logger.warn("封面", "cover_resolver.error", f"封面補圖過程發生異常（不影響書單）：{exc}", traceback.format_exc())
+            logger.warn("MEDIA", "cover_resolver.error", f"封面補圖過程發生異常（不影響書單）：{exc}", traceback.format_exc())
 
         # 比對試算表狀態（先用同系列推斷補齊如金石堂缺出版社的新書，再重算實體／電子書分流與追蹤續集）
         state = refresh_sheet_state_safe()
@@ -2227,7 +2269,7 @@ def create_app() -> Flask:
             books_dicts = prev_books
             zero_wipe_protected = True
             logger.warn(
-                "抓書",
+                "FETCH",
                 "fetch_books.zero_wipe_guard",
                 f"本次抓取結果為 0 筆（可能離線或電腦剛喚醒），已自動保留先前快取 {len(prev_books)} 本新書不覆蓋！",
             )
@@ -2257,7 +2299,7 @@ def create_app() -> Flask:
             )
         summary_lines = [f"{r['store_name']}: {r['count']}筆({r['status']})" for r in store_reports]
         logger.success(
-            "抓書",
+            "FETCH",
             "fetch_books.done",
             f"新書抓取流程完成（{trig_label}）：去重 {len(books_dicts)} 本（特別關注未入表 {len(vip_new_hits)} 本／追蹤續集未入表 {len(tracked_new_hits)} 本），總耗時 {time.monotonic() - t_all:.1f}s",
             " ｜ ".join(summary_lines),
@@ -3353,7 +3395,7 @@ def create_app() -> Flask:
                     play_scan_sound("warn")
                 title = str(r.get("書名") or "")
                 pdate = str(r.get("購買日期") or "")
-                logger.warn("條碼槍", "barcode.already_purchased", f"{test_prefix}條碼 {isbn} 已在「已購買清單(新)」：{title}（購買日 {pdate}）")
+                logger.warn("BARCODE", "barcode.already_purchased", f"{test_prefix}條碼 {isbn} 已在「已購買清單(新)」：{title}（購買日 {pdate}）")
                 if source != "manual_ui" and not is_test:
                     dispatch_notification(cfg, "⚠️ 這本書已經買過囉！", f"《{title}》\n購買日期：{pdate}", color=0xEF4444)
                 return {
@@ -3415,7 +3457,7 @@ def create_app() -> Flask:
                         if play_snd:
                             play_scan_sound("warn")
                         title_p = str(r.get("書名") or online_book.get("title") or "")
-                        logger.warn("條碼槍", "barcode.already_purchased", f"{test_prefix}重複提醒（線上反查書名命中）：《{title_p}》（ISBN {isbn}）已在已購買清單")
+                        logger.warn("BARCODE", "barcode.already_purchased", f"{test_prefix}重複提醒（線上反查書名命中）：《{title_p}》（ISBN {isbn}）已在已購買清單")
                         return {
                             "ok": True,
                             "scan_id": scan_id,
@@ -3452,7 +3494,7 @@ def create_app() -> Flask:
             if is_test:
                 if play_snd:
                     play_scan_sound("success")
-                logger.info("條碼槍", "barcode.test_wishlist", f"🧪 [測試純查詢] 條碼 {isbn} 命中「{wl_label}」：《{title}》（未異動試算表）")
+                logger.info("BARCODE", "barcode.test_wishlist", f"🧪 [測試純查詢] 條碼 {isbn} 命中「{wl_label}」：《{title}》（未異動試算表）")
                 return {
                     "ok": True,
                     "scan_id": scan_id,
@@ -3511,7 +3553,7 @@ def create_app() -> Flask:
                     })
                     if play_snd:
                         play_scan_sound("success")
-                    logger.success("條碼槍", "barcode.transferred.local", f"⚡ 刷碼本機秒轉已購：《{title}》（ISBN {isbn}｜原分頁：{wl_label}｜排隊批次同步）")
+                    logger.success("BARCODE", "barcode.transferred.local", f"⚡ 刷碼本機秒轉已購：《{title}》（ISBN {isbn}｜原分頁：{wl_label}｜排隊批次同步）")
                     if source != "manual_ui":
                         dispatch_notification(cfg, "✅ 刷碼已自動轉入已購買！", f"《{title}》\nISBN：{isbn}", color=0x10B981)
                     return {
@@ -3562,7 +3604,7 @@ def create_app() -> Flask:
 
                     if play_snd:
                         play_scan_sound("success")
-                    logger.success("條碼槍", "barcode.transferred", f"刷碼自動轉入已購：《{title}》（ISBN {isbn}｜原分頁：{wl_label}）")
+                    logger.success("BARCODE", "barcode.transferred", f"刷碼自動轉入已購：《{title}》（ISBN {isbn}｜原分頁：{wl_label}）")
                     if source != "manual_ui":
                         dispatch_notification(cfg, "✅ 刷碼已自動轉入已購買！", f"《{title}》\nISBN：{isbn}", color=0x10B981)
                     return {
@@ -3586,12 +3628,12 @@ def create_app() -> Flask:
                 except GasClientError as exc:
                     if play_snd:
                         play_scan_sound("error")
-                    logger.error("條碼槍", "barcode.transfer_fail", f"刷碼轉移《{title}》失敗：{exc}")
+                    logger.error("BARCODE", "barcode.transfer_fail", f"刷碼轉移《{title}》失敗：{exc}")
                     return {"ok": False, "scan_id": scan_id, "ts": ts, "barcode": isbn, "source": source, "scan_mode": scan_mode, "test_mode": False, "status": "error", "title": title, "message": f"轉移失敗：{exc}"}
 
             if play_snd:
                 play_scan_sound("success")
-            logger.info("條碼槍", "barcode.matched_wishlist", f"條碼 {isbn} 命中「{wl_label}」：《{title}》（手動確認模式，待確認轉入）")
+            logger.info("BARCODE", "barcode.matched_wishlist", f"條碼 {isbn} 命中「{wl_label}」：《{title}》（手動確認模式，待確認轉入）")
             return {
                 "ok": True,
                 "scan_id": scan_id,
@@ -3613,7 +3655,7 @@ def create_app() -> Flask:
             if play_snd:
                 play_scan_sound("vip")
             logger.info(
-                "條碼槍",
+                "BARCODE",
                 "barcode.found_online",
                 f"{test_prefix}條碼 {isbn} 不在清單內，已線上查得：《{online_book.get('title')}》（共 {len(online_candidates)} 筆候選）",
             )
@@ -3642,7 +3684,7 @@ def create_app() -> Flask:
 
         if play_snd:
             play_scan_sound("error")
-        logger.warn("條碼槍", "barcode.not_found", f"{test_prefix}條碼 {isbn} 不在表單內，且線上書店暫無此條碼資料")
+        logger.warn("BARCODE", "barcode.not_found", f"{test_prefix}條碼 {isbn} 不在表單內，且線上書店暫無此條碼資料")
         return {
             "ok": True,
             "scan_id": scan_id,
@@ -3795,7 +3837,7 @@ def create_app() -> Flask:
         latest["deduped_count"] = len(annotated)
         latest["fetched_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         storage.set_kv("latest_fetch", latest)
-        logger.success("抓書", "import_html.done", f"匯入本機檔案成功：{uploaded.filename}（新增 {len(new_items)} 筆，去重總計 {len(annotated)} 筆）")
+        logger.success("FETCH", "import_html.done", f"匯入本機檔案成功：{uploaded.filename}（新增 {len(new_items)} 筆，去重總計 {len(annotated)} 筆）")
 
         return jsonify({
             "ok": True,
@@ -3813,14 +3855,14 @@ def create_app() -> Flask:
         scrapers = load_external_scrapers(cfg.get("enabled_scrapers"))
         dsc = next((s for s in scrapers if s.store_id == "discord_books" and s.module), None)
         if not dsc or not callable(getattr(dsc.module, "test_connection", None)):
-            logger.error("Discord", "discord.test.missing", "找不到外部模組 scrapers/discord_books.py")
+            logger.error("FETCH", "discord.test.missing", "找不到外部模組 scrapers/discord_books.py")
             return jsonify({"ok": False, "error": "找不到外部模組 scrapers/discord_books.py"}), 404
-        logger.info("Discord", "discord.test.start", f"開始測試 Discord Bot 連線與 {len(cids) if isinstance(cids, list) else 1} 個頻道權限")
+        logger.info("FETCH", "discord.test.start", f"開始測試 Discord Bot 連線與 {len(cids) if isinstance(cids, list) else 1} 個頻道權限")
         res = dsc.module.test_connection(token, cids)
         if res.get("ok"):
-            logger.success("Discord", "discord.test.ok", f"Discord Bot 連線測試成功（Bot：{res.get('bot_user', '')}）", json.dumps(res.get("channels", []), ensure_ascii=False))
+            logger.success("FETCH", "discord.test.ok", f"Discord Bot 連線測試成功（Bot：{res.get('bot_user', '')}）", json.dumps(res.get("channels", []), ensure_ascii=False))
         else:
-            logger.error("Discord", "discord.test.fail", f"Discord Bot 連線測試失敗：{res.get('error', '')}")
+            logger.error("FETCH", "discord.test.fail", f"Discord Bot 連線測試失敗：{res.get('error', '')}")
         return jsonify(res), (200 if res.get("ok") else 400)
 
     @app.route("/api/discord/sync", methods=["POST"])
@@ -3832,9 +3874,9 @@ def create_app() -> Flask:
         scrapers = load_external_scrapers(cfg.get("enabled_scrapers"))
         dsc = next((s for s in scrapers if s.store_id == "discord_books" and s.module and not s.load_error), None)
         if not dsc:
-            logger.error("Discord", "discord.sync.missing", "找不到可用的 scrapers/discord_books.py 模組")
+            logger.error("FETCH", "discord.sync.missing", "找不到可用的 scrapers/discord_books.py 模組")
             return jsonify({"ok": False, "error": "找不到可用的 scrapers/discord_books.py 模組"}), 404
-        logger.info("Discord", "discord.sync.start", "開始單獨同步 Discord 博客來速報頻道")
+        logger.info("FETCH", "discord.sync.start", "開始單獨同步 Discord 博客來速報頻道")
         res = dsc.module.fetch_new_books(
             categories=cfg.get("categories") or ["輕小說", "漫畫"],
             limit_per_category=int(cfg.get("limit_per_category") or 60),
@@ -3843,7 +3885,7 @@ def create_app() -> Flask:
         books_raw = res.get("books") or [] if isinstance(res, dict) else (res or [])
         warn = res.get("warning") or "" if isinstance(res, dict) else ""
         if not books_raw and warn:
-            logger.warn("Discord", "discord.sync.empty", f"Discord 同步無資料：{warn}")
+            logger.warn("FETCH", "discord.sync.empty", f"Discord 同步無資料：{warn}")
             return jsonify({"ok": False, "error": warn}), 400
 
         new_items = [BookItem.from_raw(b, default_store="博客來", physical_publishers=phys_pubs) for b in books_raw]
@@ -3889,7 +3931,7 @@ def create_app() -> Flask:
         latest["fetched_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         storage.set_kv("latest_fetch", latest)
         logger.success(
-            "Discord",
+            "FETCH",
             "discord.sync.done",
             f"Discord 博客來同步完成：讀取 {len(new_items)} 筆，合併去重後共 {len(annotated)} 筆（{time.monotonic() - t0:.1f}s）",
             warn,
@@ -3979,13 +4021,13 @@ def create_app() -> Flask:
             if checked["conflicts"]:
                 c_titles = "、".join(c.get("title", "")[:24] for c in checked["conflicts"][:5])
                 logger.warn(
-                    "試算表",
+                    "BOOKS",
                     "books.preflight.conflicts",
                     f"寫入前即時防重複核對：送檢 {len(selected)} 本，發現 {len(checked['conflicts'])} 本重複衝突",
                     c_titles,
                 )
             else:
-                logger.info("試算表", "books.preflight.clean", f"寫入前即時防重複核對通過：送檢 {len(selected)} 本皆無重複")
+                logger.info("BOOKS", "books.preflight.clean", f"寫入前即時防重複核對通過：送檢 {len(selected)} 本皆無重複")
             return jsonify({
                 "ok": True,
                 "conflicts": checked["conflicts"],
@@ -3993,7 +4035,7 @@ def create_app() -> Flask:
                 "checked_at": datetime.now().strftime("%H:%M:%S"),
             })
         except GasClientError as exc:
-            logger.error("試算表", "books.preflight.error", f"寫入前即時核對試算表失敗：{exc}")
+            logger.error("BOOKS", "books.preflight.error", f"寫入前即時核對試算表失敗：{exc}")
             return jsonify({"ok": False, "error": f"即時核對試算表失敗：{exc}"}), 400
 
     @app.route("/api/books/submit", methods=["POST"])
@@ -4006,7 +4048,7 @@ def create_app() -> Flask:
         if not selected:
             return jsonify({"ok": False, "error": "尚未勾選任何書籍"}), 400
         logger.info(
-            "試算表",
+            "BOOKS",
             "books.submit.start",
             f"準備寫入 {len(selected)} 本書籍至試算表（分流：{target_sheet}｜強制含重複：{force_allow_duplicates}）",
         )
@@ -4055,7 +4097,7 @@ def create_app() -> Flask:
                     latest["books"] = [b.to_dict() for b in annotate_new_books(items, index)]
                     storage.set_kv("latest_fetch", latest)
                 logger.success(
-                    "試算表",
+                    "BOOKS",
                     "books.submit.local",
                     f"⚡ 本機秒寫入待購書單：新增 {res['added']} 本（實體 {res['physical_added']}／電子書 {res['ebook_added']}），略過重複 {res['skipped']} 本（排隊同步雲端）",
                 )
@@ -4076,13 +4118,13 @@ def create_app() -> Flask:
                 latest["books"] = [b.to_dict() for b in annotate_new_books(items, index)]
                 storage.set_kv("latest_fetch", latest)
             logger.success(
-                "試算表",
+                "BOOKS",
                 "books.submit.done",
                 f"寫入試算表完成：新增 {res.get('added', 0)} 本（實體 {res.get('physical_added', 0)}／電子書 {res.get('ebook_added', 0)}），略過重複 {res.get('skipped', 0)} 本",
             )
             return jsonify({"ok": True, "result": res})
         except GasClientError as exc:
-            logger.error("試算表", "books.submit.error", f"寫入試算表失敗：{exc}")
+            logger.error("BOOKS", "books.submit.error", f"寫入試算表失敗：{exc}")
             return jsonify({"ok": False, "error": str(exc)}), 400
 
     @app.route("/api/books/dismiss", methods=["POST"])
@@ -4329,7 +4371,7 @@ def create_app() -> Flask:
                         },
                     )
                 logger.success(
-                    "條碼槍",
+                    "BARCODE",
                     "sheet.revert_purchased.local",
                     f"⚡ 本機秒退回待購：《{title or book_key}》→「{dest_name}」（排隊同步雲端）",
                 )
@@ -4398,13 +4440,13 @@ def create_app() -> Flask:
                     },
                 )
             logger.success(
-                "條碼槍",
+                "BARCODE",
                 "sheet.revert_purchased",
                 f"已將《{title or book_key}》從「已購買清單(新)」退回「{dest_name or '待購買清單'}」",
             )
             return jsonify({"ok": True, "result": res, "destination": dest_name or "待購買清單"})
         except GasClientError as exc:
-            logger.error("條碼槍", "sheet.revert_fail", f"退回待購失敗：{exc}")
+            logger.error("BARCODE", "sheet.revert_fail", f"退回待購失敗：{exc}")
             return jsonify({"ok": False, "error": str(exc)}), 400
 
     @app.route("/api/sheet/delete_book", methods=["POST"])
@@ -4486,7 +4528,7 @@ def create_app() -> Flask:
                 "orig_note": orig_note,
                 "rollback_row": deleted_row_snap,
             })
-            logger.warn("試算表", "sheet.delete_book.local", f"⚡ 本機秒移除單筆（{sheet_label}）：《{title or book_key}》（排隊同步雲端，可透過還原中心救回）")
+            logger.warn("BOOKS", "sheet.delete_book.local", f"⚡ 本機秒移除單筆（{sheet_label}）：《{title or book_key}》（排隊同步雲端，可透過還原中心救回）")
             return jsonify({
                 "ok": True,
                 "local_first": True,
@@ -4532,11 +4574,11 @@ def create_app() -> Flask:
             _schedule_bg_sheet_refresh()
 
             sheet_label = res.get("sheet") or sheet_type
-            logger.warn("試算表", "sheet.delete_book", f"已從「{sheet_label}」精準移除單筆：《{title or book_key}》（可透過還原中心救回）")
+            logger.warn("BOOKS", "sheet.delete_book", f"已從「{sheet_label}」精準移除單筆：《{title or book_key}》（可透過還原中心救回）")
             return jsonify({"ok": True, "result": res, "sheet": sheet_label, "undo_id": undo_id})
         except GasClientError as exc:
             reconcile = _reconcile_after_write_error(get_gas(), pre_rev, f"刪除《{title or book_key}》")
-            logger.error("試算表", "sheet.delete_fail", f"移除書籍失敗：{exc}", reconcile.get("message", ""))
+            logger.error("BOOKS", "sheet.delete_fail", f"移除書籍失敗：{exc}", reconcile.get("message", ""))
             return jsonify({"ok": False, "error": str(exc), "reconcile": reconcile}), 400
 
     def _refresh_cover_after_book_update(
@@ -4620,7 +4662,7 @@ def create_app() -> Flask:
                     custom_keys.append(new_ckey)
                     storage.set_kv("custom_cover_keys", custom_keys)
                 _commit_cover_meta(resolved_img)
-                logger.success("封面", "cover.refresh.on_edit_url", f"🖼️ 偵測到更新商品連結，已自動刷新《{new_title or new_ckey}》封面")
+                logger.success("MEDIA", "cover.refresh.on_edit_url", f"🖼️ 偵測到更新商品連結，已自動刷新《{new_title or new_ckey}》封面")
                 return {"refreshed": True, "local_cover_url": local_url, "source": "product_url"}
 
         # 2. 僅修改 ISBN（且舊鍵已有手動替換／鎖定封面）：安全遷移至新 ISBN 鍵避免封面脫鉤
@@ -4652,7 +4694,7 @@ def create_app() -> Flask:
                 )
                 if local_url:
                     _commit_cover_meta(resolved_img)
-                    logger.success("封面", "cover.refresh.on_edit_isbn_url", f"🖼️ 更新 ISBN 後已依商品連結刷新《{new_title or new_ckey}》封面")
+                    logger.success("MEDIA", "cover.refresh.on_edit_isbn_url", f"🖼️ 更新 ISBN 後已依商品連結刷新《{new_title or new_ckey}》封面")
                     return {"refreshed": True, "local_cover_url": local_url, "source": "product_url"}
             try:
                 cfg_cur = load_config()
@@ -4674,7 +4716,7 @@ def create_app() -> Flask:
                     )
                     if local_url:
                         _commit_cover_meta(resolved_img or im)
-                        logger.success("封面", "cover.refresh.on_edit_isbn", f"🖼️ 偵測到更新 ISBN（{n_new_isbn}），已自動抓回《{new_title or new_ckey}》新封面")
+                        logger.success("MEDIA", "cover.refresh.on_edit_isbn", f"🖼️ 偵測到更新 ISBN（{n_new_isbn}），已自動抓回《{new_title or new_ckey}》新封面")
                         return {"refreshed": True, "local_cover_url": local_url, "source": "isbn_lookup"}
                 for c in cands[:2]:
                     cu = str(c.get("url") or "").strip()
@@ -4692,7 +4734,7 @@ def create_app() -> Flask:
                     )
                     if local_url:
                         _commit_cover_meta(resolved_img)
-                        logger.success("封面", "cover.refresh.on_edit_isbn_page", f"🖼️ 偵測到更新 ISBN（{n_new_isbn}），已由書店詳情頁刷新《{new_title or new_ckey}》封面")
+                        logger.success("MEDIA", "cover.refresh.on_edit_isbn_page", f"🖼️ 偵測到更新 ISBN（{n_new_isbn}），已由書店詳情頁刷新《{new_title or new_ckey}》封面")
                         return {"refreshed": True, "local_cover_url": local_url, "source": "isbn_lookup"}
             except Exception:
                 pass
@@ -4948,7 +4990,7 @@ def create_app() -> Flask:
                 new_url=new_url_val,
             )
             _schedule_bg_sheet_refresh()
-            logger.success("試算表", "sheet.update_book", f"已更新書籍資料：《{new_title_val or book_key}》")
+            logger.success("BOOKS", "sheet.update_book", f"已更新書籍資料：《{new_title_val or book_key}》")
             return jsonify({
                 "ok": True,
                 "result": res,
@@ -4958,7 +5000,7 @@ def create_app() -> Flask:
             })
         except GasClientError as exc:
             reconcile = _reconcile_after_write_error(get_gas(), pre_rev, f"編輯《{orig_title or book_key}》")
-            logger.error("試算表", "sheet.update_fail", f"更新書籍失敗：{exc}", reconcile.get("message", ""))
+            logger.error("BOOKS", "sheet.update_fail", f"更新書籍失敗：{exc}", reconcile.get("message", ""))
             return jsonify({"ok": False, "error": str(exc), "reconcile": reconcile}), 400
 
     @app.route("/api/sheet/lend_book", methods=["POST"])
@@ -5028,7 +5070,7 @@ def create_app() -> Flask:
                 "updates": upd_payload,
             })
             action_desc = f"借出給「{borrower}」（{lend_date}）" if borrower else "已標記歸還"
-            logger.success("試算表", "sheet.lend_book", f"⚡ 借閱紀錄即時更新：《{title or book_key}》{action_desc}")
+            logger.success("BOOKS", "sheet.lend_book", f"⚡ 借閱紀錄即時更新：《{title or book_key}》{action_desc}")
             return jsonify({"ok": True, "local_first": True, "op_id": op["op_id"], "loan_status": loan_col_val, "note": matched_row.get("備註", ""), "borrower": borrower, "lend_date": lend_date, "sync_status": sync_engine.get_status()})
 
         try:
@@ -5068,11 +5110,11 @@ def create_app() -> Flask:
             )
             _schedule_bg_sheet_refresh()
             action_desc = f"借出給「{borrower}」（{lend_date}）" if borrower else "已標記歸還"
-            logger.success("試算表", "sheet.lend_book", f"借閱紀錄更新：《{title or book_key}》{action_desc}")
+            logger.success("BOOKS", "sheet.lend_book", f"借閱紀錄更新：《{title or book_key}》{action_desc}")
             return jsonify({"ok": True, "loan_status": loan_col_val, "note": new_note, "borrower": borrower, "lend_date": lend_date})
         except GasClientError as exc:
             reconcile = _reconcile_after_write_error(get_gas(), pre_rev, f"更新借閱《{title or book_key}》")
-            logger.error("試算表", "sheet.lend_fail", f"更新借閱紀錄失敗：{exc}", reconcile.get("message", ""))
+            logger.error("BOOKS", "sheet.lend_fail", f"更新借閱紀錄失敗：{exc}", reconcile.get("message", ""))
             return jsonify({"ok": False, "error": str(exc), "reconcile": reconcile}), 400
 
     @app.route("/api/sheet/move_wishlist", methods=["POST"])
@@ -5140,12 +5182,12 @@ def create_app() -> Flask:
                     saved_cfg = save_config({"series_target_overrides": ov_map})
                     saved_overrides = saved_cfg.get("series_target_overrides") or {}
                     logger.info(
-                        "分流規則",
+                        "RULES",
                         "rules.series_target.set",
                         f"已同步釘選系列《{series_val}》後續一律改走「{'實體待購' if to_sheet == 'physical' else '電子書待購'}」",
                     )
             dest_label = "電子書待購買清單" if to_sheet == "ebook" else "待購買清單"
-            logger.success("試算表", "sheet.move_wishlist.local", f"⚡ 本機秒搬移《{title or book_key}》至「{dest_label}」（排隊同步雲端）")
+            logger.success("BOOKS", "sheet.move_wishlist.local", f"⚡ 本機秒搬移《{title or book_key}》至「{dest_label}」（排隊同步雲端）")
             resp_payload = {
                 "ok": True,
                 "local_first": True,
@@ -5211,20 +5253,20 @@ def create_app() -> Flask:
                     saved_cfg = save_config({"series_target_overrides": ov_map})
                     saved_overrides = saved_cfg.get("series_target_overrides") or {}
                     logger.info(
-                        "分流規則",
+                        "RULES",
                         "rules.series_target.set",
                         f"已同步釘選系列《{series_val}》後續一律改走「{'實體待購' if to_sheet == 'physical' else '電子書待購'}」",
                     )
             _schedule_bg_sheet_refresh()
             dest_label = res.get("destination") or ("電子書待購買清單" if to_sheet == "ebook" else "待購買清單")
-            logger.success("試算表", "sheet.move_wishlist", f"已將《{title or book_key}》移至「{dest_label}」")
+            logger.success("BOOKS", "sheet.move_wishlist", f"已將《{title or book_key}》移至「{dest_label}」")
             resp_payload = {"ok": True, "result": res, "destination": dest_label}
             if saved_overrides is not None:
                 resp_payload["series_target_overrides"] = saved_overrides
             return jsonify(resp_payload)
         except GasClientError as exc:
             reconcile = _reconcile_after_write_error(get_gas(), pre_rev, f"搬移《{title or book_key}》")
-            logger.error("試算表", "sheet.move_wishlist_fail", f"待購分頁搬移失敗：{exc}", reconcile.get("message", ""))
+            logger.error("BOOKS", "sheet.move_wishlist_fail", f"待購分頁搬移失敗：{exc}", reconcile.get("message", ""))
             return jsonify({"ok": False, "error": str(exc), "reconcile": reconcile}), 400
 
     @app.route("/api/sheet/batch_update_books", methods=["POST"])
@@ -5439,7 +5481,7 @@ def create_app() -> Flask:
                 "items": gas_items,
                 "orig_title": f"批次修改 {len(gas_items)} 本",
             })
-            logger.success("試算表", "sheet.batch_update.local", f"⚡ 本機秒批次更新 {len(gas_items)} 本書籍屬性（排隊同步雲端）")
+            logger.success("BOOKS", "sheet.batch_update.local", f"⚡ 本機秒批次更新 {len(gas_items)} 本書籍屬性（排隊同步雲端）")
             return jsonify({
                 "ok": True,
                 "local_first": True,
@@ -5464,11 +5506,11 @@ def create_app() -> Flask:
                     revert_updates=revert_updates,
                 )
             _schedule_bg_sheet_refresh()
-            logger.success("試算表", "sheet.batch_update", f"批次更新完成：{res.get('updated', len(gas_items))} 本書籍")
+            logger.success("BOOKS", "sheet.batch_update", f"批次更新完成：{res.get('updated', len(gas_items))} 本書籍")
             return jsonify({"ok": True, "result": res, "updated": res.get("updated", len(gas_items)), **updated_cfg_ov})
         except GasClientError as exc:
             reconcile = _reconcile_after_write_error(get_gas(), pre_rev, f"批次更新 {len(gas_items)} 本書籍")
-            logger.error("試算表", "sheet.batch_update_fail", f"批次更新失敗：{exc}", reconcile.get("message", ""))
+            logger.error("BOOKS", "sheet.batch_update_fail", f"批次更新失敗：{exc}", reconcile.get("message", ""))
             return jsonify({"ok": False, "error": str(exc), "reconcile": reconcile}), 400
 
     @app.route("/api/sheet/batch_move_wishlist", methods=["POST"])
@@ -5529,7 +5571,7 @@ def create_app() -> Flask:
                         ov_map[sn] = to_sheet
                 saved_overrides = save_config({"series_target_overrides": ov_map}).get("series_target_overrides")
             dest_label = "電子書待購買清單" if to_sheet == "ebook" else "待購買清單"
-            logger.success("試算表", "sheet.batch_move_wishlist.local", f"⚡ 本機秒批次搬移 {moved_cnt or len(items)} 本至「{dest_label}」（排隊同步雲端）")
+            logger.success("BOOKS", "sheet.batch_move_wishlist.local", f"⚡ 本機秒批次搬移 {moved_cnt or len(items)} 本至「{dest_label}」（排隊同步雲端）")
             out_p = {
                 "ok": True,
                 "local_first": True,
@@ -5579,14 +5621,14 @@ def create_app() -> Flask:
                 saved_overrides = save_config({"series_target_overrides": ov_map}).get("series_target_overrides")
             _schedule_bg_sheet_refresh()
             dest_label = res.get("destination") or ("電子書待購買清單" if to_sheet == "ebook" else "待購買清單")
-            logger.success("試算表", "sheet.batch_move_wishlist", f"已批次搬移 {res.get('moved', len(items))} 本至「{dest_label}」")
+            logger.success("BOOKS", "sheet.batch_move_wishlist", f"已批次搬移 {res.get('moved', len(items))} 本至「{dest_label}」")
             out_p = {"ok": True, "result": res, "moved": res.get("moved", len(items)), "destination": dest_label}
             if saved_overrides is not None:
                 out_p["series_target_overrides"] = saved_overrides
             return jsonify(out_p)
         except GasClientError as exc:
             reconcile = _reconcile_after_write_error(get_gas(), pre_rev, f"批次搬移 {len(items)} 本待購書籍")
-            logger.error("試算表", "sheet.batch_move_fail", f"批次搬移失敗：{exc}", reconcile.get("message", ""))
+            logger.error("BOOKS", "sheet.batch_move_fail", f"批次搬移失敗：{exc}", reconcile.get("message", ""))
             return jsonify({"ok": False, "error": str(exc), "reconcile": reconcile}), 400
 
     @app.route("/api/sheet/init", methods=["POST"])
@@ -6082,7 +6124,7 @@ def create_app() -> Flask:
                     "book_keys": list(key_set),
                     "orig_title": moved_books[0].get("title", ""),
                 })
-                logger.success("試算表", "sheet.transfer.local", f"⚡ 本機秒轉移 {len(moved_books)} 本已購書籍至「已購買清單(新)」（排隊同步雲端）")
+                logger.success("BOOKS", "sheet.transfer.local", f"⚡ 本機秒轉移 {len(moved_books)} 本已購書籍至「已購買清單(新)」（排隊同步雲端）")
                 return jsonify({
                     "ok": True,
                     "local_first": True,
@@ -6095,10 +6137,10 @@ def create_app() -> Flask:
             res = gas.transfer_purchased(book_keys, source_sheet=source_sheet)
             state = gas.get_state()
             storage.set_kv("sheet_state", state)
-            logger.success("試算表", "sheet.transfer.done", f"已將 {res.get('transferred', 0)} 本已購書籍轉移至「已購買清單(新)」（來源：{source_sheet}）")
+            logger.success("BOOKS", "sheet.transfer.done", f"已將 {res.get('transferred', 0)} 本已購書籍轉移至「已購買清單(新)」（來源：{source_sheet}）")
             return jsonify({"ok": True, "result": res})
         except GasClientError as exc:
-            logger.error("試算表", "sheet.transfer.error", f"轉移已購買書籍失敗：{exc}")
+            logger.error("BOOKS", "sheet.transfer.error", f"轉移已購買書籍失敗：{exc}")
             return jsonify({"ok": False, "error": str(exc)}), 400
 
     @app.route("/api/sheet/sync_tracked", methods=["POST"])
@@ -6137,10 +6179,10 @@ def create_app() -> Flask:
             ]
             storage.set_kv("sheet_state", state)
             res = gas.sync_tracked_series(index["tracked_list"])
-            logger.success("試算表", "tracked.sync.done", f"已重新彙整並同步 {len(index['tracked_list'])} 個追蹤系列至試算表")
+            logger.success("BOOKS", "tracked.sync.done", f"已重新彙整並同步 {len(index['tracked_list'])} 個追蹤系列至試算表")
             return jsonify({"ok": True, "result": res, "tracked_list": index["tracked_list"]})
         except GasClientError as exc:
-            logger.error("試算表", "tracked.sync.error", f"同步追蹤系列失敗：{exc}")
+            logger.error("BOOKS", "tracked.sync.error", f"同步追蹤系列失敗：{exc}")
             return jsonify({"ok": False, "error": str(exc)}), 400
 
     @app.route("/api/sheet/tracked/update", methods=["POST"])
@@ -6221,7 +6263,7 @@ def create_app() -> Flask:
             return jsonify({"ok": False, "error": "匯入內容不是有效的 JSON 設定物件"}), 400
         clean = {k: v for k, v in data.items() if k != "schema"}
         saved = save_config(clean)
-        logger.success("設定", "config.import", f"已匯入設定檔（共 {len(clean)} 項欄位）")
+        logger.success("SYSTEM", "config.import", f"已匯入設定檔（共 {len(clean)} 項欄位）")
         return jsonify({"ok": True, "config": saved, "imported_keys": len(clean)})
 
     @app.route("/api/config/cloud_backup", methods=["POST"])
@@ -6230,10 +6272,10 @@ def create_app() -> Flask:
         try:
             snap = export_portable_rules(load_config())
             res = get_gas().save_settings_backup(snap)
-            logger.success("設定", "config.cloud_backup", f"已將個人規則備份至試算表隱藏分頁（{res.get('updated_at', '')}）")
+            logger.success("SYSTEM", "config.cloud_backup", f"已將個人規則備份至試算表隱藏分頁（{res.get('updated_at', '')}）")
             return jsonify({"ok": True, "result": res})
         except GasClientError as exc:
-            logger.error("設定", "config.cloud_backup_fail", f"雲端備份規則失敗：{exc}")
+            logger.error("SYSTEM", "config.cloud_backup_fail", f"雲端備份規則失敗：{exc}")
             return jsonify({"ok": False, "error": str(exc)}), 400
 
     @app.route("/api/config/cloud_restore", methods=["POST"])
@@ -6245,10 +6287,10 @@ def create_app() -> Flask:
                 return jsonify({"ok": False, "error": "試算表內尚未找到規則備份紀錄，請先按「雲端備份規則」"}), 404
             snap = {k: v for k, v in res["snapshot"].items() if k != "schema"}
             saved = save_config(snap)
-            logger.success("設定", "config.cloud_restore", f"已從試算表還原個人規則（備份時間：{res.get('updated_at', '')}）")
+            logger.success("SYSTEM", "config.cloud_restore", f"已從試算表還原個人規則（備份時間：{res.get('updated_at', '')}）")
             return jsonify({"ok": True, "config": saved, "updated_at": res.get("updated_at", ""), "version": res.get("version", "")})
         except GasClientError as exc:
-            logger.error("設定", "config.cloud_restore_fail", f"雲端還原規則失敗：{exc}")
+            logger.error("SYSTEM", "config.cloud_restore_fail", f"雲端還原規則失敗：{exc}")
             return jsonify({"ok": False, "error": str(exc)}), 400
 
     @app.route("/api/config", methods=["POST"])
@@ -6263,7 +6305,7 @@ def create_app() -> Flask:
         changed_keys = [k for k in data.keys() if k not in ("discord_bot_token", "gas_token", "google_books_api_key", "google_cse_api_key", "google_cse_cx")]
         if any(k in data for k in ("discord_bot_token", "gas_token", "google_books_api_key", "google_cse_api_key", "google_cse_cx")):
             changed_keys.append("金鑰欄位(已遮罩)")
-        logger.success("設定", "config.save", f"已儲存系統設定（更新項目：{', '.join(changed_keys) or '全部'}）")
+        logger.success("SYSTEM", "config.save", f"已儲存系統設定（更新項目：{', '.join(changed_keys) or '全部'}）")
         return jsonify({"ok": True, "config": saved})
 
     @app.route("/api/config/test_gas", methods=["POST"])
@@ -6277,10 +6319,10 @@ def create_app() -> Flask:
             ping_ver = str((res or {}).get("version") or "").strip()
             if ping_ver:
                 sync_engine.set_cloud_gas_version(ping_ver, auto_flush_if_pending=True)
-            logger.success("試算表", "gas.ping.ok", f"Google 試算表連線成功：{res.get('spreadsheet_name', '')}（GAS v{res.get('version', '?')}）")
+            logger.success("BOOKS", "gas.ping.ok", f"Google 試算表連線成功：{res.get('spreadsheet_name', '')}（GAS v{res.get('version', '?')}）")
             return jsonify({"ok": True, "info": res, "sync_status": sync_engine.get_status()})
         except GasClientError as exc:
-            logger.error("試算表", "gas.ping.fail", f"Google 試算表連線失敗：{exc}")
+            logger.error("BOOKS", "gas.ping.fail", f"Google 試算表連線失敗：{exc}")
             return jsonify({"ok": False, "error": str(exc)}), 400
 
     @app.route("/api/scheduler/status", methods=["GET"])
@@ -6347,7 +6389,7 @@ def create_app() -> Flask:
                     clean_g.append(gs)
             sec["genres"] = clean_g
             saved = save_config({section: sec})
-            logger.success("設定", "rules.blacklist.set_genres", f"已更新黑名單官方分類排除：{', '.join(clean_g) or '（無）'}")
+            logger.success("SYSTEM", "rules.blacklist.set_genres", f"已更新黑名單官方分類排除：{', '.join(clean_g) or '（無）'}")
             return jsonify({"ok": True, section: saved.get(section)})
 
         field = str(data.get("field") or "series").lower()
@@ -6367,7 +6409,7 @@ def create_app() -> Flask:
         saved = save_config({section: sec})
         label = "特別關注" if section == "vip_watch" else "黑名單"
         op_label = "移除" if action == "remove" else "新增"
-        logger.success("設定", f"rules.{section}.{action}", f"{label}{op_label}（{field}）：{value}")
+        logger.success("SYSTEM", f"rules.{section}.{action}", f"{label}{op_label}（{field}）：{value}")
         return jsonify({"ok": True, section: saved.get(section)})
 
     @app.route("/api/rules/vip", methods=["POST"])
@@ -6390,7 +6432,7 @@ def create_app() -> Flask:
             enabled = bool(data.get("enabled", True))
             saved = save_config({"auto_inherit_series_target": enabled})
             logger.info(
-                "分流規則",
+                "RULES",
                 "rules.series_target.inherit",
                 f"已{'啟用' if enabled else '停用'}「自動繼承既有書單習慣」分流規則（第 2 順位）",
             )
@@ -6414,7 +6456,7 @@ def create_app() -> Flask:
                     ov_map.pop(k, None)
                     removed_keys.append(k)
             saved = save_config({"series_target_overrides": ov_map})
-            logger.info("分流規則", "rules.series_target.remove", f"已取消系列《{norm_series}》的專屬分流釘選（恢復自動規則）")
+            logger.info("RULES", "rules.series_target.remove", f"已取消系列《{norm_series}》的專屬分流釘選（恢復自動規則）")
             return jsonify({
                 "ok": True,
                 "series": norm_series,
@@ -6433,7 +6475,7 @@ def create_app() -> Flask:
         ov_map[norm_series] = target
         saved = save_config({"series_target_overrides": ov_map})
         tgt_label = "📦 實體待購" if target == "physical" else "📱 電子書待購"
-        logger.success("分流規則", "rules.series_target.set", f"已釘選系列《{norm_series}》後續一律歸類為「{tgt_label}」")
+        logger.success("RULES", "rules.series_target.set", f"已釘選系列《{norm_series}》後續一律歸類為「{tgt_label}」")
         return jsonify({
             "ok": True,
             "series": norm_series,
@@ -6478,7 +6520,7 @@ def create_app() -> Flask:
         bs_saved = saved.get("barcode_scanner") or {}
         mode_labels = {"confirm": "🟡 手動確認模式", "auto": "🟢 自動入庫模式", "test": "🧪 測試／純查詢模式"}
         if "scan_mode" in patch:
-            logger.info("條碼槍", "barcode.mode_change", f"條碼掃描模式已切換為：{mode_labels.get(patch['scan_mode'], patch['scan_mode'])}（已寫入 config.json）")
+            logger.info("BARCODE", "barcode.mode_change", f"條碼掃描模式已切換為：{mode_labels.get(patch['scan_mode'], patch['scan_mode'])}（已寫入 config.json）")
         return jsonify({"ok": True, "barcode_scanner": bs_saved})
 
     @app.route("/api/ui_prefs", methods=["POST"])
@@ -6520,7 +6562,7 @@ def create_app() -> Flask:
         per_src = res.get("per_source_counts") or {}
         summary_str = "｜".join(f"{k}:{v}" for k, v in per_src.items() if v > 0) or "0 筆"
         logger.info(
-            "條碼槍",
+            "BARCODE",
             "barcode.lookup_keyword",
             f"多書店範本搜尋「{keyword}」（原條碼 {isbn or '無'}）：共 {len(cands)} 筆（{summary_str}）",
         )
@@ -6605,7 +6647,7 @@ def create_app() -> Flask:
                                 "message": "⚡ 已秒速轉移至「已購買清單(新)」並排隊同步雲端（若為誤刷可按右側「↩️ 誤刷復原」一鍵退回）",
                             },
                         )
-                    logger.success("條碼槍", "barcode.confirm_transfer.local", f"⚡ 手動確認秒轉移至已購買：{data.get('title', bk)}（排隊同步雲端）")
+                    logger.success("BARCODE", "barcode.confirm_transfer.local", f"⚡ 手動確認秒轉移至已購買：{data.get('title', bk)}（排隊同步雲端）")
                     return jsonify({
                         "ok": True,
                         "local_first": True,
@@ -6654,7 +6696,7 @@ def create_app() -> Flask:
                             "message": "已確認轉移至「已購買清單(新)」（若為誤刷可按右側「↩️ 誤刷復原」一鍵退回）",
                         },
                     )
-                logger.success("條碼槍", "barcode.confirm_transfer", f"手動確認轉移至已購買：{data.get('title', bk)}")
+                logger.success("BARCODE", "barcode.confirm_transfer", f"手動確認轉移至已購買：{data.get('title', bk)}")
                 return jsonify({"ok": True, "result": res, "destination": "已購買清單(新)"})
 
             book = data.get("book") or {}
@@ -6782,7 +6824,7 @@ def create_app() -> Flask:
                 })
                 storage.set_kv("sheet_state", state)
                 _schedule_bg_sheet_refresh()
-                logger.success("條碼槍", "barcode.commit_wishlist", f"核對後加入「{dest_label}」：《{item.title}》（ISBN {item.isbn}）")
+                logger.success("BARCODE", "barcode.commit_wishlist", f"核對後加入「{dest_label}」：《{item.title}》（ISBN {item.isbn}）")
                 return jsonify({"ok": True, "result": res, "book": payload, "destination": dest_label})
 
             # new_purchased 或 new_purchased_ebook -> 寫入「已購買清單(新)」
@@ -6854,10 +6896,10 @@ def create_app() -> Flask:
             _local_merge_purchased_rows(state, [payload], today_str)
             storage.set_kv("sheet_state", state)
             _schedule_bg_sheet_refresh()
-            logger.success("條碼槍", "barcode.commit_new", f"核對後錄入「{kind_label}」：《{item.title}》（ISBN {item.isbn}）")
+            logger.success("BARCODE", "barcode.commit_new", f"核對後錄入「{kind_label}」：《{item.title}》（ISBN {item.isbn}）")
             return jsonify({"ok": True, "result": res, "book": payload, "destination": kind_label})
         except GasClientError as exc:
-            logger.error("條碼槍", "barcode.commit_fail", f"條碼入庫寫入試算表失敗：{exc}")
+            logger.error("BARCODE", "barcode.commit_fail", f"條碼入庫寫入試算表失敗：{exc}")
             return jsonify({"ok": False, "error": str(exc)}), 400
 
     @app.route("/api/barcode/clear", methods=["POST"])
@@ -6887,8 +6929,8 @@ def create_app() -> Flask:
                     storage.set_kv("legacy_data", legacy_now)
                     fetched_counts = {k: len(v or []) for k, v in ex_map.items()}
             except GasClientError as exc:
-                logger.warn("設定", "rules.extra_sheets.fetch_warn", f"動態讀取額外分頁失敗（請確認 GAS 已升級至 v3.0.0）：{exc}")
-        logger.success("設定", "rules.extra_sheets.save", f"已更新額外試算表分頁歸類（啟用 {len(need_names)} 個分頁）")
+                logger.warn("SYSTEM", "rules.extra_sheets.fetch_warn", f"動態讀取額外分頁失敗（請確認 GAS 已升級至 v3.0.0）：{exc}")
+        logger.success("SYSTEM", "rules.extra_sheets.save", f"已更新額外試算表分頁歸類（啟用 {len(need_names)} 個分頁）")
         return jsonify({"ok": True, "extra_sheet_roles": clean_roles, "fetched_counts": fetched_counts})
 
     @app.route("/api/rules/series_status", methods=["POST"])
@@ -6909,7 +6951,7 @@ def create_app() -> Flask:
             st_map[raw_series] = status
         saved = save_config({"series_statuses": st_map})
         lbl = {"ongoing": "🟢 追更中", "completed": "🏆 已完結", "paused": "⏸️ 暫緩補坑", "dropped": "🚫 已棄坑"}[status]
-        logger.info("追蹤系列", "rules.series_status", f"已將《{raw_series}》狀態設為「{lbl}」")
+        logger.info("BOOKS", "rules.series_status", f"已將《{raw_series}》狀態設為「{lbl}」")
         return jsonify({"ok": True, "series_statuses": saved.get("series_statuses") or {}})
 
     @app.route("/api/rules/ignored_similar_pair", methods=["POST"])
@@ -6922,7 +6964,7 @@ def create_app() -> Flask:
 
         if action == "clear":
             saved = save_config({"ignored_similar_pairs": []})
-            logger.info("追蹤系列", "rules.ignored_similar.clear", "已還原全部「非同系列」排除紀錄")
+            logger.info("BOOKS", "rules.ignored_similar.clear", "已還原全部「非同系列」排除紀錄")
             return jsonify({"ok": True, "ignored_similar_pairs": saved.get("ignored_similar_pairs") or []})
 
         sa = str(data.get("series_a") or "").strip()
@@ -6939,13 +6981,13 @@ def create_app() -> Flask:
         if action == "remove":
             kept = [p for p in cur_pairs if not (isinstance(p, list) and len(p) == 2 and _sig(str(p[0]), str(p[1])) == target_sig)]
             saved = save_config({"ignored_similar_pairs": kept})
-            logger.info("追蹤系列", "rules.ignored_similar.remove", f"已回溯還原非同系列排除：《{sa}》 ≠ 《{sb}》")
+            logger.info("BOOKS", "rules.ignored_similar.remove", f"已回溯還原非同系列排除：《{sa}》 ≠ 《{sb}》")
             return jsonify({"ok": True, "ignored_similar_pairs": saved.get("ignored_similar_pairs") or []})
 
         if not any(isinstance(p, list) and len(p) == 2 and _sig(str(p[0]), str(p[1])) == target_sig for p in cur_pairs):
             cur_pairs.append([sa, sb])
         saved = save_config({"ignored_similar_pairs": cur_pairs})
-        logger.info("追蹤系列", "rules.ignored_similar.add", f"已排除非同系列配對（不再顯示）：《{sa}》 ≠ 《{sb}》")
+        logger.info("BOOKS", "rules.ignored_similar.add", f"已排除非同系列配對（不再顯示）：《{sa}》 ≠ 《{sb}》")
         return jsonify({"ok": True, "ignored_similar_pairs": saved.get("ignored_similar_pairs") or []})
 
     @app.route("/api/rules/reviewed_series", methods=["POST"])
@@ -6958,7 +7000,7 @@ def create_app() -> Flask:
 
         if action == "clear":
             saved = save_config({"reviewed_series": []})
-            logger.info("追蹤系列", "rules.reviewed_series.clear", "已清空全部「已巡視」追蹤系列標記")
+            logger.info("BOOKS", "rules.reviewed_series.clear", "已清空全部「已巡視」追蹤系列標記")
             state_now = storage.get_kv("sheet_state", {}) or {}
             idx = _build_index_for_cfg(saved, state_now, storage.get_kv("legacy_data"))
             return jsonify({"ok": True, "reviewed_series": [], "tracked_summary": idx["tracked_list"]})
@@ -6977,7 +7019,7 @@ def create_app() -> Flask:
         saved = save_config({"reviewed_series": cur_list})
         state_now = storage.get_kv("sheet_state", {}) or {}
         idx = _build_index_for_cfg(saved, state_now, storage.get_kv("legacy_data"))
-        logger.info("追蹤系列", "rules.reviewed_series", f"{'已標記已巡視' if is_now else '已取消已巡視標記'}：《{series}》")
+        logger.info("BOOKS", "rules.reviewed_series", f"{'已標記已巡視' if is_now else '已取消已巡視標記'}：《{series}》")
         return jsonify({
             "ok": True,
             "series": series,
@@ -7033,7 +7075,7 @@ def create_app() -> Flask:
         cur = list(cfg.get("normalized_ignored_groups") or [])
         if action == "clear":
             saved = save_config({"normalized_ignored_groups": []})
-            logger.info("試算表", "normalize.ignore.clear", "已清空書名一致化整理精靈的所有已排除群組")
+            logger.info("BOOKS", "normalize.ignore.clear", "已清空書名一致化整理精靈的所有已排除群組")
             return jsonify({"ok": True, "ignored_groups": saved.get("normalized_ignored_groups") or []})
 
         raw_groups = data.get("groups")
@@ -7060,7 +7102,7 @@ def create_app() -> Flask:
             if not added_labels:
                 return jsonify({"ok": False, "error": "缺少有效群組識別鍵 key"}), 400
             saved = save_config({"normalized_ignored_groups": nxt})
-            logger.success("試算表", "normalize.ignore.batch_add", f"已批次標記 {len(added_labels)} 組群組為已整理完成（{', '.join(added_labels[:4])}）")
+            logger.success("BOOKS", "normalize.ignore.batch_add", f"已批次標記 {len(added_labels)} 組群組為已整理完成（{', '.join(added_labels[:4])}）")
             return jsonify({"ok": True, "added_count": len(added_labels), "ignored_groups": saved.get("normalized_ignored_groups") or []})
 
         key = str(data.get("key") or "").strip().lower()
@@ -7072,7 +7114,7 @@ def create_app() -> Flask:
         if action == "remove":
             nxt = [x for x in cur if str(x.get("key") or "").lower() != key]
             saved = save_config({"normalized_ignored_groups": nxt})
-            logger.info("試算表", "normalize.ignore.remove", f"已將整理群組「{label}」還原回待整理清單")
+            logger.info("BOOKS", "normalize.ignore.remove", f"已將整理群組「{label}」還原回待整理清單")
             return jsonify({"ok": True, "ignored_groups": saved.get("normalized_ignored_groups") or []})
         nxt = [x for x in cur if str(x.get("key") or "").lower() != key]
         nxt.insert(0, {
@@ -7083,7 +7125,7 @@ def create_app() -> Flask:
             "ignored_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
         })
         saved = save_config({"normalized_ignored_groups": nxt})
-        logger.success("試算表", "normalize.ignore.add", f"已標記群組「{label}」為書名一致化已整理完成（日後不再重複顯示）")
+        logger.success("BOOKS", "normalize.ignore.add", f"已標記群組「{label}」為書名一致化已整理完成（日後不再重複顯示）")
         return jsonify({"ok": True, "ignored_groups": saved.get("normalized_ignored_groups") or []})
 
     @app.route("/api/sheet/normalize_books", methods=["POST"])
@@ -7451,6 +7493,8 @@ def create_app() -> Flask:
                         "items": lf_patch_items,
                         "orig_title": f"書名一致化 {len(lf_patch_items)} 本",
                     })
+                if get_gas().is_configured():
+                    sync_engine.enqueue_hidden_table("decisions", reason="normalize_books", delay_sec=6.0)
 
             # v5.0.10 方案 B：已全面廢除 series_aliases，不再保留舊別名轉換規則
             cleaned_aliases: List[str] = []
@@ -7551,7 +7595,7 @@ def create_app() -> Flask:
             })
         except GasClientError as exc:
             reconcile = _reconcile_after_write_error(get_gas(), pre_rev, "整理精靈寫入")
-            logger.error("試算表", "sheet.normalize_books.error", f"書名／集數整理寫入失敗：{exc}", reconcile.get("message", ""))
+            logger.error("BOOKS", "sheet.normalize_books.error", f"書名／集數整理寫入失敗：{exc}", reconcile.get("message", ""))
             return jsonify({"ok": False, "error": str(exc), "reconcile": reconcile}), 400
 
     @app.route("/api/sheet/undo_history", methods=["GET"])
@@ -7737,7 +7781,7 @@ def create_app() -> Flask:
                 _save_sheet_state_with_meta(state)
 
             logger.success(
-                "試算表",
+                "BOOKS",
                 "sheet.undo_restore.done",
                 f"♻️ 已完成一鍵還原「{target.get('label', '')}」：救回刪除 {restored_cnt} 本、還原欄位 {reverted_upd_cnt} 本、搬回分頁 {reverted_mv_cnt} 本",
             )
@@ -7750,7 +7794,7 @@ def create_app() -> Flask:
             })
         except GasClientError as exc:
             reconcile = _reconcile_after_write_error(get_gas(), pre_rev, f"還原「{target.get('label', '')}」")
-            logger.error("試算表", "sheet.undo_restore.error", f"還原失敗：{exc}", reconcile.get("message", ""))
+            logger.error("BOOKS", "sheet.undo_restore.error", f"還原失敗：{exc}", reconcile.get("message", ""))
             return jsonify({"ok": False, "error": str(exc), "reconcile": reconcile}), 400
 
     @app.route("/api/search/global", methods=["GET"])
@@ -7894,13 +7938,13 @@ def create_app() -> Flask:
                     }
                     storage.set_kv("bot_jpy_rate_cache", data_out)
                     logger.info(
-                        "匯率",
+                        "SYSTEM",
                         "fx.bot_jpy.fetched",
                         f"💱 已更新台灣銀行日圓牌告匯率（{time.monotonic() - t0:.1f}s）：即期賣出 {spot_sell}／現金賣出 {cash_sell}",
                     )
                     return data_out
         except Exception as exc:
-            logger.warn("匯率", "fx.bot_jpy.warn", f"💱 抓取台灣銀行日圓匯率失敗（改沿用快取／預設值）：{exc}")
+            logger.warn("SYSTEM", "fx.bot_jpy.warn", f"💱 抓取台灣銀行日圓匯率失敗（改沿用快取／預設值）：{exc}")
         if cached.get("spot_sell") or cached.get("cash_sell"):
             return {**cached, "stale": True}
         return {
@@ -7938,7 +7982,7 @@ def create_app() -> Flask:
         except Exception as exc:
             return jsonify({"ok": False, "error": f"日幣匯率格式無效：{exc}"}), 400
         save_config({"jpy_to_twd_rate": rate})
-        logger.info("匯率", "fx.rate.save", f"💱 已更新個人預算日幣換算匯率：1 JPY = {rate} TWD")
+        logger.info("SYSTEM", "fx.rate.save", f"💱 已更新個人預算日幣換算匯率：1 JPY = {rate} TWD")
         return jsonify({"ok": True, "jpy_to_twd_rate": rate})
 
     @app.route("/api/analytics/overview", methods=["GET"])
@@ -7995,7 +8039,7 @@ def create_app() -> Flask:
         out_name = f"BookTracker_藏書備份_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
         out_path = get_app_root() / "exports" / out_name
         export_sheets_to_xlsx(state, out_path)
-        logger.success("試算表", "export.excel", f"已匯出本機 Excel 離線備份：{out_name}")
+        logger.success("BOOKS", "export.excel", f"已匯出本機 Excel 離線備份：{out_name}")
         return send_file(str(out_path), as_attachment=True, download_name=out_name)
 
     @app.route("/api/export/share_zip", methods=["POST"])
@@ -8005,14 +8049,14 @@ def create_app() -> Flask:
         try:
             res = build_clean_share_zip(get_app_root(), out_path)
             logger.success(
-                "系統",
+                "SYSTEM",
                 "export.share_zip",
                 f"已打包去識別化分享壓縮包：{out_name}（{res['file_count']} 檔，{res['size_bytes']/1024/1024:.1f} MB）",
                 f"已安全排除個人項目：{', '.join(res['excluded'])}",
             )
             return jsonify({"ok": True, **res, "filename": out_name})
         except Exception as exc:
-            logger.error("系統", "export.share_zip.error", f"匯出分享壓縮包失敗：{exc}")
+            logger.error("SYSTEM", "export.share_zip.error", f"匯出分享壓縮包失敗：{exc}")
             return jsonify({"ok": False, "error": str(exc)}), 500
 
     @app.route("/api/export/share_zip/download", methods=["GET"])
@@ -8131,11 +8175,11 @@ def create_app() -> Flask:
         matched = bool(cloud_ver) and is_gas_version_exact_match(cloud_ver, REQUIRED_GAS_VERSION)
         if matched:
             last_rev_check_ts[0] = time.monotonic()
-            logger.success("安全閘門", "gas.version_verified", f"✅ 雲端 GAS v{cloud_ver} 已符合所需最新版本 v{REQUIRED_GAS_VERSION}，已全站解鎖試算表寫入！")
+            logger.success("SYSTEM", "gas.version_verified", f"✅ 雲端 GAS v{cloud_ver} 已符合所需最新版本 v{REQUIRED_GAS_VERSION}，已全站解鎖試算表寫入！")
         else:
             sync_engine._state = "upgrade_required"
             sync_engine._last_error = f"雲端 GAS 為 v{cloud_ver or '未知'}，需更新至最新 GAS v{REQUIRED_GAS_VERSION}"
-            logger.warn("安全閘門", "gas.version_mismatch", sync_engine._last_error)
+            logger.warn("SYSTEM", "gas.version_mismatch", sync_engine._last_error)
         st = sync_engine.get_status()
         return jsonify({
             "ok": True,
@@ -8181,12 +8225,12 @@ def create_app() -> Flask:
                 res = get_gas().restore_rows(items)
                 sync_engine.clear_missing_rows()
                 _schedule_bg_sheet_refresh()
-                logger.success("同步", "sync.missing.restored", f"已將 {res.get('restored', len(items))} 筆雲端異常消失書籍一鍵補回試算表！")
+                logger.success("SYNC", "sync.missing.restored", f"已將 {res.get('restored', len(items))} 筆雲端異常消失書籍一鍵補回試算表！")
                 return jsonify({"ok": True, "action": "restore", "restored": res.get("restored", len(items))})
             except GasClientError as exc:
                 return jsonify({"ok": False, "error": str(exc)}), 400
         sync_engine.clear_missing_rows()
-        logger.info("同步", "sync.missing.confirmed", f"已確認刪除 {len(missing)} 筆雲端消失書籍並清除警告")
+        logger.info("SYNC", "sync.missing.confirmed", f"已確認刪除 {len(missing)} 筆雲端消失書籍並清除警告")
         return jsonify({"ok": True, "action": "confirm_delete", "resolved": len(missing)})
 
     @app.route("/api/sheet/protection", methods=["POST"])
@@ -8202,10 +8246,10 @@ def create_app() -> Flask:
             state = storage.get_kv("sheet_state") or {}
             state["protection_enabled"] = enabled
             storage.set_kv("sheet_state", state)
-            logger.success("試算表", "sheet.protection", f"{'🔒 已啟用分頁保護鎖（待購放行 A 欄勾選）' if enabled else '🔓 已暫時解除分頁保護鎖'}")
+            logger.success("BOOKS", "sheet.protection", f"{'🔒 已啟用分頁保護鎖（待購放行 A 欄勾選）' if enabled else '🔓 已暫時解除分頁保護鎖'}")
             return jsonify({"ok": True, "result": res, "protection_enabled": enabled})
         except GasClientError as exc:
-            logger.error("試算表", "sheet.protection_fail", f"切換分頁保護鎖失敗：{exc}")
+            logger.error("BOOKS", "sheet.protection_fail", f"切換分頁保護鎖失敗：{exc}")
             return jsonify({"ok": False, "error": str(exc)}), 400
 
     @app.route("/api/sheet/cloud_rollback", methods=["GET"])
@@ -8226,7 +8270,7 @@ def create_app() -> Flask:
         try:
             res = get_gas().restore_cloud_rollback(row_num)
             _schedule_bg_sheet_refresh()
-            logger.success("試算表", "sheet.cloud_rollback.restore", f"已從雲端回滾庫還原《{res.get('title', '')}》至「{res.get('sheet', '')}」")
+            logger.success("BOOKS", "sheet.cloud_rollback.restore", f"已從雲端回滾庫還原《{res.get('title', '')}》至「{res.get('sheet', '')}」")
             return jsonify({"ok": True, "result": res})
         except GasClientError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400
@@ -8282,7 +8326,7 @@ def create_app() -> Flask:
             storage.set_kv("orphan_cover_schedule", purged["schedule_map"])
             if purged["deleted_count"] > 0:
                 mb = purged["freed_bytes"] / (1024 * 1024)
-                logger.info("封面", "cover_vault.orphan_manual_purge", f"🧹 手動提前清理 {purged['deleted_count']} 張閒置封面圖檔（釋放 {mb:.2f} MB）")
+                logger.info("MEDIA", "cover_vault.orphan_manual_purge", f"🧹 手動提前清理 {purged['deleted_count']} 張閒置封面圖檔（釋放 {mb:.2f} MB）")
             return jsonify({
                 "ok": True,
                 "deleted_count": purged["deleted_count"],
@@ -8329,6 +8373,7 @@ def create_app() -> Flask:
         saved = save_config({"book_category_overrides": ov, "series_category_overrides": sov})
         if get_gas().is_configured():
             sync_engine.enqueue_settings_backup(reason="category_override")
+            sync_engine.enqueue_hidden_table("category_overrides", reason="category_override", delay_sec=6.0)
         return jsonify({
             "ok": True,
             "book_category_overrides": saved.get("book_category_overrides") or {},
@@ -8413,7 +8458,7 @@ def create_app() -> Flask:
                 "icon": _clean_icon(data.get("icon")),
                 "color": _clean_color(data.get("color")),
             })
-            logger.success("書架分類", "books.custom_cat.add", f"🏷️ 新增自訂書架分類「{name}」")
+            logger.success("BOOKS", "books.custom_cat.add", f"🏷️ 新增自訂書架分類「{name}」")
         elif action == "update":
             old_name = _clean_name(data.get("old_name") or data.get("name"))
             new_name = _clean_name(data.get("name") or old_name)
@@ -8441,7 +8486,7 @@ def create_app() -> Flask:
                     if v == old_name:
                         s_ov[k] = new_name
                 touched_books = _remap_books_category_tags(old_name, new_name)
-            logger.success("書架分類", "books.custom_cat.update", f"🏷️ 更新自訂書架分類「{old_name}」→「{new_name}」（同步 {touched_books} 本書）")
+            logger.success("BOOKS", "books.custom_cat.update", f"🏷️ 更新自訂書架分類「{old_name}」→「{new_name}」（同步 {touched_books} 本書）")
         elif action == "delete":
             name = _clean_name(data.get("name"))
             if not name:
@@ -8467,7 +8512,7 @@ def create_app() -> Flask:
                     else:
                         s_ov.pop(k, None)
             touched_books = _remap_books_category_tags(name, fb_val)
-            logger.success("書架分類", "books.custom_cat.delete", f"🗑️ 已刪除自訂分類「{name}」（{touched_books} 本書已安全轉移／回退）")
+            logger.success("BOOKS", "books.custom_cat.delete", f"🗑️ 已刪除自訂分類「{name}」（{touched_books} 本書已安全轉移／回退）")
         else:
             return jsonify({"ok": False, "error": f"不支援的操作：{action}"}), 400
 
@@ -8478,6 +8523,7 @@ def create_app() -> Flask:
         })
         if get_gas().is_configured():
             sync_engine.enqueue_settings_backup(reason="custom_categories")
+            sync_engine.enqueue_hidden_table("category_overrides", reason="custom_categories", delay_sec=6.0)
         return jsonify({
             "ok": True,
             "custom_shelf_categories": saved.get("custom_shelf_categories") or [],
@@ -8498,7 +8544,7 @@ def create_app() -> Flask:
         sco = dict(cfg.get("series_cover_overrides") or {})
         if clear_flag:
             sco.pop(series_name, None)
-            logger.info("書架", "books.series_cover.clear", f"↩️ 已清除《{series_name}》自訂系列封面（恢復自動）")
+            logger.info("BOOKS", "books.series_cover.clear", f"↩️ 已清除《{series_name}》自訂系列封面（恢復自動）")
         else:
             book_uid = str(data.get("book_uid") or "").strip()
             cover_key = str(data.get("cover_key") or "").strip()
@@ -8510,10 +8556,11 @@ def create_app() -> Flask:
                 "cover_key": cover_key,
                 "cover_url": cover_url if cover_url.startswith(("http://", "https://")) else "",
             }
-            logger.success("書架", "books.series_cover.set", f"⭐ 已設定《{series_name}》系列代表封面")
+            logger.success("BOOKS", "books.series_cover.set", f"⭐ 已設定《{series_name}》系列代表封面")
         saved = save_config({"series_cover_overrides": sco})
         if get_gas().is_configured():
             sync_engine.enqueue_settings_backup(reason="series_cover")
+            sync_engine.enqueue_hidden_table("category_overrides", reason="series_cover", delay_sec=6.0)
         return jsonify({
             "ok": True,
             "series_cover_overrides": saved.get("series_cover_overrides") or {},
@@ -8608,7 +8655,7 @@ def create_app() -> Flask:
                     reason="cover_override",
                 )
 
-        logger.success("封面", "cover.override.done", f"🖼️ 已手動修正《{title or ckey}》封面圖並永久鎖定（{ckey}.webp）")
+        logger.success("MEDIA", "cover.override.done", f"🖼️ 已手動修正《{title or ckey}》封面圖並永久鎖定（{ckey}.webp）")
         return jsonify({
             "ok": True,
             "cover_key": ckey,
@@ -8694,10 +8741,10 @@ def create_app() -> Flask:
                     r = g.update_cover_urls(sl) or {}
                     total_upd += int(r.get("updated") or 0)
                 except Exception as exc:
-                    logger.warn("封面", "cover.cloud_push.warn", f"☁️ 推送封面網址至手機索引部分失敗：{exc}")
+                    logger.warn("MEDIA", "cover.cloud_push.warn", f"☁️ 推送封面網址至手機索引部分失敗：{exc}")
                     break
             if total_upd > 0:
-                logger.info("封面", "cover.cloud_push.done", f"☁️ 已同步 {total_upd} 張封面網址至雲端手機精簡索引（共送出 {len(batch_all)} 筆）")
+                logger.info("MEDIA", "cover.cloud_push.done", f"☁️ 已同步 {total_upd} 張封面網址至雲端手機精簡索引（共送出 {len(batch_all)} 筆）")
             return total_upd
 
         if async_push:
@@ -9234,7 +9281,7 @@ def create_app() -> Flask:
             pass
         st_now = _build_extension_status_dict()
         msg = f"✅ 已安全覆蓋更新 {copied_files} 個套件檔案（v{bundled_ver}）至 {target_dir}！請到瀏覽器擴充功能頁點 ↻ 重新載入即可。"
-        logger.success("擴充套件", "extension.deploy.done", msg)
+        logger.success("EXTENSION", "extension.deploy.done", msg)
         return jsonify({
             "ok": True,
             "already_bundled": False,
@@ -9409,7 +9456,7 @@ def create_app() -> Flask:
             nxt = [x for x in cur if not ((cid and x.get("id") == cid) or (cname and x.get("circle_name") == cname))]
             saved = save_config({"doujin_circles": nxt})
             _schedule_doujin_circles_sheet_sync(immediate=True, reason=f"移除社團 {cname or cid}")
-            logger.info("同人", "doujin.circle.delete", f"已移除同人社團設定：{cname or cid}")
+            logger.info("DOUJIN", "doujin.circle.delete", f"已移除同人社團設定：{cname or cid}")
             return jsonify({"ok": True, "doujin_circles": saved.get("doujin_circles") or []})
 
         if action == "toggle_watch":
@@ -9446,10 +9493,10 @@ def create_app() -> Flask:
             saved = save_config({"doujin_circles": cur})
             if bool(data.get("sync_sheet_now", False)):
                 sheet_ok, sheet_err = _push_doujin_circles_to_sheet_now(reason=f"切換新刊通知 {cname or cid}", also_backup_rules=False, log_success=False)
-                logger.info("同人", "doujin.circle.toggle_notify", f"{'🔔 已開啟' if enabled else '🔕 已關閉'}社團新刊背景通知：{cname or cid}{'（已同步試算表）' if sheet_ok else ''}")
+                logger.info("DOUJIN", "doujin.circle.toggle_notify", f"{'🔔 已開啟' if enabled else '🔕 已關閉'}社團新刊背景通知：{cname or cid}{'（已同步試算表）' if sheet_ok else ''}")
                 return jsonify({"ok": True, "sheet_synced": sheet_ok, "sheet_sync_error": sheet_err, "doujin_circles": saved.get("doujin_circles") or []})
             _schedule_doujin_circles_sheet_sync(immediate=True, reason=f"切換新刊通知 {cname or cid}")
-            logger.info("同人", "doujin.circle.toggle_notify", f"{'🔔 已開啟' if enabled else '🔕 已關閉'}社團新刊背景通知：{cname or cid}")
+            logger.info("DOUJIN", "doujin.circle.toggle_notify", f"{'🔔 已開啟' if enabled else '🔕 已關閉'}社團新刊背景通知：{cname or cid}")
             return jsonify({"ok": True, "doujin_circles": saved.get("doujin_circles") or []})
 
         if action == "batch_notify":
@@ -9463,7 +9510,7 @@ def create_app() -> Flask:
                         changed_cnt += 1
             saved = save_config({"doujin_circles": cur})
             _schedule_doujin_circles_sheet_sync(immediate=True, reason="批次切換新刊通知")
-            logger.success("同人", "doujin.circle.batch_notify", f"批次{'開啟' if enabled else '關閉'} {changed_cnt} 個社團的新刊背景偵測")
+            logger.success("DOUJIN", "doujin.circle.batch_notify", f"批次{'開啟' if enabled else '關閉'} {changed_cnt} 個社團的新刊背景偵測")
             return jsonify({"ok": True, "changed": changed_cnt, "doujin_circles": saved.get("doujin_circles") or []})
 
         incoming = data.get("circles") if isinstance(data.get("circles"), list) else [data]
@@ -9493,7 +9540,7 @@ def create_app() -> Flask:
                 also_backup_rules=True,
             )
             queued_for_sync = True
-        logger.success("同人", "doujin.circle.upsert", f"同人社團對應表已更新（新增 {added}・更新 {updated}・共 {len(merged)} 個社團{'・已同步試算表' if sheet_synced else ('・已排隊背景同步' if queued_for_sync else '')}）")
+        logger.success("DOUJIN", "doujin.circle.upsert", f"同人社團對應表已更新（新增 {added}・更新 {updated}・共 {len(merged)} 個社團{'・已同步試算表' if sheet_synced else ('・已排隊背景同步' if queued_for_sync else '')}）")
         return jsonify({
             "ok": True,
             "added": added,
@@ -9558,7 +9605,7 @@ def create_app() -> Flask:
             reason="更新同人設定",
         )
         logger.success(
-            "同人",
+            "DOUJIN",
             "doujin.settings.save",
             f"已更新同人設定（任一本提醒：{cur.get('notify_any_owned_circle_author')}・前後綴隱藏：{cur.get('hide_title_affixes_enabled')} / {len(cur.get('hidden_title_prefixes') or [])}前+{len(cur.get('hidden_title_suffixes') or [])}後・背景慢爬：{cur.get('bg_crawl_enabled')}）",
         )
@@ -9682,7 +9729,7 @@ def create_app() -> Flask:
                     stored_alerts = (fresh_push + stored_alerts)[:100]
                     storage.set_kv("doujin_new_releases", stored_alerts)
                     logger.success(
-                        "同人",
+                        "DOUJIN",
                         "doujin.new_release.found",
                         f"🆕 偵測到 {len(fresh_push)} 本已收社團同人新刊：{'、'.join(a['title'] for a in fresh_push[:3])}",
                     )
@@ -9698,7 +9745,7 @@ def create_app() -> Flask:
                             color=0xEC4899,
                         )
         if added_c or updated_c or added_w:
-            logger.info("同人", "doujin.ingest", f"擴充套件同步同人資料：社團 +{added_c}/更新 {updated_c}、作品目錄 +{added_w}")
+            logger.info("DOUJIN", "doujin.ingest", f"擴充套件同步同人資料：社團 +{added_c}/更新 {updated_c}、作品目錄 +{added_w}")
         return jsonify({
             "ok": True,
             "circles_added": added_c,
@@ -9764,7 +9811,7 @@ def create_app() -> Flask:
             cfg = load_config()
             sname = "哈密瓜書店（Melonbooks）" if store == "melonbooks" else "虎之穴（Toranoana）"
             login_url = "https://www.melonbooks.co.jp/mypage/login.php" if store == "melonbooks" else "https://ec.toranoana.jp/tora_r/ec/mypage/"
-            logger.warn("同人", f"doujin.auth.expired.{store}", f"⚠️ 偵測到 {sname} 登入已過期，背景社團慢爬已自動暫停（請手動重登）")
+            logger.warn("DOUJIN", f"doujin.auth.expired.{store}", f"⚠️ 偵測到 {sname} 登入已過期，背景社團慢爬已自動暫停（請手動重登）")
             if bool((cfg.get("doujin_settings") or {}).get("notify_new_releases_discord", False)):
                 dispatch_notification(
                     cfg,
@@ -9952,7 +9999,7 @@ def create_app() -> Flask:
                 if cloud_push:
                     _record_and_push_cover_urls(cloud_push, async_push=True)
                 logger.info(
-                    "封面",
+                    "MEDIA",
                     "import.covers_bg.done",
                     f"🖼️ 擴充套件匯入背景封面下載完成（{time.monotonic() - t_c:.1f}s）：成功 {ok_c} 張、略過手動鎖定 {skipped_custom_c} 張、失敗 {fail_c} 張",
                 )
@@ -10019,7 +10066,7 @@ def create_app() -> Flask:
             })
             label_src = "BOOK☆WALKER 電子書" if is_bw_import else "同人書"
             up_note = f"、升級 {upgraded_cnt} 本為「📦+📱 實體+電子」雙版本" if upgraded_cnt > 0 else ""
-            logger.success("同人" if not is_bw_import else "匯入", "doujin.import_orders.local", f"⚡ 擴充套件本機秒匯入{label_src}至「{dest}」：新增 {added_cnt} 本{up_note}（略過重複 {skipped_cnt} 本｜排隊同步雲端）")
+            logger.success("DOUJIN" if not is_bw_import else "匯入", "doujin.import_orders.local", f"⚡ 擴充套件本機秒匯入{label_src}至「{dest}」：新增 {added_cnt} 本{up_note}（略過重複 {skipped_cnt} 本｜排隊同步雲端）")
             return jsonify({
                 "ok": True,
                 "local_first": True,
@@ -10044,10 +10091,10 @@ def create_app() -> Flask:
             _schedule_bg_sheet_refresh()
             label_src = "BOOK☆WALKER 電子書" if is_bw_import else "同人書"
             up_note = f"、升級 {upgraded_cnt} 本為「📦+📱 實體+電子」雙版本" if upgraded_cnt > 0 else ""
-            logger.success("同人" if not is_bw_import else "匯入", "doujin.import_orders", f"已從擴充套件匯入{label_src}至「{dest}」：新增 {added_cnt} 本{up_note}（略過重複 {skipped_cnt} 本）")
+            logger.success("DOUJIN" if not is_bw_import else "匯入", "doujin.import_orders", f"已從擴充套件匯入{label_src}至「{dest}」：新增 {added_cnt} 本{up_note}（略過重複 {skipped_cnt} 本）")
             return jsonify({"ok": True, "added": added_cnt, "upgraded_dual": upgraded_cnt, "skipped": skipped_cnt, "result": res})
         except GasClientError as exc:
-            logger.error("同人", "doujin.import_orders.fail", f"同人匯入寫入試算表失敗：{exc}")
+            logger.error("DOUJIN", "doujin.import_orders.fail", f"同人匯入寫入試算表失敗：{exc}")
             return jsonify({"ok": False, "error": str(exc)}), 400
 
     @app.route("/api/doujin/store_audit_targets", methods=["GET"])
@@ -10060,12 +10107,12 @@ def create_app() -> Flask:
                 sweep_res = _sweep_offline_circles_and_imprints(record_undo=True, defer_sync=True)
                 if sweep_res["updated"] or sweep_res["removed_circles"] or sweep_res["merged_circles"]:
                     logger.success(
-                        "同人",
+                        "DOUJIN",
                         "doujin.offline_sweep.done",
                         f"🧹 擴充套件校正前置離線清理完成：商業書系歸位 {sweep_res['fixed_commercial']} 本、去作品數 {sweep_res['cleaned_suffix']} 本、移出商業社 {sweep_res['removed_circles']} 個、合併重複社團 {sweep_res['merged_circles']} 個",
                     )
             except Exception as exc:
-                logger.warn("同人", "doujin.offline_sweep.warn", f"離線清理步驟發生警告：{exc}")
+                logger.warn("DOUJIN", "doujin.offline_sweep.warn", f"離線清理步驟發生警告：{exc}")
         state = storage.get_kv("sheet_state") or {}
         targets: List[Dict[str, Any]] = []
         for stype, lfield in (("purchased", "purchased"), ("physical", "wishlist"), ("ebook", "ebook_wishlist")):
@@ -10120,7 +10167,7 @@ def create_app() -> Flask:
         except GasClientError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400
         logger.success(
-            "同人",
+            "DOUJIN",
             "doujin.promote_commercial",
             f"🏢 已將「{clean_name}」永久改歸商業出版社：更新 {res['updated']} 本（歸位一般實體書架 {res['fixed_commercial']} 本・移出社團表 {res['removed_circles']} 個）",
         )
@@ -10560,7 +10607,7 @@ def create_app() -> Flask:
                     if ok_n > 0:
                         _bump_local_data_seq()
                     logger.info(
-                        "封面",
+                        "MEDIA",
                         "doujin.audit_covers.done",
                         f"🖼️ 哈密瓜／虎之穴校正背景重抓無遮罩封面完成（{time.monotonic() - t0:.1f}s）：成功 {ok_n} 張、失敗 {fail_n} 張",
                     )
@@ -10602,7 +10649,7 @@ def create_app() -> Flask:
             return jsonify({"ok": False, "error": str(exc)}), 400
 
         logger.success(
-            "同人",
+            "DOUJIN",
             "doujin.store_audit.applied",
             f"🧹 商店舊表校正完成：更新 {res['updated']} 本（商業社歸位 {res['fixed_commercial']} 本、移出誤登社團 {res['removed_circles']} 個、補齊繪師 {res['fixed_authors']} 本、重抓封面 {res['fixed_covers']} 張）",
         )
@@ -10785,12 +10832,12 @@ def create_app() -> Flask:
                 sweep_res = _sweep_offline_circles_and_imprints(record_undo=True, defer_sync=True)
                 if sweep_res["updated"] or sweep_res["removed_circles"] or sweep_res["merged_circles"]:
                     logger.success(
-                        "同人",
+                        "DOUJIN",
                         "doujin.offline_sweep.done",
                         f"🧹 離線清理完成：商業書系歸位 {sweep_res['fixed_commercial']} 本、剝除作品數尾綴 {sweep_res['cleaned_suffix']} 本、移出商業社 {sweep_res['removed_circles']} 個、合併重複社團 {sweep_res['merged_circles']} 個",
                     )
             except Exception as exc:
-                logger.warn("同人", "doujin.offline_sweep.warn", f"離線清理步驟發生警告：{exc}")
+                logger.warn("DOUJIN", "doujin.offline_sweep.warn", f"離線清理步驟發生警告：{exc}")
 
         state_cur = storage.get_kv("sheet_state") or {}
         targets: List[Dict[str, Any]] = []
@@ -10901,7 +10948,7 @@ def create_app() -> Flask:
             t_start = time.monotonic()
             chunk: List[Dict[str, Any]] = []
             chunk_size = 10
-            logger.info("同人", "doujin.local_audit.start", f"🧹 啟動本機背景分段校正：階段 1 共 {len(targets)} 本商品頁，完成後自動執行階段 2 空白繪師社團反查")
+            logger.info("DOUJIN", "doujin.local_audit.start", f"🧹 啟動本機背景分段校正：階段 1 共 {len(targets)} 本商品頁，完成後自動執行階段 2 空白繪師社團反查")
 
             def _flush_chunk():
                 if not chunk:
@@ -10922,7 +10969,7 @@ def create_app() -> Flask:
                             f"補繪師 {local_audit_state['fixed_authors']}・無遮罩封面 {local_audit_state['fixed_covers']}"
                         )
                 except Exception as exc:
-                    logger.warn("同人", "doujin.local_audit.chunk_warn", f"分段套用校正失敗：{exc}")
+                    logger.warn("DOUJIN", "doujin.local_audit.chunk_warn", f"分段套用校正失敗：{exc}")
 
             try:
                 # 階段 1：逐頁核對商品詳情頁
@@ -10983,7 +11030,7 @@ def create_app() -> Flask:
                             local_audit_state["last_message"] = (
                                 f"階段 2/2 社團反查啟動：共 {len(blank_circles)} 個空白繪師社團待補完（含 404 商品回補）..."
                             )
-                        logger.info("同人", "doujin.circle_backfill.start", f"🔎 開始階段 2 社團主頁反查：共 {len(blank_circles)} 個空白繪師社團")
+                        logger.info("DOUJIN", "doujin.circle_backfill.start", f"🔎 開始階段 2 社團主頁反查：共 {len(blank_circles)} 個空白繪師社團")
                         resolved_chunk: List[Dict[str, Any]] = []
 
                         def _flush_p2_chunk():
@@ -10998,7 +11045,7 @@ def create_app() -> Flask:
                                     local_audit_state["fixed_authors"] += bf
                                     local_audit_state["updated"] += bf
                             except Exception as exc:
-                                logger.warn("同人", "doujin.circle_backfill.chunk_warn", f"階段 2 寫回社團繪師失敗：{exc}")
+                                logger.warn("DOUJIN", "doujin.circle_backfill.chunk_warn", f"階段 2 寫回社團繪師失敗：{exc}")
 
                         for c_idx, c_obj in enumerate(blank_circles, start=1):
                             with local_audit_lock:
@@ -11027,7 +11074,7 @@ def create_app() -> Flask:
 
                         _flush_p2_chunk()
                         logger.success(
-                            "同人",
+                            "DOUJIN",
                             "doujin.circle_backfill.done",
                             f"🎨 階段 2 社團主頁反查完成：掃描 {len(blank_circles)} 個空白社團，補齊 {local_audit_state.get('fixed_circles_authors', 0)} 個社團繪師與連結！",
                         )
@@ -11083,7 +11130,7 @@ def create_app() -> Flask:
                             local_audit_state["last_message"] = (
                                 f"階段 3/3 簽名書／缺封面同人本反查啟動：共 {len(missing_by_circle)} 個社團・{total_missing_books} 本待補封面..."
                             )
-                        logger.info("封面", "doujin.circle_covers.start", f"🖼️ 開始階段 3 社團作品清單反查一般版封面：共 {len(missing_by_circle)} 個社團・{total_missing_books} 本缺封面")
+                        logger.info("MEDIA", "doujin.circle_covers.start", f"🖼️ 開始階段 3 社團作品清單反查一般版封面：共 {len(missing_by_circle)} 個社團・{total_missing_books} 本缺封面")
 
                         # 先索引本機 doujin_works_cache 依社團分組
                         local_w_by_ck: Dict[str, List[Dict[str, Any]]] = {}
@@ -11223,7 +11270,7 @@ def create_app() -> Flask:
                         if p3_recovered > 0:
                             _bump_local_data_seq()
                         logger.success(
-                            "封面",
+                            "MEDIA",
                             "doujin.circle_covers.done",
                             f"🖼️ 階段 3 社團作品清單反查封面完成：掃描 {total_missing_books} 本缺圖同人書，成功救回 {p3_recovered} 張一般版無遮罩封面並同步至手機索引！",
                         )
@@ -11243,7 +11290,7 @@ def create_app() -> Flask:
                         f"無遮罩封面 {local_audit_state['fixed_covers']} 張、失敗 {local_audit_state['failed']}）"
                     )
                     local_audit_state["last_message"] = msg_done
-                logger.success("同人", "doujin.local_audit.done", msg_done)
+                logger.success("DOUJIN", "doujin.local_audit.done", msg_done)
                 _flush_pending_doujin_circles_sync(wait=False)
                 if sync_engine.has_pending():
                     job_manager.submit(
@@ -11554,7 +11601,7 @@ def create_app() -> Flask:
                     gas.save_settings_backup(export_portable_rules(saved))
                 except Exception:
                     pass
-            logger.success("同人", "doujin.circles.sync_sheet", f"已同步「同人社團」試算表分頁（共 {len(saved.get('doujin_circles') or [])} 個社團）")
+            logger.success("DOUJIN", "doujin.circles.sync_sheet", f"已同步「同人社團」試算表分頁（共 {len(saved.get('doujin_circles') or [])} 個社團）")
             return jsonify({
                 "ok": True,
                 "total_circles": len(saved.get("doujin_circles") or []),
@@ -11564,7 +11611,7 @@ def create_app() -> Flask:
         except GasClientError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 500
         except Exception as exc:
-            logger.error("同人", "doujin.circles.sync_sheet.error", f"同步同人社團分頁失敗：{type(exc).__name__}: {exc}")
+            logger.error("DOUJIN", "doujin.circles.sync_sheet.error", f"同步同人社團分頁失敗：{type(exc).__name__}: {exc}")
             return jsonify({"ok": False, "error": f"同步同人社團失敗（{type(exc).__name__}）：{exc}"}), 500
 
     @app.route("/api/doujin/creators_overview", methods=["GET"])
@@ -11608,7 +11655,7 @@ def create_app() -> Flask:
             immediate=True,
             reason=f"建立創作者關聯 {creator_name} ↔ {hit['circle_name']}",
         )
-        logger.success("同人", "doujin.apply_link", f"已建立關聯：「{creator_name}」↔ 同人社團《{hit['circle_name']}》")
+        logger.success("DOUJIN", "doujin.apply_link", f"已建立關聯：「{creator_name}」↔ 同人社團《{hit['circle_name']}》")
         return jsonify({"ok": True, "circle": hit, "doujin_circles": saved.get("doujin_circles") or []})
 
     @app.route("/api/books/swap_creator_role", methods=["POST"])
@@ -11704,12 +11751,12 @@ def create_app() -> Flask:
                     "orig_isbn": gi["orig_isbn"],
                     "updates": gi["updates"],
                 })
-            logger.success("試算表", "books.swap_creator_role.local", f"⚡ 已一鍵切換 {len(gas_items)} 本書的作者／繪師角色（{mode}）")
+            logger.success("BOOKS", "books.swap_creator_role.local", f"⚡ 已一鍵切換 {len(gas_items)} 本書的作者／繪師角色（{mode}）")
             return jsonify({"ok": True, "local_first": True, "updated": len(gas_items), "items": changed_summary, "sync_status": sync_engine.get_status()})
         if gas.is_configured():
             try:
                 res = gas.batch_update_books(gas_items)
-                logger.success("試算表", "books.swap_creator_role", f"已同步切換 {len(gas_items)} 本書的作者／繪師角色（{mode}）")
+                logger.success("BOOKS", "books.swap_creator_role", f"已同步切換 {len(gas_items)} 本書的作者／繪師角色（{mode}）")
                 return jsonify({"ok": True, "updated": len(gas_items), "items": changed_summary, "result": res})
             except GasClientError as exc:
                 return jsonify({"ok": False, "error": str(exc)}), 500
@@ -12192,7 +12239,7 @@ def create_app() -> Flask:
         storage.set_kv("latest_fetch", latest)
         storage.set_kv("bw_ebook_synced_at", datetime.now().strftime("%Y-%m-%d %H:%M"))
         logger.success(
-            "新書",
+            "FETCH",
             "books.ingest_bw_ebook",
             f"📘 已同步 BOOK☆WALKER 電子新書：新增 {added_new} 本電子新刊、為 {matched_existing} 本現有新書加上「📱 已有電子書」標記",
         )
@@ -12316,7 +12363,7 @@ def create_app() -> Flask:
 
         added_net = max(0, len(reannotated) - before_cnt)
         logger.success(
-            "抓書",
+            "FETCH",
             "books.ingest_store_ext",
             f"🧩 瀏覽器套件已同步「{store_name}」新書 {len(new_items)} 筆（淨新增 {added_net} 本，去重總計 {len(reannotated)} 本）",
         )
@@ -12508,7 +12555,7 @@ def create_app() -> Flask:
             storage.set_kv("latest_fetch", latest)
             _cache_newbook_covers_async(updated_books_for_cov)
             logger.success(
-                "抓書",
+                "FETCH",
                 "books.ext_enrich.done",
                 f"🧩 瀏覽器套件已背景補完 {enriched_cnt} 本博客來／Discord 速報新書詳細資訊（含 ISBN／作者／出版社／封面）",
             )
@@ -12829,7 +12876,7 @@ def create_app() -> Flask:
                     fn=lambda _h, u=img_url, ck=ckey: save_cover_from_url(u, ck, overwrite=False),
                     module="MEDIA",
                 )
-            logger.success("試算表", "books.ext_quick_add", f"🧩 套件一鍵入庫（{dest_label}）：《{bi.title}》")
+            logger.success("BOOKS", "books.ext_quick_add", f"🧩 套件一鍵入庫（{dest_label}）：《{bi.title}》")
             return jsonify({
                 "ok": True,
                 "destination": dest_label,
@@ -12885,7 +12932,7 @@ def create_app() -> Flask:
         if get_gas().is_configured():
             sync_engine.enqueue_settings_backup(reason="commercial_affix_settings")
         logger.success(
-            "設定",
+            "SYSTEM",
             "books.affix.settings",
             f"✂️ 已儲存輕小說／漫畫前後綴隱藏規則（{len(cs.get('hidden_title_prefixes') or [])} 前綴・{len(cs.get('hidden_title_suffixes') or [])} 後綴）",
         )
@@ -13104,7 +13151,7 @@ def create_app() -> Flask:
                 "orig_title": f"批次刪除前後綴 {len(gas_items)} 本",
             })
             logger.success(
-                "試算表",
+                "BOOKS",
                 "books.affix.commit_strip.local",
                 f"✂️ 本機秒套用商業書前後綴批次刪除：{len(gas_items)} 本（已同步更新系列名並合併追蹤，現有 {tracked_cnt} 個追蹤系列）",
             )
@@ -13132,7 +13179,7 @@ def create_app() -> Flask:
                     revert_updates=revert_updates,
                 )
             _schedule_bg_sheet_refresh()
-            logger.success("試算表", "books.affix.commit_strip", f"✂️ 批次刪除商業書前後綴完成：{res.get('updated', len(gas_items))} 本（追蹤系列現為 {tracked_cnt} 個）")
+            logger.success("BOOKS", "books.affix.commit_strip", f"✂️ 批次刪除商業書前後綴完成：{res.get('updated', len(gas_items))} 本（追蹤系列現為 {tracked_cnt} 個）")
             return jsonify({"ok": True, "updated": res.get("updated", len(gas_items)), "tracked_count": tracked_cnt, "result": res})
         except GasClientError as exc:
             reconcile = _reconcile_after_write_error(get_gas(), pre_rev, f"批次刪除商業書前後綴 {len(gas_items)} 本")
@@ -13223,7 +13270,7 @@ def create_app() -> Flask:
                 if isinstance(cloud_res, dict) and cloud_res.get("revision"):
                     state["revision"] = cloud_res["revision"]
             except GasClientError as exc:
-                logger.error("表單", "sheet.reset_purchased_media.fail", f"重設已購載體為實體書失敗：{exc}")
+                logger.error("BOOKS", "sheet.reset_purchased_media.fail", f"重設已購載體為實體書失敗：{exc}")
                 return jsonify({"ok": False, "error": str(exc)}), 400
 
         # 立即更新本機快取
@@ -13241,7 +13288,7 @@ def create_app() -> Flask:
 
         updated_final = int(cloud_res.get("updated", local_updated)) if cloud_res else local_updated
         logger.success(
-            "表單",
+            "BOOKS",
             "sheet.reset_purchased_media",
             f"📦 已一鍵將 {updated_final} 本既有已購書重設為「實體書」（保留 BW／手動電子 {preserved_cnt} 本；還原點 {undo_id or '無'}）",
         )
@@ -13481,7 +13528,7 @@ loadQ();
         q_list = list(storage.get_kv("beta_photo_queue") or [])
         q_list.insert(0, entry)
         storage.set_kv("beta_photo_queue", q_list[:30])
-        logger.info("Beta拍照", "beta.photo.upload", f"📸 收到拍照辨識上傳（{pid}）：引擎 {', '.join(entry['engines_used']) or '無'}，命中 {len(entry['candidates'])} 筆候選")
+        logger.info("SYSTEM", "beta.photo.upload", f"📸 收到拍照辨識上傳（{pid}）：引擎 {', '.join(entry['engines_used']) or '無'}，命中 {len(entry['candidates'])} 筆候選")
         return jsonify({"ok": True, "item": entry})
 
     @app.route("/api/beta/photo/queue", methods=["GET"])
@@ -13606,7 +13653,7 @@ loadQ();
 
         q_next = [x for x in q_list if x.get("id") != pid]
         storage.set_kv("beta_photo_queue", q_next)
-        logger.success("Beta拍照", "beta.photo.confirm", f"📸 已確認拍照辨識書目《{title}》寫入 {dest}")
+        logger.success("SYSTEM", "beta.photo.confirm", f"📸 已確認拍照辨識書目《{title}》寫入 {dest}")
         return jsonify({"ok": True, "title": title, "destination": dest, "local_cover_url": local_cov, "saved_cover": local_cov})
 
     @app.route("/api/beta/photo/delete", methods=["POST"])
@@ -13760,14 +13807,14 @@ def main() -> None:
     logger = app.action_logger  # type: ignore[attr-defined]
 
     if args.fetch_only:
-        logger.info("系統", "app.fetch_only.start", "以 Windows 排程靜默模式（--fetch-only）啟動抓書")
+        logger.info("SYSTEM", "app.fetch_only.start", "以 Windows 排程靜默模式（--fetch-only）啟動抓書")
         res = app.scheduler.run_fetch_exclusive("win_task")  # type: ignore[attr-defined]
         if res.get("busy"):
             return
         return
 
     logger.info(
-        "系統",
+        "SYSTEM",
         "app.start",
         f"BookTracker v{APP_VERSION} 本機伺服器啟動：{url}",
         f"爬蟲目錄：{get_app_root() / 'scrapers'}\n紀錄目錄：{get_logs_dir()}",

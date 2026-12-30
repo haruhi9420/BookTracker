@@ -649,10 +649,16 @@ PORTABLE_RULE_KEYS = (
 
 
 def export_portable_rules(cfg: Dict[str, Any]) -> Dict[str, Any]:
-    """匯出不含任何密鑰／Token／Webhook／GAS 網址的純個人規則快照（可供雲端試算表備份與安全移機）。"""
+    """匯出不含任何密鑰／Token／Webhook／GAS 網址的純個人規則快照（v5.0.14：內嵌 rules_manifest 供雲端與 GAS 手機端統一消費）。"""
     out: Dict[str, Any] = {"schema": "booktracker_rules_v4"}
     for k in PORTABLE_RULE_KEYS:
         if k in cfg:
             out[k] = json.loads(json.dumps(cfg[k], ensure_ascii=False))
+    try:
+        from core.rules import RuleEngine
+
+        out["rules_manifest"] = RuleEngine.export_manifest(cfg)
+    except Exception:
+        pass
     return out
 

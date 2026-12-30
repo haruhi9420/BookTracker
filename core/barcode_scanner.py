@@ -170,13 +170,13 @@ class HardwareBarcodeScanner:
             self._last_code = code
             self._last_code_ts = now_m
 
-        self._logger.info("條碼槍", "barcode.received", f"收到硬體條碼：{code}（來源：{source}）")
+        self._logger.info("BARCODE", "barcode.received", f"收到硬體條碼：{code}（來源：{source}）")
         try:
             res = self._on_scan(code, source)
             if isinstance(res, dict):
                 self.record_scan_result(res)
         except Exception as exc:
-            self._logger.error("條碼槍", "barcode.process_error", f"處理條碼 {code} 失敗：{exc}")
+            self._logger.error("BARCODE", "barcode.process_error", f"處理條碼 {code} 失敗：{exc}")
             self.record_scan_result({
                 "ts": datetime.now().strftime("%H:%M:%S"),
                 "barcode": code,
@@ -230,7 +230,7 @@ class HardwareBarcodeScanner:
                 self._connected_desc = label
                 self._last_error = ""
             self._logger.success(
-                "條碼槍",
+                "BARCODE",
                 "barcode.connected",
                 f"已自動連線硬體條碼掃描槍：{label}",
                 f"HWID: {target.get('hwid', '')}｜Baudrate: {baud}",
@@ -269,7 +269,7 @@ class HardwareBarcodeScanner:
             except Exception as exc:
                 with self._lock:
                     self._last_error = str(exc)
-                self._logger.warn("條碼槍", "barcode.disconnected", f"條碼掃描槍 {label} 連線中斷（將在重新插上後自動重連）：{exc}")
+                self._logger.warn("BARCODE", "barcode.disconnected", f"條碼掃描槍 {label} 連線中斷（將在重新插上後自動重連）：{exc}")
             finally:
                 try:
                     ser.close()

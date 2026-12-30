@@ -58,24 +58,22 @@ def normalize_person_key(raw: Any) -> str:
     return re.sub(r"[\s\u3000・·\-－_＿:：()（）\[\]【】/／\\]+", "", s)
 
 
-_JUNK_CREATOR_KEYS = {
-    "", "不詳", "未知", "無", "未標示", "待補", "unknown", "na", "none", "null", "various", "合著", "多人", "編輯部",
-}
-_CREATOR_PREFIX_RE = re.compile(
-    r"^(?:原作|原案|作者|著者|文|著|作畫|漫畫|繪者|繪師|插畫|插圖|圖|角色原案|人設|監修|譯者|翻譯)\s*[:：／/]\s*",
-    re.IGNORECASE,
-)
-
-
 def extract_clean_creator_names(raw: Any) -> List[str]:
-    """清理書單／社團中的複合創作者字串（去除角色前綴、拆分多人並過濾無效雜訊詞）。"""
+    """清理書單／社團中的複合創作者字串（統一委派 core/doujin.py 規則剝除職稱前綴並過濾全部職稱／無效雜訊詞）。"""
+    from core.doujin import _AUTHOR_ROLE_PREFIX_RE, is_author_role_noise, strip_jp_furigana_paren
+
     out: List[str] = []
     seen: set[str] = set()
     for part in _clean_str_list(raw):
-        cleaned = _CREATOR_PREFIX_RE.sub("", part).strip()
-        cleaned = re.sub(r"\s+", " ", cleaned).strip()
+        cleaned = strip_jp_furigana_paren(part)
+        for _ in range(3):
+            nxt = _AUTHOR_ROLE_PREFIX_RE.sub("", cleaned).strip()
+            if nxt == cleaned:
+                break
+            cleaned = nxt
+        cleaned = re.sub(r"\s+", " ", cleaned).strip(" ：:()（）[]【】")
         nk = normalize_person_key(cleaned)
-        if not cleaned or len(cleaned) > 60 or nk in _JUNK_CREATOR_KEYS or nk in seen:
+        if not cleaned or len(cleaned) > 60 or is_author_role_noise(cleaned) or not nk or nk in seen:
             continue
         seen.add(nk)
         out.append(cleaned)

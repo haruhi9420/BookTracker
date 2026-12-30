@@ -3674,7 +3674,7 @@
       <div class="header-top-row">
         <div class="brand" style="margin-bottom:0;">
           📚 BookTracker 追書小幫手
-          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v5.0.13</span>
+          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v5.0.14</span>
         </div>
         <div class="header-actions" style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
           <select id="sel-theme-style" class="theme-style-sel" onchange="setThemeStyle(this.value, true)" title="自由切換 4 套商業級網站視覺風格（自動記憶）">
@@ -13805,8 +13805,8 @@
         if (relWh) relWh.value = "";
         document.getElementById("setup-wizard-banner").style.display = "none";
       }
-      // 1. 優先並行讀取本機 SQLite 書單快取與新書快取（< 0.3 秒呈現清單與書架）
-      await Promise.all([loadCachedSheetState(), loadCachedBooks()]);
+      // 1. 優先並行讀取規則 Manifest、本機 SQLite 書單快取與新書快取（< 0.3 秒呈現清單與書架）
+      await Promise.all([refreshRulesManifest(), loadCachedSheetState(), loadCachedBooks()]);
       // 2. 次要本機狀態面板非阻塞並行載入
       Promise.allSettled([
         loadSchedulerStatus(),
@@ -14518,9 +14518,51 @@
       return "manga";
     }
 
+    // v5.0.14：全站前端統一消費 /api/rules/manifest（紅線 #1 規則唯一真相源）
+    window.BT_RULES_MANIFEST = null;
+    let _btRoleLabelSet = null;
+    let _btRolePrefixRe = null;
+    let _btIgnoredCreatorKeys = new Set();
+    let _btSensitiveRe = null;
+
+    function _normManifestKeyJs(s) {
+      return String(s || "").normalize("NFKC").trim().toLowerCase().replace(/[\s\u3000・·\-－_＿:：()（）\[\]【】/／\\]+/g, "");
+    }
+
+    function _applyDesktopRulesManifest(m) {
+      if (!m || typeof m !== "object") return;
+      window.BT_RULES_MANIFEST = m;
+      const cr = m.creators || {};
+      if (Array.isArray(cr.role_labels) && cr.role_labels.length) {
+        _btRoleLabelSet = new Set(cr.role_labels.map(_normManifestKeyJs).filter(Boolean));
+      }
+      if (cr.role_prefix_regex) {
+        try { _btRolePrefixRe = new RegExp(String(cr.role_prefix_regex), "i"); } catch (_) { _btRolePrefixRe = null; }
+      }
+      const ig = new Set();
+      (cr.ignored_persons || []).forEach(x => { const k = _normManifestKeyJs(x); if (k) ig.add(k); });
+      (cr.ignored_person_keys || []).forEach(x => { const k = _normManifestKeyJs(x); if (k) ig.add(k); });
+      _btIgnoredCreatorKeys = ig;
+      const sPat = m.category && m.category.sensitive_regex;
+      if (sPat) {
+        try { _btSensitiveRe = new RegExp(String(sPat), "i"); } catch (_) { _btSensitiveRe = null; }
+      }
+    }
+
+    window.refreshRulesManifest = async () => {
+      try {
+        const res = await api("/api/rules/manifest");
+        if (res && res.ok && res.manifest) {
+          _applyDesktopRulesManifest(res.manifest);
+        }
+      } catch (_) {}
+      return window.BT_RULES_MANIFEST;
+    };
+
     function isBookSensitive(r, attrs, bookCat) {
       if (bookCat === "doujin") return true;
       const txt = `${r["書名"] || ""} ${r["版本"] || ""} ${r["備註"] || ""} ${r["書店來源"] || ""} ${r["連結"] || ""}`;
+      if (_btSensitiveRe) return _btSensitiveRe.test(txt);
       return /(?:\(限\)|（限）|限制級|R18|R-18|18禁|成人向|成人漫畫|melonbooks|toranoana|哈密瓜|虎之穴)/i.test(txt);
     }
 
@@ -16373,11 +16415,25 @@
       if (!s) return "";
       const parts = s.split(/[,，、/\n;；|｜]+/).map(x => x.trim()).filter(Boolean);
       if (!parts.length) return esc(s);
-      return parts.map(part => {
-        const cleanName = part.replace(/^(?:原作|原案|作者|著者|文|著|作畫|漫畫|繪者|繪師|插畫|插圖|圖|角色原案|人設|監修)\s*[:：／/]\s*/i, "").trim() || part;
+      const pfxRe = _btRolePrefixRe || /^(?:角色原案|角色設計|人物原案|人物設定|原作|原案|作者|著者|文|著|作畫|漫畫|繪者|繪師|插畫|插圖|圖|人設|監修)\s*[:：／/・\s]+\s*/i;
+      const out = [];
+      for (const part of parts) {
+        let cleanName = part;
+        for (let i = 0; i < 3; i++) {
+          const nxt = cleanName.replace(pfxRe, "").trim();
+          if (nxt === cleanName) break;
+          cleanName = nxt;
+        }
+        cleanName = cleanName.replace(/^[\s：:()（）\[\]【】]+|[\s：:()（）\[\]【】]+$/g, "").trim();
+        const nk = _normManifestKeyJs(cleanName);
+        if (!cleanName || !nk || (_btRoleLabelSet && _btRoleLabelSet.has(nk)) || _btIgnoredCreatorKeys.has(nk)) {
+          out.push(`<span style="color:var(--muted);font-size:0.76rem;">${esc(part)}</span>`);
+          continue;
+        }
         const safe = esc(cleanName).replace(/'/g, "\\'");
-        return `<button type="button" class="bt-creator-link" onclick="event.stopPropagation();window.openCreatorWallByName && window.openCreatorWallByName('${safe}')" title="點此跳轉「👤 創作人共通樞紐」檢視《${esc(cleanName)}》全部作品與簽名">${esc(part)}</button>`;
-      }).join(" ");
+        out.push(`<button type="button" class="bt-creator-link" onclick="event.stopPropagation();window.openCreatorWallByName && window.openCreatorWallByName('${safe}')" title="點此跳轉「👤 創作人共通樞紐」檢視《${esc(cleanName)}》全部作品與簽名">${esc(part)}</button>`);
+      }
+      return out.join(" ");
     }
 
     function renderCreatorCellHtml(r, sheetType, idx) {
@@ -17168,6 +17224,6 @@
   <script src="/static/js/logs_center.js?v=5.0.2"></script>
   <script src="/static/js/sync_panel.js?v=5.0.2"></script>
   <script src="/static/js/series_hub.js?v=5.0.11"></script>
-  <script src="/static/js/collection_hub.js?v=5.0.2"></script>
+  <script src="/static/js/collection_hub.js?v=5.0.14"></script>
 </body>
 </html>

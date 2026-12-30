@@ -121,6 +121,115 @@ def detect_unexpected_missing_rows(
     return missing
 
 
+ALL_HIDDEN_CLOUD_TABLES = (
+    "signatures_public",
+    "signatures_private",
+    "persons",
+    "person_external_ids",
+    "decisions",
+    "series_relations",
+    "source_links",
+    "category_overrides",
+)
+
+
+def build_hidden_table_rows(table_name: str) -> List[Dict[str, Any]]:
+    """
+    v5.0.14：全系統 8 張雲端隱藏／擴充備份表統一列建構器（嚴格對齊 gas/Code.gs syncHiddenTable_ 欄位契約）：
+    - signatures_public / signatures_private / persons / person_external_ids
+    - decisions（_決策紀錄：含 person_ignored 排除名單、book_normalized、series_distinct/franchise）
+    - series_relations（_系列關係：作品群組與外傳關係）
+    - source_links（_來源指紋：雙版本合併防重墓碑）
+    - category_overrides（_分類覆寫：單書／系列分類、封面與分流覆寫）
+    """
+    t = str(table_name or "").strip()
+    if t in ("signatures_public", "signatures_private", "persons", "person_external_ids"):
+        from routes.collection import build_collection_table_rows
+        return build_collection_table_rows(t)
+
+    from core.db.connection import db_transaction, get_db_path
+    from core.db.migrations import ensure_db_migrated
+
+    db_key = str(get_db_path().resolve())
+    ensure_db_migrated(db_key)
+
+    if t == "decisions":
+        with db_transaction(db_key) as conn:
+            rows = conn.execute(
+                "SELECT decision_key, decision_type, title_hash, payload_json, decided_at FROM decisions ORDER BY decided_at DESC"
+            ).fetchall()
+        return [
+            {
+                "decision_key": str(r["decision_key"] or ""),
+                "decision_type": str(r["decision_type"] or ""),
+                "title_hash": str(r["title_hash"] or ""),
+                "payload_json": str(r["payload_json"] or "{}"),
+                "decided_at": str(r["decided_at"] or ""),
+            }
+            for r in rows
+        ]
+
+    if t == "series_relations":
+        with db_transaction(db_key) as conn:
+            rows = conn.execute(
+                """
+                SELECT sr.series_key, sr.series_name, COALESCE(sg.group_name, '') AS group_name,
+                       sr.relation_type, sr.sort_order, sr.canonical_series_key,
+                       sr.tracking_status, sr.reviewed, sr.updated_at
+                FROM series_relations sr
+                LEFT JOIN series_groups sg ON sr.group_id = sg.group_id
+                ORDER BY group_name COLLATE NOCASE, sr.sort_order ASC, sr.series_name COLLATE NOCASE
+                """
+            ).fetchall()
+        return [
+            {
+                "series_key": str(r["series_key"] or ""),
+                "series_name": str(r["series_name"] or ""),
+                "group_name": str(r["group_name"] or ""),
+                "relation_type": str(r["relation_type"] or "main"),
+                "sort_order": int(r["sort_order"] or 0),
+                "canonical_series_key": str(r["canonical_series_key"] or ""),
+                "tracking_status": str(r["tracking_status"] or ""),
+                "reviewed": int(r["reviewed"] or 0),
+                "updated_at": str(r["updated_at"] or ""),
+            }
+            for r in rows
+        ]
+
+    if t == "source_links":
+        from core.db.repositories.source_links_repo import SourceLinksRepository
+        return [
+            {
+                "record_id": str(r.get("record_id") or ""),
+                "source_type": str(r.get("source_type") or ""),
+                "source_key": str(r.get("source_key") or ""),
+                "source_url": str(r.get("source_url") or ""),
+                "media_type": str(r.get("media_type") or ""),
+                "is_tombstone": int(r.get("is_tombstone") or 0),
+                "merged_from_record_id": str(r.get("merged_from_record_id") or ""),
+                "created_at": str(r.get("created_at") or ""),
+            }
+            for r in SourceLinksRepository().list_all()
+        ]
+
+    if t == "category_overrides":
+        with db_transaction(db_key) as conn:
+            rows = conn.execute(
+                "SELECT scope, target_key, value, updated_at FROM category_overrides ORDER BY scope, target_key"
+            ).fetchall()
+        return [
+            {
+                "scope": str(r["scope"] or ""),
+                "target_key": str(r["target_key"] or ""),
+                "value": str(r["value"] or ""),
+                "updated_at": str(r["updated_at"] or ""),
+            }
+            for r in rows
+        ]
+
+    return []
+
+
 class LocalFirstSyncEngine:
     """管理本機 SQLite Outbox、防抖批次推送、版本閘門與異常消失列偵測。"""
 
@@ -177,7 +286,7 @@ class LocalFirstSyncEngine:
             else:
                 self._state = "synced"
         if self.logger:
-            self.logger.info("同步", "sync.gateway.breaker_reset", "🔄 已手動重置雲端寫入閘道斷路器並恢復重試")
+            self.logger.info("SYNC", "sync.gateway.breaker_reset", "🔄 已手動重置雲端寫入閘道斷路器並恢復重試")
         return self.get_status()
 
     def enqueue_snapshot(
@@ -741,7 +850,7 @@ class LocalFirstSyncEngine:
                     self._state = "upgrade_required"
                     self._last_error = msg
                 if self.logger:
-                    self.logger.warn("同步", "sync.upgrade_required", msg)
+                    self.logger.warn("SYNC", "sync.upgrade_required", msg)
                 return {
                     "ok": False,
                     "upgrade_required": True,
@@ -825,7 +934,7 @@ class LocalFirstSyncEngine:
                                     self.storage.set_kv("unexpected_missing_rows", existing_m)
                                     if self.logger:
                                         self.logger.warn(
-                                            "同步",
+                                            "SYNC",
                                             "sync.unexpected_missing",
                                             f"偵測到 {len(missing)} 筆雲端異常消失列（無變更紀錄），已保留本機原列供您決定確認刪除或一鍵補回！",
                                         )
@@ -867,7 +976,7 @@ class LocalFirstSyncEngine:
                 if self.logger:
                     retry_hint = f"{int(backoff_sec)}s 後自動重試" if fails < 5 else "已達重試上限並暫停自動推送，避免卡死"
                     self.logger.error(
-                        "同步",
+                        "SYNC",
                         "sync.flush.op_failed",
                         f"批次推送被雲端拒絕（{len(failed_ops)} 筆失敗，{retry_hint}）：{err_summary}",
                     )
@@ -898,7 +1007,7 @@ class LocalFirstSyncEngine:
             pushed = max(int(res.get("applied") or 0), len(ok_ids))
             if self.logger and pushed > 0:
                 self.logger.success(
-                    "同步",
+                    "SYNC",
                     "sync.flush.done",
                     f"Local-First 批次同步完成：成功推送 {pushed} 筆變更至雲端（版本 v#{res.get('revision', '?')}）",
                 )
@@ -926,7 +1035,7 @@ class LocalFirstSyncEngine:
                     if self._breaker_open
                     else f"{int(backoff_sec)}s 後自動重試"
                 )
-                self.logger.warn("同步", "sync.flush.offline", f"雲端暫時無法連線，已安全暫存於本機 SQLite（待上傳 {len(ops)} 筆，{hint}）：{exc}")
+                self.logger.warn("SYNC", "sync.flush.offline", f"雲端暫時無法連線，已安全暫存於本機 SQLite（待上傳 {len(ops)} 筆，{hint}）：{exc}")
             return {"ok": False, "offline": True, "breaker_open": bool(self._breaker_open), "error": str(exc), "status": self.get_status()}
         finally:
             with self._lock:
@@ -944,12 +1053,16 @@ class LocalFirstSyncEngine:
         failed_ids: List[str] = []
         last_err = ""
 
-        # 同優先級之 hidden_table 維持穩定標準順序（簽名公開→私密→創作人→外部ID）
+        # 同優先級之 hidden_table 維持穩定標準順序（全部 8 張雲端備份表完整收口）
         _hidden_order = {
             "signatures_public": 0,
             "signatures_private": 1,
             "persons": 2,
             "person_external_ids": 3,
+            "decisions": 4,
+            "series_relations": 5,
+            "source_links": 6,
+            "category_overrides": 7,
         }
         ordered_ops = sorted(
             gw_ops,
@@ -974,7 +1087,7 @@ class LocalFirstSyncEngine:
                     ok_ids.append(oid)
                     if self.logger:
                         self.logger.info(
-                            "同人",
+                            "DOUJIN",
                             "doujin.circles.auto_sync",
                             f"☁️ 寫入閘道已回寫「同人社團」試算表分頁（{reason}）：共 {len(circles)} 個社團",
                         )
@@ -1022,13 +1135,13 @@ class LocalFirstSyncEngine:
                     if tname:
                         rows = payload.get("rows")
                         if rows is None:
-                            from routes.collection import build_collection_table_rows
-                            rows = build_collection_table_rows(tname)
+                            rows = build_hidden_table_rows(tname)
                         gas.sync_hidden_table(tname, rows or [])
                         if self.logger:
+                            log_mod = "COLLECTION" if tname in ("signatures_public", "signatures_private", "persons", "person_external_ids") else "SYNC"
                             self.logger.info(
-                                "COLLECTION",
-                                "collection.sync_cloud.table_done",
+                                log_mod,
+                                "sync.hidden_table.done",
                                 f"☁️ 寫入閘道已完成分頁同步 [{tname}]（{reason}）：共 {len(rows or [])} 筆",
                             )
                     ok_ids.append(oid)
@@ -1039,7 +1152,7 @@ class LocalFirstSyncEngine:
                 last_err = str(exc)
                 if self.logger:
                     self.logger.warn(
-                        "同步",
+                        "SYNC",
                         "sync.gateway.channel_fail",
                         f"⚠️ 寫入閘道推送通道 [{ch}] 失敗（{reason}）：{exc}",
                     )

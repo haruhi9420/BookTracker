@@ -45,6 +45,8 @@ function _buildCreatorIndexMob() {
   function ensureCreator(name) {
     const clean = String(name || "").trim();
     if (!clean) return null;
+    if (typeof isCreatorRoleNoiseMob === "function" && isCreatorRoleNoiseMob(clean)) return null;
+    if (typeof isIgnoredCreatorMob === "function" && isIgnoredCreatorMob(clean)) return null;
     const nk = _normCreatorKeyMob(clean);
     if (!nk) return null;
     const targetKey = aliasToKey[nk] || nk;

@@ -38,6 +38,7 @@ class RuleEngine:
                 "auto_inherit_series_target": bool(c.get("auto_inherit_series_target", True)),
             },
             "doujin": doujin.export_doujin_rules(c),
+            "creators": creators.export_creators_rules(),
             "series": series.export_series_rules(),
             "category": category.export_category_rules(c),
             "affix": affix.export_affix_rules(c),

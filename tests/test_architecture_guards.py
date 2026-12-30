@@ -180,14 +180,14 @@ def test_guard_heavy_write_actions_and_gas_single_sheet_protection():
 
 
 def test_guard_all_component_versions_aligned():
-    assert app_mod.APP_VERSION == "5.0.13"
-    assert app_mod.REQUIRED_GAS_VERSION == "5.0.7"
+    assert app_mod.APP_VERSION == "5.0.14"
+    assert app_mod.REQUIRED_GAS_VERSION == "5.0.8"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     assert f"v{app_mod.APP_VERSION}" in html
 
     manifest = json.loads((ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "5.0.5"
+    assert manifest["version"] == "5.0.6"
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     assert f'const GAS_VERSION = "{app_mod.REQUIRED_GAS_VERSION}";' in gas_src
@@ -625,6 +625,159 @@ def test_guard_mobile_css_and_markup_contract():
     # 3. 購物籃浮動列、標籤、統計卡與私密簽名卡樣式必齊備
     for required_rule in (".basket-bar.show{display:flex}", ".tag{", ".stat-val{", ".stat-lbl{", ".sig-card.priv", "--m-border:var(--m-bd)"):
         assert required_rule in css, f"mobile_src/styles.css 缺少必要契約樣式：{required_rule}"
+
+
+def test_guard_rules_manifest_pipeline_end_to_end():
+    """
+    v5.0.14 守門 ①：強制驗證四端統一規則真相源（RuleEngine.export_manifest）端到端全鏈路閉環：
+    1. export_manifest() 必含 routing / doujin / creators / series / category / affix，
+       且 creators 必涵蓋「原作」「角色原案」「人設」等職稱雜訊詞；
+    2. export_portable_rules() 必內嵌 rules_manifest（0 密鑰）；
+    3. 電腦前端 (web/index.html + collection_hub.js)、擴充套件 (common.js)、GAS (Code.gs) 與手機端 (mobile_src/) 全數接通消費。
+    """
+    from core.config import export_portable_rules
+    from core.rules import RuleEngine
+
+    mf = RuleEngine.export_manifest({})
+    for sec in ("routing", "doujin", "creators", "series", "category", "affix"):
+        assert sec in mf, f"RuleEngine.export_manifest() 缺少規則區塊：{sec}"
+    role_labels = set(mf["creators"].get("role_labels") or [])
+    for tok in ("原作", "角色原案", "人設", "作者", "繪師"):
+        assert tok in role_labels, f"creators.role_labels 缺少必濾職稱詞：{tok}"
+    assert mf["creators"].get("role_prefix_regex")
+    assert mf["category"].get("sensitive_regex")
+
+    portable = export_portable_rules({"monthly_budget_limit": 1000})
+    assert isinstance(portable.get("rules_manifest"), dict)
+    assert "creators" in portable["rules_manifest"]
+
+    # 驗證四端全部消費 rules_manifest
+    html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    col_hub_js = (ROOT / "web" / "js" / "collection_hub.js").read_text(encoding="utf-8")
+    ext_common = (ROOT / "browser_extension" / "common.js").read_text(encoding="utf-8")
+    gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
+    mob_state = (ROOT / "mobile_src" / "state.js").read_text(encoding="utf-8")
+    mob_col = (ROOT / "mobile_src" / "views" / "collection.js").read_text(encoding="utf-8")
+
+    assert 'api("/api/rules/manifest")' in html and "window.BT_RULES_MANIFEST" in html
+    assert "refreshRulesManifest" in col_hub_js
+    assert "manifest.creators" in ext_common and "_creatorRoleLabelSet" in ext_common
+    assert "rules_manifest: rulesManifestMob" in gas_src and "ignored_persons: ignoredPersonsMob" in gas_src
+    assert "_applyMobileRulesManifest(snap.rules_manifest, snap.ignored_persons)" in mob_state
+    assert "isCreatorRoleNoiseMob" in mob_col and "isIgnoredCreatorMob" in mob_col
+
+
+def test_guard_all_8_hidden_tables_wired_in_gateway():
+    """
+    v5.0.14 守門 ②：確保全部 8 張雲端隱藏／擴充備份表皆在 CloudWriteGateway 統一註冊與實作列建構器，
+    且與 gas/Code.gs syncHiddenTable_ 的 8 張表 100% 一致。
+    """
+    import core.sync_engine as se_mod
+
+    expected_8 = {
+        "signatures_public",
+        "signatures_private",
+        "persons",
+        "person_external_ids",
+        "decisions",
+        "series_relations",
+        "source_links",
+        "category_overrides",
+    }
+    assert set(se_mod.ALL_HIDDEN_CLOUD_TABLES) == expected_8
+    se_src = (ROOT / "core" / "sync_engine.py").read_text(encoding="utf-8")
+    for tname in expected_8:
+        assert f'"{tname}"' in se_src, f"core/sync_engine.py 漏註冊隱藏表：{tname}"
+
+    # 驗證 routes/series.py 與 routes/collection.py 異動點皆接上閘道
+    series_src = (ROOT / "routes" / "series.py").read_text(encoding="utf-8")
+    for tname in ("source_links", "series_relations", "decisions"):
+        assert f'_enqueue_hidden_table("{tname}"' in series_src, f"routes/series.py 未將 {tname} 接入 CloudWriteGateway"
+
+    col_src = (ROOT / "routes" / "collection.py").read_text(encoding="utf-8")
+    assert '"person_ignore": ("decisions",)' in col_src
+    assert '"person_delete_ignore": ("persons", "person_external_ids", "decisions")' in col_src
+
+
+def test_guard_logger_uses_canonical_12_modules_only():
+    """
+    v5.0.14 守門 ③（紅線 #5）：強制 app.py、core/*.py、routes/*.py 呼叫 logger.(info|success|warn|error)
+    時一律使用標準 12 模組枚舉，嚴禁回流任何舊中文分類字串。
+    """
+    std12 = {
+        "SYSTEM", "SYNC", "FETCH", "BOOKS", "SERIES", "DOUJIN",
+        "COLLECTION", "MEDIA", "BARCODE", "EXTENSION", "MIGRATION", "RULES",
+    }
+    pat = re.compile(r'logger\.(?:info|success|warn|error)\(\s*(["\'])([^"\']+)\1')
+    violations = []
+    for p in [ROOT / "app.py"] + sorted((ROOT / "core").rglob("*.py")) + sorted((ROOT / "routes").rglob("*.py")):
+        txt = p.read_text(encoding="utf-8")
+        for m in pat.finditer(txt):
+            if m.group(2) not in std12:
+                violations.append(f"{p.relative_to(ROOT)}:{m.group(2)}")
+    assert not violations, f"偵測到未標準化之舊 LOG 模組分類（必用標準 12 模組枚舉）：{violations[:10]}"
+
+
+def test_guard_mutating_gate_has_no_dangling_and_covers_cloud_writers():
+    """
+    v5.0.14 守門 ④（節點 C）：_SHEET_MUTATING_PATHS 嚴禁殘留不存在之死路由，
+    且所有觸發雲端寫入之 POST/DELETE 端點必受 GAS 版本安全閘門納管。
+    """
+    app_src = (ROOT / "app.py").read_text(encoding="utf-8")
+    m_gate = re.search(r"_SHEET_MUTATING_PATHS\s*=\s*\{([\s\S]*?)\}", app_src)
+    assert m_gate
+    gate_paths = set(re.findall(r'"([^"]+)"', m_gate.group(1)))
+
+    flask_app = app_mod.create_app()
+    registered_paths = {r.rule for r in flask_app.url_map.iter_rules()}
+    dangling = sorted(p for p in gate_paths if p not in registered_paths)
+    assert not dangling, f"_SHEET_MUTATING_PATHS 存在已刪除之死路由：{dangling}"
+
+    must_cover = {
+        "/api/persons",
+        "/api/persons/ignored",
+        "/api/persons/sync_from_library",
+        "/api/persons/external_ids",
+        "/api/signatures",
+        "/api/signatures/sync_cloud",
+        "/api/series/merge_dual",
+        "/api/series/group",
+        "/api/series/decide",
+        "/api/series/decide/revoke",
+        "/api/books/category_override",
+        "/api/books/custom_categories",
+        "/api/books/series_cover",
+        "/api/covers/override",
+        "/api/books/affix/settings",
+    }
+    missing = sorted(must_cover - gate_paths)
+    assert not missing, f"_SHEET_MUTATING_PATHS 漏納管雲端寫入路由：{missing}"
+    assert "_SHEET_MUTATING_DELETE_PREFIXES" in app_src
+
+
+def test_guard_architecture_docs_no_obsolete_names_and_sync_routes():
+    """
+    v5.0.14 守門 ⑤（紅線 #10）：確保架構四件套（01–04）與實際路由、分頁名與契約同步：
+    1. 03 與 04 不得殘留已更名之舊分頁名 `_人物主檔`（應為 `創作人主檔`）；
+    2. 實際存在之全部 routes/*.py 必登錄於 01 與 03；
+    3. 04 必登錄 `rules_manifest`、`ignored_persons` 與全部 8 張 hidden_table 名稱。
+    """
+    d01 = (ROOT / "docs" / "architecture" / "01_目錄結構圖.md").read_text(encoding="utf-8")
+    d03 = (ROOT / "docs" / "architecture" / "03_關係表總表與各目錄關係表.md").read_text(encoding="utf-8")
+    d04 = (ROOT / "docs" / "architecture" / "04_資料字典表.md").read_text(encoding="utf-8")
+
+    assert "_人物主檔" not in d03, "03_關係表總表仍殘留舊表名 _人物主檔（請改為 創作人主檔）"
+    assert "同步至 `簽名收藏`／`_簽名收藏_私密`／`_人物主檔`" not in d04, "04_資料字典表仍殘留舊表名 _人物主檔"
+
+    for fp in sorted((ROOT / "routes").glob("*.py")):
+        if fp.name == "__init__.py":
+            continue
+        assert fp.name in d01, f"01_目錄結構圖.md 漏列實際路由檔：routes/{fp.name}"
+        assert f"routes/{fp.name}" in d03, f"03_關係表總表漏列實際路由檔：routes/{fp.name}"
+
+    for tok in ("rules_manifest", "ignored_persons", "decisions", "series_relations", "source_links", "category_overrides"):
+        assert tok in d04, f"04_資料字典表.md 漏登錄標準契約名詞：{tok}"
+
 
 
 

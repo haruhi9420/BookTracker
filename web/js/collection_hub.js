@@ -498,6 +498,7 @@
         try {
           await reqJson(`/api/persons/${encodeURIComponent(pid)}?ignore=1`, { method: "DELETE" });
           toast(`🚫 已移出並加入排除名單：${person.display_name}`);
+          if (typeof window.refreshRulesManifest === "function") await window.refreshRulesManifest();
           await loadAll();
         } catch (err) {
           toast("排除失敗：" + err.message, true);
@@ -836,6 +837,7 @@
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ name: d.display_name, reason: "初稿清單手動排除" }),
             });
+            if (typeof window.refreshRulesManifest === "function") window.refreshRulesManifest();
             btn.textContent = "已排除";
             toast(`🚫 已排除：${d.display_name}`);
           } else {
@@ -901,6 +903,7 @@
         try {
           await reqJson(`/api/persons/ignored/${encodeURIComponent(nk)}`, { method: "DELETE" });
           toast("↩️ 已自排除名單移除");
+          if (typeof window.refreshRulesManifest === "function") await window.refreshRulesManifest();
           await loadPersons();
           renderCurrentBody();
           openIgnoredModal();
