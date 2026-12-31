@@ -1,5 +1,5 @@
 // =========================================================================
-// BookTracker Mobile v5.0.11 — views/more.js
+// BookTracker Mobile v5.0.12 — views/more.js
 // 「📊 更多」分頁：發售月曆／斷集偵測 + 消費統計／追蹤系列 + App 啟動初始化
 // =========================================================================
 
@@ -48,6 +48,74 @@ function shiftMobileCalMonth(delta) {
   renderMobileCalTab();
 }
 
+function _mobCalBookBucket(b, mode) {
+  if (mode !== "release") return "purchased";
+  return (b && b._calBucket) || (getBookAttrs(b).isEbook ? "ebook" : "physical");
+}
+
+function _renderMobCalBookCard(b, mode, dateStr, idxKey) {
+  const disp = formatMobileDisplayTitle(b);
+  const attrs = getBookAttrs(b);
+  const sens = _mSafeMode && isMobileSensitive(b, classifyMobileCat(b, attrs));
+  const bucket = _mobCalBookBucket(b, mode);
+  const key = b.book_key || b.title || "";
+  const badges = [];
+  if (dateStr) badges.push("<span class='tag'>" + esc(dateStr) + "</span>");
+  if (disp.isSigned) badges.push("<span class='tag badge-warn'>✍️ 簽名</span>");
+  if (isMobileCompletedBook(b)) badges.push("<span class='tag badge-ok'>🏁 完結</span>");
+  if (b.rating) badges.push("<span class='tag badge-info'>" + esc(fmtHalfStarMob(b.rating)) + "</span>");
+  const priceTxt = (b.sale_price || b.list_price) ? fmtMobilePrice(b, b.sale_price || b.list_price) : "";
+  const meta = [b.publisher, b.circle ? ("🎪" + b.circle) : "", b.location ? ("🗄️" + b.location) : "", priceTxt].filter(Boolean).map(esc).join(" · ");
+  const pills = [renderCreatorPillsMob(b.author, "✍️"), renderCreatorPillsMob(b.illustrator, "🎨"), renderCreatorPillsMob(b.circle, "🎪")].filter(Boolean).join(" ");
+  const thumbHtml = _showCovers
+    ? "<div class='m-wl-thumb" + (sens ? " blur" : "") + "'>" +
+      (b.cover_url ? "<img data-cal-src='" + escAttr(b.cover_url) + "' data-cal-ck='" + escAttr("bk_" + (b.record_id || key)) + "' referrerpolicy='no-referrer' loading='lazy' alt='' />" : "") +
+      "<span>📘</span></div>"
+    : "";
+  const icsBtn = (mode === "release" && b.publish_date)
+    ? "<button type='button' class='btn btn-gray btn-sm' onclick=\"openSingleCalModal({title:'" + escAttr(b.title || "") + "',publish_date:'" + escAttr(String(b.publish_date || "").slice(0, 10)) + "'})\">📅</button>"
+    : "";
+  return "<div class='card' style='padding:10px 11px;'>" +
+    "<div class='row' style='justify-content:space-between;align-items:flex-start;gap:9px;'>" +
+    thumbHtml +
+    "<div style='min-width:0;flex:1;'>" +
+    (badges.length ? "<div style='display:flex;flex-wrap:wrap;gap:4px;margin-bottom:4px;'>" + badges.join("") + "</div>" : "") +
+    "<div style='font-weight:800;font-size:.88rem;line-height:1.3;word-break:break-word;'>" + esc(disp.text) + "</div>" +
+    (meta ? "<div class='meta' style='margin-top:3px;'>" + meta + "</div>" : "") +
+    (b.reading_note ? "<div class='meta' style='margin-top:3px;color:var(--m-txt2);'>📝 " + esc(b.reading_note) + "</div>" : "") +
+    (pills ? "<div style='margin-top:5px;display:flex;flex-wrap:wrap;gap:4px;'>" + pills + "</div>" : "") +
+    "</div>" +
+    "<div style='display:flex;flex-direction:column;gap:5px;flex-shrink:0;'>" +
+    "<button type='button' class='btn btn-gray btn-sm' onclick=\"openEditBookSheet('" + escAttr(bucket) + "','" + escAttr(key) + "')\">✏️</button>" +
+    icsBtn +
+    "</div></div></div>";
+}
+
+function _hydrateMobCalImages(rootEl) {
+  if (!rootEl || !_showCovers) return;
+  rootEl.querySelectorAll("img[data-cal-src]").forEach(function (imgEl) {
+    const u = imgEl.getAttribute("data-cal-src");
+    const ck = imgEl.getAttribute("data-cal-ck") || u;
+    if (u) loadCoverIntoImg(imgEl, u, ck);
+  });
+}
+
+function openMobileCalDaySheet(isoDate) {
+  const entry = (_mCalDayCache || {})[isoDate];
+  const arr = (entry && entry.items) || [];
+  const mode = (entry && entry.mode) || _mCalMode || "bought";
+  const modeLbl = mode === "release" ? "🗓️ 發售待購" : (mode === "finished" ? "📖 完讀書單" : "🛍️ 入手書單");
+  if (!arr.length) {
+    openSheet(modeLbl + "｜" + isoDate, "<div class='meta' style='text-align:center;padding:16px 0;'>當日無書籍紀錄</div>");
+    return;
+  }
+  const body = arr.map(function (b, i) {
+    return _renderMobCalBookCard(b, mode, "", "day_" + i);
+  }).join("");
+  openSheet(modeLbl + "｜" + isoDate + "（" + arr.length + " 冊）", body);
+  _hydrateMobCalImages(document.getElementById("m-sheet-body"));
+}
+
 function _renderMobileCoverCalendarHtml(mode) {
   const today = _mTodayStr();
   const ym = _mCalYm || today.slice(0, 7);
@@ -56,8 +124,12 @@ function _renderMobileCoverCalendarHtml(mode) {
   const firstDow = new Date(yr, mo - 1, 1).getDay();
   const daysInMonth = new Date(yr, mo, 0).getDate();
   const byDay = {};
+  const monthItems = [];
+  let sumNtd = 0;
+  let sumJpy = 0;
   const srcList = (mode === "release")
-    ? (_wlData.physical || []).concat(_wlData.ebook || [])
+    ? (_wlData.physical || []).map(function (x) { return Object.assign({ _calBucket: "physical" }, x); })
+        .concat((_wlData.ebook || []).map(function (x) { return Object.assign({ _calBucket: "ebook" }, x); }))
     : (_purData || []);
   srcList.forEach(function (b) {
     if (!b) return;
@@ -70,36 +142,53 @@ function _renderMobileCoverCalendarHtml(mode) {
       if (dd >= 1 && dd <= daysInMonth) {
         if (!byDay[dd]) byDay[dd] = [];
         byDay[dd].push(b);
+        monthItems.push({ dStr: dStr, book: b });
+        const p = Number(b.sale_price || b.list_price || 0) || 0;
+        if (isJpyBookMob(b)) sumJpy += p;
+        else sumNtd += p;
       }
     }
   });
-  let totalInMonth = 0;
-  Object.keys(byDay).forEach(function (k) { totalInMonth += byDay[k].length; });
+  let totalInMonth = monthItems.length;
+  const nextDayCache = {};
 
   let html = "<div class='card' style='padding:10px;'>" +
-    "<div class='row' style='justify-content:space-between;margin-bottom:8px;'>" +
+    "<div class='row' style='justify-content:space-between;margin-bottom:4px;'>" +
     "<button type='button' class='btn btn-gray btn-sm' style='min-height:38px;min-width:44px;' onclick='shiftMobileCalMonth(-1)'>◀</button>" +
+    "<div style='text-align:center;'>" +
     "<strong style='font-size:.9rem;'>" + yr + " 年 " + mo + " 月（" + totalInMonth + " 冊）</strong>" +
+    ((sumNtd > 0 || sumJpy > 0) ? "<div class='meta' style='margin-top:1px;'>" + esc(fmtDualCurrencyMob(sumNtd, sumJpy)) + "</div>" : "") +
+    "</div>" +
     "<button type='button' class='btn btn-gray btn-sm' style='min-height:38px;min-width:44px;' onclick='shiftMobileCalMonth(1)'>▶</button>" +
     "</div>" +
+    "<div class='meta' style='text-align:center;margin-bottom:6px;font-size:.71rem;'>👆 點任一有書的日期格即可展開當日完整書名清單</div>" +
     "<div class='mcal-grid'>" +
     ["日", "一", "二", "三", "四", "五", "六"].map(function (w) { return "<div class='mcal-hd'>" + w + "</div>"; }).join("");
   for (let b = 0; b < firstDow; b++) html += "<div></div>";
   for (let d = 1; d <= daysInMonth; d++) {
     const iso = ym + "-" + ("0" + d).slice(-2);
     const arr = byDay[d] || [];
-    const first = arr[0];
+    if (arr.length) nextDayCache[iso] = { mode: mode, items: arr };
+    let rep = arr[0];
+    if (arr.length > 1) {
+      for (let k = 0; k < arr.length; k++) { if (arr[k].cover_url) { rep = arr[k]; break; } }
+    }
     let inner = "<div class='mcal-day'>" + d + "</div>";
-    if (first && first.cover_url && _showCovers) {
-      inner += "<img class='mcal-thumb' referrerpolicy='no-referrer' src='" + escAttr(first.cover_url) + "' alt='' />";
+    if (rep && rep.cover_url && _showCovers) {
+      const sens = _mSafeMode && isMobileSensitive(rep, classifyMobileCat(rep, getBookAttrs(rep)));
+      inner += "<div class='mcal-thumb-wrap" + (sens ? " blur" : "") + "'>" +
+        "<img class='mcal-thumb' data-cal-src='" + escAttr(rep.cover_url) + "' data-cal-ck='" + escAttr("bk_" + (rep.record_id || rep.book_key || rep.title)) + "' referrerpolicy='no-referrer' loading='lazy' alt='' />" +
+        "<span>📘</span></div>";
     } else if (arr.length) {
       inner += "<div class='mcal-cnt'>📘" + arr.length + "</div>";
     }
     if (arr.length > 1) inner += "<div class='mcal-cnt'>+" + (arr.length - 1) + "</div>";
-    html += "<div class='mcal-cell" + (iso === today ? " today" : "") + "'>" + inner + "</div>";
+    const clickAttr = arr.length ? (" onclick=\"openMobileCalDaySheet('" + iso + "')\"") : "";
+    html += "<div class='mcal-cell" + (arr.length ? " has-books" : "") + (iso === today ? " today" : "") + "'" + clickAttr + ">" + inner + "</div>";
   }
   html += "</div></div>";
-  return html;
+  _mCalDayCache = nextDayCache;
+  return { html: html, monthItems: monthItems, yr: yr, mo: mo, sumNtd: sumNtd, sumJpy: sumJpy };
 }
 
 function renderMobileCalTab() {
@@ -111,10 +200,25 @@ function renderMobileCalTab() {
     "<button type='button' class='seg-btn" + (_mCalMode === "bought" ? " on" : "") + "' onclick=\"setMobileCalMode('bought')\">🛍️ 入手書封</button>" +
     "<button type='button' class='seg-btn" + (_mCalMode === "finished" ? " on" : "") + "' onclick=\"setMobileCalMode('finished')\">📖 完讀書封</button>" +
     "</div>";
-  html += _renderMobileCoverCalendarHtml(_mCalMode);
+  const calObj = _renderMobileCoverCalendarHtml(_mCalMode);
+  html += calObj.html;
 
   if (_mCalMode !== "release") {
+    const modeLbl = _mCalMode === "finished" ? "📖 本月完讀書單明細" : "🛍️ 本月入手書單明細";
+    const mItems = calObj.monthItems.slice().sort(function (a, b) {
+      return b.dStr.localeCompare(a.dStr) || String(a.book.title || "").localeCompare(String(b.book.title || ""), "zh-Hant");
+    });
+    const spendSub = (calObj.sumNtd > 0 || calObj.sumJpy > 0) ? (" · " + fmtDualCurrencyMob(calObj.sumNtd, calObj.sumJpy)) : "";
+    html += "<div style='font-weight:800;font-size:.82rem;margin:6px 2px;'>" + modeLbl + "（" + calObj.yr + "/" + calObj.mo + " 共 " + mItems.length + " 冊" + esc(spendSub) + "）</div>";
+    if (!mItems.length) {
+      html += "<div class='card meta' style='text-align:center;padding:18px 12px;'>本月尚無" + (_mCalMode === "finished" ? "完讀" : "入手") + "紀錄，點上方 ◀ ▶ 可切換其他月份。</div>";
+    } else {
+      html += mItems.slice(0, 100).map(function (it, idx) {
+        return _renderMobCalBookCard(it.book, _mCalMode, it.dStr, "m_" + idx);
+      }).join("");
+    }
     host.innerHTML = html;
+    _hydrateMobCalImages(host);
     return;
   }
 
@@ -174,6 +278,7 @@ function renderMobileCalTab() {
   }
 
   host.innerHTML = html;
+  _hydrateMobCalImages(host);
 }
 
 async function renderMobileStats() {
@@ -211,6 +316,7 @@ async function renderMobileStats() {
     }).join("");
   }
   host.innerHTML = html;
+  _hydrateMobCalImages(host);
 }
 
 // =========================================================================

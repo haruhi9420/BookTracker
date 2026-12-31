@@ -245,9 +245,11 @@ _TAG_RATING_RE = re.compile(r"\[★([0-5](?:\.5)?)\]")
 _TAG_LOC_RE = re.compile(r"\[櫃:([^\]]+)\]")
 _TAG_COND_RE = re.compile(r"\[書況:([^\]]+)\]")
 _TAG_CAT_RE = re.compile(r"\[分類:([^\[\]\r\n]+)\]")
-# v5.1.0：完讀日期標籤（供完讀書封月曆使用，免擴欄）與複合簽名括號抽出之活動標籤
-_TAG_FINISHED_RE = re.compile(r"\[完讀[:：]\s*(\d{4}-\d{2}-\d{2})\s*\]")
-_TAG_EVENT_RE = re.compile(r"\[活動[:：]\s*([^\[\]\r\n]+)\]")
+# v5.1.0 / v5.1.6：完讀日期標籤與活動標籤唯一真相源（由 core/rules/title.py 匯出至 rules_manifest.note_tags）
+NOTE_TAG_FINISHED_DATE_PATTERN = r"\[完讀[:：]\s*(\d{4}-\d{2}-\d{2})\s*\]"
+NOTE_TAG_EVENT_PATTERN = r"\[活動[:：]\s*([^\[\]\r\n]+)\]"
+_TAG_FINISHED_RE = re.compile(NOTE_TAG_FINISHED_DATE_PATTERN)
+_TAG_EVENT_RE = re.compile(NOTE_TAG_EVENT_PATTERN)
 _READ_CN_TO_CODE = {"未看": "unread", "閱讀中": "reading", "已讀": "read", "已看": "read"}
 _READ_CODE_TO_CN = {"unread": "未看", "reading": "閱讀中", "read": "已讀"}
 _CAT_CN_TO_CODE = {"輕小說": "novel", "小說": "novel", "漫畫": "manga", "同人本": "doujin", "同人": "doujin"}

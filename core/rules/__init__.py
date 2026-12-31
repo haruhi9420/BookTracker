@@ -43,6 +43,7 @@ class RuleEngine:
             "category": category.export_category_rules(c),
             "affix": affix.export_affix_rules(c),
             "book_flags": title.export_book_flag_rules(),
+            "note_tags": title.export_note_tag_rules(),
         }
         digest = hashlib.sha256(
             json.dumps(body, ensure_ascii=False, sort_keys=True).encode("utf-8")

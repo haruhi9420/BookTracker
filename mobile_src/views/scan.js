@@ -1,5 +1,5 @@
 // =========================================================================
-// BookTracker Mobile v5.0.11 — views/scan.js
+// BookTracker Mobile v5.0.12 — views/scan.js
 // 條碼掃描（ZXing WASM + BarcodeDetector）、台灣 IP 雙源直查 + GAS 查書、
 // 候選比對與一鍵入庫表單
 // =========================================================================
@@ -366,8 +366,10 @@ function fillOnlineForm(c) {
   const wrap = document.getElementById("online-form-wrap");
   if (!wrap) return;
   const book = c || {};
+  const sens = _mSafeMode && isMobileSensitive(book, classifyMobileCat(book, getBookAttrs(book)));
   const covHtml = book.image_url
-    ? "<img src='" + escAttr(book.image_url) + "' referrerpolicy='no-referrer' style='width:60px;height:86px;object-fit:cover;border-radius:8px;border:1px solid var(--m-border);flex-shrink:0;' />"
+    ? "<div class='m-wl-thumb" + (sens ? " blur" : "") + "' style='width:60px;height:86px;border-radius:8px;'>" +
+      "<img id='mscan-preview-cov' referrerpolicy='no-referrer' alt='' /><span>📘</span></div>"
     : "";
   const catOpts = ["<option value=''>自動分類</option>", "<option value='manga'>商業漫畫</option>", "<option value='novel'>輕小說</option>", "<option value='doujin'>同人誌</option>"];
   (_customShelfCats || []).forEach(function (cc) {
@@ -410,6 +412,10 @@ function fillOnlineForm(c) {
     "<button type='button' class='btn btn-blue' style='flex:1;' onclick=\"quickCommit('physical')\">🛒 實體待購</button>" +
     "<button type='button' class='btn btn-teal' style='flex:1;' onclick=\"quickCommit('ebook')\">📱 電子待購</button>" +
     "</div></div>";
+  if (book.image_url) {
+    const pvImg = document.getElementById("mscan-preview-cov");
+    if (pvImg) loadCoverIntoImg(pvImg, book.image_url, "scan_" + (book.isbn || book.title || book.image_url));
+  }
 }
 
 function swapMobFields() {

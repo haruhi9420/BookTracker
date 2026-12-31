@@ -1,5 +1,5 @@
 // =========================================================================
-// BookTracker Mobile v5.0.11 — views/wishlist.js
+// BookTracker Mobile v5.0.12 — views/wishlist.js
 // 待購清單（實體／電子切換、已發售／未發售篩選、雙幣別購物籃批次結帳）
 // =========================================================================
 
@@ -84,7 +84,8 @@ function renderMobileWishlists() {
     const moveTarget = _wlKind === "physical" ? "ebook" : "physical";
     const moveLabel = _wlKind === "physical" ? "轉電子" : "轉實體";
     const covId = "mwl-cov-" + idx;
-    const thumbHtml = "<div class='m-wl-thumb'>" +
+    const sens = _mSafeMode && isMobileSensitive(it, classifyMobileCat(it, getBookAttrs(it)));
+    const thumbHtml = "<div class='m-wl-thumb" + (sens ? " blur" : "") + "'>" +
       ((_showCovers && it.cover_url) ? "<img id='" + covId + "' alt='' />" : "") +
       "<span>📘</span></div>";
 

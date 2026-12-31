@@ -1,4 +1,4 @@
-// BookTracker Mobile App v5.0.11 — 核心狀態、11 套主題雙端同步、離線快取、IndexedDB 縮圖 LRU、私密 PIN 記憶體層與共用元件
+// BookTracker Mobile App v5.0.12 — 核心狀態、11 套主題雙端同步、離線快取、IndexedDB 縮圖 LRU、私密 PIN 記憶體層與共用元件
 
 const OFFLINE_KEY = "bt_mobile_snap_v5";
 const SHELF_MODE_KEY = "bt_mobile_shelf_mode_v1";
@@ -49,6 +49,7 @@ let _colFilter = "all";
 let _moreSub = "cal";
 let _mCalMode = "release"; // v5.1.0: "release"（未來發售）| "bought"（入手書封）| "finished"（完讀書封）
 let _mCalYm = "";
+let _mCalDayCache = {};
 let _mShelfStyle = localStorage.getItem("bt_mob_shelf_style_v1") || "grid";
 let _mShelfDensity = localStorage.getItem("bt_mob_shelf_density_v1") || "full";
 let _mShelfCoverFit = localStorage.getItem("bt_mob_shelf_fit_v1") || "cover";
@@ -325,13 +326,20 @@ function parseMobileNoteCat(note) {
   return v;
 }
 
+function _getMobileFinishedDateRe(globalFlag) {
+  const raw = _rulesManifest && _rulesManifest.note_tags && _rulesManifest.note_tags.finished_date_regex;
+  const pat = raw ? String(raw) : "\\[完讀[:：]\\s*(\\d{4}-\\d{2}-\\d{2})\\s*\\]";
+  try { return new RegExp(pat, globalFlag ? "g" : ""); } catch (_) {}
+  return globalFlag ? /\[完讀[:：]\s*\d{4}-\d{2}-\d{2}\s*\]/g : /\[完讀[:：]\s*(\d{4}-\d{2}-\d{2})\s*\]/;
+}
+
 function parseMobileFinishedDate(note) {
-  const m = String(note || "").match(/\[完讀[:：]\s*(\d{4}-\d{2}-\d{2})\s*\]/);
+  const m = String(note || "").match(_getMobileFinishedDateRe(false));
   return m ? m[1] : "";
 }
 
 function applyMobileFinishedDate(note, dateStr) {
-  const cleaned = String(note || "").replace(/\s*\[完讀[:：]\s*\d{4}-\d{2}-\d{2}\s*\]\s*/g, " ").trim();
+  const cleaned = String(note || "").replace(_getMobileFinishedDateRe(true), " ").replace(/\s+/g, " ").trim();
   const fd = String(dateStr || "").trim().slice(0, 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(fd)) return cleaned;
   return (cleaned ? cleaned + " " : "") + "[完讀:" + fd + "]";

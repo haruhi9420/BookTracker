@@ -1,5 +1,5 @@
 // =========================================================================
-// BookTracker Mobile v5.0.11 — views/collection.js
+// BookTracker Mobile v5.0.12 — views/collection.js
 // 全新「✨ 收藏」分頁：
 //   1. 👤 創作人關聯（商業書／同人誌／社團／公開與解鎖後私密簽名聚合）
 //   2. ✍️ 簽名收藏（2B 精緻文字＋徽章畫廊 + 2A 單創作者自選實拍圖本機快取）
@@ -168,16 +168,19 @@ function toggleSigCreatorPhotoOptIn(signerName) {
   renderMobileCollection();
 }
 
-function _findLinkedBookCoverMob(linkedBookId) {
+function _findLinkedBookMob(linkedBookId) {
   const rid = String(linkedBookId || "").trim();
-  if (!rid) return "";
+  if (!rid) return null;
   for (let i = 0; i < (_purData || []).length; i++) {
     const b = _purData[i];
-    if (b && String(b.record_id || "").trim() === rid && b.cover_url) {
-      return String(b.cover_url).trim();
-    }
+    if (b && String(b.record_id || "").trim() === rid) return b;
   }
-  return "";
+  return null;
+}
+
+function _findLinkedBookCoverMob(linkedBookId) {
+  const b = _findLinkedBookMob(linkedBookId);
+  return (b && b.cover_url) ? String(b.cover_url).trim() : "";
 }
 
 function _renderSignatureCardMob(s) {
@@ -209,8 +212,10 @@ function _renderSignatureCardMob(s) {
       photoBlock = "<div style='margin-top:7px;'><button type='button' class='btn btn-gray btn-sm' onclick=\"toggleSigCreatorPhotoOptIn('" + escAttr(s.signer || "") + "')\">📸 載入此創作者實拍圖</button></div>";
     }
   } else if (linkedBookCover) {
+    const lb = _findLinkedBookMob(s.linked_book_id);
+    const lbSens = _mSafeMode && lb && isMobileSensitive(lb, classifyMobileCat(lb, getBookAttrs(lb)));
     photoBlock = "<div class='row' style='margin-top:8px;gap:10px;align-items:center;'>" +
-      "<div class='m-wl-thumb' style='width:50px;height:72px;'>" +
+      "<div class='m-wl-thumb" + (lbSens ? " blur" : "") + "' style='width:50px;height:72px;'>" +
       "<img data-sig-src='" + escAttr(linkedBookCover) + "' referrerpolicy='no-referrer' alt='' />" +
       "<span>📘</span></div>" +
       "<div class='meta' style='flex:1;'>📘 原書封面預覽（待補實拍照片；日後於電腦端補上傳實拍後自動切換）</div>" +

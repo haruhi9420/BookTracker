@@ -180,8 +180,8 @@ def test_guard_heavy_write_actions_and_gas_single_sheet_protection():
 
 
 def test_guard_all_component_versions_aligned():
-    assert app_mod.APP_VERSION == "5.1.5"
-    assert app_mod.REQUIRED_GAS_VERSION == "5.0.11"
+    assert app_mod.APP_VERSION == "5.1.6"
+    assert app_mod.REQUIRED_GAS_VERSION == "5.0.12"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     assert f"v{app_mod.APP_VERSION}" in html
@@ -607,7 +607,7 @@ def test_guard_app_py_no_unapproved_direct_gas_writes_or_bare_threads():
     assert len(re.findall(r"\.sync_hidden_table\s*\(", app_src)) == 0, (
         "app.py 禁止直呼 sync_hidden_table()，請一律使用 CloudWriteGateway hidden_table 通道"
     )
-    # v5.1.5 紅線 #1 零繞道：手動與自動補推封面網址皆 100% 經由 CloudWriteGateway P4 cover_urls 通道，禁止 app.py 直呼 update_cover_urls()！
+    # v5.1.6 紅線 #1 零繞道：手動與自動補推封面網址皆 100% 經由 CloudWriteGateway P4 cover_urls 通道，禁止 app.py 直呼 update_cover_urls()！
     assert len(re.findall(r"\.update_cover_urls\s*\(", app_src)) == 0, (
         "app.py 禁止直呼 update_cover_urls()，請一律使用 sync_engine.enqueue_cover_urls() + flush_channel_now('cover_urls')"
     )
@@ -944,7 +944,7 @@ def test_guard_no_dangling_getelementbyid_dereferences_and_window_state():
 
 def test_guard_gas_cover_url_map_safe_across_schema_expansion():
     """
-    v5.1.5 手機封面防清空守門：
+    v5.1.6 手機封面防清空守門：
     確保 gas/Code.gs 的 readExistingCoverUrlMap_() 嚴禁寫死 `cols < MOBILE_INDEX_HEADERS.length`
     （否則日後只要擴充欄位就會把 _BookTracker手機精簡索引 的第 23 欄封面網址全數洗空！），
     必須僅檢查 `cols < 23` 並依實際 `cols` 讀取。
@@ -962,7 +962,7 @@ def test_guard_gas_cover_url_map_safe_across_schema_expansion():
 
 def test_guard_unified_cloud_pull_cover_push_and_signature_lifecycle():
     """
-    v5.1.5 統一路徑永久守門（防改 A 漏 B）：
+    v5.1.6 統一路徑永久守門（防改 A 漏 B）：
     1. app.py 全檔僅允許唯一雲端狀態拉取對口 _pull_cloud_state() 呼叫 .get_state()（總計 1 處），
        並透過 _save_sheet_state_with_meta(..., from_cloud=True) 統一觸發 _auto_heal_mobile_cover_urls_if_needed()；
     2. app.py 與 routes/*.py 嚴禁直呼 .update_cover_urls()，一律走 CloudWriteGateway P4 cover_urls；
@@ -1019,6 +1019,42 @@ def test_guard_unified_cloud_pull_cover_push_and_signature_lifecycle():
         if "_sync_signatures_after_book_updates(" not in fsrc:
             missing_hooks.append(fname)
     assert not missing_hooks, f"以下書籍異動入口漏接簽名收藏館連動 _sync_signatures_after_book_updates()：{missing_hooks}"
+
+
+def test_guard_cross_platform_calendar_safemode_and_note_tags():
+    """
+    v5.1.6 跨端一致性與規則唯一源守門：
+    1. RuleEngine.export_manifest() 必須輸出 note_tags（finished_date_regex / event_note_regex），
+       且電腦端 v510_ux_studio.js 與手機端 mobile_src/state.js 皆須消費 note_tags；
+    2. mobile_src/views/*.js 全站封面嚴禁出現繞過 loadCoverIntoImg() 的裸 <img src=...>；
+    3. mobile_src/views/{bookshelf,wishlist,more,collection,scan}.js 全部須尊重 _mSafeMode 安全模糊遮罩；
+    4. 電腦端與手機端月曆皆必須具備「點日期格展開當日完整書單」與「入手／完讀當月明細清單」，且電腦端不可再手寫創作者排除正則。
+    """
+    from core.rules import RuleEngine
+
+    mf = RuleEngine.export_manifest()
+    nt = mf.get("note_tags") or {}
+    assert nt.get("finished_date_regex") and nt.get("event_note_regex"), "rules_manifest 缺少 note_tags 統一規則！"
+
+    ux_js = (ROOT / "web" / "js" / "v510_ux_studio.js").read_text(encoding="utf-8")
+    assert "note_tags" in ux_js, "v510_ux_studio.js 必須消費 BT_RULES_MANIFEST.note_tags！"
+    assert "openCalendarDayModal" in ux_js and "bt-cal-month-list" in ux_js, "電腦端月曆缺少單日彈窗或當月明細！"
+    assert "isDesktopSafeBlurActive" in ux_js and "isRowSensitiveDesktop" in ux_js, "電腦端看板／月曆缺少安全模糊遮罩！"
+    assert "isCreatorExcludedByManifest" in ux_js and "原作|作者|繪師|插畫" not in ux_js, "電腦端展覽海報不可手寫重複的創作者排除正則！"
+
+    mob_state = (ROOT / "mobile_src" / "state.js").read_text(encoding="utf-8")
+    assert "note_tags" in mob_state, "mobile_src/state.js 必須消費 _rulesManifest.note_tags！"
+
+    mob_more = (ROOT / "mobile_src" / "views" / "more.js").read_text(encoding="utf-8")
+    assert "openMobileCalDaySheet" in mob_more and "本月入手書單明細" in mob_more, "手機端月曆缺少單日抽屜或當月明細！"
+
+    for view_name in ("bookshelf.js", "wishlist.js", "more.js", "collection.js", "scan.js"):
+        vsrc = (ROOT / "mobile_src" / "views" / view_name).read_text(encoding="utf-8")
+        assert "_mSafeMode" in vsrc, f"mobile_src/views/{view_name} 缺少 _mSafeMode 安全模糊遮罩！"
+        for idx, ln in enumerate(vsrc.splitlines(), 1):
+            if "<img" in ln and "src=" in ln and "data-src" not in ln and "data-sig-src" not in ln and "data-cal-src" not in ln:
+                raise AssertionError(f"mobile_src/views/{view_name}:{idx} 禁止裸 <img src=...> 繞過 loadCoverIntoImg()：{ln.strip()}")
+
 
 
 

@@ -264,6 +264,16 @@ def resolve_book_flag_updates(
     return flag_updates, revert_flags
 
 
+def export_note_tag_rules() -> Dict[str, Any]:
+    """輸出供 RuleEngine.export_manifest() 使用的統一備註結構化標籤規則（引用 core/normalizer.py 唯一真相源，無循環匯入）。"""
+    from core.normalizer import NOTE_TAG_EVENT_PATTERN, NOTE_TAG_FINISHED_DATE_PATTERN
+
+    return {
+        "finished_date_regex": NOTE_TAG_FINISHED_DATE_PATTERN,
+        "event_note_regex": NOTE_TAG_EVENT_PATTERN,
+    }
+
+
 def export_book_flag_rules() -> Dict[str, Any]:
     """輸出供 RuleEngine.export_manifest() 使用的統一書籍狀態旗標註冊表與正則規則。"""
     return {

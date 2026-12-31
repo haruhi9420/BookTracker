@@ -1,5 +1,5 @@
 /**
- * BookTracker v5.1.5 — 精品個人圖書館前端體驗模組（web/js/v510_ux_studio.js）
+ * BookTracker v5.1.6 — 精品個人圖書館前端體驗模組（web/js/v510_ux_studio.js）
  * =========================================================================
  * 職責：
  *   1. 6 主頁 ＋ 右上角 4 快捷圖示統一導覽路由（向下相容既有一切內部跳轉）
@@ -42,13 +42,53 @@
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   }
 
+  function _getFinishedDateRegex() {
+    const raw = window.BT_RULES_MANIFEST && window.BT_RULES_MANIFEST.note_tags && window.BT_RULES_MANIFEST.note_tags.finished_date_regex;
+    if (raw) {
+      try { return new RegExp(String(raw)); } catch (_) {}
+    }
+    return /\[完讀[:：]\s*(\d{4}-\d{2}-\d{2})\s*\]/;
+  }
+
   function parseFinishedDateJs(note) {
-    const m = String(note || "").match(/\[完讀[:：]\s*(\d{4}-\d{2}-\d{2})\s*\]/);
+    const m = String(note || "").match(_getFinishedDateRegex());
     return m ? m[1] : "";
   }
 
   function isPublicDisplayOn() {
     return Boolean(window.BTCollectionHub && typeof window.BTCollectionHub.isPublicMode === "function" && window.BTCollectionHub.isPublicMode());
+  }
+
+  function isDesktopSafeBlurActive() {
+    return isPublicDisplayOn() || Boolean(window.state && window.state.shelfSafeMode);
+  }
+
+  function isRowSensitiveDesktop(r) {
+    if (!r) return false;
+    const attrs = typeof window.extractRowAttrsJs === "function" ? window.extractRowAttrsJs(r) : {};
+    const cat = typeof window.classifyBookShelfCategory === "function" ? window.classifyBookShelfCategory(r, attrs) : "";
+    if (typeof window.isBookSensitive === "function") return Boolean(window.isBookSensitive(r, attrs, cat));
+    return cat === "doujin";
+  }
+
+  function formatRowTitleDesktop(r) {
+    if (!r) return { text: "", isSigned: false };
+    if (typeof window.formatDoujinDisplayTitleJs === "function") {
+      return window.formatDoujinDisplayTitleJs(r);
+    }
+    return { text: String(r["書名"] || ""), isSigned: String(r["簽名書"] || "") === "是" };
+  }
+
+  function isCreatorExcludedByManifest(cleanName) {
+    const c = String(cleanName || "").trim();
+    if (!c || c.length < 2) return true;
+    const cr = window.BT_RULES_MANIFEST && window.BT_RULES_MANIFEST.creators;
+    if (cr) {
+      const roles = Array.isArray(cr.role_tokens) ? cr.role_tokens : [];
+      const ig = Array.isArray(cr.ignored_persons) ? cr.ignored_persons : [];
+      if (roles.includes(c) || ig.includes(c)) return true;
+    }
+    return /^(不詳|未知)$/.test(c);
   }
 
   // ==================== 1. 書架視覺風格（實木層板 / 極簡密度 / Fit 比例） ====================
@@ -271,24 +311,28 @@
     });
     const gaps = Array.isArray(window.state.allGaps) ? window.state.allGaps : [];
 
+    const safeBlurOn = isDesktopSafeBlurActive();
     const renderCards = (arr, emptyTxt) => {
       if (!arr.length) return `<div style="padding:14px;text-align:center;font-size:0.78rem;color:var(--muted);">${emptyTxt}</div>`;
       return arr.slice(0, 60).map(({ r, stype }) => {
-        const title = String(r["書名"] || "");
+        const disp = formatRowTitleDesktop(r);
+        const title = disp.text || String(r["書名"] || "");
         const pub = String(r["出版社"] || "");
         const pd = String(r["出版日"] || "").slice(0, 10);
         const price = r["優惠價"] || r["定價"] || "";
-        const bk = String(r["辨識鍵"] || title);
+        const priceLbl = price ? (typeof window.fmtBookPriceJs === "function" ? window.fmtBookPriceJs(r, price) : ("$" + price)) : "";
+        const bk = String(r["辨識鍵"] || r["書名"] || "");
         const rid = String(r["系統ID"] || "");
         const ed = String(r["版本"] || "普通版");
         const cov = r._cover_url || "";
+        const blurStyle = (safeBlurOn && isRowSensitiveDesktop(r)) ? "filter:blur(9px) brightness(0.75);" : "";
         return `
           <div class="kanban-card" onclick="openEditBookModal('${esc(stype)}','${esc(rid || bk).replace(/'/g, "\\'")}')">
-            ${cov ? `<img class="kanban-thumb" src="${esc(cov)}" loading="lazy" alt="" onerror="this.style.display='none'" />` : ""}
+            ${cov ? `<img class="kanban-thumb" style="${blurStyle}" src="${esc(cov)}" loading="lazy" alt="" onerror="this.style.display='none'" />` : ""}
             <div style="flex:1;min-width:0;">
-              <div style="font-weight:800;font-size:0.81rem;line-height:1.3;word-break:break-word;">${esc(title)}</div>
+              <div style="font-weight:800;font-size:0.81rem;line-height:1.3;word-break:break-word;">${disp.isSigned ? "✍️ " : ""}${esc(title)}</div>
               <div style="font-size:0.73rem;color:var(--muted);margin-top:3px;">
-                ${[pub, ed !== "普通版" ? ed : "", pd ? "📅 " + pd : "", price ? "$" + price : ""].filter(Boolean).map(esc).join(" · ")}
+                ${[pub, ed !== "普通版" ? ed : "", pd ? "📅 " + pd : "", priceLbl].filter(Boolean).map(esc).join(" · ")}
               </div>
             </div>
           </div>
@@ -346,14 +390,67 @@
     renderCurrentCalendar();
   }
 
+  function openCalendarDayModal(isoDate) {
+    const dayMap = studio._calDayMap || {};
+    const list = dayMap[isoDate] || [];
+    const modal = document.getElementById("selected-preview-modal");
+    const listEl = document.getElementById("sp-list");
+    if (!modal || !listEl) return;
+    const modeTitle = studio.calMode === "finished" ? "📖 完讀書單" : "🛍️ 入手書單";
+    const safeBlurOn = isDesktopSafeBlurActive();
+    modal.querySelector("h3").textContent = `${modeTitle}｜${isoDate}（共 ${list.length} 冊）`;
+    listEl.innerHTML = list.map((r, i) => {
+      const disp = formatRowTitleDesktop(r);
+      const t = disp.text || String(r["書名"] || "");
+      const key = String(r["系統ID"] || r["辨識鍵"] || r["書名"] || "");
+      const cov = r._cover_url || "";
+      const blurStyle = (safeBlurOn && isRowSensitiveDesktop(r)) ? "filter:blur(9px) brightness(0.75);" : "";
+      const price = r["優惠價"] || r["定價"] || "";
+      const priceLbl = price ? (typeof window.fmtBookPriceJs === "function" ? window.fmtBookPriceJs(r, price) : ("$" + price)) : "";
+      const rating = Number(r["個人評分"] || 0);
+      const badges = [
+        disp.isSigned ? "<span class='badge badge-amber'>✍️ 簽名</span>" : "",
+        String(r["完結"] || "") === "是" ? "<span class='badge badge-green'>🏁 完結</span>" : "",
+        rating > 0 ? `<span class='badge badge-blue'>★ ${rating}</span>` : "",
+      ].filter(Boolean).join(" ");
+      const meta = [r["出版社"], r["社團"] ? `🎪 ${r["社團"]}` : "", r["作者"], priceLbl].filter(Boolean).map(esc).join(" · ");
+      const rNote = String(r["閱讀心得"] || "").trim();
+      return `
+        <div class="conflict-item" style="display:flex;gap:10px;align-items:flex-start;cursor:pointer;" onclick="document.getElementById('selected-preview-modal').classList.remove('open');openEditBookModal('purchased','${esc(key).replace(/'/g, "\\'")}')">
+          ${cov ? `<img src="${esc(cov)}" style="width:44px;height:62px;object-fit:cover;border-radius:6px;flex-shrink:0;${blurStyle}" loading="lazy" alt="" />` : ""}
+          <div style="flex:1;min-width:0;">
+            <div style="font-weight:800;font-size:0.88rem;">${i + 1}. ${esc(t)} ${badges}</div>
+            ${meta ? `<div style="font-size:0.78rem;color:var(--muted);margin-top:3px;">${meta}</div>` : ""}
+            ${rNote ? `<div style="font-size:0.77rem;color:var(--text-secondary);margin-top:3px;">📝 ${esc(rNote)}</div>` : ""}
+          </div>
+          <span class="badge" style="flex-shrink:0;">✏️ 編輯</span>
+        </div>
+      `;
+    }).join("") || `<div style="color:var(--muted);padding:12px;">當日無紀錄</div>`;
+    modal.classList.add("open");
+  }
+
+  function _ensureCalMonthListHost(grid) {
+    let box = document.getElementById("bt-cal-month-list");
+    if (!box && grid && grid.parentNode) {
+      box = document.createElement("div");
+      box.id = "bt-cal-month-list";
+      box.style.marginTop = "14px";
+      grid.parentNode.insertBefore(box, grid.nextSibling);
+    }
+    return box;
+  }
+
   function renderCurrentCalendar() {
+    const grid = document.getElementById("release-calendar");
+    const monthBox = _ensureCalMonthListHost(grid);
     if (studio.calMode === "release") {
+      if (monthBox) monthBox.style.display = "none";
       if (typeof window._origRenderReleaseCalendar === "function") {
         window._origRenderReleaseCalendar();
       }
       return;
     }
-    const grid = document.getElementById("release-calendar");
     const lbl = document.getElementById("cal-month-label");
     if (!grid || !window.state) return;
     const yr = window.state.calYear || new Date().getFullYear();
@@ -362,10 +459,15 @@
     const firstDow = new Date(yr, mo, 1).getDay();
     const daysInMonth = new Date(yr, mo + 1, 0).getDate();
     const td = todayStr();
+    const safeBlurOn = isDesktopSafeBlurActive();
 
     const rows = (window.state.sheetState && window.state.sheetState.purchased) || [];
     const byDay = new Map();
+    const dayMapObj = {};
+    const monthItems = [];
     let totalInMonth = 0;
+    let sumNtd = 0;
+    let sumJpy = 0;
     rows.forEach(r => {
       const dStr = studio.calMode === "bought"
         ? String(r["購買日期"] || "").trim().slice(0, 10)
@@ -375,13 +477,21 @@
         if (dd >= 1 && dd <= daysInMonth) {
           if (!byDay.has(dd)) byDay.set(dd, []);
           byDay.get(dd).push(r);
+          monthItems.push({ dStr, r });
           totalInMonth++;
+          const p = Number(r["優惠價"] || r["定價"] || 0) || 0;
+          const isJpy = /¥|JPY|melonbooks|toranoana|哈密瓜|虎之穴/i.test(`${r["書店來源"] || ""} ${r["連結"] || ""} ${r["備註"] || ""} ${r["社團"] || ""}`);
+          if (isJpy) sumJpy += p; else sumNtd += p;
         }
       }
     });
 
     const modeTitle = studio.calMode === "bought" ? "🛍️ 入手書封" : "📖 完讀書封";
-    if (lbl) lbl.textContent = `${yr} 年 ${mo + 1} 月（${modeTitle} ${totalInMonth} 冊）`;
+    const spendParts = [];
+    if (sumNtd > 0) spendParts.push(`NT$${Math.round(sumNtd).toLocaleString("zh-TW")}`);
+    if (sumJpy > 0) spendParts.push(`¥${Math.round(sumJpy).toLocaleString("zh-TW")}`);
+    const spendSuffix = spendParts.length ? ` · ${spendParts.join(" + ")}` : "";
+    if (lbl) lbl.textContent = `${yr} 年 ${mo + 1} 月（${modeTitle} ${totalInMonth} 冊${spendSuffix}）`;
 
     const headers = ["日", "一", "二", "三", "四", "五", "六"]
       .map(w => `<div class="cal-head">週${w}</div>`).join("");
@@ -390,26 +500,69 @@
     for (let d = 1; d <= daysInMonth; d++) {
       const iso = `${ym}-${String(d).padStart(2, "0")}`;
       const list = byDay.get(d) || [];
+      if (list.length) dayMapObj[iso] = list;
       const thumbs = list.slice(0, 4).map(r => {
-        const t = String(r["書名"] || "");
-        const key = String(r["系統ID"] || r["辨識鍵"] || t);
+        const disp = formatRowTitleDesktop(r);
+        const t = disp.text || String(r["書名"] || "");
+        const key = String(r["系統ID"] || r["辨識鍵"] || r["書名"] || "");
         const cov = r._cover_url || "";
+        const blurStyle = (safeBlurOn && isRowSensitiveDesktop(r)) ? "filter:blur(8px) brightness(0.75);" : "";
         return cov
-          ? `<img class="cal-cov-thumb" src="${esc(cov)}" title="${esc(t)}" loading="lazy" onclick="openEditBookModal('purchased','${esc(key).replace(/'/g, "\\'")}')" />`
+          ? `<img class="cal-cov-thumb" style="${blurStyle}" src="${esc(cov)}" title="${esc(t)}" loading="lazy" onclick="openEditBookModal('purchased','${esc(key).replace(/'/g, "\\'")}')" />`
           : `<button type="button" class="cal-cov-ph" title="${esc(t)}" onclick="openEditBookModal('purchased','${esc(key).replace(/'/g, "\\'")}')">${esc(t.slice(0, 8))}</button>`;
       }).join("");
-      const extra = list.length > 4 ? `<span class="badge badge-blue" style="font-size:0.66rem;">+${list.length - 4}</span>` : "";
+      const extra = list.length > 4
+        ? `<button type="button" class="badge badge-blue" style="font-size:0.66rem;border:none;cursor:pointer;" onclick="window.BTUxStudio.openCalendarDayModal('${iso}')" title="點此展開當日全部 ${list.length} 本書單">+${list.length - 4}</button>`
+        : "";
       cells += `
         <div class="cal-cell ${iso === td ? "is-today" : ""}" style="min-height:108px;">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
             <strong style="font-size:0.78rem;">${d}</strong>
-            ${list.length ? `<span style="font-size:0.68rem;color:var(--primary);font-weight:800;">${list.length} 冊</span>` : ""}
+            ${list.length ? `<button type="button" style="font-size:0.68rem;color:var(--primary);font-weight:800;background:none;border:none;padding:0;cursor:pointer;" onclick="window.BTUxStudio.openCalendarDayModal('${iso}')" title="點此檢視當日完整書單">${list.length} 冊 ▾</button>` : ""}
           </div>
           <div class="cal-cov-mosaic">${thumbs}${extra}</div>
         </div>
       `;
     }
+    studio._calDayMap = dayMapObj;
     grid.innerHTML = headers + cells;
+
+    if (monthBox) {
+      monthBox.style.display = "block";
+      monthItems.sort((a, b) => b.dStr.localeCompare(a.dStr) || String(a.r["書名"] || "").localeCompare(String(b.r["書名"] || ""), "zh-Hant"));
+      const mListHtml = !monthItems.length
+        ? `<div style="font-size:0.82rem;color:var(--muted);padding:10px 0;">本月尚無${studio.calMode === "bought" ? "入手" : "完讀"}紀錄。</div>`
+        : `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:8px;max-height:360px;overflow-y:auto;padding-right:4px;">` +
+          monthItems.map(({ dStr, r }) => {
+            const disp = formatRowTitleDesktop(r);
+            const t = disp.text || String(r["書名"] || "");
+            const key = String(r["系統ID"] || r["辨識鍵"] || r["書名"] || "");
+            const cov = r._cover_url || "";
+            const blurStyle = (safeBlurOn && isRowSensitiveDesktop(r)) ? "filter:blur(8px) brightness(0.75);" : "";
+            const price = r["優惠價"] || r["定價"] || "";
+            const priceLbl = price ? (typeof window.fmtBookPriceJs === "function" ? window.fmtBookPriceJs(r, price) : ("$" + price)) : "";
+            const rating = Number(r["個人評分"] || 0);
+            const meta = [dStr, r["出版社"], r["社團"] ? `🎪 ${r["社團"]}` : "", priceLbl, rating > 0 ? `★${rating}` : ""].filter(Boolean).map(esc).join(" · ");
+            return `
+              <div class="kanban-card" onclick="openEditBookModal('purchased','${esc(key).replace(/'/g, "\\'")}')">
+                ${cov ? `<img class="kanban-thumb" style="${blurStyle}" src="${esc(cov)}" loading="lazy" alt="" onerror="this.style.display='none'" />` : ""}
+                <div style="flex:1;min-width:0;">
+                  <div style="font-weight:800;font-size:0.81rem;line-height:1.3;word-break:break-word;">${disp.isSigned ? "✍️ " : ""}${String(r["完結"] || "") === "是" ? "🏁 " : ""}${esc(t)}</div>
+                  <div style="font-size:0.73rem;color:var(--muted);margin-top:3px;">${meta}</div>
+                </div>
+              </div>
+            `;
+          }).join("") + `</div>`;
+      monthBox.innerHTML = `
+        <div style="border-top:1px solid var(--border);padding-top:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px;">
+            <strong style="font-size:0.86rem;">${modeTitle}・本月書單明細（共 ${monthItems.length} 冊${spendSuffix}）</strong>
+            <span style="font-size:0.75rem;color:var(--muted);">點擊日期冊數可展開單日清單；點擊任一書籍卡片可直接編輯</span>
+          </div>
+          ${mListHtml}
+        </div>
+      `;
+    }
   }
 
   // ==================== 5. 🏆 年度藏書展覽海報卡（整合於 👤 創作人與收藏館） ====================
@@ -442,7 +595,7 @@
       const cRaw = [r["作者"], r["繪師"]].filter(Boolean).join("/");
       cRaw.split(/[,，、\/／|｜]+/).forEach(nm => {
         const clean = nm.trim();
-        if (clean && clean.length >= 2 && !/^(原作|作者|繪師|插畫|角色原案|不詳|未知)$/.test(clean)) {
+        if (clean && !isCreatorExcludedByManifest(clean)) {
           creatorMap.set(clean, (creatorMap.get(clean) || 0) + 1);
         }
       });
@@ -607,7 +760,7 @@
 
     ctx.fillStyle = "#a39b8f";
     ctx.font = "600 18px 'Microsoft JhengHei', sans-serif";
-    ctx.fillText(`BookTracker v5.1.5 · ${d.pubMode ? "公開展示安全版" : "個人典藏版"} · 共收錄 ${drawn} 張封面`, 64, H - 56);
+    ctx.fillText(`BookTracker v5.1.6 · ${d.pubMode ? "公開展示安全版" : "個人典藏版"} · 共收錄 ${drawn} 張封面`, 64, H - 56);
 
     const a = document.createElement("a");
     a.href = cv.toDataURL("image/png");
@@ -813,6 +966,7 @@
     renderWishlistBoard,
     setCalendarMode,
     renderCurrentCalendar,
+    openCalendarDayModal,
     switchCollectionOuter,
     renderExhibitionPoster,
     exportExhibitionPng,

@@ -161,9 +161,9 @@ from core.tray import start_system_tray
 from routes import register_blueprints
 from routes.lookup import get_books_ext_search_relay
 
-APP_VERSION = "5.1.5"
-# 嚴格所需最新雲端 GAS 版號（v5.0.11：手機封面擴欄永久防清空、單冊迷你書封、簽名館原書封面預覽連動與自動補推自癒）
-REQUIRED_GAS_VERSION = "5.0.11"
+APP_VERSION = "5.1.6"
+# 嚴格所需最新雲端 GAS 版號（v5.0.12：雙端月曆日期格展開＋當月明細一致化、全站安全模糊遮罩與 note_tags 唯一規則源）
+REQUIRED_GAS_VERSION = "5.0.12"
 
 
 def _parse_semver_tuple(ver_str: str) -> tuple:
