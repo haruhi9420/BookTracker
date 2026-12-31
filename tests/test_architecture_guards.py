@@ -180,7 +180,7 @@ def test_guard_heavy_write_actions_and_gas_single_sheet_protection():
 
 
 def test_guard_all_component_versions_aligned():
-    assert app_mod.APP_VERSION == "5.1.3"
+    assert app_mod.APP_VERSION == "5.1.4"
     assert app_mod.REQUIRED_GAS_VERSION == "5.0.11"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
@@ -944,7 +944,7 @@ def test_guard_no_dangling_getelementbyid_dereferences_and_window_state():
 
 def test_guard_gas_cover_url_map_safe_across_schema_expansion():
     """
-    v5.1.3 手機封面防清空守門：
+    v5.1.4 手機封面防清空守門：
     確保 gas/Code.gs 的 readExistingCoverUrlMap_() 嚴禁寫死 `cols < MOBILE_INDEX_HEADERS.length`
     （否則日後只要擴充欄位就會把 _BookTracker手機精簡索引 的第 23 欄封面網址全數洗空！），
     必須僅檢查 `cols < 23` 並依實際 `cols` 讀取。

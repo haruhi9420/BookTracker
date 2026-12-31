@@ -186,3 +186,78 @@ def test_mobile_single_book_thumbnails_and_signature_cover_preview():
     assert "msingle-cov-" in bs_js
     assert "_findLinkedBookCoverMob" in col_js
     assert "原書封面預覽" in col_js
+
+
+def test_auto_heal_mobile_covers_triggers_on_sheet_state_and_gas_verify(tmp_path, monkeypatch):
+    """v5.1.4：確認 /api/sheet/state（🔄 同步試算表）與 /api/gas/verify_version 解鎖後皆會自動透過 CloudWriteGateway P4 補推遺失的手機封面。"""
+    _patch_isolated_env(tmp_path, monkeypatch)
+    import app as bt_app
+    import core.config as cfg_mod
+
+    cfg_mod.save_config({"gas_url": "https://example.invalid/exec"})
+    pur_rows = [
+        {
+            "系統ID": f"bt_heal_{i}",
+            "書名": f"測試自癒書 ({i:02d})",
+            "ISBN": f"9789860000{i:03d}",
+            "辨識鍵": f"heal::{i}",
+        }
+        for i in range(12)
+    ]
+    src_map = {f"bt_heal_{i}": f"https://example.com/cov_{i}.jpg" for i in range(12)}
+
+    class _FakeGasHeal:
+        def is_configured(self):
+            return True
+
+        def check_revision(self):
+            return {"ok": True, "version": bt_app.REQUIRED_GAS_VERSION, "revision": 100}
+
+        def get_state(self):
+            return {
+                "version": bt_app.REQUIRED_GAS_VERSION,
+                "revision": 100,
+                "purchased": list(pur_rows),
+                "wishlist": [],
+                "ebook_wishlist": [],
+                "tracked": [],
+                "cover_urls": {},
+            }
+
+    monkeypatch.setattr(bt_app, "GasClient", lambda *a, **kw: _FakeGasHeal())
+
+    # Case 1: /api/sheet/state triggers P4 cover_urls auto-heal
+    app1 = bt_app.create_app()
+    st1 = app1.config["BT_CTX"]["storage"]
+    se1 = app1.config["BT_CTX"]["sync_engine"]
+    st1.set_kv("cover_source_urls", src_map)
+    enqueued1 = []
+    monkeypatch.setattr(se1, "enqueue_cover_urls", lambda entries, **kw: enqueued1.append((len(entries), kw.get("reason"))))
+
+    r1 = app1.test_client().get("/api/sheet/state")
+    assert r1.status_code == 200
+    assert enqueued1 and enqueued1[0][0] == 12
+    assert "sheet_state" in str(enqueued1[0][1])
+
+    # Case 2: /api/gas/verify_version unlocks and immediately triggers P4 cover_urls auto-heal
+    app2 = bt_app.create_app()
+    st2 = app2.config["BT_CTX"]["storage"]
+    se2 = app2.config["BT_CTX"]["sync_engine"]
+    st2.set_kv("sheet_state", {
+        "version": "5.0.10",
+        "revision": 99,
+        "purchased": list(pur_rows),
+        "wishlist": [],
+        "ebook_wishlist": [],
+        "cover_urls": {},
+    })
+    st2.set_kv("cover_source_urls", src_map)
+    enqueued2 = []
+    monkeypatch.setattr(se2, "enqueue_cover_urls", lambda entries, **kw: enqueued2.append((len(entries), kw.get("reason"))))
+
+    r2 = app2.test_client().post("/api/gas/verify_version")
+    assert r2.status_code == 200
+    assert r2.get_json()["matched"] is True
+    assert enqueued2 and enqueued2[0][0] == 12
+    assert "gas_verify" in str(enqueued2[0][1])
+

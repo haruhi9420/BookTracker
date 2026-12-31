@@ -1107,11 +1107,27 @@ class LocalFirstSyncEngine:
                 elif ch == "cover_urls":
                     entries = payload.get("entries") or []
                     total_upd = 0
-                    for i_c in range(0, len(entries), 250):
-                        sl = entries[i_c:i_c + 250]
+                    for i_c in range(0, len(entries), 500):
+                        sl = entries[i_c:i_c + 500]
                         if sl:
                             r_c = gas.update_cover_urls(sl) or {}
                             total_upd += int(r_c.get("updated") or 0)
+                    if entries:
+                        st_cur = self.storage.get_kv("sheet_state")
+                        if isinstance(st_cur, dict):
+                            c_map = dict(st_cur.get("cover_urls") or {})
+                            for e_c in entries:
+                                if not isinstance(e_c, dict):
+                                    continue
+                                cu_c = str(e_c.get("cover_url") or "").strip()
+                                if not cu_c:
+                                    continue
+                                for k_c in (e_c.get("record_id"), e_c.get("isbn"), e_c.get("book_key"), e_c.get("title")):
+                                    ks = str(k_c or "").strip()
+                                    if ks:
+                                        c_map[ks] = cu_c
+                            st_cur["cover_urls"] = c_map
+                            self.storage.set_kv("sheet_state", st_cur)
                     if self.logger and entries:
                         self.logger.info(
                             "MEDIA",

@@ -161,7 +161,7 @@ from core.tray import start_system_tray
 from routes import register_blueprints
 from routes.lookup import get_books_ext_search_relay
 
-APP_VERSION = "5.1.3"
+APP_VERSION = "5.1.4"
 # 嚴格所需最新雲端 GAS 版號（v5.0.11：手機封面擴欄永久防清空、單冊迷你書封、簽名館原書封面預覽連動與自動補推自癒）
 REQUIRED_GAS_VERSION = "5.0.11"
 
@@ -373,9 +373,14 @@ def create_app() -> Flask:
                     })
         return to_push
 
-    def _auto_heal_mobile_cover_urls_if_needed(state_obj: Dict[str, Any], *, reason: str = "sync") -> int:
+    def _auto_heal_mobile_cover_urls_if_needed(
+        state_obj: Dict[str, Any],
+        *,
+        reason: str = "sync",
+        verified_gas_version: str = "",
+    ) -> int:
         """
-        v5.1.3（規則 #1/#11 自癒防護）：若偵測到雲端 `_BookTracker手機精簡索引` 封面網址幾乎為空（例如舊版 GAS 擴欄重置後）
+        v5.1.3 / v5.1.4（規則 #1/#11 自癒防護）：若偵測到雲端 `_BookTracker手機精簡索引` 封面網址幾乎為空（例如舊版 GAS 擴欄重置後）
         但本機已持有封面來源且雲端 GAS 已升至最新相容版，自動透過 CloudWriteGateway P4 cover_urls 通道背景補推回雲端。
         """
         if _mobile_cover_heal_done[0]:
@@ -384,7 +389,11 @@ def create_app() -> Flask:
             gas = get_gas()
             if not gas.is_configured():
                 return 0
-            known_ver = str((state_obj or {}).get("version") or "").strip() or _get_known_cloud_gas_version(live_probe=False)
+            known_ver = (
+                str(verified_gas_version or "").strip()
+                or str((state_obj or {}).get("version") or "").strip()
+                or _get_known_cloud_gas_version(live_probe=False)
+            )
             if not is_gas_version_exact_match(known_ver, REQUIRED_GAS_VERSION):
                 return 0
             cloud_covs = (state_obj or {}).get("cover_urls") if isinstance((state_obj or {}).get("cover_urls"), dict) else {}
@@ -395,18 +404,17 @@ def create_app() -> Flask:
             if len(to_push) < 10:
                 return 0
             _mobile_cover_heal_done[0] = True
-            for i in range(0, len(to_push), 300):
-                sl = [
-                    {
-                        "record_id": it.get("record_id", ""),
-                        "isbn": it.get("isbn", ""),
-                        "book_key": it.get("book_key", ""),
-                        "title": it.get("title", ""),
-                        "cover_url": it.get("cover_url", ""),
-                    }
-                    for it in to_push[i:i + 300]
-                ]
-                sync_engine.enqueue_cover_urls(sl, reason=f"auto_heal_mobile_covers_{reason}")
+            sl = [
+                {
+                    "record_id": it.get("record_id", ""),
+                    "isbn": it.get("isbn", ""),
+                    "book_key": it.get("book_key", ""),
+                    "title": it.get("title", ""),
+                    "cover_url": it.get("cover_url", ""),
+                }
+                for it in to_push
+            ]
+            sync_engine.enqueue_cover_urls(sl, reason=f"auto_heal_mobile_covers_{reason}", delay_sec=2.0)
             logger.info(
                 "MEDIA",
                 "covers.auto_heal.queued",
@@ -4436,7 +4444,9 @@ def create_app() -> Flask:
             if sync_engine.has_pending():
                 state = _enrich_state_rows_with_covers(storage.get_kv("sheet_state") or {})
             else:
-                state = _enrich_state_rows_with_covers(_save_sheet_state_with_meta(fresh_cloud))
+                saved_fresh = _save_sheet_state_with_meta(fresh_cloud)
+                _auto_heal_mobile_cover_urls_if_needed(saved_fresh, reason="sheet_state")
+                state = _enrich_state_rows_with_covers(saved_fresh)
             cfg_cur = load_config()
             # v4.13.0 / v4.14.0：若試算表已有「同人社團」獨立分頁資料，雙向合併至本機 config
             cloud_circles = fresh_cloud.get("doujin_circles") if isinstance(fresh_cloud, dict) else None
@@ -8488,6 +8498,11 @@ def create_app() -> Flask:
         if matched:
             last_rev_check_ts[0] = time.monotonic()
             logger.success("SYSTEM", "gas.version_verified", f"✅ 雲端 GAS v{cloud_ver} 已符合所需最新版本 v{REQUIRED_GAS_VERSION}，已全站解鎖試算表寫入！")
+            _auto_heal_mobile_cover_urls_if_needed(
+                storage.get_kv("sheet_state") or {},
+                reason="gas_verify",
+                verified_gas_version=cloud_ver,
+            )
         else:
             sync_engine._state = "upgrade_required"
             sync_engine._last_error = f"雲端 GAS 為 v{cloud_ver or '未知'}，需更新至最新 GAS v{REQUIRED_GAS_VERSION}"
