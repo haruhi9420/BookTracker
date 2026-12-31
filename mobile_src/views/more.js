@@ -1,5 +1,5 @@
 // =========================================================================
-// BookTracker Mobile v5.0.5 — views/more.js
+// BookTracker Mobile v5.0.10 — views/more.js
 // 「📊 更多」分頁：發售月曆／斷集偵測 + 消費統計／追蹤系列 + App 啟動初始化
 // =========================================================================
 
@@ -34,10 +34,90 @@ function exportMobileIcsScope(scope) {
   window.open(base + "?action=ics_batch&items=" + encodeURIComponent(JSON.stringify(items)), "_blank");
 }
 
+function setMobileCalMode(m) {
+  _mCalMode = m || "release";
+  renderMobileCalTab();
+}
+
+function shiftMobileCalMonth(delta) {
+  const today = _mTodayStr();
+  const baseYm = _mCalYm || today.slice(0, 7);
+  const parts = baseYm.split("-").map(Number);
+  const d = new Date(parts[0], (parts[1] || 1) - 1 + delta, 1);
+  _mCalYm = d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2);
+  renderMobileCalTab();
+}
+
+function _renderMobileCoverCalendarHtml(mode) {
+  const today = _mTodayStr();
+  const ym = _mCalYm || today.slice(0, 7);
+  const parts = ym.split("-").map(Number);
+  const yr = parts[0], mo = parts[1];
+  const firstDow = new Date(yr, mo - 1, 1).getDay();
+  const daysInMonth = new Date(yr, mo, 0).getDate();
+  const byDay = {};
+  const srcList = (mode === "release")
+    ? (_wlData.physical || []).concat(_wlData.ebook || [])
+    : (_purData || []);
+  srcList.forEach(function (b) {
+    if (!b) return;
+    let dStr = "";
+    if (mode === "release") dStr = String(b.publish_date || "").slice(0, 10);
+    else if (mode === "bought") dStr = String(b.date || "").slice(0, 10);
+    else dStr = parseMobileFinishedDate(b.note || "");
+    if (dStr && dStr.slice(0, 7) === ym) {
+      const dd = parseInt(dStr.slice(8, 10), 10);
+      if (dd >= 1 && dd <= daysInMonth) {
+        if (!byDay[dd]) byDay[dd] = [];
+        byDay[dd].push(b);
+      }
+    }
+  });
+  let totalInMonth = 0;
+  Object.keys(byDay).forEach(function (k) { totalInMonth += byDay[k].length; });
+
+  let html = "<div class='card' style='padding:10px;'>" +
+    "<div class='row' style='justify-content:space-between;margin-bottom:8px;'>" +
+    "<button type='button' class='btn btn-gray btn-sm' style='min-height:38px;min-width:44px;' onclick='shiftMobileCalMonth(-1)'>◀</button>" +
+    "<strong style='font-size:.9rem;'>" + yr + " 年 " + mo + " 月（" + totalInMonth + " 冊）</strong>" +
+    "<button type='button' class='btn btn-gray btn-sm' style='min-height:38px;min-width:44px;' onclick='shiftMobileCalMonth(1)'>▶</button>" +
+    "</div>" +
+    "<div class='mcal-grid'>" +
+    ["日", "一", "二", "三", "四", "五", "六"].map(function (w) { return "<div class='mcal-hd'>" + w + "</div>"; }).join("");
+  for (let b = 0; b < firstDow; b++) html += "<div></div>";
+  for (let d = 1; d <= daysInMonth; d++) {
+    const iso = ym + "-" + ("0" + d).slice(-2);
+    const arr = byDay[d] || [];
+    const first = arr[0];
+    let inner = "<div class='mcal-day'>" + d + "</div>";
+    if (first && first.cover_url && _showCovers) {
+      inner += "<img class='mcal-thumb' referrerpolicy='no-referrer' src='" + escAttr(first.cover_url) + "' alt='' />";
+    } else if (arr.length) {
+      inner += "<div class='mcal-cnt'>📘" + arr.length + "</div>";
+    }
+    if (arr.length > 1) inner += "<div class='mcal-cnt'>+" + (arr.length - 1) + "</div>";
+    html += "<div class='mcal-cell" + (iso === today ? " today" : "") + "'>" + inner + "</div>";
+  }
+  html += "</div></div>";
+  return html;
+}
+
 function renderMobileCalTab() {
   const host = document.getElementById("mmore-body");
   if (!host) return;
   const today = _mTodayStr();
+  let html = "<div class='seg-bar'>" +
+    "<button type='button' class='seg-btn" + (_mCalMode === "release" ? " on" : "") + "' onclick=\"setMobileCalMode('release')\">🗓️ 未來發售</button>" +
+    "<button type='button' class='seg-btn" + (_mCalMode === "bought" ? " on" : "") + "' onclick=\"setMobileCalMode('bought')\">🛍️ 入手書封</button>" +
+    "<button type='button' class='seg-btn" + (_mCalMode === "finished" ? " on" : "") + "' onclick=\"setMobileCalMode('finished')\">📖 完讀書封</button>" +
+    "</div>";
+  html += _renderMobileCoverCalendarHtml(_mCalMode);
+
+  if (_mCalMode !== "release") {
+    host.innerHTML = html;
+    return;
+  }
+
   const upcoming = (_wlData.physical || []).concat(_wlData.ebook || []).filter(function (b) {
     const d = String(b.publish_date || "").slice(0, 10);
     return d && d >= today;
@@ -70,7 +150,7 @@ function renderMobileCalTab() {
   });
   gaps.sort(function (a, b) { return a.missing.length - b.missing.length; });
 
-  let html = "<div style='font-weight:800;font-size:.82rem;margin:6px 2px;'>📅 即將發售待購（" + upcoming.length + "）</div>";
+  html += "<div style='font-weight:800;font-size:.82rem;margin:6px 2px;'>📅 即將發售待購（" + upcoming.length + "）</div>";
   if (!upcoming.length) {
     html += "<div class='card meta' style='text-align:center;'>近期尚無預定發售的待購書籍</div>";
   } else {

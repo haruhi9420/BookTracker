@@ -1,5 +1,5 @@
 // =========================================================================
-// BookTracker Mobile v5.0.5 — views/collection.js
+// BookTracker Mobile v5.0.10 — views/collection.js
 // 全新「✨ 收藏」分頁：
 //   1. 👤 創作人關聯（商業書／同人誌／社團／公開與解鎖後私密簽名聚合）
 //   2. ✍️ 簽名收藏（2B 精緻文字＋徽章畫廊 + 2A 單創作者自選實拍圖本機快取）
@@ -15,9 +15,38 @@ function setMobileColSub(sub) {
   _colFilter = "all";
   const bCr = document.getElementById("mcol-sub-creators");
   const bSg = document.getElementById("mcol-sub-sigs");
+  const bCi = document.getElementById("mcol-sub-circles");
   if (bCr) bCr.classList.toggle("on", _colSub === "creators");
   if (bSg) bSg.classList.toggle("on", _colSub === "signatures");
+  if (bCi) bCi.classList.toggle("on", _colSub === "circles");
   renderMobileCollection();
+}
+
+function openMobileCircleSheet(circleName) {
+  const cn = String(circleName || "").trim();
+  if (!cn) return;
+  const nk = _normCreatorKeyMob(cn);
+  const owned = (_purData || []).filter(function (b) {
+    return b && (_normCreatorKeyMob(b.circle) === nk || _normCreatorKeyMob(b.publisher) === nk);
+  });
+  const wl = (_wlData.physical || []).concat(_wlData.ebook || []).filter(function (b) {
+    return b && (_normCreatorKeyMob(b.circle) === nk || _normCreatorKeyMob(b.publisher) === nk);
+  });
+  let body = "<div class='meta' style='margin-bottom:8px;'>已購 " + owned.length + " 本 · 待購 " + wl.length + " 本</div>";
+  if (owned.length) {
+    body += "<div class='flbl'>📚 已收同人作品</div>" + owned.slice(0, 60).map(function (b) {
+      return "<div class='item' style='cursor:pointer;' onclick=\"openEditBookSheet('purchased','" + escAttr(b.book_key || b.title) + "')\">" +
+        "<strong style='font-size:.84rem;'>" + esc(formatMobileDisplayTitle(b).text) + "</strong>" +
+        "<div class='meta'>" + esc([b.date, b.location, isMobileSignedBook(b) ? "✍️ 簽名本" : ""].filter(Boolean).join(" · ")) + "</div></div>";
+    }).join("");
+  }
+  if (wl.length) {
+    body += "<div class='flbl' style='margin-top:10px;'>🛒 待購同人作品</div>" + wl.slice(0, 30).map(function (b) {
+      return "<div class='item'><strong style='font-size:.84rem;'>" + esc(formatMobileDisplayTitle(b).text) + "</strong></div>";
+    }).join("");
+  }
+  if (!owned.length && !wl.length) body += "<div class='meta'>目前尚無關聯書籍紀錄。</div>";
+  openSheet("🎪 社團：" + cn, body);
 }
 
 function setMobileColFilter(f) {
@@ -228,6 +257,69 @@ function renderMobileCollection() {
       return "<div class='card' style='cursor:pointer;' onclick=\"openCreatorSheet('" + escAttr(c.name) + "')\">" +
         "<div class='row' style='justify-content:space-between;'><strong>👤 " + esc(c.name) + "</strong><span class='meta'>查看詳情 ›</span></div>" +
         (c.circles.length ? "<div class='meta' style='margin-top:3px;'>🎪 社團：" + esc(c.circles.slice(0, 3).join("、")) + "</div>" : "") +
+        "<div style='display:flex;gap:5px;flex-wrap:wrap;margin-top:7px;'>" + badges.join("") + "</div></div>";
+    }).join("");
+    return;
+  }
+
+  if (_colSub === "circles") {
+    if (chipsEl) {
+      chipsEl.innerHTML = [["all", "全部社團"], ["owned", "📚 有已購作品"], ["notify", "🔔 新刊白名單"]].map(function (p) {
+        return "<button type='button' class='chip " + (_colFilter === p[0] ? "on" : "") + "' onclick=\"setMobileColFilter('" + p[0] + "')\">" + p[1] + "</button>";
+      }).join("");
+    }
+    const ownedByCircle = {};
+    (_purData || []).forEach(function (b) {
+      if (!b || !b.circle) return;
+      const ck = _normCreatorKeyMob(b.circle);
+      if (!ck) return;
+      ownedByCircle[ck] = (ownedByCircle[ck] || 0) + 1;
+    });
+    const seenC = {};
+    const cList = [];
+    (_circlesData || []).forEach(function (c) {
+      const nm = String((c && c.circle_name) || "").trim();
+      if (!nm) return;
+      const ck = _normCreatorKeyMob(nm);
+      if (seenC[ck]) return;
+      seenC[ck] = true;
+      const auths = Array.isArray(c.authors) ? c.authors : splitCreatorNamesMob(c.authors);
+      cList.push({ name: nm, authors: auths, owned: ownedByCircle[ck] || 0, notify: !!c.notify_new_releases });
+    });
+    (_purData || []).forEach(function (b) {
+      if (!b || !b.circle) return;
+      const nm = String(b.circle).trim();
+      const ck = _normCreatorKeyMob(nm);
+      if (!ck || seenC[ck]) return;
+      seenC[ck] = true;
+      cList.push({ name: nm, authors: splitCreatorNamesMob(b.illustrator || b.author), owned: ownedByCircle[ck] || 0, notify: false });
+    });
+    const filteredC = cList.filter(function (c) {
+      if (_colFilter === "owned" && c.owned <= 0) return false;
+      if (_colFilter === "notify" && !c.notify) return false;
+      if (kw) {
+        const hay = [c.name].concat(c.authors).join(" ");
+        if (!localFuzzyHit(kw, hay, "")) return false;
+      }
+      return true;
+    }).sort(function (a, b) {
+      return b.owned - a.owned || a.name.localeCompare(b.name, "zh-Hant");
+    });
+    if (sumEl) {
+      const totalOwnedDj = filteredC.reduce(function (acc, c) { return acc + c.owned; }, 0);
+      sumEl.textContent = "共 " + filteredC.length + " 個同人社團 · 關聯已購 " + totalOwnedDj + " 冊";
+    }
+    if (!filteredC.length) {
+      host.innerHTML = "<div class='card meta' style='text-align:center;padding:22px 12px;'>找不到符合條件的同人社團。</div>";
+      return;
+    }
+    host.innerHTML = filteredC.slice(0, 120).map(function (c) {
+      const badges = [];
+      badges.push("<span class='tag'>📚 已購 " + c.owned + " 冊</span>");
+      if (c.notify) badges.push("<span class='tag badge-info'>🔔 新刊偵測</span>");
+      return "<div class='card' style='cursor:pointer;' onclick=\"openMobileCircleSheet('" + escAttr(c.name) + "')\">" +
+        "<div class='row' style='justify-content:space-between;'><strong>🎪 " + esc(c.name) + "</strong><span class='meta'>查看作品 ›</span></div>" +
+        (c.authors.length ? "<div class='meta' style='margin-top:3px;'>🎨 關聯繪師：" + esc(c.authors.slice(0, 4).join("、")) + "</div>" : "") +
         "<div style='display:flex;gap:5px;flex-wrap:wrap;margin-top:7px;'>" + badges.join("") + "</div></div>";
     }).join("");
     return;

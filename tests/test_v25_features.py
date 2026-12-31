@@ -1254,8 +1254,9 @@ def test_v301_mobile_zero_cost_local_lookup_and_purchased_tab():
         "function openManualWithQuery(",
         "function renderMobilePurchased(",
         "function persistMemSnap(",
-        "onPhotoPicked(event,'wl')",
-        "onPhotoPicked(event,'pur')",
+        "onPhotoPicked(event,'main')",
+        "openMobileFilterSheet",
+        "openMobileShelfStyleSheet",
         "純查表單（0 消耗）",
         "連網搜尋 7 大書庫並核對錄入",
         "直接手動錄入（保留此條碼／書名・免等連網）",
@@ -1363,7 +1364,7 @@ def test_v302_all_features(tmp_path, monkeypatch):
     monkeypatch.setattr(log_mod, "_GLOBAL_LOGGER", log_mod.ActionLogger(logs_dir=tmp_path / "logs"))
 
     # 1. 檢查版本與 GAS Code.gs 包含 v3.0.2+ 全部新功能
-    assert app_mod.APP_VERSION == "5.0.15"
+    assert app_mod.APP_VERSION == "5.1.2"
     gas_text = (Path(__file__).resolve().parents[1] / "gas" / "Code.gs").read_text(encoding="utf-8")
     for token in (
         f'const GAS_VERSION = "{app_mod.REQUIRED_GAS_VERSION}"',
@@ -1377,7 +1378,7 @@ def test_v302_all_features(tmp_path, monkeypatch):
         "讀冊生活",
         "Google 搜尋 (CSE)",
         "doSmartSearch()",
-        "🌐 查無即搜外部",
+        "🌐 查無自動外查",
         "chk-auto-ext",
         "用 Google 搜尋此條碼／書名",
     ):
@@ -1785,7 +1786,7 @@ def test_v304_normalize_duplicate_delete_and_single_row_safety(tmp_path, monkeyp
     assert 'id="nb-del-warning-box"' in html_src
     assert 'id="chk-nb-confirm-delete"' in html_src
     assert "toggleNbRowDelete" in html_src
-    assert app_mod.APP_VERSION == "5.0.15"
+    assert app_mod.APP_VERSION == "5.1.2"
 
 
 def test_v305_atomic_undo_reconcile_and_safe_rewrite(tmp_path, monkeypatch):

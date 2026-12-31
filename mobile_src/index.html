@@ -22,98 +22,96 @@
     </div>
   </header>
 
-  <!-- 分頁 1：🔍 查書 -->
+  <!-- 分頁 1：🔍 查書（書店現場單手盲按首頁） -->
   <section id="mpanel-scan">
     <div class="card">
-      <div class="row" style="margin-bottom:6px;">
-        <input id="q" placeholder="掃條碼 ISBN、書名、創作者或東立書號 NE..." style="margin-bottom:0;flex:1;" />
-        <button type="button" class="btn btn-pri" style="flex:0 0 64px;" onclick="doSearch()">查詢</button>
+      <label class="btn btn-pri m-cta-big" style="cursor:pointer;margin-bottom:9px;">
+        📷 拍條碼查書（查已購・待購・外查入庫）
+        <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="onPhotoPicked(event,'main')" />
+      </label>
+      <div class="row" style="margin-bottom:8px;">
+        <input id="q" placeholder="或輸入 ISBN、書名、創作者、東立書號 NE..." style="margin-bottom:0;flex:1;" />
+        <button type="button" class="btn btn-pri" style="flex:0 0 68px;min-height:42px;" onclick="doSearch()">查詢</button>
       </div>
-      <div class="row">
-        <label class="btn btn-blue btn-sm" style="flex:1;cursor:pointer;">
-          📷 拍條碼查書
-          <input type="file" accept="image/*" capture="environment" style="display:none;" onchange="onPhotoPicked(event,'main')" />
+      <div class="row" style="gap:8px;">
+        <button type="button" class="btn btn-gray" style="flex:1;min-height:42px;" onclick="openManualForm()">✍️ 手動錄入新書</button>
+        <label class="btn btn-gray" style="flex:1;min-height:42px;font-size:.8rem;cursor:pointer;">
+          <input type="checkbox" id="chk-auto-ext" checked style="width:16px;height:16px;margin:0;accent-color:var(--m-pri);" /> 🌐 查無自動外查
         </label>
-        <button type="button" class="btn btn-teal btn-sm" style="flex:1;" onclick="openManualForm()">✍️ 手動錄入</button>
       </div>
       <div style="display:flex;align-items:center;justify-content:space-between;margin-top:7px;font-size:.73rem;color:var(--m-muted);">
-        <label style="display:inline-flex;align-items:center;gap:4px;"><input type="checkbox" id="chk-auto-ext" checked style="width:15px;height:15px;margin:0;" /> 🌐 查無即搜外部</label>
         <span id="m-offline-bar">載入快取中...</span>
       </div>
-      <div id="scan-msg" style="font-size:.76rem;color:var(--m-link);margin-top:4px;"></div>
+      <div id="scan-msg" style="font-size:.78rem;color:var(--m-link);margin-top:4px;"></div>
       <img id="previewImg" style="display:none;max-width:100%;max-height:110px;border-radius:8px;margin-top:6px;object-fit:contain;" />
     </div>
     <div id="out"></div>
   </section>
 
-  <!-- 分頁 2：🖼️ 書架 -->
+  <!-- 分頁 2：🖼️ 書架（v5.1.0 HCI 精簡 3 層＋雙底部抽屜，釋放 38% 書封可視區） -->
   <section id="mpanel-pur" style="display:none;">
-    <div class="card">
-      <div class="row" style="margin-bottom:6px;">
+    <div class="card" style="padding:10px 11px;">
+      <div class="row" style="margin-bottom:7px;">
         <input id="mpur-q" placeholder="搜書名／作者／繪師／社團／書櫃..." style="margin-bottom:0;flex:1;" oninput="resetPurLimitAndRender()" />
-        <label class="btn btn-sm btn-gray" style="cursor:pointer;" title="掃條碼篩選已購書架">📷<input type="file" accept="image/*" capture="environment" style="display:none;" onchange="onPhotoPicked(event,'pur')" /></label>
-        <button type="button" id="mshelf-safe" class="btn btn-sm btn-gray" onclick="toggleMobileSafeMode()">🙈</button>
       </div>
-      <div class="seg-bar">
+      <div class="seg-bar" style="margin-bottom:8px;">
         <button type="button" id="mshelf-m-series" class="seg-btn on" onclick="setMobileShelfMode('series')">📦 套書</button>
         <button type="button" id="mshelf-m-single" class="seg-btn" onclick="setMobileShelfMode('single')">📖 單冊</button>
         <button type="button" id="mshelf-m-loc" class="seg-btn" onclick="setMobileShelfMode('loc')">🗄️ 書櫃</button>
       </div>
-      <div id="mcat-bar" class="chips"></div>
-      <div class="row" style="margin-bottom:4px;">
-        <select id="mpur-kind" onchange="setMobilePurKind(this.value)" style="margin-bottom:0;font-size:.78rem;padding:7px;">
-          <option value="all">全部載體</option>
-          <option value="physical">📦 實體書</option>
-          <option value="ebook">📱 電子書</option>
-          <option value="dual">📦+📱 雙版本</option>
-          <option value="lent">🤝 借出中</option>
-        </select>
-        <select id="mpur-sort" onchange="resetPurLimitAndRender()" style="margin-bottom:0;font-size:.78rem;padding:7px;">
-          <option value="date:desc">購買日（新→舊）</option>
-          <option value="date:asc">購買日（舊→新）</option>
-          <option value="title:asc">書名（A→Z）</option>
-          <option value="publisher:asc">出版社</option>
-          <option value="rating:desc">評分（高→低）</option>
-        </select>
-      </div>
-      <div id='mpur-cov-bar' style="font-size:.72rem;color:var(--m-muted);display:flex;justify-content:space-between;align-items:center;margin-top:4px;"></div>
+      <div id="mcat-bar" class="chips chips-scroll"></div>
+      <select id="mpur-kind" style="display:none;" onchange="setMobilePurKind(this.value)">
+        <option value="all">全部載體</option>
+        <option value="physical">實體書</option>
+        <option value="ebook">電子書</option>
+        <option value="dual">雙版本</option>
+        <option value="lent">借出中</option>
+      </select>
+      <select id="mpur-sort" style="display:none;" onchange="resetPurLimitAndRender()">
+        <option value="date:desc">購買日（新→舊）</option>
+        <option value="date:asc">購買日（舊→新）</option>
+        <option value="title:asc">書名（A→Z）</option>
+        <option value="publisher:asc">出版社</option>
+        <option value="rating:desc">評分（高→低）</option>
+      </select>
+      <div id='mpur-cov-bar' style="font-size:.74rem;color:var(--m-muted);display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:4px;"></div>
     </div>
     <div id="mpur-list"></div>
   </section>
 
-  <!-- 分頁 3：🛒 待購 -->
+  <!-- 分頁 3：🛒 待購（直覺 3 狀態大膠囊＋左側書封縮圖＋加大勾選區） -->
   <section id="mpanel-wl" style="display:none;">
-    <div class="card">
-      <div class="seg-bar">
+    <div class="card" style="padding:10px 11px;">
+      <div class="seg-bar" style="margin-bottom:8px;">
         <button type="button" id="mwl-tab-phys" class="seg-btn on" onclick="setMobileWlKind('physical')">📦 實體待購</button>
         <button type="button" id="mwl-tab-eb" class="seg-btn" onclick="setMobileWlKind('ebook')">📱 電子待購</button>
       </div>
+      <div class="row" style="gap:6px;margin-bottom:8px;">
+        <button type="button" id="mwl-rel-released" class="btn btn-sm btn-pri" style="flex:1;min-height:38px;" onclick="setMobileRelMode('released')">✅ 已發售</button>
+        <button type="button" id="mwl-rel-unreleased" class="btn btn-sm btn-gray" style="flex:1;min-height:38px;" onclick="setMobileRelMode('unreleased')">⏳ 未發售</button>
+        <button type="button" id="mwl-rel-all" class="btn btn-sm btn-gray" style="flex:1;min-height:38px;" onclick="setMobileRelMode('all')">📋 全部</button>
+      </div>
       <div class="row" style="margin-bottom:6px;">
         <input id="mwl-q" placeholder="篩選待購書名／作者／出版社..." style="margin-bottom:0;flex:1;" oninput="renderMobileWishlists()" />
-        <label class="btn btn-sm btn-gray" style="cursor:pointer;" title="掃條碼篩選待購清單">📷<input type="file" accept="image/*" capture="environment" style="display:none;" onchange="onPhotoPicked(event,'wl')" /></label>
-        <select id="mwl-rel" onchange="setMobileRelMode(this.value)" style="margin-bottom:0;width:118px;font-size:.76rem;padding:7px;">
-          <option value="released">✅ 已發售</option>
-          <option value="unreleased">⏳ 未發售</option>
-          <option value="all">📋 全部</option>
-        </select>
       </div>
       <div id="mwl-summary" style="font-size:.74rem;color:var(--m-muted);"></div>
     </div>
     <div id="mwl-list"></div>
   </section>
 
-  <!-- 分頁 4：✨ 收藏（創作人關聯 ＋ 簽名收藏） -->
+  <!-- 分頁 4：✨ 收藏（創作人關聯 ＋ 簽名收藏 ＋ 同人社團 3 段整合） -->
   <section id="mpanel-col" style="display:none;">
-    <div class="card">
-      <div class="seg-bar">
-        <button type="button" id="mcol-sub-creators" class="seg-btn on" onclick="setMobileColSub('creators')">👤 創作人關聯</button>
-        <button type="button" id="mcol-sub-sigs" class="seg-btn" onclick="setMobileColSub('signatures')">✍️ 簽名收藏</button>
+    <div class="card" style="padding:10px 11px;">
+      <div class="seg-bar" style="margin-bottom:8px;">
+        <button type="button" id="mcol-sub-creators" class="seg-btn on" onclick="setMobileColSub('creators')">👤 創作人</button>
+        <button type="button" id="mcol-sub-sigs" class="seg-btn" onclick="setMobileColSub('signatures')">✍️ 簽名</button>
+        <button type="button" id="mcol-sub-circles" class="seg-btn" onclick="setMobileColSub('circles')">🎪 同人社團</button>
       </div>
-      <div class="row" style="margin-bottom:6px;">
-        <input id="mcol-q" placeholder="搜尋創作者、筆名、社團、簽名物品或活動..." style="margin-bottom:0;flex:1;" oninput="renderMobileCollection()" />
-        <button type="button" id="mcol-priv-btn" class="btn btn-sm btn-gray" onclick="toggleMobilePrivacy()">🛡️ 公開</button>
+      <div class="row" style="margin-bottom:7px;">
+        <input id="mcol-q" placeholder="搜尋創作者、筆名、社團、簽名物品..." style="margin-bottom:0;flex:1;" oninput="renderMobileCollection()" />
+        <button type="button" id="mcol-priv-btn" class="btn btn-sm btn-gray" style="min-height:40px;" onclick="toggleMobilePrivacy()">🛡️ 公開</button>
       </div>
-      <div id="mcol-filter-bar" class="chips"></div>
+      <div id="mcol-filter-bar" class="chips chips-scroll"></div>
       <div id="mcol-summary" style="font-size:.74rem;color:var(--m-muted);"></div>
     </div>
     <div id="mcol-list"></div>

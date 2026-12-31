@@ -70,8 +70,16 @@ def isolated_app(tmp_path, monkeypatch):
         ),
         encoding="utf-8",
     )
+    (tmp_path / "data").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "logs").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr("core.paths.get_app_root", lambda: tmp_path)
+    monkeypatch.setattr("core.paths.get_config_path", lambda: cfg_path)
+    monkeypatch.setattr("core.paths.get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr("core.paths.get_logs_dir", lambda: tmp_path / "logs")
     monkeypatch.setattr(cfg_mod, "get_config_path", lambda: cfg_path)
-    monkeypatch.setattr(app_mod, "get_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(app_mod, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(app_mod, "get_data_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr(app_mod, "get_logs_dir", lambda: tmp_path / "logs")
 
     sync_calls: list = []
     monkeypatch.setattr(app_mod, "GasClient", lambda *_a, **_kw: _DummyGas(sync_calls))

@@ -31,10 +31,10 @@ from core.sync_engine import LocalFirstSyncEngine
 
 
 def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
-    assert app_mod.APP_VERSION == "5.0.15"
-    assert app_mod.REQUIRED_GAS_VERSION == "5.0.8"
+    assert app_mod.APP_VERSION == "5.1.2"
+    assert app_mod.REQUIRED_GAS_VERSION == "5.0.10"
     gas_text = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "5.0.8";' in gas_text
+    assert 'const GAS_VERSION = "5.0.10";' in gas_text
     assert "const COL_SERIES = 23;" in gas_text
     assert "const COL_SIGNED = 24;" in gas_text
     assert "const COL_COMPLETED = 25;" in gas_text
@@ -44,7 +44,7 @@ def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
     assert manifest["version"] == "5.0.6"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
-    assert "v5.0.15" in html
+    assert "v5.1.0" in html
     assert "bt_gas_version_unlocked" in html
 
     # 測試 set_cloud_gas_version 單一真相源可立刻清除舊版鎖定狀態
@@ -130,12 +130,13 @@ def test_v440_independent_series_column_24cols(tmp_path):
     wb = openpyxl.load_workbook(out_xlsx)
     ws_pur = wb["已購買清單(新)"]
     headers = [ws_pur.cell(1, c).value for c in range(1, ws_pur.max_column + 1)]
-    assert len(headers) == 28
+    assert len(headers) == 29
     assert headers[23] == "系列名"
     assert headers[24] == "簽名書"
     assert headers[25] == "完結"
     assert headers[26] == "繪師"
     assert headers[27] == "作品群組"
+    assert headers[28] == "閱讀心得"
     assert ws_pur.cell(2, 24).value == "測試幻想編年史"
 
 
@@ -949,10 +950,10 @@ def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, mo
     import app as app_mod_local
     import time as _time
 
-    assert app_mod_local.APP_VERSION == "5.0.15"
-    assert app_mod_local.REQUIRED_GAS_VERSION == "5.0.8"
+    assert app_mod_local.APP_VERSION == "5.1.2"
+    assert app_mod_local.REQUIRED_GAS_VERSION == "5.0.10"
     gs_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "5.0.8";' in gs_src
+    assert 'const GAS_VERSION = "5.0.10";' in gs_src
 
     monkeypatch.setattr("core.paths.get_app_root", lambda: tmp_path)
     monkeypatch.setattr("core.paths.get_config_path", lambda: tmp_path / "config.json")
@@ -984,7 +985,7 @@ def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, mo
     st = LocalStorage(tmp_path / "data" / "booktracker.db")
     assert st.get_kv("sheet_state") is None or True
     st.set_kv("sheet_state", {
-        "version": "5.0.8",
+        "version": "5.0.10",
         "revision": 3,
         "purchased": [
             {
@@ -1164,7 +1165,7 @@ def test_v450_commercial_theme_calendar_mobile_parity_and_signed_badge():
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for marker in (
-        'const GAS_VERSION = "5.0.8";',
+        'const GAS_VERSION = "5.0.10";',
         "function mobileDeleteBook(",
         "series_statuses: seriesStatuses",
         "toggleMobileTheme",
@@ -1176,7 +1177,7 @@ def test_v450_commercial_theme_calendar_mobile_parity_and_signed_badge():
         "mrel-special",
         "fmtDualCurrencyMob",
         "deleteBookFromModal",
-        "儲存變更至雲端 28 欄",
+        "儲存變更至雲端 29 欄",
     ):
         assert marker in gas_src, f"gas/Code.gs 缺少 v4.5.0 標記：{marker}"
     # 確認 mobileQuickAddBook 寫入完整 26 欄（含 seriesName、signedBook 與 completedBook）
@@ -1314,7 +1315,7 @@ def test_v460_four_commercial_themes_and_layout_system():
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for marker in (
-        'const GAS_VERSION = "5.0.8";',
+        'const GAS_VERSION = "5.0.10";',
         "html[data-style='eslite']",
         "html[data-style='linear']",
         "html[data-style='bookwalker']",
@@ -1417,7 +1418,7 @@ def test_v470_unified_category_sync_and_multi_field_batch_edit(tmp_path, monkeyp
         assert "[分類:輕小說]" in row["備註"]
         assert row["載體類型"] == "實體+電子"
         assert row["閱讀進度"] == "已讀"
-        assert row["個人評分"] == 5
+        assert str(row["個人評分"]) == "5"
         assert row["書櫃位置"] == "A櫃-2層"
         assert row["書況"] == "全新未拆"
         assert row["出版社"] == "台灣角川"
@@ -1458,7 +1459,7 @@ def test_v470_unified_category_sync_and_multi_field_batch_edit(tmp_path, monkeyp
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for marker in (
-        'const GAS_VERSION = "5.0.8";',
+        'const GAS_VERSION = "5.0.10";',
         "book_category_overrides: bookCatOverrides",
         "series_category_overrides: seriesCatOverrides",
         "parseMobileNoteCat",
@@ -1658,7 +1659,7 @@ def test_v490_signed_book_col_and_commercial_affixes(tmp_path, monkeypatch):
     wb_490 = openpyxl.load_workbook(out_xlsx_490)
     ws_pur_490 = wb_490["已購買清單(新)"]
     hdrs_490 = [ws_pur_490.cell(1, c).value for c in range(1, ws_pur_490.max_column + 1)]
-    assert len(hdrs_490) == 28 and hdrs_490[24] == "簽名書" and hdrs_490[25] == "完結" and hdrs_490[26] == "繪師" and hdrs_490[27] == "作品群組"
+    assert len(hdrs_490) == 29 and hdrs_490[24] == "簽名書" and hdrs_490[25] == "完結" and hdrs_490[26] == "繪師" and hdrs_490[27] == "作品群組" and hdrs_490[28] == "閱讀心得"
     assert ws_pur_490.cell(4, 25).value == "是"
 
     # 2. 驗證商業書候選偵測排除同人本與純集數 (01)
@@ -1759,7 +1760,7 @@ def test_v490_signed_book_col_and_commercial_affixes(tmp_path, monkeypatch):
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for marker in (
-        'const GAS_VERSION = "5.0.8";',
+        'const GAS_VERSION = "5.0.10";',
         "const COL_SIGNED = 24;",
         "const COL_COMPLETED = 25;",
         "function normalizeSignedJs_(",

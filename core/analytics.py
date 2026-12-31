@@ -31,7 +31,7 @@ from core.normalizer import (
     parse_book_note_tags,
     resolve_series_alias,
 )
-from core.rules.title import is_signed_book_title, normalize_signed_flag
+from core.rules.title import extract_signed_title_cleanup, is_signed_book_title, normalize_signed_flag
 
 
 def _norm_match_str(s: str) -> str:
@@ -900,7 +900,7 @@ def find_similar_series_pairs(
 
 
 def export_sheets_to_xlsx(sheet_state: Dict[str, Any], output_path: Path) -> Path:
-    """將 Google 試算表五大公開分頁（主書單標準 28 欄＋追蹤系列 10 欄＋同人社團 12 欄）匯出為本機 Excel (.xlsx) 離線備份檔。"""
+    """將 Google 試算表五大公開分頁（主書單標準 29 欄含 AC 閱讀心得＋追蹤系列 10 欄＋同人社團 12 欄）匯出為本機 Excel (.xlsx) 離線備份檔。"""
     import openpyxl
     from openpyxl.styles import Font, PatternFill
 
@@ -912,13 +912,13 @@ def export_sheets_to_xlsx(sheet_state: Dict[str, Any], output_path: Path) -> Pat
         "已購買", "書名", "集數", "版本", "作者", "出版社", "出版日", "定價", "優惠價",
         "書店來源", "連結", "加入日期", "備註",
         "載體類型", "閱讀進度", "個人評分", "書櫃位置", "書況", "借閱狀態", "社團",
-        "ISBN", "辨識鍵", "系統ID", "系列名", "簽名書", "完結", "繪師", "作品群組",
+        "ISBN", "辨識鍵", "系統ID", "系列名", "簽名書", "完結", "繪師", "作品群組", "閱讀心得",
     ]
     pur_headers = [
         "購買日期", "書名", "集數", "版本", "作者", "出版社", "出版日", "定價", "優惠價",
         "書店來源", "連結", "加入日期", "備註",
         "載體類型", "閱讀進度", "個人評分", "書櫃位置", "書況", "借閱狀態", "社團",
-        "ISBN", "辨識鍵", "系統ID", "系列名", "簽名書", "完結", "繪師", "作品群組",
+        "ISBN", "辨識鍵", "系統ID", "系列名", "簽名書", "完結", "繪師", "作品群組", "閱讀心得",
     ]
     tracked_headers = [
         "啟用追蹤", "系列名", "目前最高集數", "追蹤來源",
@@ -1257,6 +1257,12 @@ def find_similar_book_groups(
                 "orig_series": str(r.get("系列名") or "").strip(),
                 "orig_signed": normalize_signed_flag(r.get("簽名書")),
                 "is_signed": normalize_signed_flag(r.get("簽名書")) == "是" or is_signed_book_title(title),
+                "clean_signed_title": extract_signed_title_cleanup(title)["clean_title"],
+                "signed_event_note": extract_signed_title_cleanup(title)["event_note"],
+                "needs_signed_cleanup": bool(
+                    extract_signed_title_cleanup(title)["is_signed"]
+                    and extract_signed_title_cleanup(title)["clean_title"] != title
+                ),
                 "orig_completed": normalize_completed_flag(r.get("完結")),
                 "is_completed": normalize_completed_flag(r.get("完結")) == "是" or is_final_volume_title(title),
                 "parsed_series": str(r.get("系列名") or "").strip() or p.series_name or title,
@@ -1544,9 +1550,12 @@ def find_similar_book_groups(
     # 優先把「含疑似重複」與「疑似分裂多系列」排最前面，其次依冊數由多到少
     groups.sort(key=lambda g: (0 if g["has_duplicates"] else (1 if g["has_split"] else 2), -g["book_count"], g["suggested_series"]))
     all_books.sort(key=lambda b: (b["parsed_series"], b["volume_num"], b["orig_title"], b.get("row_num", 0)))
+    signed_cleanup_books = [b for b in all_books if b.get("needs_signed_cleanup")]
     return {
         "groups": groups,
         "all_books": all_books,
+        "signed_cleanup_books": signed_cleanup_books,
+        "signed_cleanup_count": len(signed_cleanup_books),
         "split_group_count": sum(1 for g in groups if g["has_split"]),
         "dup_group_count": sum(1 for g in groups if g["has_duplicates"]),
         "dup_book_count": sum(1 for b in all_books if b.get("is_dup")),

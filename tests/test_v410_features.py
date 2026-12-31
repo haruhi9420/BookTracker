@@ -65,8 +65,8 @@ def test_export_sheets_to_xlsx_has_all_23_columns(tmp_path):
     wb = openpyxl.load_workbook(out_xlsx)
     ws_pur = wb["已購買清單(新)"]
     headers = [ws_pur.cell(1, c).value for c in range(1, ws_pur.max_column + 1)]
-    assert len(headers) == 28
-    for col_name in ("載體類型", "閱讀進度", "個人評分", "書櫃位置", "書況", "借閱狀態", "社團", "ISBN", "辨識鍵", "系統ID", "系列名", "簽名書", "完結", "繪師", "作品群組"):
+    assert len(headers) == 29
+    for col_name in ("載體類型", "閱讀進度", "個人評分", "書櫃位置", "書況", "借閱狀態", "社團", "ISBN", "辨識鍵", "系統ID", "系列名", "簽名書", "完結", "繪師", "作品群組", "閱讀心得"):
         assert col_name in headers
     assert ws_pur.cell(2, headers.index("社團") + 1).value == "測試社團A"
     assert ws_pur.cell(2, headers.index("系統ID") + 1).value == "bt_bbb222"
@@ -232,7 +232,7 @@ def test_flask_v410_routes_cover_override_global_search_batch_cn_and_doujin(tmp_
     resp_ping = client.get("/api/doujin/ping", headers={"Origin": "https://www.melonbooks.co.jp"})
     assert resp_ping.status_code == 200
     assert resp_ping.headers.get("Access-Control-Allow-Origin") == "https://www.melonbooks.co.jp"
-    assert resp_ping.get_json()["app_version"] == "5.0.15"
+    assert resp_ping.get_json()["app_version"] == "5.1.2"
 
     r_dc = client.post("/api/doujin/circles", json={"circle_name": "微光社團", "authors": ["測試作者"], "melon_circle_id": "7777"}).get_json()
     assert r_dc["ok"] is True and r_dc["added"] == 1
@@ -274,12 +274,14 @@ def test_browser_extension_and_web_ui_v410_structure():
     assert 'id="btn-shelf-mode-cabinet"' in html
     assert 'id="btn-nb-special-only"' in html
     assert 'id="btn-wl-special-only"' in html
-    assert 'id="cfg-beta-photo-enabled"' in html
-    assert 'id="beta-photo-modal"' in html
+    assert 'id="cfg-sec-beta"' in html
+    assert "/api/beta/features" in html
+    assert 'id="cfg-beta-photo-enabled"' not in html
+    assert 'id="beta-photo-modal"' not in html
     assert "media-pill-ebook" in html and "media-pill-physical" in html
 
     gs = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "5.0.8";' in gs
+    assert 'const GAS_VERSION = "5.0.10";' in gs
     assert ".bk-cov.has-cover .bk-cov-fb{display:none}" in gs
     assert "setMobileShelfCat" in gs and "toggleMobileSafeMode" in gs and "bdg-eb" in gs and "bdg-ph" in gs
     assert "function mergeMediaTypeJs_(" in gs and "function resetPurchasedMediaType_(" in gs and "實體+電子" in gs
@@ -596,7 +598,7 @@ def test_v420_doujin_new_releases_baseline_auth_and_category_override(tmp_path, 
 
 
 def test_v430_photo_recognizer_and_beta_photo_api(tmp_path, monkeypatch):
-    """v4.3.0：[Beta] 拍照辨識三層解析、預設關閉 403 鎖定、開啟上傳辨識與實拍存封面、去識別化檢查。"""
+    """v4.3.0 / v5.1.0：純解析規則與舊設定去識別化保護，以及瘦身後保留之 /api/beta/features 擴充介面。"""
     from core.config import get_sanitized_config
     from core.photo_recognizer import clean_ocr_to_search_queries, extract_isbn_candidates, recognize_book_photo
 
@@ -606,7 +608,7 @@ def test_v430_photo_recognizer_and_beta_photo_api(tmp_path, monkeypatch):
     qs = clean_ocr_to_search_queries("台灣角川\n測試異世界物語 05\nNT$ 260\n作者甲")
     assert any("測試異世界物語" in q for q in qs)
 
-    # 2. 去識別化必須遮罩 beta_photo.gemini_api_key 與 access_token
+    # 2. 去識別化仍必須遮罩舊版 beta_photo.gemini_api_key 與 access_token
     san = get_sanitized_config({
         "beta_photo": {
             "enabled": True,
@@ -618,7 +620,7 @@ def test_v430_photo_recognizer_and_beta_photo_api(tmp_path, monkeypatch):
     assert "SECRET_LAN_TOK_999" not in str(san)
     assert "AIzaSyDEMO_SECRET_KEY_12345" not in str(san)
 
-    # 3. Beta API 預設關閉回傳 403，開啟後可完整走完上傳 → 佇列 → 確認入庫並存成永久封面
+    # 3. v5.1.0：舊桌面拍照路由已移除（404），Beta 實驗室保留 /api/beta/features 擴充介面
     monkeypatch.setattr("core.paths.get_app_root", lambda: tmp_path)
     monkeypatch.setattr("core.paths.get_data_dir", lambda: tmp_path / "data")
     monkeypatch.setattr("core.paths.get_config_path", lambda: tmp_path / "config.json")
@@ -628,18 +630,11 @@ def test_v430_photo_recognizer_and_beta_photo_api(tmp_path, monkeypatch):
     flask_app = app_module.create_app()
     client = flask_app.test_client()
 
-    r_off = client.get("/api/beta/photo/status").get_json()
-    assert r_off["ok"] is True and r_off["enabled"] is False
-    assert client.get("/api/beta/photo/queue").status_code == 403
-    assert client.post("/api/beta/photo/upload").status_code == 403
-
-    # 啟用 Beta
-    cfg = app_module.load_config()
-    cfg["beta_photo"]["enabled"] = True
-    app_module.save_config(cfg)
-
-    r_on = client.get("/api/beta/photo/status").get_json()
-    assert r_on["enabled"] is True and r_on["access_token"]
+    assert client.get("/api/beta/photo/status").status_code == 404
+    r_bf = client.get("/api/beta/features").get_json()
+    assert r_bf["ok"] is True and isinstance(r_bf["beta_features"], dict)
+    r_set = client.post("/api/beta/features", json={"beta_features": {"exp_demo": True}}).get_json()
+    assert r_set["ok"] is True and r_set["beta_features"]["exp_demo"] is True
 
     fake_img = tmp_path / "sample.png"
     raw_png = _make_sample_png_bytes((40, 120, 220))
@@ -648,48 +643,6 @@ def test_v430_photo_recognizer_and_beta_photo_api(tmp_path, monkeypatch):
         rec = recognize_book_photo(fake_img, raw_png, ocr_lang="zh-Hant", gemini_api_key="")
         assert "Windows 原生 OCR" in (rec.get("engines_used") or [])
         assert rec["isbn"] == "9786264001234"
-
-    class _FakeMod:
-        @staticmethod
-        def search_book(q, limit=6):
-            return [{"title": "測試異世界物語 (05)", "author": "作者甲", "publisher": "台灣角川", "isbn": "9786264001234", "sale_price": 220}]
-
-    class _FakeSc:
-        enabled = True
-        supports_search = True
-        load_error = ""
-        store_name = "誠品線上"
-        module = _FakeMod
-
-    with patch("app.recognize_book_photo", return_value={
-        "ok": True, "engines_used": ["Windows 原生 OCR"], "ocr_text": "測試異世界物語 05",
-        "isbn": "9786264001234", "queries": ["測試異世界物語 05"], "ai_meta": {},
-    }), patch("app.load_external_scrapers", return_value=[_FakeSc()]), \
-        patch("app.requests.get") as mock_req:
-        mock_req.return_value.status_code = 404
-        import io as _io
-        r_up = client.post(
-            "/api/beta/photo/upload",
-            data={"file": (_io.BytesIO(_make_sample_png_bytes((90, 60, 180))), "book.png")},
-            content_type="multipart/form-data",
-        ).get_json()
-        assert r_up["ok"] is True
-        pid = r_up["item"]["id"]
-        assert len(r_up["item"]["candidates"]) >= 1
-
-    r_q = client.get("/api/beta/photo/queue").get_json()
-    assert r_q["ok"] is True and len(r_q["items"]) == 1
-
-    # 確認入庫並勾選實拍當封面
-    r_cfm = client.post("/api/beta/photo/confirm", json={
-        "id": pid,
-        "destination": "purchased_physical",
-        "use_photo_as_cover": True,
-        "book": {"title": "測試異世界物語 (05)", "volume": "5", "edition": "普通版", "author": "作者甲", "publisher": "台灣角川", "isbn": "9786264001234"},
-    }).get_json()
-    assert r_cfm["ok"] is True
-    assert r_cfm["saved_cover"].startswith("/api/covers/isbn_9786264001234.webp")
-    assert len(client.get("/api/beta/photo/queue").get_json()["items"]) == 0
 
 
 def test_v430_bookwalker_ebook_newbooks_ingest_and_cross_match(tmp_path, monkeypatch):
@@ -855,7 +808,7 @@ def test_v432_strict_gas_version_gate_blocks_writes_and_unlocks(tmp_path, monkey
     r_st = client.get("/api/sync/status").get_json()
     assert r_st["sync"]["gas_version_locked"] is True
     assert r_st["sync"]["sheet_version"] == "4.3.0"
-    assert r_st["sync"]["expected_gas_version"] == "5.0.8"
+    assert r_st["sync"]["expected_gas_version"] == "5.0.10"
 
     # 2. 所有寫入端點皆被 409 攔截，且本機快取資料完全沒被改動！
     for path, payload in (
@@ -869,7 +822,7 @@ def test_v432_strict_gas_version_gate_blocks_writes_and_unlocks(tmp_path, monkey
         assert resp.status_code == 409, f"{path} 應回傳 409 但得到 {resp.status_code}"
         j = resp.get_json()
         assert j["ok"] is False and j["gas_version_mismatch"] is True
-        assert j["cloud_gas_version"] == "4.3.0" and j["expected_gas_version"] == "5.0.8"
+        assert j["cloud_gas_version"] == "4.3.0" and j["expected_gas_version"] == "5.0.10"
 
     # 確認測試書未被任何寫入汙染
     assert (st.get_kv("sheet_state") or {})["purchased"][0]["載體類型"] == "電子書"
@@ -881,7 +834,7 @@ def test_v432_strict_gas_version_gate_blocks_writes_and_unlocks(tmp_path, monkey
     # 4. 使用者在 Apps Script 升級為 4.3.4 後點「重驗版本解鎖」-> 自動解鎖放行！
     class _FakeGas432:
         def is_configured(self): return True
-        def check_revision(self): return {"ok": True, "version": "5.0.8", "revision": 31}
+        def check_revision(self): return {"ok": True, "version": "5.0.10", "revision": 31}
         def reset_purchased_media(self, preserve_bookwalker=True): return {"updated": 1, "preserved": 0, "revision": 32}
 
     monkeypatch.setattr(app_module, "GasClient", lambda *a, **kw: _FakeGas432())

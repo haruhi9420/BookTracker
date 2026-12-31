@@ -113,6 +113,7 @@ from core.gas_client import GasClient, GasClientError
 from core.logger import get_action_logger
 from core.models import BookItem, deduplicate_books, is_placeholder_cover
 from core.normalizer import (
+    append_event_note_tag,
     build_series_history_targets,
     classify_purchase_target,
     extract_row_structured_fields,
@@ -142,18 +143,14 @@ from core.organizer import (
     reannotate_book_dicts,
 )
 from core.paths import get_app_root, get_bundle_root, get_data_dir, get_logs_dir
-from core.photo_recognizer import get_lan_ipv4, recognize_book_photo
-from core.scheduler import (
-    AutoRefreshManager,
-    get_windows_task_status,
-    register_windows_task,
-    remove_windows_task,
-)
+from core.scheduler import AutoRefreshManager
 from core.job_manager import get_job_manager
 from core.rules import RuleEngine
 from core.rules.title import (
     BOOK_FLAG_FIELDS,
+    extract_signed_title_cleanup,
     is_signed_book_title,
+    normalize_rating,
     normalize_signed_flag,
     resolve_book_flag_updates,
 )
@@ -164,10 +161,9 @@ from core.tray import start_system_tray
 from routes import register_blueprints
 from routes.lookup import get_books_ext_search_relay
 
-APP_VERSION = "5.0.15"
-# 嚴格所需最新雲端 GAS 版號（獨立於 APP_VERSION：僅在 gas/Code.gs 實際有改動時才進版；
-# 兩端各自維持最新代號即可安全放行，不強迫未改 Code.gs 時也要同版號重貼！）
-REQUIRED_GAS_VERSION = "5.0.8"
+APP_VERSION = "5.1.2"
+# 嚴格所需最新雲端 GAS 版號（v5.0.10：29 欄含 AC 閱讀心得、11 套主題電腦⇄手機同步、手機 HCI 雙底部抽屜與同人社團 3 段）
+REQUIRED_GAS_VERSION = "5.0.10"
 
 
 def _parse_semver_tuple(ver_str: str) -> tuple:
@@ -326,7 +322,6 @@ def create_app() -> Flask:
         "/api/doujin/apply_store_audit",
         "/api/doujin/start_local_audit",
         "/api/doujin/circles/sync_sheet",
-        "/api/beta/photo/confirm",
         "/api/config/cloud_backup",
         "/api/series/merge_dual",
         "/api/series/group",
@@ -1635,7 +1630,7 @@ def create_app() -> Flask:
                 "備註": str(b.get("note") or ""),
                 "載體類型": inc_mt,
                 "閱讀進度": str(b.get("read_status") or ""),
-                "個人評分": b.get("rating", ""),
+                "個人評分": normalize_rating(b.get("rating", "")),
                 "書櫃位置": str(b.get("location") or ""),
                 "書況": str(b.get("condition") or ""),
                 "借閱狀態": str(b.get("loan_status") or ""),
@@ -1647,6 +1642,8 @@ def create_app() -> Flask:
                 "簽名書": signed_val,
                 "完結": comp_val,
                 "繪師": str(b.get("illustrator") or b.get("繪師") or ""),
+                "作品群組": str(b.get("work_group") or b.get("作品群組") or ""),
+                "閱讀心得": str(b.get("reading_note") or b.get("閱讀心得") or ""),
             }
             pur_rows.append(new_row)
             by_key[bk] = new_row
@@ -1751,6 +1748,8 @@ def create_app() -> Flask:
                 "簽名書": signed_val,
                 "完結": comp_val,
                 "繪師": str(b.get("illustrator") or b.get("繪師") or ""),
+                "作品群組": str(b.get("work_group") or b.get("作品群組") or ""),
+                "閱讀心得": str(b.get("reading_note") or b.get("閱讀心得") or ""),
             }
             cache_k = "ebook_wishlist" if tgt == "ebook" else "wishlist"
             state_obj.setdefault(cache_k, []).append(row)
@@ -4803,6 +4802,7 @@ def create_app() -> Flask:
             "signed_book": "簽名書",
             "completed_book": "完結",
             "work_group": "作品群組",
+            "reading_note": "閱讀心得",
         }
         orig_row_snap = None
         matched_row = None
@@ -4824,6 +4824,23 @@ def create_app() -> Flask:
             bc_val = str(updates.pop("book_category") or "").strip().lower()
             base_note = str(updates.get("note") if "note" in updates else ((orig_row_snap or {}).get("備註") or ""))
             updates["note"] = update_book_note_tags(base_note, book_category=("" if bc_val in ("", "auto") else bc_val))
+        # v5.1.0：半星評分正規化（0.5～5.0）與獨立第 29 欄 AC 閱讀心得正規化
+        if "rating" in updates:
+            updates["rating"] = normalize_rating(updates.get("rating"))
+        if "reading_note" in updates:
+            updates["reading_note"] = str(updates.get("reading_note") or "").strip()
+        # v5.1.0：完讀日期標籤（[完讀:YYYY-MM-DD]）— 明確傳入 finished_date 優先；切換為「已讀」時自動補填當日
+        explicit_fin = "finished_date" in updates
+        fin_val = str(updates.pop("finished_date") or "").strip()[:10] if explicit_fin else None
+        if explicit_fin:
+            base_note_fin = str(updates.get("note") if "note" in updates else ((orig_row_snap or {}).get("備註") or ""))
+            updates["note"] = update_book_note_tags(base_note_fin, finished_date=fin_val or "")
+        elif "read_status" in updates:
+            rs_next = str(updates.get("read_status") or "").strip()
+            if rs_next in ("已讀", "已看", "read"):
+                base_note_fin = str(updates.get("note") if "note" in updates else ((orig_row_snap or {}).get("備註") or ""))
+                if not parse_book_note_tags(base_note_fin).get("finished_date"):
+                    updates["note"] = update_book_note_tags(base_note_fin, finished_date=datetime.now().strftime("%Y-%m-%d"))
         new_url_val = str(updates.get("url") if "url" in updates else orig_url_snap).strip()
         new_isbn_val = normalize_isbn(str(updates.get("isbn") if "isbn" in updates else orig_isbn_snap))
         new_title_val = str(updates.get("title") or orig_title or "").strip()
@@ -5309,6 +5326,7 @@ def create_app() -> Flask:
         edition = data.get("edition")
         signed_book = data.get("signed_book")
         completed_book = data.get("completed_book")
+        reading_note = data.get("reading_note")
         if not items or not isinstance(items, list):
             return jsonify({"ok": False, "error": "請先勾選至少一本書籍"}), 400
         if book_category is not None:
@@ -5342,6 +5360,7 @@ def create_app() -> Flask:
             ("edition", "版本"),
             ("signed_book", "簽名書"),
             ("completed_book", "完結"),
+            ("reading_note", "閱讀心得"),
         )
 
         for it in items:
@@ -5368,11 +5387,15 @@ def create_app() -> Flask:
             if any(x is not None for x in (read_status, rating, location, condition)):
                 if is_v4_cloud:
                     if read_status is not None:
-                        _cn_read_map = {"unread": "未看", "reading": "閱讀中", "read": "已讀"}
+                        _cn_read_map = {"unread": "未看", "reading": "閱讀中", "read": "已讀", "已看": "已讀"}
                         rs_raw = str(read_status).strip()
-                        updates["read_status"] = _cn_read_map.get(rs_raw.lower(), rs_raw)
+                        rs_cn = _cn_read_map.get(rs_raw.lower(), rs_raw)
+                        updates["read_status"] = rs_cn
+                        if rs_cn == "已讀" and not parse_book_note_tags(cur_note).get("finished_date"):
+                            cur_note = update_book_note_tags(cur_note, finished_date=datetime.now().strftime("%Y-%m-%d"))
+                            updates["note"] = cur_note
                     if rating is not None:
-                        updates["rating"] = rating
+                        updates["rating"] = normalize_rating(rating)
                     if location is not None:
                         updates["location"] = str(location).strip()
                     if condition is not None:
@@ -5408,6 +5431,8 @@ def create_app() -> Flask:
                 updates["signed_book"] = normalize_signed_flag(signed_book)
             if completed_book is not None:
                 updates["completed_book"] = normalize_completed_flag(completed_book)
+            if reading_note is not None:
+                updates["reading_note"] = str(reading_note).strip()
             if book_category is not None:
                 base_note_for_cat = str(updates.get("note") if "note" in updates else cur_note)
                 updates["note"] = update_book_note_tags(
@@ -6345,37 +6370,12 @@ def create_app() -> Flask:
 
     @app.route("/api/scheduler/status", methods=["GET"])
     def api_scheduler_status():
-        cfg = load_config()
-        ar = cfg.get("auto_refresh") or {}
-        task_name = ar.get("win_task_name") or "BookTracker每日抓書"
-        force_ref = request.args.get("force") == "1"
+        # v5.1.0：移除方案 C Windows 工作排程器，保留方案 A（啟動刷新）與方案 B（程式內建定時排程）
         return jsonify({
             "ok": True,
             "scheduler": scheduler.get_status(),
-            "win_task": get_windows_task_status(task_name, force_refresh=force_ref),
+            "win_task": None,
         })
-
-    @app.route("/api/scheduler/win_task/register", methods=["POST"])
-    def api_win_task_register():
-        data = request.get_json(silent=True) or {}
-        cfg = load_config()
-        ar = cfg.get("auto_refresh") or {}
-        task_name = str(data.get("win_task_name") or ar.get("win_task_name") or "BookTracker每日抓書").strip()
-        daily_time = str(data.get("win_task_time") or ar.get("win_task_time") or "20:00").strip()
-        res = register_windows_task(task_name=task_name, daily_time=daily_time, logger=logger)
-        if res.get("ok"):
-            save_config({"auto_refresh": {"win_task_name": task_name, "win_task_time": daily_time}})
-            return jsonify(res)
-        return jsonify(res), 400
-
-    @app.route("/api/scheduler/win_task/remove", methods=["POST"])
-    def api_win_task_remove():
-        data = request.get_json(silent=True) or {}
-        cfg = load_config()
-        ar = cfg.get("auto_refresh") or {}
-        task_name = str(data.get("win_task_name") or ar.get("win_task_name") or "BookTracker每日抓書").strip()
-        res = remove_windows_task(task_name=task_name, logger=logger)
-        return jsonify(res), (200 if res.get("ok") else 400)
 
     # /api/logs/*、/api/rules/manifest、/api/rules/evaluate、/api/scrapers/doujin、/api/jobs/*、/api/media/*、/api/backup/*
     # 已於 v4.14.0 拆解至 routes/ 獨立 Blueprint 模組並透過 register_blueprints() 統一掛載。
@@ -6543,12 +6543,26 @@ def create_app() -> Flask:
 
     @app.route("/api/ui_prefs", methods=["POST"])
     def api_ui_prefs():
-        """將介面篩選偏好（如多選出版社）直接記憶在主程式目錄 config.json，不再依賴瀏覽器。"""
+        """將介面偏好（多選出版社、11 套視覺主題與深淺模式）記憶於 config.json，並經 CloudWriteGateway 同步至手機端。"""
         data = request.get_json(force=True) or {}
         patch: Dict[str, Any] = {}
+        theme_changed = False
         if "selected_publishers" in data and isinstance(data["selected_publishers"], list):
             patch["selected_publishers"] = [str(x) for x in data["selected_publishers"] if str(x).strip()]
+        valid_styles = {
+            "eslite", "linear", "bookwalker", "gallery",
+            "soft_mist", "warm_paper", "kyoto_moss", "midnight_study",
+            "vintage_library", "sakura_washi", "cyber_neon",
+        }
+        if "theme_style" in data and str(data["theme_style"]).strip() in valid_styles:
+            patch["theme_style"] = str(data["theme_style"]).strip()
+            theme_changed = True
+        if "theme_mode" in data and str(data["theme_mode"]).strip() in ("dark", "light"):
+            patch["theme_mode"] = str(data["theme_mode"]).strip()
+            theme_changed = True
         saved = save_config({"ui_prefs": patch}) if patch else load_config()
+        if theme_changed and get_gas().is_configured():
+            sync_engine.enqueue_settings_backup(reason="ui_theme_sync", delay_sec=3.0)
         return jsonify({"ok": True, "ui_prefs": saved.get("ui_prefs") or {}})
 
     @app.route("/api/barcode/scan", methods=["POST"])
@@ -7418,6 +7432,21 @@ def create_app() -> Flask:
                     "series_name": str(r_orig.get("系列名") or ""),
                 }
                 rev_u_norm.update(flag_rev_row)
+                # v5.1.0：若清除複合簽名括號（如【活動名+サイン本】），將活動名無破壞附加至 M 備註，若原 J 書店來源為空則順帶補入
+                raw_it_norm = pspec.get("_raw_item") or {}
+                ev_note_norm = str(raw_it_norm.get("event_note") or "").strip()
+                if not ev_note_norm and upd.get("signed_book") == "是" and str(r_orig.get("書名") or "") != str(upd.get("title") or ""):
+                    ev_note_norm = str(extract_signed_title_cleanup(str(r_orig.get("書名") or "")).get("event_note") or "").strip()
+                if ev_note_norm:
+                    old_note_n = str(r_orig.get("備註") or "")
+                    next_note_n = append_event_note_tag(old_note_n, ev_note_norm)
+                    if next_note_n != old_note_n:
+                        upd["note"] = next_note_n
+                        rev_u_norm["note"] = old_note_n
+                    old_store_n = str(r_orig.get("書店來源") or "").strip()
+                    if not old_store_n:
+                        upd["store"] = ev_note_norm
+                        rev_u_norm["store"] = ""
                 snap_revert_updates.append({
                     "sheet_type": st_k,
                     "record_id": rid_u,
@@ -7478,6 +7507,10 @@ def create_app() -> Flask:
                         rows[hit_i]["辨識鍵"] = upd["book_key"]
                         if upd.get("series_name"):
                             rows[hit_i]["系列名"] = upd["series_name"]
+                        if "note" in upd:
+                            rows[hit_i]["備註"] = upd["note"]
+                        if "store" in upd:
+                            rows[hit_i]["書店來源"] = upd["store"]
                         for fspec in BOOK_FLAG_FIELDS:
                             fk = str(fspec["key"])
                             if fk in upd:
@@ -7705,7 +7738,7 @@ def create_app() -> Flask:
                 "note": "備註", "media_type": "載體類型", "read_status": "閱讀進度", "rating": "個人評分",
                 "location": "書櫃位置", "condition": "書況", "loan_status": "借閱狀態", "circle": "社團",
                 "isbn": "ISBN", "book_key": "辨識鍵", "series_name": "系列名", "signed_book": "簽名書",
-                "completed_book": "完結", "work_group": "作品群組",
+                "completed_book": "完結", "work_group": "作品群組", "reading_note": "閱讀心得",
             }
             reverted_upd_cnt = 0
             if revert_updates:
@@ -13128,7 +13161,8 @@ def create_app() -> Flask:
                 if next_ser:
                     updates["series_name"] = next_ser
 
-            # v5.0.15：透過統一旗標註冊表自動鎖存完結卷（Z）與親筆簽名書（Y），並完整記入復原快照
+            # v5.0.15 / v5.1.0：透過統一旗標註冊表自動鎖存完結卷（Z）與親筆簽名書（Y），
+            # 並於清除複合簽名括號時將活動名無破壞附加至 M 備註（空 J 書店來源順帶補入），完整記入復原快照
             aff_flag_upd, aff_flag_rev = resolve_book_flag_updates(
                 existing_row=matched_row,
                 orig_title=orig_title,
@@ -13138,6 +13172,17 @@ def create_app() -> Flask:
                 preserve_existing=True,
             )
             updates.update(aff_flag_upd)
+            aff_ev_note = str(it.get("event_note") or "").strip()
+            if not aff_ev_note and aff_flag_upd.get("signed_book") == "是":
+                aff_ev_note = str(extract_signed_title_cleanup(orig_title).get("event_note") or "").strip()
+            aff_old_note = str(matched_row.get("備註") or "") if matched_row is not None else ""
+            aff_old_store = str(matched_row.get("書店來源") or "").strip() if matched_row is not None else ""
+            if aff_ev_note:
+                next_aff_note = append_event_note_tag(aff_old_note, aff_ev_note)
+                if next_aff_note != aff_old_note:
+                    updates["note"] = next_aff_note
+                if matched_row is not None and not aff_old_store:
+                    updates["store"] = aff_ev_note
 
             gas_items.append({
                 "sheet_type": st_code,
@@ -13156,6 +13201,12 @@ def create_app() -> Flask:
                 if sync_series and next_ser:
                     matched_row["系列名"] = next_ser
                     rev_u["series_name"] = old_ser
+                if "note" in updates:
+                    matched_row["備註"] = updates["note"]
+                    rev_u["note"] = aff_old_note
+                if "store" in updates:
+                    matched_row["書店來源"] = updates["store"]
+                    rev_u["store"] = aff_old_store
                 for fspec in BOOK_FLAG_FIELDS:
                     fk = str(fspec["key"])
                     if fk in aff_flag_upd:
@@ -13365,374 +13416,53 @@ def create_app() -> Flask:
             "revision": state.get("revision"),
         })
 
-    def _get_beta_photo_cfg() -> Dict[str, Any]:
+    # v5.1.2：本機安全優雅關機對口（僅允許 127.0.0.1 / ::1 呼叫，經由 main() 生命週期回呼或 JobManager 沖刷 SQLite 與雲端佇列後退出）
+    @app.route("/api/system/shutdown", methods=["POST"])
+    def api_system_shutdown():
+        remote = str(request.remote_addr or "").strip()
+        if remote not in ("127.0.0.1", "::1", "localhost"):
+            return jsonify({"ok": False, "error": "僅允許本機 loopback 呼叫安全關機對口"}), 403
+        data = request.get_json(silent=True) or {}
+        reason = str(data.get("reason") or "authorized_shutdown").strip()[:80]
+        logger.info("SYSTEM", "app.shutdown.request", f"收到本機安全優雅關機請求（原因：{reason}），正在沖刷佇列後關閉")
+        if app.config.get("TESTING"):
+            return jsonify({"ok": True, "testing": True, "message": "測試模式已受理安全關機請求"})
+
+        sched_cb = getattr(app, "_schedule_graceful_quit_callback", None)
+        if callable(sched_cb):
+            sched_cb()
+        else:
+            def _fallback_shutdown(_ctx):
+                time.sleep(0.35)
+                try:
+                    app.flush_doujin_circles_sync(wait=True)  # type: ignore[attr-defined]
+                except Exception:
+                    pass
+                try:
+                    sync_engine.flush_now(wait_if_busy=True, wait_timeout=10.0)
+                except Exception:
+                    pass
+                os._exit(0)
+
+            job_manager.submit(kind="system_shutdown", fn=_fallback_shutdown, title="安全優雅關機")
+        return jsonify({"ok": True, "message": "已排程安全優雅關機，將於完成佇列沖刷後退出"})
+
+    # v5.1.0：Beta 實驗室保留擴充介面（原桌面拍照辨識與 /mobile-photo 已依瘦身決議移除，未來新實驗功能統一掛載於 beta_features）
+    @app.route("/api/beta/features", methods=["GET", "POST"])
+    def api_beta_features():
+        if request.method == "POST":
+            data = request.get_json(force=True) or {}
+            feats = data.get("beta_features")
+            if not isinstance(feats, dict):
+                return jsonify({"ok": False, "error": "beta_features 必須為物件"}), 400
+            saved = save_config({"beta_features": feats})
+            return jsonify({"ok": True, "beta_features": saved.get("beta_features") or {}})
         cfg = load_config()
-        bp = dict(cfg.get("beta_photo") or {})
-        if bp.get("enabled") and not str(bp.get("access_token") or "").strip():
-            bp["access_token"] = uuid.uuid4().hex[:12]
-            save_config({"beta_photo": bp})
-        return bp
-
-    def _is_beta_photo_authorized() -> bool:
-        # 本機 127.0.0.1 直接放行；區網來源必須帶正確 access_token
-        ra = str(request.remote_addr or "")
-        if ra in ("127.0.0.1", "::1", "localhost"):
-            return True
-        bp = _get_beta_photo_cfg()
-        tok = str(bp.get("access_token") or "").strip()
-        got = str(request.args.get("token") or request.headers.get("X-BT-Photo-Token") or (request.form.get("token") if request.form else "") or "").strip()
-        return bool(tok and got and got == tok)
-
-    @app.route("/mobile-photo", methods=["GET"])
-    def page_beta_mobile_photo():
-        """v4.3.0 [Beta 實驗室] 輕量手機拍照上傳頁（僅於開啟 Beta 開關且通過安全碼驗證時開放）。"""
-        bp = _get_beta_photo_cfg()
-        if not bp.get("enabled"):
-            return Response("<h3>BookTracker Beta 拍照辨識功能尚未開啟</h3><p>請至電腦端「⚙️ 設定 → 🧪 Beta 實驗室功能」啟用後再試。</p>", status=403, mimetype="text/html; charset=utf-8")
-        if not _is_beta_photo_authorized():
-            return Response("<h3>存取碼無效</h3><p>請重新掃描電腦端顯示的最新 QR Code。</p>", status=403, mimetype="text/html; charset=utf-8")
-        tok = str(bp.get("access_token") or "")
-        html_doc = f"""<!DOCTYPE html>
-<html lang="zh-Hant"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>📸 BookTracker Beta 手機拍照辨識</title>
-<style>
-body{{margin:0;padding:14px;background:#0f172a;color:#f8fafc;font-family:-apple-system,"Microsoft JhengHei",sans-serif;}}
-.card{{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:12px;margin-bottom:12px;}}
-.btn{{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:10px 14px;border-radius:10px;border:none;background:#2563eb;color:#fff;font-weight:800;font-size:15px;width:100%;cursor:pointer;}}
-.btn.g{{background:#16a34a;}} .btn.s{{background:#334155;font-size:13px;padding:7px 10px;width:auto;}}
-.cand{{padding:8px;border-radius:8px;border:1px solid #475569;background:#0b1220;margin-top:6px;}}
-.muted{{color:#94a3b8;font-size:12px;}}
-</style></head><body>
-<h2 style="margin:0 0 8px;">📸 BookTracker 拍照找書 <span style="font-size:12px;background:#7c3aed;padding:2px 8px;border-radius:99px;">Beta</span></h2>
-<div class="card">
-  <div class="muted" style="margin-bottom:8px;">拍書籍封面或封底條碼，自動壓縮傳給本機電腦多層辨識並查出候選書目（也可在電腦端一次勾選確認）。</div>
-  <label class="btn">📷 拍照／從相簿選書本照片<input id="cam-in" type="file" accept="image/*" capture="environment" multiple style="display:none"/></label>
-  <div id="up-st" style="margin-top:8px;font-size:13px;color:#fde68a;"></div>
-</div>
-<div id="q-list"></div>
-<script>
-const TOK={json.dumps(tok)};
-async function compressFile(file){{
-  return new Promise((res,rej)=>{{
-    const img=new Image(); const u=URL.createObjectURL(file);
-    img.onload=()=>{{
-      URL.revokeObjectURL(u);
-      const maxW=1024; let w=img.width,h=img.height;
-      if(w>maxW){{h=Math.round(h*(maxW/w));w=maxW;}}
-      const c=document.createElement("canvas"); c.width=w; c.height=h;
-      c.getContext("2d").drawImage(img,0,0,w,h);
-      c.toBlob(b=>b?res(b):rej(new Error("壓縮失敗")),"image/jpeg",0.84);
-    }};
-    img.onerror=()=>rej(new Error("讀圖失敗")); img.src=u;
-  }});
-}}
-document.getElementById("cam-in").addEventListener("change",async(e)=>{{
-  const files=[...(e.target.files||[])]; e.target.value="";
-  const st=document.getElementById("up-st");
-  for(let i=0;i<files.length;i++){{
-    st.textContent=`⏳ 上傳與辨識第 ${{i+1}}/${{files.length}} 張照片中...`;
-    try{{
-      const blob=await compressFile(files[i]);
-      const fd=new FormData(); fd.append("file",blob,"book.jpg"); fd.append("token",TOK);
-      const r=await fetch("/api/beta/photo/upload?token="+encodeURIComponent(TOK),{{method:"POST",body:fd}});
-      const d=await r.json();
-      if(!r.ok||!d.ok) throw new Error(d.error||"上傳失敗");
-      st.textContent=`✅ 第 ${{i+1}} 張辨識完成（命中 ${{(d.item.candidates||[]).length}} 筆候選書）`;
-      await loadQ();
-    }}catch(err){{ st.textContent="❌ "+err.message; }}
-  }}
-}});
-async function loadQ(){{
-  const r=await fetch("/api/beta/photo/queue?token="+encodeURIComponent(TOK));
-  const d=await r.json(); if(!d.ok) return;
-  const box=document.getElementById("q-list");
-  const pending=(d.items||[]).filter(x=>x.status!=="confirmed");
-  if(!pending.length){{ box.innerHTML='<div class="card muted">目前無待確認照片。</div>'; return; }}
-  box.innerHTML=pending.map(it=>`<div class="card">
-    <div style="display:flex;gap:10px;">
-      <img src="/api/beta/photo/image/${{it.id}}?token=${{encodeURIComponent(TOK)}}" style="width:64px;height:90px;object-fit:cover;border-radius:6px;"/>
-      <div style="flex:1;min-width:0;">
-        <div style="font-weight:800;font-size:13px;color:#93c5fd;">引擎：${{(it.engines_used||[]).join(" + ")||"未辨識出文字"}}</div>
-        <div class="muted">關鍵字：${{(it.queries||[]).join(" / ")||it.isbn||"（請於電腦端手動補搜）"}}</div>
-      </div>
-    </div>
-    ${{(it.candidates||[]).slice(0,3).map((c,ci)=>`<div class="cand">
-      <div style="font-weight:700;font-size:13px;">${{c.title||""}}</div>
-      <div class="muted">${{c.publisher||""}}｜${{c.author||""}}｜$${{c.sale_price||c.list_price||""}}</div>
-      <div style="display:flex;gap:6px;margin-top:6px;">
-        <button class="btn g s" onclick="confirmIt('${{it.id}}',${{ci}},'purchased')">✅ 收入已購買</button>
-        <button class="btn s" onclick="confirmIt('${{it.id}}',${{ci}},'physical')">📦 實體待購</button>
-        <button class="btn s" onclick="confirmIt('${{it.id}}',${{ci}},'ebook')">📱 電子待購</button>
-      </div>
-    </div>`).join("")||'<div class="muted" style="margin-top:6px;">查無候選書，請在電腦端工作台微調關鍵字。</div>'}}
-  </div>`).join("");
-}}
-window.confirmIt=async(id,ci,dest)=>{{
-  const r=await fetch("/api/beta/photo/confirm?token="+encodeURIComponent(TOK),{{method:"POST",headers:{{"Content-Type":"application/json"}},body:JSON.stringify({{id,candidate_index:ci,destination:dest,use_photo_as_cover:true}})}});
-  const d=await r.json(); alert(d.ok?"✅ 已寫入書單並保存實拍封面！":"❌ "+(d.error||"失敗")); loadQ();
-}};
-loadQ();
-</script></body></html>"""
-        return Response(html_doc, mimetype="text/html; charset=utf-8")
-
-    @app.route("/api/beta/photo/status", methods=["GET"])
-    def api_beta_photo_status():
-        cfg = load_config()
-        bp = _get_beta_photo_cfg()
-        port = int(cfg.get("port") or 8765)
-        lan_ip = get_lan_ipv4()
-        tok = str(bp.get("access_token") or "")
-        mobile_url = f"http://{lan_ip}:{port}/mobile-photo?token={tok}" if bp.get("enabled") else ""
-        local_url = f"http://127.0.0.1:{port}/mobile-photo?token={tok}" if bp.get("enabled") else ""
-        q = list(storage.get_kv("beta_photo_queue") or [])
-        pending_cnt = sum(1 for x in q if x.get("status") != "confirmed")
         return jsonify({
             "ok": True,
-            "enabled": bool(bp.get("enabled", False)),
-            "lan_enabled": bool(bp.get("lan_enabled", False)),
-            "has_gemini_key": bool(str(bp.get("gemini_api_key") or "").strip()),
-            "ocr_lang": str(bp.get("ocr_lang") or "zh-Hant"),
-            "lan_ip": lan_ip,
-            "port": port,
-            "access_token": tok if bp.get("enabled") else "",
-            "mobile_url": mobile_url,
-            "mobile_upload_url": mobile_url,
-            "local_upload_url": local_url,
-            "queue_count": pending_cnt,
-            "pending_count": pending_cnt,
-            "total_count": len(q),
+            "beta_features": cfg.get("beta_features") or {},
+            "registry": [],
         })
-
-    @app.route("/api/beta/photo/upload", methods=["POST"])
-    def api_beta_photo_upload():
-        bp = _get_beta_photo_cfg()
-        if not bp.get("enabled"):
-            return jsonify({"ok": False, "error": "Beta 拍照辨識功能尚未開啟"}), 403
-        if not _is_beta_photo_authorized():
-            return jsonify({"ok": False, "error": "存取碼無效"}), 403
-
-        raw_bytes = b""
-        mime_t = "image/jpeg"
-        if request.content_type and "multipart/form-data" in request.content_type.lower():
-            f = request.files.get("file")
-            if f:
-                raw_bytes = f.read()
-                mime_t = f.mimetype or "image/jpeg"
-        else:
-            data = request.get_json(silent=True) or {}
-            b64 = str(data.get("image_base64") or "").strip()
-            if "," in b64:
-                b64 = b64.split(",", 1)[1]
-            if b64:
-                try:
-                    raw_bytes = base64.b64decode(b64)
-                except Exception:
-                    return jsonify({"ok": False, "error": "圖片 Base64 格式錯誤"}), 400
-        if not raw_bytes or len(raw_bytes) < 100:
-            return jsonify({"ok": False, "error": "未收到有效圖片資料"}), 400
-
-        inbox_dir = get_data_dir() / "photo_inbox"
-        inbox_dir.mkdir(parents=True, exist_ok=True)
-        pid = uuid.uuid4().hex[:10]
-        img_path = inbox_dir / f"{pid}.jpg"
-        img_path.write_bytes(raw_bytes)
-
-        rec = recognize_book_photo(
-            img_path,
-            raw_bytes,
-            gemini_api_key=str(bp.get("gemini_api_key") or ""),
-            ocr_lang=str(bp.get("ocr_lang") or "zh-Hant"),
-            mime_type=mime_t,
-        )
-        cfg = load_config()
-        candidates: List[Dict[str, Any]] = []
-        seen_t = set()
-        if rec.get("isbn"):
-            r_isbn = lookup_barcode_online(rec["isbn"], rec["isbn"], cfg, compare_all=True)
-            for c in (r_isbn.get("candidates") or []):
-                t = str(c.get("title") or "").strip()
-                if t and t not in seen_t:
-                    seen_t.add(t)
-                    candidates.append(c)
-        if not candidates:
-            for q in (rec.get("queries") or [])[:2]:
-                r_q = lookup_barcode_online(q, rec.get("isbn", ""), cfg, compare_all=True)
-                for c in (r_q.get("candidates") or []):
-                    t = str(c.get("title") or "").strip()
-                    if t and t not in seen_t:
-                        seen_t.add(t)
-                        candidates.append(c)
-                if len(candidates) >= 6:
-                    break
-        # 若 Gemini 有直接辨識出書目但書店查不到（例如同人誌），補一張 AI 辨識候選卡
-        ai_m = rec.get("ai_meta") or {}
-        if ai_m.get("title") and ai_m["title"] not in seen_t:
-            candidates.insert(0, {
-                "title": ai_m.get("title", ""),
-                "volume_label": ai_m.get("volume_label", ""),
-                "author": ai_m.get("author", ""),
-                "publisher": ai_m.get("publisher") or ai_m.get("circle") or "",
-                "circle": ai_m.get("circle", ""),
-                "isbn": ai_m.get("isbn", ""),
-                "store": "Gemini Vision 辨識",
-                "image_url": "",
-                "url": "",
-            })
-
-        entry = {
-            "id": pid,
-            "uploaded_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "status": "pending",
-            "isbn": rec.get("isbn", ""),
-            "queries": rec.get("queries") or [],
-            "ocr_text": rec.get("ocr_text", ""),
-            "engines_used": rec.get("engines_used") or [],
-            "candidates": candidates[:8],
-        }
-        q_list = list(storage.get_kv("beta_photo_queue") or [])
-        q_list.insert(0, entry)
-        storage.set_kv("beta_photo_queue", q_list[:30])
-        logger.info("SYSTEM", "beta.photo.upload", f"📸 收到拍照辨識上傳（{pid}）：引擎 {', '.join(entry['engines_used']) or '無'}，命中 {len(entry['candidates'])} 筆候選")
-        return jsonify({"ok": True, "item": entry})
-
-    @app.route("/api/beta/photo/queue", methods=["GET"])
-    def api_beta_photo_queue():
-        bp = _get_beta_photo_cfg()
-        if not bp.get("enabled"):
-            return jsonify({"ok": False, "error": "Beta 拍照辨識功能尚未開啟"}), 403
-        if not _is_beta_photo_authorized():
-            return jsonify({"ok": False, "error": "存取碼無效"}), 403
-        return jsonify({"ok": True, "items": list(storage.get_kv("beta_photo_queue") or [])})
-
-    @app.route("/api/beta/photo/image/<pid>", methods=["GET"])
-    def api_beta_photo_image(pid: str):
-        if not re.match(r"^[A-Za-z0-9_\-]{4,32}$", str(pid or "")):
-            return Response(status=404)
-        if not _is_beta_photo_authorized():
-            return Response(status=403)
-        p = get_data_dir() / "photo_inbox" / f"{pid}.jpg"
-        if not p.exists():
-            return Response(status=404)
-        return send_file(str(p), mimetype="image/jpeg")
-
-    @app.route("/api/beta/photo/confirm", methods=["POST"])
-    def api_beta_photo_confirm():
-        bp = _get_beta_photo_cfg()
-        if not bp.get("enabled"):
-            return jsonify({"ok": False, "error": "Beta 拍照辨識功能尚未開啟"}), 403
-        if not _is_beta_photo_authorized():
-            return jsonify({"ok": False, "error": "存取碼無效"}), 403
-        data = request.get_json(force=True) or {}
-        pid = str(data.get("id") or "").strip()
-        dest = str(data.get("destination") or "purchased").strip().lower()
-        use_photo_cover = bool(data.get("use_photo_as_cover", False))
-        q_list = list(storage.get_kv("beta_photo_queue") or [])
-        item = next((x for x in q_list if x.get("id") == pid), None)
-        if not item:
-            return jsonify({"ok": False, "error": "找不到該筆拍照紀錄"}), 404
-        cand = data.get("book")
-        if not isinstance(cand, dict):
-            ci = int(data.get("candidate_index") or 0)
-            cands = item.get("candidates") or []
-            if ci < 0 or ci >= len(cands):
-                return jsonify({"ok": False, "error": "無效的候選書索引"}), 400
-            cand = cands[ci]
-        title = str(cand.get("title") or "").strip()
-        if not title:
-            return jsonify({"ok": False, "error": "書名不可為空"}), 400
-
-        cfg = load_config()
-        phys_pubs = cfg.get("physical_publishers") or ["東立"]
-        rec_id = generate_record_id()
-        b_obj = BookItem.from_raw(
-            {
-                "title": title,
-                "author": cand.get("author", ""),
-                "publisher": cand.get("publisher", ""),
-                "publish_date": cand.get("publish_date", ""),
-                "list_price": cand.get("list_price", ""),
-                "sale_price": cand.get("sale_price", ""),
-                "isbn": cand.get("isbn") or item.get("isbn", ""),
-                "store": cand.get("store") or "拍照辨識",
-                "url": cand.get("url", ""),
-                "image_url": cand.get("image_url", ""),
-            },
-            default_store="拍照辨識",
-            physical_publishers=phys_pubs,
-        ).to_dict()
-        b_obj["record_id"] = rec_id
-        b_obj["circle"] = str(cand.get("circle") or "").strip()
-        is_pur_dest = dest in ("purchased", "purchased_physical", "purchased_ebook")
-        is_eb_dest = dest in ("ebook", "purchased_ebook")
-        b_obj["media_type"] = "電子書" if is_eb_dest else "實體書"
-        b_obj["purchased_date"] = datetime.now().strftime("%Y-%m-%d")
-
-        gas = get_gas()
-        state_cur = storage.get_kv("sheet_state") or {}
-        if gas.is_configured():
-            if _can_use_local_first(state_cur):
-                today_s = datetime.now().strftime("%Y-%m-%d")
-                if is_pur_dest:
-                    _local_merge_purchased_rows(state_cur, [b_obj], today_s)
-                    op_st = "purchased"
-                else:
-                    tgt = "ebook" if is_eb_dest else ("physical" if dest == "physical" else "auto")
-                    _local_add_wishlist_rows(state_cur, [b_obj], target_sheet=tgt, today_str=today_s)
-                    op_st = tgt
-                _save_sheet_state_with_meta(state_cur)
-                sync_engine.enqueue({
-                    "op": "upsert",
-                    "sheet_type": op_st,
-                    "target_sheet": op_st,
-                    "book": b_obj,
-                    "books": [b_obj],
-                    "record_id": rec_id,
-                    "orig_title": title,
-                })
-            else:
-                try:
-                    if is_pur_dest:
-                        gas.merge_purchased([b_obj])
-                    else:
-                        tgt = "ebook" if is_eb_dest else ("physical" if dest == "physical" else "auto")
-                        gas.add_books([b_obj], target_sheet=tgt)
-                    _schedule_bg_sheet_refresh()
-                except GasClientError as exc:
-                    return jsonify({"ok": False, "error": str(exc)}), 400
-
-        # 若勾選「用這張實拍圖存成永久封面」
-        local_cov = ""
-        if use_photo_cover:
-            p_img = get_data_dir() / "photo_inbox" / f"{pid}.jpg"
-            if p_img.exists():
-                ckey = cover_key_for_book(isbn=b_obj.get("isbn", ""), book_key=b_obj.get("book_key", ""), title=title, record_id=rec_id)
-                if ckey:
-                    saved_p = save_cover_bytes(p_img.read_bytes(), ckey, max_width=360, quality=84, overwrite=True)
-                    if saved_p:
-                        local_cov = f"/api/covers/{ckey}.webp?v={int(saved_p.stat().st_mtime)}"
-                        custom_keys = list(storage.get_kv("custom_cover_keys") or [])
-                        if ckey not in custom_keys:
-                            custom_keys.append(ckey)
-                            storage.set_kv("custom_cover_keys", custom_keys)
-
-        q_next = [x for x in q_list if x.get("id") != pid]
-        storage.set_kv("beta_photo_queue", q_next)
-        logger.success("SYSTEM", "beta.photo.confirm", f"📸 已確認拍照辨識書目《{title}》寫入 {dest}")
-        return jsonify({"ok": True, "title": title, "destination": dest, "local_cover_url": local_cov, "saved_cover": local_cov})
-
-    @app.route("/api/beta/photo/delete", methods=["POST"])
-    def api_beta_photo_delete():
-        data = request.get_json(force=True) or {}
-        pid = str(data.get("id") or "").strip()
-        q_list = [x for x in (storage.get_kv("beta_photo_queue") or []) if x.get("id") != pid]
-        storage.set_kv("beta_photo_queue", q_list)
-        p = get_data_dir() / "photo_inbox" / f"{pid}.jpg"
-        if p.exists():
-            try:
-                p.unlink()
-            except OSError:
-                pass
-        return jsonify({"ok": True, "remaining": len(q_list)})
 
     @app.route("/api/calendar/ics", methods=["GET", "POST"])
     def api_calendar_ics():
@@ -13897,6 +13627,14 @@ def main() -> None:
 
     def _graceful_quit() -> None:
         try:
+            app.scheduler.stop()  # type: ignore[attr-defined]
+        except Exception:
+            pass
+        try:
+            app.barcode_scanner.stop()  # type: ignore[attr-defined]
+        except Exception:
+            pass
+        try:
             app.flush_doujin_circles_sync(wait=True)  # type: ignore[attr-defined]
         except Exception:
             pass
@@ -13905,6 +13643,9 @@ def main() -> None:
         except Exception:
             pass
         os._exit(0)
+
+    app._graceful_quit_callback = _graceful_quit  # type: ignore[attr-defined]
+    app._schedule_graceful_quit_callback = lambda: threading.Timer(0.35, _graceful_quit).start()  # type: ignore[attr-defined]
 
     if not args.no_tray:
         start_system_tray(

@@ -1,5 +1,5 @@
 // =========================================================================
-// BookTracker Mobile v5.0.5 — views/wishlist.js
+// BookTracker Mobile v5.0.10 — views/wishlist.js
 // 待購清單（實體／電子切換、已發售／未發售篩選、雙幣別購物籃批次結帳）
 // =========================================================================
 
@@ -34,6 +34,10 @@ function renderMobileWishlists() {
     bEb.classList.toggle("on", _wlKind === "ebook");
     bEb.textContent = "📱 電子待購 (" + ((_wlData.ebook || []).length) + ")";
   }
+  ["released", "unreleased", "all"].forEach(function (rm) {
+    const rb = document.getElementById("mwl-rel-" + rm);
+    if (rb) rb.className = "btn btn-sm " + (_wlRelMode === rm ? "btn-pri" : "btn-gray");
+  });
 
   const rawList = (_wlKind === "ebook" ? _wlData.ebook : _wlData.physical) || [];
   const kw = String((document.getElementById("mwl-q") || {}).value || "").trim();
@@ -70,7 +74,7 @@ function renderMobileWishlists() {
     return;
   }
 
-  host.innerHTML = list.slice(0, 120).map(function (it) {
+  host.innerHTML = list.slice(0, 120).map(function (it, idx) {
     const key = _wlKind + "::" + (it.book_key || it.title);
     const checked = !!_basketMap[key];
     const dt = String(it.publish_date || "").slice(0, 10);
@@ -79,22 +83,35 @@ function renderMobileWishlists() {
     const pills = [renderCreatorPillsMob(it.author, "✍️"), renderCreatorPillsMob(it.illustrator, "🎨"), renderCreatorPillsMob(it.circle, "🎪")].filter(Boolean).join(" ");
     const moveTarget = _wlKind === "physical" ? "ebook" : "physical";
     const moveLabel = _wlKind === "physical" ? "轉電子" : "轉實體";
+    const covId = "mwl-cov-" + idx;
+    const thumbHtml = "<div class='m-wl-thumb'>" +
+      ((_showCovers && it.cover_url) ? "<img id='" + covId + "' alt='' />" : "") +
+      "<span>📘</span></div>";
 
-    return "<div class='card' style='padding:11px 12px;" + (checked ? "border-color:var(--m-accent);" : "") + "'>" +
-      "<div class='row' style='align-items:flex-start;'>" +
-      "<input type='checkbox' " + (checked ? "checked" : "") + " style='width:20px;height:20px;margin:2px 4px 0 0;flex-shrink:0;' onchange=\"toggleBasketItem('" + escAttr(_wlKind) + "','" + escAttr(it.book_key || it.title) + "')\" />" +
+    return "<div class='card' style='padding:10px 11px;" + (checked ? "border-color:var(--m-pri);background:var(--m-psoft);" : "") + "'>" +
+      "<div class='row' style='align-items:flex-start;gap:8px;'>" +
+      "<label class='m-chk-hit'><input type='checkbox' " + (checked ? "checked" : "") + " onchange=\"toggleBasketItem('" + escAttr(_wlKind) + "','" + escAttr(it.book_key || it.title) + "')\" /></label>" +
+      thumbHtml +
       "<div style='flex:1;min-width:0;'>" +
-      "<div style='font-weight:800;font-size:.9rem;word-break:break-word;'>" + esc(disp.text) + "</div>" +
+      "<div style='font-weight:800;font-size:.88rem;line-height:1.3;word-break:break-word;'>" + esc(disp.text) + "</div>" +
       "<div class='meta' style='margin-top:3px;'>" +
       (dt ? ("<span class='tag'>" + esc(dt) + (isFuture ? " 未發售" : " 已發售") + "</span> ") : "") +
       [it.publisher, it.sale_price || it.list_price ? fmtMobilePrice(it, it.sale_price || it.list_price) : ""].filter(Boolean).map(esc).join(" · ") +
       "</div>" +
       (pills ? "<div style='margin-top:5px;display:flex;flex-wrap:wrap;gap:4px;'>" + pills + "</div>" : "") +
-      "<div class='row' style='margin-top:8px;'>" +
-      "<button type='button' class='btn btn-gray btn-sm' onclick=\"moveWishlistItemMob('" + escAttr(_wlKind) + "','" + escAttr(moveTarget) + "','" + escAttr(it.book_key || it.title) + "')\">⇄ " + moveLabel + "</button>" +
-      "<button type='button' class='btn btn-gray btn-sm' onclick=\"openEditBookSheet('" + escAttr(_wlKind) + "','" + escAttr(it.book_key || it.title) + "')\">✏️ 編輯</button>" +
+      "<div class='row' style='margin-top:8px;gap:6px;'>" +
+      "<button type='button' class='btn btn-gray btn-sm' style='min-height:34px;' onclick=\"moveWishlistItemMob('" + escAttr(_wlKind) + "','" + escAttr(moveTarget) + "','" + escAttr(it.book_key || it.title) + "')\">⇄ " + moveLabel + "</button>" +
+      "<button type='button' class='btn btn-gray btn-sm' style='min-height:34px;' onclick=\"openEditBookSheet('" + escAttr(_wlKind) + "','" + escAttr(it.book_key || it.title) + "')\">✏️ 編輯</button>" +
       "</div></div></div></div>";
   }).join("");
+
+  if (_showCovers) {
+    list.slice(0, 60).forEach(function (it, idx) {
+      if (!it || !it.cover_url) return;
+      const img = document.getElementById("mwl-cov-" + idx);
+      if (img) loadCoverIntoImg(img, it.cover_url, "wl_" + (it.record_id || it.book_key || it.title));
+    });
+  }
 
   updateBasketBar();
 }

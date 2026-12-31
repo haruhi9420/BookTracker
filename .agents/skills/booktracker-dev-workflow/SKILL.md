@@ -50,14 +50,14 @@ description: >-
    - 程式碼、測試、文件、截圖與 Git 提交一律 **100% 去識別化**，嚴禁出現個人書名、社團名、Token 或私人網址。
 8. **安全作業與打包紀律**：
    - 改動程式碼前確認需求與方案已獲使用者核准。
-   - 打包 EXE 前必須檢查 `BookTracker.exe` 是否執行中；**嚴禁強制終止或自動啟動 `BookTracker.exe`**，若執行中須先請使用者手動關閉。
+   - 打包 EXE 前必須檢查 `BookTracker.exe` 是否執行中；**僅於當回合已獲使用者明確核准打包（或明確同意關閉）時**，可呼叫本機安全優雅關機對口 `POST http://127.0.0.1:8765/api/system/shutdown`（先沖刷 SQLite 與佇列後正常結束）並等待最多 8 秒確認程序退出；若為舊版無此對口或逾時未退出，仍須請使用者手動關閉，**嚴禁暴力執行 `Stop-Process -Force` 或 `taskkill /F`，亦嚴禁自動啟動 `BookTracker.exe`**。
    - 僅於使用者明確要求時才 `git push` 或發布 GitHub Release。
-9. **版號嚴格進版規則（強制執行）**：
-   - **任何位置只要有實質程式碼修改，對應元件就「必須」同步進版號**，嚴禁改了程式碼卻沿用舊版號：
-     - 修改主程式或爬蟲（`app.py`、`core/`、`routes/`、`web/`、`scrapers/`）→ 必升 `app.py` 的 `APP_VERSION` 與 `web/index.html` 頁首版號（若為外掛爬蟲改動亦同步更新該模組 `SCRAPER_VERSION`／版號標註）；
+9. **版號與頂部註解嚴格進版規則（強制執行，自動化守門）**：
+   - **任何位置只要有實質程式碼修改（含測試期二次修補），對應元件就「必須」同步進版號**，嚴禁改了程式碼卻沿用舊版號（否則已部署過前版 GAS 的使用者不會跳出版本升級警告）：
+     - 修改主程式或爬蟲（`app.py`、`core/`、`routes/`、`web/`、`scrapers/`）→ 必升 `app.py` 的 `APP_VERSION`、`web/index.html` 頁首版號與靜態腳本快取參數（若為外掛爬蟲改動亦同步更新該模組 `SCRAPER_VERSION`／版號標註）；
      - 修改瀏覽器擴充套件（`browser_extension/*`）→ 必升 `browser_extension/manifest.json` 的 `version`（並同步至 `dist/BookTracker/browser_extension/`，確保設定頁正確亮更新提醒）；
-     - 修改雲端腳本（`gas/Code.gs`）→ 必升 `GAS_VERSION` 與 `REQUIRED_GAS_VERSION`；
-     - 同步更新對應的版本對齊單元測試，確保 `pytest` 驗收時強制檢查版號一致。
+     - 修改雲端腳本或手機端（`gas/Code.gs`、`mobile_src/*`）→ 必升 `GAS_VERSION` 與 `REQUIRED_GAS_VERSION`；
+   - **頂部註解與介面欄位文案強制同步**：修改對應元件進版時，**必須同步更新 `gas/Code.gs` 檔案頂部標頭註解版號、`mobile_src/*` 各檔頂部版本註解，以及 `web/index.html` 的標準欄位數文案（目前為 29 欄）**，由 `test_guard_all_component_versions_aligned` 於每次 `pytest` 強制檢查，漏改註解直接紅燈攔截！
 10. **契約名詞零缺漏與資料字典雙向強制守門（Canonical Contract & Data Dictionary Guard）**：
     - 凡撰寫跨層呼叫——包含 **Outbox `op` 鍵與操作值**（必用 `"op"`，嚴禁 `"op_type"`）、**書籍 `updates` 英文鍵**（27 鍵對應 `applyUpdatesToRow_`）、**GAS `doPost` `action`**、**SQLite 資料表／欄位**、**Google 試算表公開與隱藏分頁名**、**`config.json` 鍵名**、**前後端／擴充套件 `/api/*` 路由**——**寫程式前必須先查閱 `docs/architecture/04_資料字典表.md` 使用完全一致的標準名詞**，嚴禁憑記憶手寫或自創別名。
     - **名詞有使用就必須寫入資料字典表**：只要新增或調整任一資料表、欄位、設定鍵、GAS action、Outbox op、隱藏分頁或 REST API 端點，**必須在同一次提交內同步登錄於 `docs/architecture/04_資料字典表.md`**，供後續所有模組與開發者對照。
@@ -110,7 +110,12 @@ description: >-
    ```powershell
    Get-Process -Name BookTracker -ErrorAction SilentlyContinue | Select-Object Id, ProcessName, Path
    ```
-2. 若仍在執行，**先請使用者手動關閉**並等待確認，絕不執行 `Stop-Process` 或 `taskkill`。
+2. 若仍在執行：
+   - 若當回合**已獲使用者核准打包**，優先呼叫安全優雅關機對口（僅限 `127.0.0.1`，先沖刷佇列再退出）並等待最多 8 秒複檢程序已結束：
+     ```powershell
+     Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8765/api/system/shutdown" -ContentType "application/json" -Body '{"reason":"authorized_packaging"}'
+     ```
+   - 若為舊版無此對口、呼叫失敗或逾時仍未退出，**請使用者手動關閉**並等待確認，**絕不執行 `Stop-Process -Force` 或 `taskkill /F`**。
 3. 確認已關閉後執行打包並驗證輸出與既有資料保留：
    ```powershell
    c:\Users\User\Documents\Antigravity\BookTracker\.venv\Scripts\python.exe c:\Users\User\Documents\Antigravity\BookTracker\build_exe.py

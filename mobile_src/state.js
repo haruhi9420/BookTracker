@@ -1,4 +1,4 @@
-// BookTracker Mobile App v5.0.5 — 核心狀態、離線快取、IndexedDB 縮圖 LRU、私密 PIN 記憶體層與共用元件
+// BookTracker Mobile App v5.0.10 — 核心狀態、11 套主題雙端同步、離線快取、IndexedDB 縮圖 LRU、私密 PIN 記憶體層與共用元件
 
 const OFFLINE_KEY = "bt_mobile_snap_v5";
 const SHELF_MODE_KEY = "bt_mobile_shelf_mode_v1";
@@ -47,6 +47,11 @@ let _basketMap = {};
 let _colSub = "creators";
 let _colFilter = "all";
 let _moreSub = "cal";
+let _mCalMode = "release"; // v5.1.0: "release"（未來發售）| "bought"（入手書封）| "finished"（完讀書封）
+let _mCalYm = "";
+let _mShelfStyle = localStorage.getItem("bt_mob_shelf_style_v1") || "grid";
+let _mShelfDensity = localStorage.getItem("bt_mob_shelf_density_v1") || "full";
+let _mShelfCoverFit = localStorage.getItem("bt_mob_shelf_fit_v1") || "cover";
 let _sigPhotoOptIn = {};
 try { _sigPhotoOptIn = JSON.parse(localStorage.getItem(SIG_PHOTO_OPTIN_KEY) || "{}") || {}; } catch (_) {}
 
@@ -251,7 +256,15 @@ function parseVolNumStrict(b) {
 
 function isMobileSignedBook(b) {
   const s = String((b && b.signed_book) || "").trim();
-  return s === "是" || s.toLowerCase() === "true" || /サイン本|直筆サイン|簽名/.test(String((b && b.title) || ""));
+  if (s === "是" || s.toLowerCase() === "true") return true;
+  const raw = String((b && b.title) || "").normalize("NFKC").trim();
+  if (!raw) return false;
+  const bf = (_rulesManifest && _rulesManifest.book_flags) || {};
+  let exRe = /(?:複製|印刷)\s*(?:サイン入り?|サイン本|サイン|簽名本|簽名書|簽名版|簽名)|サイン本(?:抽選|応募)(?:付|付き|券|対象)?|サイン会応募用(?:商品)?|応募用(?:商品)?|当選者用|抽選/gi;
+  let detRe = /(?:直筆\s*サイン(?:入り?)?|サイン本|サイン入り|親筆簽名|簽名本|簽名書|簽名版)/i;
+  if (bf.signed_exclude_regex) { try { exRe = new RegExp(String(bf.signed_exclude_regex), "gi"); } catch (_) {} }
+  if (bf.signed_detect_regex) { try { detRe = new RegExp(String(bf.signed_detect_regex), "i"); } catch (_) {} }
+  return detRe.test(raw.replace(exRe, " "));
 }
 
 function isMobileCompletedBook(b) {
@@ -310,6 +323,25 @@ function parseMobileNoteCat(note) {
   if (v === "漫畫") return "manga";
   if (v === "同人本" || v === "同人") return "doujin";
   return v;
+}
+
+function parseMobileFinishedDate(note) {
+  const m = String(note || "").match(/\[完讀[:：]\s*(\d{4}-\d{2}-\d{2})\s*\]/);
+  return m ? m[1] : "";
+}
+
+function applyMobileFinishedDate(note, dateStr) {
+  const cleaned = String(note || "").replace(/\s*\[完讀[:：]\s*\d{4}-\d{2}-\d{2}\s*\]\s*/g, " ").trim();
+  const fd = String(dateStr || "").trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fd)) return cleaned;
+  return (cleaned ? cleaned + " " : "") + "[完讀:" + fd + "]";
+}
+
+function fmtHalfStarMob(val) {
+  const n = parseFloat(val);
+  if (isNaN(n) || n <= 0) return "";
+  const r = Math.round(n * 2) / 2;
+  return "★" + (Number.isInteger(r) ? String(r) : r.toFixed(1));
 }
 
 function applyMobileNoteCat(note, cat) {
@@ -512,6 +544,28 @@ function applySnapToMem(snap) {
   _seriesCovOv = snap.series_cover_overrides || {};
   if (snap.doujin_affix_rules) _djAffixRules = snap.doujin_affix_rules;
   if (snap.commercial_affix_rules) _commAffixRules = snap.commercial_affix_rules;
+  if (snap.shelf_prefs && typeof snap.shelf_prefs === "object") {
+    const followDk = (localStorage.getItem("bt_mob_follow_desktop_v1") !== "0");
+    if ((followDk || !localStorage.getItem("bt_mob_shelf_style_v1")) && snap.shelf_prefs.shelf_style) _mShelfStyle = snap.shelf_prefs.shelf_style;
+    if ((followDk || !localStorage.getItem("bt_mob_shelf_density_v1")) && snap.shelf_prefs.card_density) _mShelfDensity = snap.shelf_prefs.card_density;
+    if ((followDk || !localStorage.getItem("bt_mob_shelf_fit_v1")) && snap.shelf_prefs.cover_fit) _mShelfCoverFit = snap.shelf_prefs.cover_fit;
+  }
+  if (snap.ui_prefs && typeof snap.ui_prefs === "object") {
+    const followDk = (localStorage.getItem("bt_mob_follow_desktop_v1") !== "0");
+    if (followDk) {
+      if (snap.ui_prefs.theme_style && _MOBILE_VALID_STYLES.indexOf(snap.ui_prefs.theme_style) >= 0) {
+        document.documentElement.setAttribute("data-style", snap.ui_prefs.theme_style);
+        try { localStorage.setItem("bt_mobile_style", snap.ui_prefs.theme_style); } catch (_) {}
+      }
+      if (snap.ui_prefs.theme_mode === "light") {
+        document.documentElement.setAttribute("data-theme", "light");
+        try { localStorage.setItem("bt_mobile_theme", "light"); } catch (_) {}
+      } else if (snap.ui_prefs.theme_mode === "dark") {
+        document.documentElement.removeAttribute("data-theme");
+        try { localStorage.setItem("bt_mobile_theme", "dark"); } catch (_) {}
+      }
+    }
+  }
   _applyMobileRulesManifest(snap.rules_manifest, snap.ignored_persons);
   _nbSnap = snap.newbooks_snap || null;
 }
@@ -702,40 +756,92 @@ function switchMobileTab(t) {
   if (t === "more") renderMobileMore();
 }
 
-function setMobileThemeStyle(st) {
-  const v = (st === "linear" || st === "bookwalker" || st === "gallery") ? st : "eslite";
+const _MOBILE_VALID_STYLES = ["eslite", "linear", "bookwalker", "gallery", "soft_mist", "warm_paper", "kyoto_moss", "midnight_study", "vintage_library", "sakura_washi", "cyber_neon"];
+const _MOBILE_THEME_CARDS = [
+  { id: "soft_mist", name: "🌊 霧灰藍", sw: ["#f2f4f7", "#3b5b8c", "#0f1520"] },
+  { id: "eslite", name: "🏛️ 誠品書店", sw: ["#f6f3ec", "#935f1a", "#11100f"] },
+  { id: "warm_paper", name: "📜 溫潤紙感", sw: ["#f7f4ee", "#a85030", "#171412"] },
+  { id: "kyoto_moss", name: "🍵 京都松綠", sw: ["#fafafa", "#2f5d50", "#0e1512"] },
+  { id: "midnight_study", name: "🕯️ 深夜書房", sw: ["#14161a", "#d9a05b", "#f3f1ec"] },
+  { id: "vintage_library", name: "🏰 復古圖書館", sw: ["#16110e", "#c99a45", "#7a2e2e"] },
+  { id: "sakura_washi", name: "🌸 櫻花和紙", sw: ["#fdf7f9", "#b8336a", "#171118"] },
+  { id: "cyber_neon", name: "⚡ 賽博霓虹", sw: ["#080a14", "#00d4ee", "#f43f9e"] },
+  { id: "linear", name: "⬛ Linear", sw: ["#0a0b0e", "#5e6ad2", "#f7f8fa"] },
+  { id: "bookwalker", name: "🛍️ 書城電商", sw: ["#f3f8fc", "#0068d9", "#0b111c"] },
+  { id: "gallery", name: "🌸 和風畫廊", sw: ["#120f17", "#f472b6", "#fdf7fa"] }
+];
+function setMobileThemeStyle(st, fromManual) {
+  const v = _MOBILE_VALID_STYLES.indexOf(st) >= 0 ? st : "eslite";
   document.documentElement.setAttribute("data-style", v);
-  try { localStorage.setItem("bt_mobile_style", v); } catch (_) {}
+  try {
+    localStorage.setItem("bt_mobile_style", v);
+    if (fromManual) localStorage.setItem("bt_mob_follow_desktop_v1", "0");
+  } catch (_) {}
+  if (fromManual) openSettingsSheet();
+}
+
+function toggleMobileFollowDesktop() {
+  const cur = (localStorage.getItem("bt_mob_follow_desktop_v1") !== "0");
+  const next = !cur;
+  try { localStorage.setItem("bt_mob_follow_desktop_v1", next ? "1" : "0"); } catch (_) {}
+  if (next && _offlineSnap && _offlineSnap.ui_prefs) {
+    applySnapToMem(_offlineSnap);
+    showToast("☁️ 已開啟跟隨電腦端風格與書架設定");
+  } else {
+    showToast(next ? "☁️ 已開啟自動跟隨電腦端風格" : "📱 已切換為手機獨立自訂風格");
+  }
+  if (_mTab === "pur") renderMobilePurchased();
+  openSettingsSheet();
+}
+
+function setMobileThemeModeDirect(mode) {
+  const isLight = (mode === "light");
+  if (isLight) {
+    document.documentElement.setAttribute("data-theme", "light");
+    try { localStorage.setItem("bt_mobile_theme", "light"); } catch (_) {}
+  } else {
+    document.documentElement.removeAttribute("data-theme");
+    try { localStorage.setItem("bt_mobile_theme", "dark"); } catch (_) {}
+  }
+  try { localStorage.setItem("bt_mob_follow_desktop_v1", "0"); } catch (_) {}
+  openSettingsSheet();
 }
 
 function toggleMobileDarkLight() {
   const isL = document.documentElement.getAttribute("data-theme") === "light";
-  if (isL) {
-    document.documentElement.removeAttribute("data-theme");
-    try { localStorage.setItem("bt_mobile_theme", "dark"); } catch (_) {}
-  } else {
-    document.documentElement.setAttribute("data-theme", "light");
-    try { localStorage.setItem("bt_mobile_theme", "light"); } catch (_) {}
-  }
-  openSettingsSheet();
+  setMobileThemeModeDirect(isL ? "dark" : "light");
 }
 
 function openSettingsSheet() {
   const curStyle = document.documentElement.getAttribute("data-style") || "eslite";
   const isL = document.documentElement.getAttribute("data-theme") === "light";
-  openSheet("⚙️ 外觀與系統設定",
-    "<label class='flbl'>🎨 商業風格主題</label>" +
-    "<select id='m-style-sel' onchange='setMobileThemeStyle(this.value)'>" +
-      "<option value='eslite'" + (curStyle === "eslite" ? " selected" : "") + ">🏛️ 精品書店風</option>" +
-      "<option value='linear'" + (curStyle === "linear" ? " selected" : "") + ">⬛ 現代 SaaS 風</option>" +
-      "<option value='bookwalker'" + (curStyle === "bookwalker" ? " selected" : "") + ">🛍️ 數位書城風</option>" +
-      "<option value='gallery'" + (curStyle === "gallery" ? " selected" : "") + ">🌸 日系畫廊風</option>" +
+  const followDk = (localStorage.getItem("bt_mob_follow_desktop_v1") !== "0");
+  const themeGridHtml = "<div class='m-theme-grid'>" + _MOBILE_THEME_CARDS.map(function (th) {
+    const sw = th.sw.map(function (c) { return "<span class='m-swatch' style='background:" + c + ";'></span>"; }).join("");
+    return "<button type='button' class='m-theme-card" + (curStyle === th.id ? " on" : "") + "' onclick=\"setMobileThemeStyle('" + th.id + "',true)\">" +
+      "<strong style='font-size:.78rem;'>" + esc(th.name) + "</strong>" +
+      "<span class='m-swatches'>" + sw + "</span></button>";
+  }).join("") + "</div>";
+  openSheet("⚙️ 外觀風格與系統設定",
+    "<div class='item' style='margin-top:0;margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;'>" +
+      "<div><strong style='font-size:.82rem;'>☁️ 自動跟隨電腦端風格</strong><div class='meta' style='margin-top:1px;'>電腦切換主題或深淺時，同步後手機自動跟上</div></div>" +
+      "<button type='button' class='btn btn-sm " + (followDk ? "btn-pri" : "btn-gray") + "' style='min-height:36px;flex-shrink:0;' onclick='toggleMobileFollowDesktop()'>" + (followDk ? "已開啟" : "手機自訂") + "</button>" +
+    "</div>" +
+    "<div class='m-sheet-grid'>" +
+      "<button type='button' class='m-sheet-btn" + (!isL ? " on" : "") + "' onclick=\"setMobileThemeModeDirect('dark')\">🌙 深色模式</button>" +
+      "<button type='button' class='m-sheet-btn" + (isL ? " on" : "") + "' onclick=\"setMobileThemeModeDirect('light')\">☀️ 淺色模式</button>" +
+    "</div>" +
+    "<label class='flbl'>🎨 11 套旗艦風格主題（點擊色票即時預覽）</label>" +
+    themeGridHtml +
+    "<select id='m-style-sel' style='display:none;' onchange='setMobileThemeStyle(this.value,true)'>" +
+      _MOBILE_THEME_CARDS.map(function (th) {
+        return "<option value='" + th.id + "'" + (curStyle === th.id ? " selected" : "") + ">" + esc(th.name) + "</option>";
+      }).join("") +
     "</select>" +
     "<label class='flbl'>💾 本機封面快取上限（MB）</label>" +
     "<input id='m-cov-maxmb' type='number' min='10' max='500' value='" + esc(localStorage.getItem("bt_mob_cov_maxmb") || "80") + "' onchange=\"try{localStorage.setItem('bt_mob_cov_maxmb',this.value||'80');}catch(_){}\" />" +
     "<div class='stack'>" +
-      "<button type='button' class='btn btn-gray' onclick='toggleMobileDarkLight()'>" + (isL ? "🌙 切換深色模式" : "☀️ 切換淺色模式") + "</button>" +
-      "<button type='button' class='btn btn-gray' onclick=\"_showCovers=!_showCovers;try{localStorage.setItem(COV_SHOW_KEY,_showCovers?'1':'0');}catch(_){} showToast(_showCovers?'🖼️ 已開啟書架封面':'🚫 已隱藏書架封面'); if(_mTab==='pur')renderMobilePurchased(); openSettingsSheet();\">" + (_showCovers ? "🖼️ 書架封面：開啟中（點此關閉）" : "🖼️ 書架封面：關閉中（點此開啟）") + "</button>" +
+      "<button type='button' class='btn btn-gray' style='min-height:42px;' onclick=\"_showCovers=!_showCovers;try{localStorage.setItem(COV_SHOW_KEY,_showCovers?'1':'0');}catch(_){} showToast(_showCovers?'🖼️ 已開啟書架封面':'🚫 已隱藏書架封面'); if(_mTab==='pur')renderMobilePurchased(); openSettingsSheet();\">" + (_showCovers ? "🖼️ 書架封面：開啟中（點此關閉）" : "🖼️ 書架封面：關閉中（點此開啟）") + "</button>" +
       "<button type='button' class='btn btn-amber' onclick='openPrivacyPinSheet()'>" + (_hasPrivatePin ? "🔐 檢視／解鎖私密簽名（PIN）" : "🔐 設定私密簽名查詢 PIN 碼") + "</button>" +
       (_hasPrivatePin ? "<button type='button' class='btn btn-gray' onclick='openChangePinSheet()'>🔑 變更私密 PIN 碼</button>" : "") +
       "<button type='button' class='btn btn-blue' onclick='closeSheet();syncOfflineCache(true,null,true)'>☁️ 強制從 Google 試算表全量重新同步</button>" +

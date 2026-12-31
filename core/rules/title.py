@@ -15,11 +15,13 @@ from core.normalizer import (
 
 _SEARCH_STRIP_RE = re.compile(r"[\s\u3000\(\)（）\[\]【】「」『』<>＜＞《》~～\-－_・·:：,，.。!！?？/／]+")
 
-# v5.0.15：簽名書嚴格偵測與防誤判排除規則（唯一真相源，前端／擴充套件／手機端由 rules_manifest 同步）
-# - 明確排除：複製簽／印刷簽／抽選／應募用／当選者用（僅代表中獎者專用商品頁，未必為親筆簽名本，禁止自動點亮）
+# v5.0.15 / v5.1.0：簽名書嚴格偵測、防誤判排除與書名標記自動清理規則（唯一真相源）
+# - 透過 RuleEngine.export_manifest()["book_flags"] 統一同步至前端、擴充套件與 GAS 手機端。
+# - 明確排除：複製簽／印刷簽／サイン本抽選(応募)／サイン会応募用／応募用／当選者用／抽選（避免抽獎資格或印刷簽誤判）
 # - 明確命中：直筆サイン入(り)、直筆サイン、サイン本、サイン入り、親筆簽名、簽名本、簽名書、簽名版
 SIGNED_TITLE_EXCLUDE_PATTERN = (
     r"(?:複製|印刷)\s*(?:サイン入り?|サイン本|サイン|簽名本|簽名書|簽名版|簽名)"
+    r"|サイン本(?:抽選|応募)(?:付|付き|券|対象)?"
     r"|サイン会応募用(?:商品)?"
     r"|応募用(?:商品)?"
     r"|当選者用"
@@ -28,16 +30,58 @@ SIGNED_TITLE_EXCLUDE_PATTERN = (
 SIGNED_TITLE_DETECT_PATTERN = (
     r"(?:直筆\s*サイン(?:入り?)?|サイン本|サイン入り|親筆簽名|簽名本|簽名書|簽名版)"
 )
+# 純括號簽名標記（例：【サイン本】、【直筆サイン入り】、(簽名版)）
 SIGNED_TITLE_STRIP_PATTERN = (
     r"\s*(?:"
     r"【\s*(?:直筆\s*サイン(?:入り?)?|サイン本|サイン入り|親筆簽名|簽名本|簽名書|簽名版)\s*】"
     r"|[\(（\[『「]\s*(?:直筆\s*サイン(?:入り?)?|サイン本|サイン入り|親筆簽名|簽名本|簽名書|簽名版)\s*[\)）\]』」]"
     r")\s*"
 )
+# v5.1.0 複合括號簽名標記（例：【第6回秋葉原超同人祭+サイン本】）：
+# 刪除整組括號並擷取其中活動名稱寫入 M 備註（[活動：...]），若 J 書店來源為空亦順帶補入
+SIGNED_TITLE_COMPOUND_BRACKET_PATTERN = (
+    r"\s*【([^】]{1,48}?)(?:[\+\＋・･/／\s\-－]*)(?:直筆\s*サイン(?:入り?)?|サイン本|サイン入り|親筆簽名|簽名本|簽名書|簽名版)(?:[\+\＋・･/／\s\-－]*([^】]{0,24}?))】\s*"
+)
+# v5.1.0 無括號開頭／結尾簽名標記（例：「書名 サイン本」、「直筆サイン入り 書名」）
+SIGNED_TITLE_BARE_START_PATTERN = (
+    r"^(?:直筆\s*サイン(?:入り?)?|サイン本|サイン入り|親筆簽名|簽名本|簽名書|簽名版)[\s\u3000・･/／\-－:：]*"
+)
+SIGNED_TITLE_BARE_END_PATTERN = (
+    r"[\s\u3000・･/／\-－:：]*(?:直筆\s*サイン(?:入り?)?|サイン本|サイン入り|親筆簽名|簽名本|簽名書|簽名版)$"
+)
+# v5.1.0 集數前緊貼無括號簽名標記（例：「書名」サイン本1巻）
+SIGNED_TITLE_BARE_BEFORE_VOL_PATTERN = (
+    r"\s*(?:直筆\s*サイン(?:入り?)?|サイン本)\s*(?=\d+[巻卷])"
+)
 
 SIGNED_TITLE_EXCLUDE_RE = re.compile(SIGNED_TITLE_EXCLUDE_PATTERN, re.IGNORECASE)
 SIGNED_TITLE_DETECT_RE = re.compile(SIGNED_TITLE_DETECT_PATTERN, re.IGNORECASE)
 SIGNED_TITLE_STRIP_RE = re.compile(SIGNED_TITLE_STRIP_PATTERN, re.IGNORECASE)
+SIGNED_TITLE_COMPOUND_BRACKET_RE = re.compile(SIGNED_TITLE_COMPOUND_BRACKET_PATTERN, re.IGNORECASE)
+SIGNED_TITLE_BARE_START_RE = re.compile(SIGNED_TITLE_BARE_START_PATTERN, re.IGNORECASE)
+SIGNED_TITLE_BARE_END_RE = re.compile(SIGNED_TITLE_BARE_END_PATTERN, re.IGNORECASE)
+SIGNED_TITLE_BARE_BEFORE_VOL_RE = re.compile(SIGNED_TITLE_BARE_BEFORE_VOL_PATTERN, re.IGNORECASE)
+
+
+def normalize_rating(val: Any) -> str:
+    """
+    v5.1.0：標準化個人評分（第 16 欄 P 個人評分），支援 0.5～5.0 半星評分：
+    - 整數維持 "1"～"5"（100% 向下相容），半星為 "0.5"、"1.5"、"2.5"、"3.5"、"4.5"；
+    - 空值或超出範圍回傳 ""。
+    """
+    if val in (None, "", False):
+        return ""
+    s = unicodedata.normalize("NFKC", str(val)).replace("★", "").replace("☆", "").strip()
+    if not s:
+        return ""
+    try:
+        num = float(s)
+    except ValueError:
+        return ""
+    if num <= 0:
+        return ""
+    clamped = max(0.5, min(5.0, round(num * 2.0) / 2.0))
+    return str(int(clamped)) if clamped.is_integer() else f"{clamped:.1f}"
 
 
 def normalize_signed_flag(val: Any) -> str:
@@ -54,7 +98,7 @@ def is_signed_book_title(title: str) -> bool:
     """
     嚴格偵測書名是否含明確親筆簽名標記：
     - 命中：直筆サイン入(り)、直筆サイン、サイン本、サイン入り、親筆簽名、簽名本、簽名書、簽名版
-    - 排除：複製サイン、印刷サイン、複製簽、印刷簽、サイン会応募用、応募用、当選者用、抽選
+    - 排除：複製サイン、印刷サイン、複製簽、印刷簽、サイン本抽選(応募)、サイン会応募用、応募用、当選者用、抽選
       （若同時出現【当選者用】與【直筆サイン入り】，仍依明確親筆簽名標記回傳 True）
     """
     raw = unicodedata.normalize("NFKC", str(title or "")).strip()
@@ -64,18 +108,60 @@ def is_signed_book_title(title: str) -> bool:
     return bool(SIGNED_TITLE_DETECT_RE.search(masked))
 
 
-def strip_signed_title_markers(title: str) -> str:
+def extract_signed_title_cleanup(title: str) -> Dict[str, Any]:
     """
-    移除書名中成對括號包裹的明確親筆簽名標記（如【サイン本】、【直筆サイン入り】、(簽名版)），
-    絕不誤刪【当選者用】或【複製サイン入り】等排除字樣。
+    v5.1.0：統一解析並清理書名中的明確親筆簽名標記（支援純括號、複合括號活動名、無括號前／尾綴）：
+    回傳：
+      - is_signed (bool): 是否命中明確親筆簽名規則（嚴格排除抽選／複製簽／当選者用）
+      - clean_title (str): 清理簽名標記後的乾淨書名（絕不誤刪【当選者用】或【複製サイン入り】）
+      - event_note (str): 若屬複合括號（如【第6回秋葉原超同人祭+サイン本】），擷取出的活動名稱供寫入 M 備註
     """
     raw = str(title or "").strip()
     if not raw or not is_signed_book_title(raw):
-        return raw
-    cleaned = SIGNED_TITLE_STRIP_RE.sub(" ", raw)
+        return {"is_signed": False, "clean_title": raw, "event_note": ""}
+
+    cleaned = raw
+    event_parts = []
+
+    # 1. 先剝除純括號簽名標記（如【サイン本】、【直筆サイン入り】、(簽名版)）
+    cleaned = SIGNED_TITLE_STRIP_RE.sub(" ", cleaned)
+
+    # 2. 再處理複合括號（如【第6回秋葉原超同人祭+サイン本】），排除含抽選／複製簽之括號
+    def _compound_repl(m: re.Match) -> str:
+        whole = m.group(0)
+        if SIGNED_TITLE_EXCLUDE_RE.search(whole):
+            return whole
+        pre = str(m.group(1) or "").strip(" +＋・･/／-－\u3000")
+        post = str(m.group(2) or "").strip(" +＋・･/／-－\u3000")
+        joined = " ".join([x for x in (pre, post) if x]).strip()
+        if joined:
+            event_parts.append(joined)
+        return " "
+
+    cleaned = SIGNED_TITLE_COMPOUND_BRACKET_RE.sub(_compound_repl, cleaned)
+
+    # 3. 最後清理開頭／結尾／集數前的無括號簽名標記（確認未被複製／印刷排除）
+    if is_signed_book_title(cleaned):
+        cleaned = SIGNED_TITLE_BARE_START_RE.sub("", cleaned)
+        cleaned = SIGNED_TITLE_BARE_END_RE.sub("", cleaned)
+        cleaned = SIGNED_TITLE_BARE_BEFORE_VOL_RE.sub(" ", cleaned)
+
     cleaned = re.sub(r"([】』」])\s+", r"\1", cleaned)
     cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
-    return cleaned or raw
+    event_note = " / ".join(dict.fromkeys([e for e in event_parts if e]))
+    return {
+        "is_signed": True,
+        "clean_title": cleaned or raw,
+        "event_note": event_note,
+    }
+
+
+def strip_signed_title_markers(title: str) -> str:
+    """
+    移除書名中的明確親筆簽名標記（純括號、複合括號活動名、無括號前／尾綴），
+    絕不誤刪【当選者用】或【複製サイン入り】等排除字樣。
+    """
+    return str(extract_signed_title_cleanup(title)["clean_title"])
 
 
 # v5.0.15：全系統書籍布林狀態旗標統一註冊表（Single Source of Truth）
@@ -197,6 +283,10 @@ def export_book_flag_rules() -> Dict[str, Any]:
         "signed_detect_regex": SIGNED_TITLE_DETECT_PATTERN,
         "signed_exclude_regex": SIGNED_TITLE_EXCLUDE_PATTERN,
         "signed_strip_regex": SIGNED_TITLE_STRIP_PATTERN,
+        "signed_compound_strip_regex": SIGNED_TITLE_COMPOUND_BRACKET_PATTERN,
+        "signed_bare_start_regex": SIGNED_TITLE_BARE_START_PATTERN,
+        "signed_bare_end_regex": SIGNED_TITLE_BARE_END_PATTERN,
+        "signed_bare_before_vol_regex": SIGNED_TITLE_BARE_BEFORE_VOL_PATTERN,
     }
 
 
@@ -225,6 +315,10 @@ def evaluate_title(title: str, publisher: str = "") -> Dict[str, Any]:
 
 __all__ = [
     "BOOK_FLAG_FIELDS",
+    "SIGNED_TITLE_BARE_BEFORE_VOL_PATTERN",
+    "SIGNED_TITLE_BARE_END_PATTERN",
+    "SIGNED_TITLE_BARE_START_PATTERN",
+    "SIGNED_TITLE_COMPOUND_BRACKET_PATTERN",
     "SIGNED_TITLE_DETECT_PATTERN",
     "SIGNED_TITLE_DETECT_RE",
     "SIGNED_TITLE_EXCLUDE_PATTERN",
@@ -233,10 +327,12 @@ __all__ = [
     "SIGNED_TITLE_STRIP_RE",
     "evaluate_title",
     "export_book_flag_rules",
+    "extract_signed_title_cleanup",
     "is_final_volume_title",
     "is_signed_book_title",
     "normalize_completed_flag",
     "normalize_publisher",
+    "normalize_rating",
     "normalize_search_text",
     "normalize_signed_flag",
     "parse_book_title",

@@ -1,12 +1,26 @@
-/* BookTracker Mobile App v5.0.5 — 4 大商業風格 × 深淺雙色 × 現代 App 元件系統 */
-html[data-style='eslite']{--m-bg:#11100f;--m-card:#1a1816;--m-inset:#151311;--m-bd:rgba(217,164,65,.22);--m-bd2:rgba(217,164,65,.4);--m-txt:#f5f2eb;--m-txt2:#d6cfc3;--m-muted:#a39b8f;--m-link:#e8c06a;--m-pri:#d9a441;--m-pfg:#1a1408;--m-psoft:rgba(217,164,65,.18);--m-bnav:rgba(17,16,15,.88)}
-html[data-style='eslite'][data-theme='light']{--m-bg:#f6f3ec;--m-card:#ffffff;--m-inset:#efeae0;--m-bd:#e5ddd0;--m-bd2:#d5c9b6;--m-txt:#1c1917;--m-txt2:#44403c;--m-muted:#6e655a;--m-link:#9a5b13;--m-pri:#a66e22;--m-pfg:#ffffff;--m-psoft:rgba(166,110,34,.13);--m-bnav:rgba(255,255,255,.9)}
-html[data-style='linear']{--m-bg:#0a0b0e;--m-card:#111319;--m-inset:#0e1015;--m-bd:#222633;--m-bd2:#30374b;--m-txt:#f1f3f9;--m-txt2:#c3cadb;--m-muted:#7d859c;--m-link:#9da8ff;--m-pri:#5e6ad2;--m-pfg:#ffffff;--m-psoft:rgba(94,106,210,.2);--m-bnav:rgba(10,11,14,.88)}
-html[data-style='linear'][data-theme='light']{--m-bg:#f7f8fa;--m-card:#ffffff;--m-inset:#f0f2f6;--m-bd:#e2e6ef;--m-bd2:#cbd2e1;--m-txt:#111827;--m-txt2:#374151;--m-muted:#6b7280;--m-link:#4338ca;--m-pri:#4f46e5;--m-pfg:#ffffff;--m-psoft:rgba(79,70,229,.12);--m-bnav:rgba(255,255,255,.92)}
-html[data-style='bookwalker']{--m-bg:#0b111c;--m-card:#111928;--m-inset:#0e1522;--m-bd:#1e2c44;--m-bd2:#2c3f60;--m-txt:#edf4ff;--m-txt2:#c2d4ee;--m-muted:#7d95b5;--m-link:#5cc8ff;--m-pri:#0ea5e9;--m-pfg:#041a29;--m-psoft:rgba(14,165,233,.2);--m-bnav:rgba(11,17,28,.88)}
-html[data-style='bookwalker'][data-theme='light']{--m-bg:#f3f8fc;--m-card:#ffffff;--m-inset:#eaf3fa;--m-bd:#d5e4f0;--m-bd2:#b8d1e6;--m-txt:#0f2035;--m-txt2:#334e68;--m-muted:#627d98;--m-link:#0369a1;--m-pri:#0284c7;--m-pfg:#ffffff;--m-psoft:rgba(2,132,199,.12);--m-bnav:rgba(255,255,255,.92)}
-html[data-style='gallery']{--m-bg:#120f17;--m-card:#1b1623;--m-inset:#16121d;--m-bd:rgba(244,114,182,.22);--m-bd2:rgba(244,114,182,.4);--m-txt:#fbf7ff;--m-txt2:#ded2ea;--m-muted:#9f8fb2;--m-link:#f9a8d4;--m-pri:#ec4899;--m-pfg:#ffffff;--m-psoft:rgba(236,72,153,.2);--m-bnav:rgba(18,15,23,.88)}
-html[data-style='gallery'][data-theme='light']{--m-bg:#fdf7fa;--m-card:#ffffff;--m-inset:#f8edf3;--m-bd:#f0dce7;--m-bd2:#e4bfd3;--m-txt:#261722;--m-txt2:#523a4b;--m-muted:#82667a;--m-link:#be185d;--m-pri:#db2777;--m-pfg:#ffffff;--m-psoft:rgba(219,39,119,.12);--m-bnav:rgba(255,255,255,.92)}
+/* BookTracker Mobile App v5.0.10 — 11 套旗艦視覺風格 × 深淺雙色高對比 × HCI 單手元件系統 */
+html[data-style='eslite']{--m-bg:#11100f;--m-card:#1a1816;--m-inset:#151311;--m-bd:rgba(217,164,65,.22);--m-bd2:rgba(217,164,65,.4);--m-txt:#f5f2eb;--m-txt2:#d6cfc3;--m-muted:#a39b8f;--m-link:#e8c06a;--m-pri:#d9a441;--m-pfg:#1a1408;--m-psoft:rgba(217,164,65,.18);--m-bnav:rgba(17,16,15,.92)}
+html[data-style='eslite'][data-theme='light']{--m-bg:#f6f3ec;--m-card:#ffffff;--m-inset:#efeae0;--m-bd:#e5ddd0;--m-bd2:#d5c9b6;--m-txt:#1c1917;--m-txt2:#44403c;--m-muted:#6e655a;--m-link:#9a5b13;--m-pri:#935f1a;--m-pfg:#ffffff;--m-psoft:rgba(147,95,26,.13);--m-bnav:rgba(255,255,255,.95)}
+html[data-style='linear']{--m-bg:#0a0b0e;--m-card:#111319;--m-inset:#0e1015;--m-bd:#222633;--m-bd2:#30374b;--m-txt:#f1f3f9;--m-txt2:#c3cadb;--m-muted:#7d859c;--m-link:#9da8ff;--m-pri:#5e6ad2;--m-pfg:#ffffff;--m-psoft:rgba(94,106,210,.2);--m-bnav:rgba(10,11,14,.92)}
+html[data-style='linear'][data-theme='light']{--m-bg:#f7f8fa;--m-card:#ffffff;--m-inset:#f0f2f6;--m-bd:#e2e6ef;--m-bd2:#cbd2e1;--m-txt:#111827;--m-txt2:#374151;--m-muted:#6b7280;--m-link:#4338ca;--m-pri:#4f46e5;--m-pfg:#ffffff;--m-psoft:rgba(79,70,229,.12);--m-bnav:rgba(255,255,255,.95)}
+html[data-style='bookwalker']{--m-bg:#0b111c;--m-card:#111928;--m-inset:#0e1522;--m-bd:#1e2c44;--m-bd2:#2c3f60;--m-txt:#edf4ff;--m-txt2:#c2d4ee;--m-muted:#7d95b5;--m-link:#5cc8ff;--m-pri:#0ea5e9;--m-pfg:#041a29;--m-psoft:rgba(14,165,233,.2);--m-bnav:rgba(11,17,28,.92)}
+html[data-style='bookwalker'][data-theme='light']{--m-bg:#f3f8fc;--m-card:#ffffff;--m-inset:#eaf3fa;--m-bd:#d5e4f0;--m-bd2:#b8d1e6;--m-txt:#0f2035;--m-txt2:#334e68;--m-muted:#627d98;--m-link:#0369a1;--m-pri:#0068d9;--m-pfg:#ffffff;--m-psoft:rgba(0,104,217,.12);--m-bnav:rgba(255,255,255,.95)}
+html[data-style='gallery']{--m-bg:#120f17;--m-card:#1b1623;--m-inset:#16121d;--m-bd:rgba(244,114,182,.22);--m-bd2:rgba(244,114,182,.4);--m-txt:#fbf7ff;--m-txt2:#ded2ea;--m-muted:#9f8fb2;--m-link:#f9a8d4;--m-pri:#f472b6;--m-pfg:#230a15;--m-psoft:rgba(244,114,182,.2);--m-bnav:rgba(18,15,23,.92)}
+html[data-style='gallery'][data-theme='light']{--m-bg:#fdf7fa;--m-card:#ffffff;--m-inset:#f8edf3;--m-bd:#f0dce7;--m-bd2:#e4bfd3;--m-txt:#261722;--m-txt2:#523a4b;--m-muted:#82667a;--m-link:#be185d;--m-pri:#db2777;--m-pfg:#ffffff;--m-psoft:rgba(219,39,119,.12);--m-bnav:rgba(255,255,255,.95)}
+html[data-style='soft_mist']{--m-bg:#0f1520;--m-card:#172030;--m-inset:#121a28;--m-bd:rgba(148,179,219,.22);--m-bd2:rgba(148,179,219,.4);--m-txt:#eef3fa;--m-txt2:#c7d6ea;--m-muted:#8ea3c0;--m-link:#93c5fd;--m-pri:#7aa2d8;--m-pfg:#0b1524;--m-psoft:rgba(122,162,216,.2);--m-bnav:rgba(15,21,32,.92)}
+html[data-style='soft_mist'][data-theme='light']{--m-bg:#f2f4f7;--m-card:#ffffff;--m-inset:#edf1f6;--m-bd:#d9e1ec;--m-bd2:#bcc9dc;--m-txt:#1e293b;--m-txt2:#3b4a62;--m-muted:#5f7089;--m-link:#2e4e7e;--m-pri:#3b5b8c;--m-pfg:#ffffff;--m-psoft:rgba(59,91,140,.12);--m-bnav:rgba(255,255,255,.95)}
+html[data-style='warm_paper']{--m-bg:#171412;--m-card:#221e1b;--m-inset:#1b1815;--m-bd:rgba(224,178,145,.22);--m-bd2:rgba(224,178,145,.4);--m-txt:#f2ece4;--m-txt2:#d8cec2;--m-muted:#a6998c;--m-link:#f0a382;--m-pri:#e08660;--m-pfg:#1f0f08;--m-psoft:rgba(224,134,96,.2);--m-bnav:rgba(23,20,18,.92)}
+html[data-style='warm_paper'][data-theme='light']{--m-bg:#f7f4ee;--m-card:#ffffff;--m-inset:#f1ece2;--m-bd:#e4ddd0;--m-bd2:#cfc4b2;--m-txt:#26231f;--m-txt2:#4b453e;--m-muted:#6e685f;--m-link:#a34e2e;--m-pri:#a85030;--m-pfg:#ffffff;--m-psoft:rgba(168,80,48,.12);--m-bnav:rgba(255,253,249,.95)}
+html[data-style='kyoto_moss']{--m-bg:#0e1512;--m-card:#16211c;--m-inset:#121b17;--m-bd:rgba(134,212,173,.22);--m-bd2:rgba(134,212,173,.4);--m-txt:#edf5f0;--m-txt2:#c7dcd1;--m-muted:#8fa99c;--m-link:#74c69d;--m-pri:#52b788;--m-pfg:#071a11;--m-psoft:rgba(82,183,136,.2);--m-bnav:rgba(14,21,18,.92)}
+html[data-style='kyoto_moss'][data-theme='light']{--m-bg:#fafafa;--m-card:#ffffff;--m-inset:#f3f6f4;--m-bd:#e2e8e5;--m-bd2:#c5d3cc;--m-txt:#171717;--m-txt2:#3a4440;--m-muted:#5f6b66;--m-link:#265145;--m-pri:#2f5d50;--m-pfg:#ffffff;--m-psoft:rgba(47,93,80,.12);--m-bnav:rgba(255,255,255,.95)}
+html[data-style='midnight_study']{--m-bg:#14161a;--m-card:#1e2128;--m-inset:#181b21;--m-bd:rgba(217,160,91,.22);--m-bd2:rgba(217,160,91,.4);--m-txt:#eceae5;--m-txt2:#c9cdd6;--m-muted:#969ba5;--m-link:#e5b87b;--m-pri:#d9a05b;--m-pfg:#1c1307;--m-psoft:rgba(217,160,91,.18);--m-bnav:rgba(20,22,26,.92)}
+html[data-style='midnight_study'][data-theme='light']{--m-bg:#f3f1ec;--m-card:#ffffff;--m-inset:#efece5;--m-bd:#dfd9cd;--m-bd2:#c8bfb0;--m-txt:#1f2229;--m-txt2:#444954;--m-muted:#666c78;--m-link:#8a5311;--m-pri:#9a631a;--m-pfg:#ffffff;--m-psoft:rgba(154,99,26,.12);--m-bnav:rgba(255,255,255,.95)}
+html[data-style='vintage_library']{--m-bg:#16110e;--m-card:#221a15;--m-inset:#1b1410;--m-bd:rgba(201,154,69,.26);--m-bd2:rgba(201,154,69,.44);--m-txt:#f4ebdc;--m-txt2:#d9cbb5;--m-muted:#a99880;--m-link:#e4bd70;--m-pri:#c99a45;--m-pfg:#1a1107;--m-psoft:rgba(201,154,69,.2);--m-bnav:rgba(22,17,14,.94)}
+html[data-style='vintage_library'][data-theme='light']{--m-bg:#f3ecdf;--m-card:#fffdf8;--m-inset:#efe6d6;--m-bd:#ddd0ba;--m-bd2:#c3b091;--m-txt:#271e17;--m-txt2:#4d3d30;--m-muted:#6f5c4c;--m-link:#7a2e2e;--m-pri:#7a2e2e;--m-pfg:#ffffff;--m-psoft:rgba(122,46,46,.12);--m-bnav:rgba(255,253,248,.95)}
+html[data-style='sakura_washi']{--m-bg:#171118;--m-card:#231924;--m-inset:#1c141e;--m-bd:rgba(244,143,177,.24);--m-bd2:rgba(244,143,177,.42);--m-txt:#fdf4f7;--m-txt2:#e4cfd9;--m-muted:#b096a4;--m-link:#f9a8d4;--m-pri:#f48fb1;--m-pfg:#260b17;--m-psoft:rgba(244,143,177,.2);--m-bnav:rgba(23,17,24,.94)}
+html[data-style='sakura_washi'][data-theme='light']{--m-bg:#fdf7f9;--m-card:#ffffff;--m-inset:#faf0f4;--m-bd:#eedce3;--m-bd2:#dfc0cd;--m-txt:#2b1b22;--m-txt2:#543b46;--m-muted:#775c68;--m-link:#a32a5c;--m-pri:#b8336a;--m-pfg:#ffffff;--m-psoft:rgba(184,51,106,.12);--m-bnav:rgba(255,255,255,.95)}
+html[data-style='cyber_neon']{--m-bg:#080a14;--m-card:#101426;--m-inset:#0b0e1d;--m-bd:rgba(0,229,255,.26);--m-bd2:rgba(0,229,255,.48);--m-txt:#eef8ff;--m-txt2:#c2d8ee;--m-muted:#82a1c2;--m-link:#38e4fa;--m-pri:#00d4ee;--m-pfg:#04131e;--m-psoft:rgba(0,212,238,.2);--m-bnav:rgba(8,10,20,.94)}
+html[data-style='cyber_neon'][data-theme='light']{--m-bg:#f0f5fa;--m-card:#ffffff;--m-inset:#eaf2fa;--m-bd:#cbe0f2;--m-bd2:#9ac2e4;--m-txt:#0b192c;--m-txt2:#253d5b;--m-muted:#4d6785;--m-link:#006ca8;--m-pri:#0077b6;--m-pfg:#ffffff;--m-psoft:rgba(0,119,182,.12);--m-bnav:rgba(255,255,255,.95)}
 
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 body{margin:0;padding:0 12px calc(86px + env(safe-area-inset-bottom,0px)) 12px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft JhengHei",sans-serif;background:var(--m-bg);color:var(--m-txt);max-width:560px;margin-left:auto;margin-right:auto;transition:background .2s,color .2s}
@@ -50,11 +64,27 @@ input:focus,select:focus{outline:none;border-color:var(--m-pri)}
 
 /* 膠囊與徽章 */
 .seg-bar{display:flex;gap:5px;padding:4px;border-radius:12px;background:var(--m-inset);border:1px solid var(--m-bd);margin-bottom:9px}
-.seg-btn{flex:1;padding:7px 8px;border:none;border-radius:9px;background:transparent;color:var(--m-muted);font-size:.79rem;font-weight:800;cursor:pointer}
+.seg-btn{flex:1;min-height:38px;padding:7px 8px;border:none;border-radius:9px;background:transparent;color:var(--m-muted);font-size:.79rem;font-weight:800;cursor:pointer}
 .seg-btn.on{background:var(--m-pri);color:var(--m-pfg);box-shadow:0 2px 8px rgba(0,0,0,.18)}
-.chips{display:flex;flex-wrap:wrap;gap:5px;margin:-2px 0 8px 0}
-.chip{padding:4px 9px;border-radius:99px;border:1px solid var(--m-bd2);background:var(--m-inset);color:var(--m-txt2);font-size:.72rem;font-weight:700;cursor:pointer}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:-1px 0 8px 0}
+.chips.chips-scroll{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none;padding-bottom:2px}
+.chips.chips-scroll::-webkit-scrollbar{display:none}
+.chip{white-space:nowrap;flex-shrink:0;min-height:32px;padding:5px 11px;border-radius:99px;border:1px solid var(--m-bd2);background:var(--m-inset);color:var(--m-txt2);font-size:.74rem;font-weight:700;cursor:pointer}
 .chip.on{background:var(--m-pri);color:var(--m-pfg);border-color:var(--m-pri)}
+.m-cta-big{width:100%;min-height:48px;border-radius:14px;font-size:.94rem;font-weight:800;box-shadow:0 4px 14px rgba(0,0,0,.18)}
+.m-sheet-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px}
+.m-sheet-btn{min-height:44px;padding:9px 10px;border-radius:11px;border:1px solid var(--m-bd2);background:var(--m-inset);color:var(--m-txt);font-size:.8rem;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:5px}
+.m-sheet-btn.on{background:var(--m-pri);color:var(--m-pfg);border-color:var(--m-pri)}
+.m-theme-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px}
+.m-theme-card{min-height:54px;padding:8px 10px;border-radius:11px;border:1.5px solid var(--m-bd2);background:var(--m-inset);color:var(--m-txt);text-align:left;cursor:pointer;display:flex;flex-direction:column;justify-content:space-between;gap:5px}
+.m-theme-card.on{background:var(--m-pri);color:var(--m-pfg);border-color:var(--m-pri)}
+.m-swatches{display:flex;gap:5px;align-items:center}
+.m-swatch{width:15px;height:15px;border-radius:99px;border:1.5px solid rgba(255,255,255,.55);display:inline-block}
+.m-wl-thumb{width:42px;height:60px;border-radius:7px;background:var(--m-inset);border:1px solid var(--m-bd);flex-shrink:0;overflow:hidden;position:relative;display:flex;align-items:center;justify-content:center;font-size:.66rem;color:var(--m-muted)}
+.m-wl-thumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .18s}
+.m-wl-thumb img.loaded{opacity:1}
+.m-chk-hit{width:40px;min-height:44px;display:flex;align-items:center;justify-content:center;flex-shrink:0;cursor:pointer}
+.m-chk-hit input[type=checkbox]{width:22px;height:22px;margin:0;accent-color:var(--m-pri)}
 .bdg{display:inline-flex;align-items:center;gap:3px;padding:2px 7px;border-radius:99px;font-size:.69rem;font-weight:800;margin-right:4px}
 .bdg-g{background:rgba(22,163,74,.18);color:#22c55e;border:1px solid rgba(34,197,94,.35)}
 .bdg-b{background:rgba(37,99,235,.18);color:#60a5fa;border:1px solid rgba(96,165,250,.35)}
@@ -149,3 +179,21 @@ html[data-style='gallery']{--m-accent:var(--m-pri);--m-border:var(--m-bd);}
 .bk-gap-pill{background:rgba(239,68,68,.16);color:#dc2626;padding:2px 6px;border-radius:999px;font-size:.68rem;font-weight:700;}
 .bk-done-pill{background:rgba(34,197,94,.16);color:#16a34a;padding:2px 6px;border-radius:999px;font-size:.68rem;font-weight:700;}
 .mshelf-cabinet{border-left:3px solid var(--m-pri);padding-left:10px;}
+
+/* v5.1.0 書架視覺風格：實木層板書櫃、極簡純粹書封密度、Fit 完整封面、星等評價與書封日曆 */
+.shelf-grid.wood-mode{row-gap:18px;padding:10px 8px 16px 8px;border-radius:14px;background:linear-gradient(180deg,rgba(92,58,33,.24),rgba(54,33,18,.34));border:1px solid rgba(180,126,72,.35)}
+html[data-theme='light'] .shelf-grid.wood-mode{background:linear-gradient(180deg,#efe3d1,#e3cfa9);border-color:#c6a477}
+.shelf-grid.wood-mode .shelf-card{border:none;border-radius:8px;box-shadow:0 8px 14px -4px rgba(0,0,0,.45),0 6px 0 0 #8b5a2b,0 8px 0 0 #5c3a1a;overflow:visible}
+.shelf-grid.wood-mode .shelf-cov{border-radius:7px 7px 0 0}
+.shelf-grid.wood-mode .shelf-info{border-radius:0 0 7px 7px;background:var(--m-card)}
+.shelf-grid.fit-mode .shelf-cov img{object-fit:contain;background:var(--m-inset)}
+.shelf-grid.minimal-mode .shelf-sub{display:none}
+.shelf-grid.minimal-mode .shelf-info{padding:5px 6px}
+.shelf-rating-tl{position:absolute;top:5px;left:5px;z-index:2;background:rgba(15,23,42,.84);color:#fbbf24;font-size:.62rem;font-weight:800;padding:2px 5px;border-radius:99px;pointer-events:none}
+.mcal-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;margin-top:8px}
+.mcal-hd{text-align:center;font-size:.66rem;font-weight:800;color:var(--m-muted);padding:3px 0}
+.mcal-cell{min-height:58px;border-radius:8px;background:var(--m-inset);border:1px solid var(--m-bd);padding:3px;display:flex;flex-direction:column;align-items:center;gap:2px;overflow:hidden}
+.mcal-cell.today{border-color:var(--m-pri);background:var(--m-psoft)}
+.mcal-day{font-size:.64rem;font-weight:800;color:var(--m-muted);align-self:flex-start}
+.mcal-thumb{width:100%;aspect-ratio:2/3;border-radius:4px;object-fit:cover;display:block}
+.mcal-cnt{font-size:.6rem;font-weight:800;color:var(--m-pri)}

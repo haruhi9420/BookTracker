@@ -191,3 +191,47 @@ def test_golden_signed_book_title_detection_and_strip():
     assert upd_off == {"signed_book": ""}
     assert rev_off == {"signed_book": "是"}
 
+
+def test_golden_v510_compound_and_bare_signed_cleanup_and_half_star_rating():
+    """v5.1.0：複合括號（抽出活動名）、無括號前尾綴、サイン本抽選排除與 0.5～5.0 半星評分正規化。"""
+    from core.normalizer import append_event_note_tag, parse_book_note_tags, update_book_note_tags
+    from core.rules.title import extract_signed_title_cleanup, is_signed_book_title, normalize_rating
+
+    # 1. サイン本抽選付 必嚴格排除（非親筆簽名書）
+    raffle = "【サイン本抽選付】測試新刊作品 (01)"
+    assert is_signed_book_title(raffle) is False
+    r_info = extract_signed_title_cleanup(raffle)
+    assert r_info["is_signed"] is False and r_info["clean_title"] == raffle
+
+    # 2. 複合括號：整組括號刪除並抽出活動名
+    comp = "【第6回測試同人祭+サイン本】範例原創畫集"
+    c_info = extract_signed_title_cleanup(comp)
+    assert c_info["is_signed"] is True
+    assert c_info["clean_title"] == "範例原創畫集"
+    assert c_info["event_note"] == "第6回測試同人祭"
+
+    # 3. 無括號開頭／結尾／集數前簽名標記
+    b_end = extract_signed_title_cleanup("範例作品名稱 (02) サイン本")
+    assert b_end["is_signed"] is True and b_end["clean_title"] == "範例作品名稱 (02)"
+    b_start = extract_signed_title_cleanup("直筆サイン入り 範例輕小說")
+    assert b_start["is_signed"] is True and b_start["clean_title"] == "範例輕小說"
+    b_mid = extract_signed_title_cleanup("「範例作品」サイン本1巻")
+    assert b_mid["is_signed"] is True and b_mid["clean_title"] == "「範例作品」1巻"
+
+    # 4. 0.5～5.0 半星評分正規化
+    assert normalize_rating(4.5) == "4.5"
+    assert normalize_rating("4.5") == "4.5"
+    assert normalize_rating("★3.5") == "3.5"
+    assert normalize_rating(5) == "5"
+    assert normalize_rating(0) == ""
+
+    # 5. 完讀日期與活動標籤（無破壞寫入與冪等去重）
+    n1 = update_book_note_tags("原備註", finished_date="2026-12-31", event_name="第6回測試同人祭")
+    assert "[完讀:2026-12-31]" in n1 and "[活動:第6回測試同人祭]" in n1 and "原備註" in n1
+    assert append_event_note_tag(n1, "第6回測試同人祭") == n1
+    parsed = parse_book_note_tags(n1)
+    assert parsed["finished_date"] == "2026-12-31"
+    assert parsed["event_name"] == "第6回測試同人祭"
+    assert parsed["clean_note"] == "原備註"
+
+

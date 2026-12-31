@@ -240,12 +240,15 @@ def resolve_series_alias(series_name: str, series_aliases: Optional[Dict[str, st
 
 
 _TAG_LOAN_RE = re.compile(r"\[借出:([^|\]]+)\|([^\]]*)\]")
-_TAG_READ_RE = re.compile(r"\[(未看|閱讀中|已讀)\]")
-_TAG_RATING_RE = re.compile(r"\[★([1-5])\]")
+_TAG_READ_RE = re.compile(r"\[(未看|閱讀中|已讀|已看)\]")
+_TAG_RATING_RE = re.compile(r"\[★([0-5](?:\.5)?)\]")
 _TAG_LOC_RE = re.compile(r"\[櫃:([^\]]+)\]")
 _TAG_COND_RE = re.compile(r"\[書況:([^\]]+)\]")
 _TAG_CAT_RE = re.compile(r"\[分類:([^\[\]\r\n]+)\]")
-_READ_CN_TO_CODE = {"未看": "unread", "閱讀中": "reading", "已讀": "read"}
+# v5.1.0：完讀日期標籤（供完讀書封月曆使用，免擴欄）與複合簽名括號抽出之活動標籤
+_TAG_FINISHED_RE = re.compile(r"\[完讀[:：]\s*(\d{4}-\d{2}-\d{2})\s*\]")
+_TAG_EVENT_RE = re.compile(r"\[活動[:：]\s*([^\[\]\r\n]+)\]")
+_READ_CN_TO_CODE = {"未看": "unread", "閱讀中": "reading", "已讀": "read", "已看": "read"}
 _READ_CODE_TO_CN = {"unread": "未看", "reading": "閱讀中", "read": "已讀"}
 _CAT_CN_TO_CODE = {"輕小說": "novel", "小說": "novel", "漫畫": "manga", "同人本": "doujin", "同人": "doujin"}
 _CAT_CODE_TO_CN = {"novel": "輕小說", "manga": "漫畫", "doujin": "同人本"}
@@ -275,16 +278,27 @@ def parse_book_note_tags(note: str) -> Dict[str, Any]:
     m_read = _TAG_READ_RE.search(raw)
     read_status = _READ_CN_TO_CODE.get(m_read.group(1), "") if m_read else ""
     m_rate = _TAG_RATING_RE.search(raw)
-    rating = int(m_rate.group(1)) if m_rate else 0
+    rating: float = 0.0
+    if m_rate:
+        try:
+            rv = float(m_rate.group(1))
+            if 0.5 <= rv <= 5.0:
+                rating = round(rv * 2.0) / 2.0
+        except Exception:
+            rating = 0.0
     m_loc = _TAG_LOC_RE.search(raw)
     location = m_loc.group(1).strip() if m_loc else ""
     m_cond = _TAG_COND_RE.search(raw)
     condition = m_cond.group(1).strip() if m_cond else ""
     m_cat = _TAG_CAT_RE.search(raw)
     book_category = normalize_book_category_value(m_cat.group(1)) if m_cat else ""
+    m_fin = _TAG_FINISHED_RE.search(raw)
+    finished_date = m_fin.group(1).strip() if m_fin else ""
+    m_ev = _TAG_EVENT_RE.search(raw)
+    event_name = m_ev.group(1).strip() if m_ev else ""
 
     clean = raw
-    for pat in (_TAG_LOAN_RE, _TAG_READ_RE, _TAG_RATING_RE, _TAG_LOC_RE, _TAG_COND_RE, _TAG_CAT_RE):
+    for pat in (_TAG_LOAN_RE, _TAG_READ_RE, _TAG_RATING_RE, _TAG_LOC_RE, _TAG_COND_RE, _TAG_CAT_RE, _TAG_FINISHED_RE, _TAG_EVENT_RE):
         clean = pat.sub("", clean)
     clean = clean.replace("[電子書]", "")
     clean = re.sub(r"\s+", " ", clean).strip()
@@ -292,10 +306,12 @@ def parse_book_note_tags(note: str) -> Dict[str, Any]:
         "is_ebook": is_ebook,
         "loan": loan,
         "read_status": read_status,
-        "rating": rating,
+        "rating": int(rating) if rating.is_integer() else rating,
         "location": location,
         "condition": condition,
         "book_category": book_category,
+        "finished_date": finished_date,
+        "event_name": event_name,
         "clean_note": clean,
     }
 
@@ -358,26 +374,28 @@ def extract_row_structured_fields(row: Dict[str, Any]) -> Dict[str, Any]:
     else:
         read_status = legacy["read_status"]
 
-    # 3. 個人評分（0..5）
-    rating = 0
+    # 3. 個人評分（v5.1.0：支援 0.5～5.0 半星評分）
+    rating: Any = 0
     rt_raw = row.get("個人評分")
     if rt_raw not in (None, ""):
         try:
-            rv = int(str(rt_raw).replace("★", "").strip())
-            if 1 <= rv <= 5:
-                rating = rv
+            rv = float(str(rt_raw).replace("★", "").replace("☆", "").strip())
+            if 0.5 <= rv <= 5.0:
+                rv = round(rv * 2.0) / 2.0
+                rating = int(rv) if rv.is_integer() else rv
         except Exception:
             pass
     if rating == 0:
         rating = legacy["rating"]
 
-    # 4. 書櫃位置／書況／借閱狀態／社團／系統ID
+    # 4. 書櫃位置／書況／借閱狀態／社團／系統ID／閱讀心得（v5.1.0 第 29 欄 AC）
     location = str(row.get("書櫃位置") or "").strip() or legacy["location"]
     condition = str(row.get("書況") or "").strip() or legacy["condition"]
     loan = parse_loan_column(str(row.get("借閱狀態") or "")) or legacy["loan"]
     circle = str(row.get("社團") or "").strip()
     record_id = str(row.get("系統ID") or row.get("record_id") or "").strip()
     cover_url = str(row.get("封面網址") or row.get("image_url") or "").strip()
+    reading_note = str(row.get("閱讀心得") or row.get("reading_note") or "").strip()
 
     return {
         "media_type": media_type,
@@ -400,6 +418,9 @@ def extract_row_structured_fields(row: Dict[str, Any]) -> Dict[str, Any]:
             normalize_completed_flag(row.get("完結") or row.get("completed_book") or "")
             or is_final_volume_title(str(row.get("書名") or row.get("title") or ""))
         ),
+        "finished_date": legacy["finished_date"],
+        "event_name": legacy["event_name"],
+        "reading_note": reading_note,
         "is_jpy": is_jpy_book(row),
         "cover_url": cover_url,
         "clean_note": legacy["clean_note"],
@@ -412,16 +433,30 @@ def generate_record_id() -> str:
     return "bt_" + uuid.uuid4().hex[:12]
 
 
+def append_event_note_tag(note: str, event_name: str) -> str:
+    """v5.1.0：將複合簽名括號擷取之活動名稱無破壞附加至 M 備註（[活動：...]），冪等去重絕不覆蓋原備註。"""
+    s = str(note or "").strip()
+    ev = str(event_name or "").replace("[", "").replace("]", "").strip()
+    if not ev:
+        return s
+    if ev in s:
+        return s
+    tag = f"[活動:{ev}]"
+    return f"{s} {tag}".strip()
+
+
 def update_book_note_tags(
     note: str,
     *,
     read_status: Optional[str] = None,
-    rating: Optional[int] = None,
+    rating: Optional[Any] = None,
     location: Optional[str] = None,
     condition: Optional[str] = None,
     book_category: Optional[str] = None,
+    finished_date: Optional[str] = None,
+    event_name: Optional[str] = None,
 ) -> str:
-    """精準更新備註欄內的閱讀狀態／評分／書櫃位置／書況／分類標籤，完整保留 [電子書]、[借出:...] 與自訂文字。"""
+    """精準更新備註欄內的閱讀狀態／半星評分／書櫃位置／書況／分類／完讀日期／活動標籤，完整保留原自訂文字。"""
     s = str(note or "").strip()
     if read_status is not None:
         s = _TAG_READ_RE.sub("", s)
@@ -432,11 +467,13 @@ def update_book_note_tags(
     if rating is not None:
         s = _TAG_RATING_RE.sub("", s)
         try:
-            rv = int(rating)
+            rv = float(rating)
+            rv = round(rv * 2.0) / 2.0
         except Exception:
-            rv = 0
-        if 1 <= rv <= 5:
-            s = f"{s} [★{rv}]".strip()
+            rv = 0.0
+        if 0.5 <= rv <= 5.0:
+            rv_str = str(int(rv)) if rv.is_integer() else f"{rv:.1f}"
+            s = f"{s} [★{rv_str}]".strip()
     if location is not None:
         s = _TAG_LOC_RE.sub("", s)
         loc = str(location).strip().replace("]", "").replace("[", "")
@@ -453,6 +490,13 @@ def update_book_note_tags(
         if norm_cat:
             cn_cat = _CAT_CODE_TO_CN.get(norm_cat, norm_cat)
             s = f"{s} [分類:{cn_cat}]".strip()
+    if finished_date is not None:
+        s = _TAG_FINISHED_RE.sub("", s)
+        fd = str(finished_date or "").strip()[:10]
+        if re.match(r"^\d{4}-\d{2}-\d{2}$", fd):
+            s = f"{s} [完讀:{fd}]".strip()
+    if event_name is not None:
+        s = append_event_note_tag(s, event_name)
     return re.sub(r"\s+", " ", s).strip()
 
 

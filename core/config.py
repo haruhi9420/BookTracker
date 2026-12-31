@@ -176,6 +176,9 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     },
     "ui_prefs": {
         "selected_publishers": [],
+        # v5.1.0 網站視覺風格與深淺模式（隨可攜規則同步至雲端，手機端可自動跟隨電腦端風格）
+        "theme_style": "eslite",
+        "theme_mode": "dark",
     },
     "drip_backfill": {
         "enabled": True,
@@ -186,7 +189,13 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "default_mode": "series",
         "default_sort": "buy_date:desc",
         "card_size": "md",
+        # v5.1.0 書架視覺風格設定（同步備份至雲端 _BookTracker設定備份，電腦＋手機雙端共用）
+        "shelf_style": "grid",       # "grid"（現代卡片格線）| "wood"（🪵 實木書櫃層板）
+        "card_density": "full",      # "full"（資訊完整）| "minimal"（✨ 極簡純粹書封）
+        "cover_fit": "cover",        # "cover"（滿版整齊）| "fit"（📐 完整直立不裁書名）
     },
+    # v5.1.0：Beta 實驗室保留擴充介面（原桌面拍照辨識已移除；未來新實驗開關一律掛載於此）
+    "beta_features": {},
     "local_first": {
         "enabled": True,
         "debounce_sec": 3,
@@ -218,6 +227,7 @@ _NESTED_DICT_KEYS = (
     "ui_prefs",
     "drip_backfill",
     "shelf_prefs",
+    "beta_features",
     "local_first",
     "doujin_settings",
     "commercial_affix_settings",
@@ -644,6 +654,7 @@ PORTABLE_RULE_KEYS = (
     "ui_prefs",
     "drip_backfill",
     "shelf_prefs",
+    "beta_features",
     "local_first",
 )
 

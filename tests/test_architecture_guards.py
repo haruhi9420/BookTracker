@@ -180,18 +180,38 @@ def test_guard_heavy_write_actions_and_gas_single_sheet_protection():
 
 
 def test_guard_all_component_versions_aligned():
-    assert app_mod.APP_VERSION == "5.0.15"
-    assert app_mod.REQUIRED_GAS_VERSION == "5.0.8"
+    assert app_mod.APP_VERSION == "5.1.2"
+    assert app_mod.REQUIRED_GAS_VERSION == "5.0.10"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     assert f"v{app_mod.APP_VERSION}" in html
+    assert "28 欄" not in html, "web/index.html 仍有未更新的舊「28 欄」文案，請同步改為 29 欄！"
 
     manifest = json.loads((ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["version"] == "5.0.6"
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     assert f'const GAS_VERSION = "{app_mod.REQUIRED_GAS_VERSION}";' in gas_src
+    # 紅線 #9 硬守門：gas/Code.gs 頂部標頭註解與 mobile_src/* 頂部註解必與 GAS_VERSION 完全同步
+    gas_head = "\n".join(gas_src.splitlines()[:8])
+    assert f"v{app_mod.REQUIRED_GAS_VERSION}" in gas_head, (
+        f"gas/Code.gs 頂部標頭註解未同步更新為 v{app_mod.REQUIRED_GAS_VERSION}！"
+    )
+    for rel in (
+        "mobile_src/styles.css",
+        "mobile_src/state.js",
+        "mobile_src/views/bookshelf.js",
+        "mobile_src/views/wishlist.js",
+        "mobile_src/views/collection.js",
+        "mobile_src/views/scan.js",
+        "mobile_src/views/more.js",
+    ):
+        m_head = "\n".join((ROOT / rel).read_text(encoding="utf-8").splitlines()[:5])
+        assert f"v{app_mod.REQUIRED_GAS_VERSION}" in m_head, (
+            f"{rel} 頂部版本註解未同步更新為 v{app_mod.REQUIRED_GAS_VERSION}！"
+        )
     assert re.search(r"const COL_WORK_GROUP\s*=\s*27;", gas_src)
+    assert re.search(r"const COL_READING_NOTE\s*=\s*28;", gas_src)
 
 
 def test_guard_mobile_src_synced_with_gas_code_gs():
@@ -430,8 +450,8 @@ def test_guard_share_zip_excludes_all_secrets_and_legacy_config(tmp_path):
         assert not any(forbidden in n for n in names), f"乾淨分享包外洩敏感檔：{forbidden} in {names}"
 
 
-def test_guard_excel_export_headers_match_gas_28_cols(tmp_path):
-    """節點 A 守門：離線 Excel 匯出之主書單／追蹤系列／同人社團表頭必須與 gas/Code.gs 100% 一致。"""
+def test_guard_excel_export_headers_match_gas_29_cols(tmp_path):
+    """節點 A 守門（v5.1.0 升級 29 欄含 AC 閱讀心得）：離線 Excel 匯出表頭必須與 gas/Code.gs 100% 一致。"""
     import openpyxl
     from core.analytics import export_sheets_to_xlsx
 
@@ -446,6 +466,8 @@ def test_guard_excel_export_headers_match_gas_28_cols(tmp_path):
     gas_pur = _extract_js_arr("PURCHASED_HEADERS")
     gas_trk = _extract_js_arr("TRACKED_HEADERS")
     gas_dj = _extract_js_arr("DOUJIN_CIRCLES_HEADERS")
+    assert len(gas_wl) == 29 and gas_wl[-1] == "閱讀心得"
+    assert len(gas_pur) == 29 and gas_pur[-1] == "閱讀心得"
 
     out_xlsx = tmp_path / "export.xlsx"
     export_sheets_to_xlsx(
@@ -798,19 +820,25 @@ def test_guard_book_flag_fields_consistency():
     reg_keys = {f["key"] for f in BOOK_FLAG_FIELDS}
     assert manifest_keys == reg_keys, f"book_flags 註冊表與 manifest 不一致：{reg_keys} vs {manifest_keys}"
     assert bf.get("signed_detect_regex") and bf.get("signed_exclude_regex") and bf.get("signed_strip_regex")
+    assert bf.get("signed_compound_strip_regex") and bf.get("signed_bare_start_regex") and bf.get("signed_bare_end_regex")
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     for token in (
         "m.book_flags",
         "isSignedTitleJs",
+        "extractSignedCleanupJs",
         "stripSignedMarkersJs",
         "renderBookFlagToggleBtn",
         "toggleNbRowSigned",
         "toggleNbStep3Signed",
+        "nb-subtab-signed",
         "bv-signed-book",
         "bv-completed-book",
+        "eb-reading-note",
+        "eb-finished-date",
+        "v510_ux_studio.js",
     ):
-        assert token in html, f"web/index.html 缺少統一書籍旗標介面元件或函式：{token}"
+        assert token in html, f"web/index.html 缺少統一書籍旗標／v5.1.0 介面元件或函式：{token}"
 
     app_src = (ROOT / "app.py").read_text(encoding="utf-8")
     assert "resolve_book_flag_updates(" in app_src
@@ -823,6 +851,96 @@ def test_guard_book_flag_fields_consistency():
     assert "BOOK_FLAG_FIELDS" in d04
     for f in BOOK_FLAG_FIELDS:
         assert f["key"] in d04 and f["sheet_col"] in d04, f"04_資料字典表.md 缺少旗標 {f}"
+
+
+def _wcag_contrast_ratio(hex1: str, hex2: str) -> float:
+    def _lum(hx: str) -> float:
+        h = hx.strip().lstrip("#")
+        if len(h) == 3:
+            h = "".join(c * 2 for c in h)
+        r, g, b = int(h[0:2], 16) / 255.0, int(h[2:4], 16) / 255.0, int(h[4:6], 16) / 255.0
+        def _lin(c: float) -> float:
+            return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+        return 0.2126 * _lin(r) + 0.7152 * _lin(g) + 0.0722 * _lin(b)
+    l1, l2 = _lum(hex1), _lum(hex2)
+    hi, lo = max(l1, l2), min(l1, l2)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def test_guard_no_undefined_css_vars_and_all_11_themes_wcag_contrast():
+    """
+    v5.1.0 設計總監對比度守門：
+    1. 禁止 web/index.html 使用未定義的 var(--surface)（避免彈窗透明疊字）；
+    2. 強制驗證 11 套旗艦風格 × 深淺雙模式（桌機 22 組＋手機 22 組）之主字／底色、主字／卡片、按鈕字／主色對比度皆 >= 4.5:1（杜絕白底白字／黑底黑字）；
+    3. 驗證淺色模式 .status-pill.active-normal / vip / tracked / wishlist / purchased 皆明確設定實心背景色。
+    """
+    html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    mob_css = (ROOT / "mobile_src" / "styles.css").read_text(encoding="utf-8")
+
+    assert "var(--surface)" not in html, "web/index.html 不得使用未定義變數 var(--surface)，請改用 var(--panel-solid)！"
+
+    for pill_cls in ("active-all", "active-vip", "active-tracked", "active-normal", "active-wishlist", "active-purchased"):
+        pat = rf'html\[data-theme="light"\]\s+\.status-pill\.{pill_cls}[^{{]*\{{[^}}]*background\s*:'
+        assert re.search(pat, html), f"淺色模式 .status-pill.{pill_cls} 缺少明確 background，可能造成白底白字！"
+
+    expected_styles = (
+        "eslite", "linear", "bookwalker", "gallery",
+        "soft_mist", "warm_paper", "kyoto_moss", "midnight_study",
+        "vintage_library", "sakura_washi", "cyber_neon",
+    )
+
+    def _extract_vars(css_text: str, selector_regex: str) -> dict:
+        m = re.search(selector_regex + r"\s*\{([^}]*)\}", css_text)
+        assert m, f"找不到樣式區塊：{selector_regex}"
+        return dict(re.findall(r"(--[a-z0-9\-]+)\s*:\s*(#[0-9a-fA-F]{3,6})\b", m.group(1)))
+
+    for sid in expected_styles:
+        assert f'data-style-card="{sid}"' in html, f"設定頁缺少主題預覽卡：{sid}"
+        assert f'value="{sid}"' in html, f"頂部風格選單缺少主題：{sid}"
+        for mode_label, sel in (
+            ("dark", rf'html\[data-style="{sid}"\](?!\[data-theme)'),
+            ("light", rf'html\[data-style="{sid}"\]\[data-theme="light"\]'),
+        ):
+            v = _extract_vars(html, sel)
+            for req in ("--bg", "--panel-solid", "--text", "--primary", "--primary-fg"):
+                assert req in v, f"桌機主題 {sid} ({mode_label}) 缺少變數 {req}"
+            assert _wcag_contrast_ratio(v["--text"], v["--bg"]) >= 4.5, f"桌機 {sid}({mode_label}) text/bg 對比不足"
+            assert _wcag_contrast_ratio(v["--text"], v["--panel-solid"]) >= 4.5, f"桌機 {sid}({mode_label}) text/panel 對比不足"
+            assert _wcag_contrast_ratio(v["--primary-fg"], v["--primary"]) >= 4.5, f"桌機 {sid}({mode_label}) primary-fg/primary 對比不足"
+
+        for mode_label, sel in (
+            ("dark", rf"html\[data-style='{sid}'\](?!\[data-theme)"),
+            ("light", rf"html\[data-style='{sid}'\]\[data-theme='light'\]"),
+        ):
+            mv = _extract_vars(mob_css, sel)
+            for req in ("--m-bg", "--m-card", "--m-txt", "--m-pri", "--m-pfg"):
+                assert req in mv, f"手機主題 {sid} ({mode_label}) 缺少變數 {req}"
+            assert _wcag_contrast_ratio(mv["--m-txt"], mv["--m-bg"]) >= 4.5, f"手機 {sid}({mode_label}) txt/bg 對比不足"
+            assert _wcag_contrast_ratio(mv["--m-txt"], mv["--m-card"]) >= 4.5, f"手機 {sid}({mode_label}) txt/card 對比不足"
+            assert _wcag_contrast_ratio(mv["--m-pfg"], mv["--m-pri"]) >= 4.5, f"手機 {sid}({mode_label}) pfg/pri 對比不足"
+
+
+def test_guard_no_dangling_getelementbyid_dereferences_and_window_state():
+    """
+    v5.1.0 啟動防呆守門：
+    1. 確保 web/index.html 匯出 window.state = state，讓外部 web/js/*.js 模組正常存取狀態；
+    2. 禁止 web/index.html 對不存在的 DOM ID 直接 .value / .checked / .textContent / .innerHTML / .style 存取（杜絕 loadConfig 崩潰導致全頁空白）。
+    """
+    html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    assert "window.state = state;" in html, "web/index.html 必須匯出 window.state = state 供外部模組使用！"
+
+    dom_ids = set(re.findall(r'\bid="([^"]+)"', html))
+    dom_ids |= set(re.findall(r"\bid='([^']+)'", html))
+    dom_ids |= set(re.findall(r'id=\\"([^\\"]+)\\"', html))
+
+    dangling = []
+    for m in re.finditer(r'document\.getElementById\(["\']([^"\']+)["\']\)\.(value|checked|textContent|innerHTML|style|addEventListener)\b', html):
+        gid = m.group(1)
+        if gid not in dom_ids:
+            ln = html[:m.start()].count("\n") + 1
+            dangling.append(f"L{ln}: #{gid}.{m.group(2)}")
+    assert not dangling, f"web/index.html 存在指向不存在 DOM ID 的無保護直接存取（將導致初始化中斷）：{dangling}"
+
 
 
 
