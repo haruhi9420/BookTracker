@@ -307,7 +307,7 @@ def test_v510_slimming_removes_win_task_routes_and_keeps_shelf_prefs_portable(tm
     assert "onPhotoPicked(event,'pur')" not in gs
     assert "onPhotoPicked(event,'wl')" not in gs
 
-    # v5.1.4 本機安全優雅關機對口：僅允許 127.0.0.1，拒絕外部 IP
+    # v5.1.5 本機安全優雅關機對口：僅允許 127.0.0.1，拒絕外部 IP
     r_sd_ok = client.post(
         "/api/system/shutdown",
         json={"reason": "unit_test"},

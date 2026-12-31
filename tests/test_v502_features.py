@@ -256,3 +256,6 @@ def test_v502_jp_cover_monitor_schedule_upgrade_and_210_day_retire(tmp_path, mon
     # 驗證 /api/covers/stats 回傳 jp_monitor 統計
     st_r = client.get("/api/covers/stats").get_json()
     assert st_r["ok"] is True and st_r["jp_monitor"]["retired_count"] == 1
+    se = flask_app.config["BT_CTX"]["sync_engine"]
+    if getattr(se, "_timer", None):
+        se._timer.cancel()

@@ -255,6 +255,7 @@ class LocalFirstSyncEngine:
         self._cloud_gas_version: str = ""
         self._consecutive_failures: int = 0
         self._breaker_open: bool = False
+        self._last_cover_urls_updated: int = 0
         self._queue_repo = SyncQueueRepository(storage.db_path)
 
     def get_outbox(self) -> List[Dict[str, Any]]:
@@ -1112,6 +1113,7 @@ class LocalFirstSyncEngine:
                         if sl:
                             r_c = gas.update_cover_urls(sl) or {}
                             total_upd += int(r_c.get("updated") or 0)
+                    self._last_cover_urls_updated = total_upd
                     if entries:
                         st_cur = self.storage.get_kv("sheet_state")
                         if isinstance(st_cur, dict):

@@ -161,7 +161,7 @@ from core.tray import start_system_tray
 from routes import register_blueprints
 from routes.lookup import get_books_ext_search_relay
 
-APP_VERSION = "5.1.4"
+APP_VERSION = "5.1.5"
 # 嚴格所需最新雲端 GAS 版號（v5.0.11：手機封面擴欄永久防清空、單冊迷你書封、簽名館原書封面預覽連動與自動補推自癒）
 REQUIRED_GAS_VERSION = "5.0.11"
 
@@ -1599,7 +1599,12 @@ def create_app() -> Flask:
                 if nm in live_counts:
                     s["rows"] = live_counts[nm]
 
-    def _save_sheet_state_with_meta(state_obj: Dict[str, Any]) -> Dict[str, Any]:
+    def _save_sheet_state_with_meta(
+        state_obj: Dict[str, Any],
+        *,
+        from_cloud: bool = False,
+        cloud_reason: str = "cloud_pull",
+    ) -> Dict[str, Any]:
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         _sync_local_sheet_row_counts(state_obj)
         storage.set_kv("sheet_state", state_obj)
@@ -1610,12 +1615,28 @@ def create_app() -> Flask:
         st_ver = str((state_obj or {}).get("version") or "").strip()
         if st_ver:
             sync_engine.set_cloud_gas_version(st_ver, auto_flush_if_pending=True)
+        # v5.1.5 統一雲端落地自癒節點：凡自雲端拉回 state 落地即統一檢核手機封面索引是否遺失，絕不漏接任何路由！
+        if from_cloud:
+            _auto_heal_mobile_cover_urls_if_needed(state_obj, reason=cloud_reason)
         if (state_obj.get("purchased") or state_obj.get("wishlist") or state_obj.get("ebook_wishlist")):
             try:
                 run_orphan_cover_reconcile(state_obj, force=False)
             except Exception:
                 pass
         return state_obj
+
+    def _pull_cloud_state(
+        gas_client: Optional[GasClient] = None,
+        *,
+        save: bool = True,
+        reason: str = "cloud_pull",
+    ) -> Dict[str, Any]:
+        """v5.1.5 唯一雲端試算表狀態拉取對口：集中呼叫 gas.get_state() 並經 _save_sheet_state_with_meta(from_cloud=True) 統一落地與觸發自癒。"""
+        g = gas_client or get_gas()
+        st = g.get_state()
+        if save and isinstance(st, dict) and not sync_engine.has_pending():
+            _save_sheet_state_with_meta(st, from_cloud=True, cloud_reason=reason)
+        return st if isinstance(st, dict) else {}
 
     def _push_undo_snapshot(
         op_type: str,
@@ -1676,9 +1697,7 @@ def create_app() -> Flask:
             rev_info = gas.check_revision()
             cloud_rev = int((rev_info or {}).get("revision") or 0)
             if pre_rev > 0 and cloud_rev > pre_rev:
-                fresh = gas.get_state()
-                if isinstance(fresh, dict):
-                    _save_sheet_state_with_meta(fresh)
+                _pull_cloud_state(gas, save=True, reason="reconcile")
                 msg = (
                     f"✅ 雲端自動對帳結果：試算表版本戳已前進（v#{pre_rev} → v#{cloud_rev}），"
                     f"代表「{op_label}」其實已在雲端完成！系統已自動同步最新書單，請勿重複送出。"
@@ -1970,13 +1989,11 @@ def create_app() -> Flask:
                 )
                 return storage.get_kv("sheet_state", {}) or {}
         try:
-            state = gas.get_state()
+            state = _pull_cloud_state(gas, save=False, reason="refresh")
             # 二次確認：若拉取期間使用者剛好又刷入新書，絕不覆蓋本機快取！
             if sync_engine.has_pending():
                 return storage.get_kv("sheet_state", {}) or {}
-            saved_st = _save_sheet_state_with_meta(state)
-            _auto_heal_mobile_cover_urls_if_needed(saved_st, reason="refresh")
-            return saved_st
+            return _save_sheet_state_with_meta(state, from_cloud=True, cloud_reason="refresh")
         except Exception as exc:
             logger.warn("BOOKS", "sheet.state.fallback", f"即時讀取 Google 試算表失敗，暫改用本機快取：{exc}")
             return storage.get_kv("sheet_state", {}) or {}
@@ -4162,8 +4179,7 @@ def create_app() -> Flask:
             gas = get_gas()
             if not gas.is_configured():
                 return jsonify({"ok": False, "error": "尚未設定 Google Apps Script 網址"}), 400
-            state = gas.get_state()
-            storage.set_kv("sheet_state", state)
+            state = _pull_cloud_state(gas, save=True, reason="preflight")
             cfg_cur = load_config()
             # v4.13.0 / v4.14.0：若試算表已有「同人社團」獨立分頁資料，雙向合併至本機 config（修正變數名稱對齊 state）
             cloud_circles = state.get("doujin_circles") if isinstance(state, dict) else None
@@ -4313,8 +4329,7 @@ def create_app() -> Flask:
                 target_sheet=target_sheet,
                 force_allow_duplicates=force_allow_duplicates,
             )
-            state = gas.get_state()
-            storage.set_kv("sheet_state", state)
+            state = _pull_cloud_state(gas, save=True, reason="submit")
             latest = storage.get_kv("latest_fetch")
             if latest and latest.get("books"):
                 items = [BookItem.from_raw(b, physical_publishers=phys_pubs) for b in latest["books"]]
@@ -4440,12 +4455,11 @@ def create_app() -> Flask:
                         "tracked_summary": index["tracked_list"],
                         "series_history_targets": build_series_history_targets(cached),
                     })
-            fresh_cloud = gas.get_state()
+            fresh_cloud = _pull_cloud_state(gas, save=False, reason="sheet_state")
             if sync_engine.has_pending():
                 state = _enrich_state_rows_with_covers(storage.get_kv("sheet_state") or {})
             else:
-                saved_fresh = _save_sheet_state_with_meta(fresh_cloud)
-                _auto_heal_mobile_cover_urls_if_needed(saved_fresh, reason="sheet_state")
+                saved_fresh = _save_sheet_state_with_meta(fresh_cloud, from_cloud=True, cloud_reason="sheet_state")
                 state = _enrich_state_rows_with_covers(saved_fresh)
             cfg_cur = load_config()
             # v4.13.0 / v4.14.0：若試算表已有「同人社團」獨立分頁資料，雙向合併至本機 config
@@ -4555,6 +4569,12 @@ def create_app() -> Flask:
                     wl_row["載體類型"] = "電子書"
                     state.setdefault("ebook_wishlist", []).append(wl_row)
                 _save_sheet_state_with_meta(state)
+                rev_rid_lf = str(reverted_row.get("系統ID") or "").strip()
+                if rev_rid_lf:
+                    _sync_signatures_after_book_updates(
+                        [{"record_id": rev_rid_lf, "signed_book": ""}],
+                        reason="revert_purchased",
+                    )
                 op = sync_engine.enqueue({
                     "op": "revert",
                     "sheet_type": "purchased",
@@ -4633,7 +4653,13 @@ def create_app() -> Flask:
                     state.setdefault("wishlist", []).append(wl_row)
                 else:
                     state.setdefault("ebook_wishlist", []).append(wl_row)
-            storage.set_kv("sheet_state", state)
+            _save_sheet_state_with_meta(state)
+            rev_rid_cl = str((reverted_row or {}).get("系統ID") or "").strip()
+            if rev_rid_cl:
+                _sync_signatures_after_book_updates(
+                    [{"record_id": rev_rid_cl, "signed_book": ""}],
+                    reason="revert_purchased",
+                )
             _schedule_bg_sheet_refresh()
 
             if scan_id:
@@ -4711,6 +4737,12 @@ def create_app() -> Flask:
             cur_rows.pop(del_idx)
             state[list_field] = cur_rows
             _save_sheet_state_with_meta(state)
+            del_rid_lf = str((deleted_row_snap or {}).get("系統ID") or data.get("record_id") or "").strip()
+            if del_rid_lf:
+                _sync_signatures_after_book_updates(
+                    [{"record_id": del_rid_lf, "signed_book": ""}],
+                    reason="delete_book",
+                )
             sheet_label = {"physical": "待購買清單", "ebook": "電子書待購買清單", "purchased": "已購買清單(新)"}[sheet_type]
             undo_id = ""
             if deleted_row_snap:
@@ -4768,6 +4800,12 @@ def create_app() -> Flask:
             if isinstance(res, dict) and res.get("revision"):
                 state["revision"] = res["revision"]
             _save_sheet_state_with_meta(state)
+            del_rid_cl = str((deleted_row_snap or {}).get("系統ID") or data.get("record_id") or "").strip()
+            if del_rid_cl:
+                _sync_signatures_after_book_updates(
+                    [{"record_id": del_rid_cl, "signed_book": ""}],
+                    reason="delete_book",
+                )
             undo_id = ""
             if deleted_row_snap:
                 u_rec = _push_undo_snapshot(
@@ -5952,8 +5990,7 @@ def create_app() -> Flask:
                 series_target_overrides=cfg.get("series_target_overrides") or {},
             )
 
-            state = gas.get_state()
-            _save_sheet_state_with_meta(state)
+            state = _pull_cloud_state(gas, save=True, reason="refresh_fix")
             logger.success(
                 "BOOKS",
                 "books.sheet.refresh_fix_done",
@@ -6043,7 +6080,7 @@ def create_app() -> Flask:
             require_illustrator = (mode == "illustrator")
 
             if gas.is_configured():
-                state = gas.get_state()
+                state = _pull_cloud_state(gas, save=False, reason="enrich_all")
                 legacy = storage.get_kv("legacy_data") or gas.get_legacy_data()
                 storage.set_kv("legacy_data", legacy)
             else:
@@ -6409,8 +6446,7 @@ def create_app() -> Flask:
         try:
             gas = get_gas()
             res = gas.transfer_purchased(book_keys, source_sheet=source_sheet)
-            state = gas.get_state()
-            storage.set_kv("sheet_state", state)
+            state = _pull_cloud_state(gas, save=True, reason="transfer")
             logger.success("BOOKS", "sheet.transfer.done", f"已將 {res.get('transferred', 0)} 本已購書籍轉移至「已購買清單(新)」（來源：{source_sheet}）")
             return jsonify({"ok": True, "result": res})
         except GasClientError as exc:
@@ -6423,7 +6459,7 @@ def create_app() -> Flask:
         try:
             cfg = load_config()
             gas = get_gas()
-            state = gas.get_state()
+            state = _pull_cloud_state(gas, save=True, reason="sync_tracked")
             legacy = gas.get_legacy_data()
             extra_roles = cfg.get("extra_sheet_roles") or {}
             need_extra = [k for k, v in extra_roles.items() if v in ("tracking_only", "wishlist", "purchased")]
@@ -7168,7 +7204,7 @@ def create_app() -> Flask:
 
             res = gas.merge_purchased([payload])
             _local_merge_purchased_rows(state, [payload], today_str)
-            storage.set_kv("sheet_state", state)
+            _save_sheet_state_with_meta(state)
             _schedule_bg_sheet_refresh()
             logger.success("BARCODE", "barcode.commit_new", f"核對後錄入「{kind_label}」：《{item.title}》（ISBN {item.isbn}）")
             return jsonify({"ok": True, "result": res, "book": payload, "destination": kind_label})
@@ -7716,14 +7752,19 @@ def create_app() -> Flask:
                 elif gas_items:
                     upd_res = gas.batch_update_books(gas_items) or {"updated": 0}
 
+            norm_sig_changes: List[Dict[str, Any]] = []
             # 立即更新本機 sheet_state 快取（先精準刪除、再套用更新）
             if gas_delete_items:
                 for st_k, dset in pre_del_indices.items():
                     if dset:
                         rows = state.get(field_map[st_k]) or []
+                        for idx_r in dset:
+                            if 0 <= idx_r < len(rows):
+                                del_rid_n = str(rows[idx_r].get("系統ID") or "").strip()
+                                if del_rid_n:
+                                    norm_sig_changes.append({"record_id": del_rid_n, "signed_book": ""})
                         state[field_map[st_k]] = [r for idx_r, r in enumerate(rows) if idx_r not in dset]
 
-            norm_sig_changes: List[Dict[str, Any]] = []
             if local_patches:
                 touched_ids: Dict[str, set] = {"purchased": set(), "physical": set(), "ebook": set()}
                 for pspec in local_patches:
@@ -8088,9 +8129,8 @@ def create_app() -> Flask:
 
             # 嘗試向雲端重抓最新完整表單狀態（確保列號 _row 與備註 100% 同步）
             try:
-                fresh = gas.get_state()
-                if isinstance(fresh, dict):
-                    _save_sheet_state_with_meta(fresh)
+                fresh = _pull_cloud_state(gas, save=True, reason="undo_restore")
+                if isinstance(fresh, dict) and fresh:
                     state = fresh
             except Exception:
                 # 離線或 mock 測試時就地補回快取
@@ -8354,8 +8394,7 @@ def create_app() -> Flask:
             try:
                 gas = get_gas()
                 if gas.is_configured():
-                    state = gas.get_state()
-                    storage.set_kv("sheet_state", state)
+                    state = _pull_cloud_state(gas, save=True, reason="export_xlsx")
             except Exception:
                 pass
         out_name = f"BookTracker_藏書備份_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
@@ -9044,51 +9083,33 @@ def create_app() -> Flask:
                 st_cur["cover_urls"] = c_map
                 storage.set_kv("sheet_state", st_cur)
 
-        def _do_push(batch_all=list(clean_items)):
-            g = get_gas()
-            if not g.is_configured():
-                return 0
+        if get_gas().is_configured():
+            sl_all = [
+                {
+                    "record_id": x["record_id"],
+                    "book_key": x["book_key"],
+                    "isbn": x["isbn"],
+                    "title": x["title"],
+                    "cover_url": x["cover_url"],
+                }
+                for x in clean_items
+            ]
+            if async_push:
+                sync_engine.enqueue_cover_urls(sl_all, reason="cover_batch")
+                return len(clean_items)
+            # v5.1.5（紅線 #1）：連手動「補推封面網址至手機」亦 100% 經由 CloudWriteGateway P4 通道排隊與沖刷，絕不直呼 GAS！
             st_now = storage.get_kv("sheet_state") or {}
             cloud_v = str(st_now.get("version") or "").strip()
             if cloud_v and not is_gas_version_exact_match(cloud_v, REQUIRED_GAS_VERSION):
                 return 0
-            total_upd = 0
-            for i in range(0, len(batch_all), 250):
-                sl = [
-                    {
-                        "record_id": x["record_id"],
-                        "book_key": x["book_key"],
-                        "isbn": x["isbn"],
-                        "title": x["title"],
-                        "cover_url": x["cover_url"],
-                    }
-                    for x in batch_all[i:i + 250]
-                ]
-                try:
-                    r = g.update_cover_urls(sl) or {}
-                    total_upd += int(r.get("updated") or 0)
-                except Exception as exc:
-                    logger.warn("MEDIA", "cover.cloud_push.warn", f"☁️ 推送封面網址至手機索引部分失敗：{exc}")
-                    break
-            if total_upd > 0:
-                logger.info("MEDIA", "cover.cloud_push.done", f"☁️ 已同步 {total_upd} 張封面網址至雲端手機精簡索引（共送出 {len(batch_all)} 筆）")
-            return total_upd
-
-        if async_push:
-            if get_gas().is_configured():
-                sl_all = [
-                    {
-                        "record_id": x["record_id"],
-                        "book_key": x["book_key"],
-                        "isbn": x["isbn"],
-                        "title": x["title"],
-                        "cover_url": x["cover_url"],
-                    }
-                    for x in clean_items
-                ]
-                sync_engine.enqueue_cover_urls(sl_all, reason="cover_batch")
-            return len(clean_items)
-        return _do_push()
+            sync_engine._last_cover_urls_updated = 0
+            sync_engine.enqueue_cover_urls(sl_all, reason="cover_manual_push", immediate=True)
+            ok_c, err_c = sync_engine.flush_channel_now("cover_urls", wait_timeout=30.0)
+            if not ok_c and err_c:
+                logger.warn("MEDIA", "cover.cloud_push.warn", f"☁️ 推送封面網址至手機索引部分失敗：{err_c}")
+                return 0
+            return int(getattr(sync_engine, "_last_cover_urls_updated", 0) or 0)
+        return len(clean_items) if async_push else 0
 
     @app.route("/api/covers/push_to_cloud", methods=["POST"])
     def api_covers_push_to_cloud():
@@ -11677,6 +11698,13 @@ def create_app() -> Flask:
             drop_set = set(idxs)
             state[list_field] = [r for i, r in enumerate(state.get(list_field) or []) if i not in drop_set]
         _save_sheet_state_with_meta(state)
+        purge_sig_changes = [
+            {"record_id": str(m.get("record_id") or "").strip(), "signed_book": ""}
+            for m in matched_entries
+            if str(m.get("record_id") or "").strip()
+        ]
+        if purge_sig_changes:
+            _sync_signatures_after_book_updates(purge_sig_changes, reason="doujin_purge_cancelled")
         undo_rec = _push_undo_snapshot(
             op_type="delete",
             label="🗑️ 剔除同人取消訂單書籍",
@@ -13437,6 +13465,17 @@ def create_app() -> Flask:
             if isinstance(res, dict) and res.get("revision"):
                 state["revision"] = res["revision"]
             _save_sheet_state_with_meta(state)
+            affix_sig_changes_cl = [
+                {
+                    "record_id": gi["record_id"],
+                    "new_title": gi["updates"].get("title") if "title" in gi["updates"] else None,
+                    "signed_book": gi["updates"].get("signed_book") if "signed_book" in gi["updates"] else None,
+                }
+                for gi in gas_items
+                if gi.get("record_id") and ("signed_book" in gi.get("updates", {}) or "title" in gi.get("updates", {}))
+            ]
+            if affix_sig_changes_cl:
+                _sync_signatures_after_book_updates(affix_sig_changes_cl, reason="affix_commit_strip")
             tracked_cnt = _sync_tracked_after_strip(state)
             if revert_updates:
                 sample = "、".join(x["updates"]["title"] for x in revert_updates[:3])

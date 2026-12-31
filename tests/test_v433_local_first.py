@@ -410,7 +410,7 @@ def test_v434_single_click_unlock_persists_across_all_tabs(tmp_path, monkeypatch
 
 def test_v433_version_sync_and_guards_present():
     """v4.12.4：嚴格檢查主程式、REQUIRED_GAS_VERSION、GAS、擴充套件、前端與預設 3 秒防抖、跨分頁廣播全數對齊。"""
-    assert app_mod.APP_VERSION == "5.1.4"
+    assert app_mod.APP_VERSION == "5.1.5"
     assert app_mod.REQUIRED_GAS_VERSION == "5.0.11"
     assert DEFAULT_CONFIG["local_first"]["debounce_sec"] == 3
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")

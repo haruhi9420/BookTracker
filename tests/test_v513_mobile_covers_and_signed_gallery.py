@@ -261,3 +261,48 @@ def test_auto_heal_mobile_covers_triggers_on_sheet_state_and_gas_verify(tmp_path
     assert enqueued2 and enqueued2[0][0] == 12
     assert "gas_verify" in str(enqueued2[0][1])
 
+
+def test_delete_and_revert_signed_book_syncs_signature_gallery(tmp_path, monkeypatch):
+    """v5.1.5：驗證刪除書籍 (/api/sheet/delete_book) 與退回待購 (/api/sheet/revert_purchased) 皆自動連動簽名館：未補實拍移除、已補實拍保留。"""
+    _patch_isolated_env(tmp_path, monkeypatch)
+    import app as bt_app
+    import core.config as cfg_mod
+
+    cfg_mod.save_config({"gas_url": "https://example.invalid/exec"})
+    flask_app = bt_app.create_app()
+    storage = flask_app.config["BT_CTX"]["storage"]
+    storage.set_kv("sheet_state", {
+        "version": bt_app.REQUIRED_GAS_VERSION,
+        "revision": 50,
+        "purchased": [
+            {"_row": 2, "系統ID": "rid_del_auto", "書名": "測試刪除簽名書(01)", "辨識鍵": "del::1", "簽名書": "是"},
+            {"_row": 3, "系統ID": "rid_rev_auto", "書名": "測試退回簽名書(01)", "辨識鍵": "rev::1", "簽名書": "是"},
+            {"_row": 4, "系統ID": "rid_del_photo", "書名": "測試刪除有照簽名書(01)", "辨識鍵": "delp::1", "簽名書": "是"},
+        ],
+        "wishlist": [],
+        "ebook_wishlist": [],
+    })
+    repo = CollectionRepository(tmp_path / "data" / "booktracker.db")
+    repo.upsert_signature({"item_title": "測試刪除簽名書(01)", "linked_record_id": "rid_del_auto", "media_keys": []})
+    repo.upsert_signature({"item_title": "測試退回簽名書(01)", "linked_record_id": "rid_rev_auto", "media_keys": []})
+    repo.upsert_signature({"item_title": "測試刪除有照簽名書(01)", "linked_record_id": "rid_del_photo", "media_keys": ["real_sig.webp"]})
+
+    client = flask_app.test_client()
+    r_del = client.post("/api/sheet/delete_book", json={"sheet_type": "purchased", "book_key": "del::1", "title": "測試刪除簽名書(01)", "local_first": True})
+    assert r_del.status_code == 200 and r_del.get_json()["ok"] is True
+
+    r_rev = client.post("/api/sheet/revert_purchased", json={"book_key": "rev::1", "title": "測試退回簽名書(01)", "local_first": True})
+    assert r_rev.status_code == 200 and r_rev.get_json()["ok"] is True
+
+    r_delp = client.post("/api/sheet/delete_book", json={"sheet_type": "purchased", "book_key": "delp::1", "title": "測試刪除有照簽名書(01)", "local_first": True})
+    assert r_delp.status_code == 200 and r_delp.get_json()["ok"] is True
+
+    rem_rids = {s["linked_record_id"] for s in repo.list_signatures(public_only=False)}
+    assert "rid_del_auto" not in rem_rids
+    assert "rid_rev_auto" not in rem_rids
+    assert "rid_del_photo" in rem_rids
+    se = flask_app.config["BT_CTX"]["sync_engine"]
+    if getattr(se, "_timer", None):
+        se._timer.cancel()
+
+

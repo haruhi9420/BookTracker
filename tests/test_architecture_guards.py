@@ -180,7 +180,7 @@ def test_guard_heavy_write_actions_and_gas_single_sheet_protection():
 
 
 def test_guard_all_component_versions_aligned():
-    assert app_mod.APP_VERSION == "5.1.4"
+    assert app_mod.APP_VERSION == "5.1.5"
     assert app_mod.REQUIRED_GAS_VERSION == "5.0.11"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
@@ -607,9 +607,9 @@ def test_guard_app_py_no_unapproved_direct_gas_writes_or_bare_threads():
     assert len(re.findall(r"\.sync_hidden_table\s*\(", app_src)) == 0, (
         "app.py 禁止直呼 sync_hidden_table()，請一律使用 CloudWriteGateway hidden_table 通道"
     )
-    # 僅允許 _record_and_push_cover_urls 內 async_push=False（供手動 /api/covers/push_to_cloud 按鈕）1 處
-    assert len(re.findall(r"\.update_cover_urls\s*\(", app_src)) <= 1, (
-        "app.py 新增了未核准的直呼 update_cover_urls()，背景封面推送請一律使用 sync_engine.enqueue_cover_urls()"
+    # v5.1.5 紅線 #1 零繞道：手動與自動補推封面網址皆 100% 經由 CloudWriteGateway P4 cover_urls 通道，禁止 app.py 直呼 update_cover_urls()！
+    assert len(re.findall(r"\.update_cover_urls\s*\(", app_src)) == 0, (
+        "app.py 禁止直呼 update_cover_urls()，請一律使用 sync_engine.enqueue_cover_urls() + flush_channel_now('cover_urls')"
     )
     # 僅允許手動雲端備份按鈕 (/api/settings/cloud_backup) 與手動同步同人社團 (/api/doujin/sync_circles_sheet) 共 2 處
     assert len(re.findall(r"\.save_settings_backup\s*\(", app_src)) <= 2, (
@@ -944,7 +944,7 @@ def test_guard_no_dangling_getelementbyid_dereferences_and_window_state():
 
 def test_guard_gas_cover_url_map_safe_across_schema_expansion():
     """
-    v5.1.4 手機封面防清空守門：
+    v5.1.5 手機封面防清空守門：
     確保 gas/Code.gs 的 readExistingCoverUrlMap_() 嚴禁寫死 `cols < MOBILE_INDEX_HEADERS.length`
     （否則日後只要擴充欄位就會把 _BookTracker手機精簡索引 的第 23 欄封面網址全數洗空！），
     必須僅檢查 `cols < 23` 並依實際 `cols` 讀取。
@@ -958,6 +958,68 @@ def test_guard_gas_cover_url_map_safe_across_schema_expansion():
     )
     assert "cols < 23" in body, "readExistingCoverUrlMap_ 必須檢查 cols < 23（第 23 欄 cover_url）"
     assert "getRange(2, 1, sh.getLastRow() - 1, cols)" in body, "readExistingCoverUrlMap_ 必須依實際欄數 cols 讀取！"
+
+
+def test_guard_unified_cloud_pull_cover_push_and_signature_lifecycle():
+    """
+    v5.1.5 統一路徑永久守門（防改 A 漏 B）：
+    1. app.py 全檔僅允許唯一雲端狀態拉取對口 _pull_cloud_state() 呼叫 .get_state()（總計 1 處），
+       並透過 _save_sheet_state_with_meta(..., from_cloud=True) 統一觸發 _auto_heal_mobile_cover_urls_if_needed()；
+    2. app.py 與 routes/*.py 嚴禁直呼 .update_cover_urls()，一律走 CloudWriteGateway P4 cover_urls；
+    3. 全 7 大書籍異動／刪除／退回入口皆必須呼叫 _sync_signatures_after_book_updates() 連動簽名收藏館。
+    """
+    app_src = (ROOT / "app.py").read_text(encoding="utf-8")
+    tree = ast.parse(app_src, filename="app.py")
+
+    # 1. app.py 僅 _pull_cloud_state() 可呼叫 .get_state()
+    get_state_callers = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef):
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and sub.func.attr == "get_state":
+                    if node.name != "create_app":
+                        get_state_callers.append(node.name)
+    assert get_state_callers == ["_pull_cloud_state"], (
+        f"app.py 出現繞過 _pull_cloud_state() 的散落 gas.get_state() 呼叫：{get_state_callers}"
+    )
+
+    # 確認 _save_sheet_state_with_meta 內建 from_cloud 自癒與 /api/gas/verify_version 觸發自癒
+    func_map = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+    save_src = ast.get_source_segment(app_src, func_map["_save_sheet_state_with_meta"]) or ""
+    assert "from_cloud" in save_src and "_auto_heal_mobile_cover_urls_if_needed" in save_src, (
+        "_save_sheet_state_with_meta 必須支援 from_cloud=True 並統一觸發 _auto_heal_mobile_cover_urls_if_needed()"
+    )
+    ver_src = ast.get_source_segment(app_src, func_map["api_gas_verify_version"]) or ""
+    assert "_auto_heal_mobile_cover_urls_if_needed" in ver_src, (
+        "api_gas_verify_version 解鎖時必須觸發 _auto_heal_mobile_cover_urls_if_needed()"
+    )
+
+    # 2. routes/*.py 亦零直呼 update_cover_urls()
+    for fp in sorted((ROOT / "routes").glob("*.py")):
+        rsrc = fp.read_text(encoding="utf-8")
+        assert ".update_cover_urls(" not in rsrc, f"routes/{fp.name} 禁止直呼 update_cover_urls()"
+
+    # 3. 7 大書籍異動入口皆須接通 _sync_signatures_after_book_updates()
+    required_sig_sync_routes = (
+        "api_sheet_update_book",
+        "api_sheet_batch_update_books",
+        "api_sheet_normalize_books",
+        "api_books_affix_commit_strip",
+        "api_sheet_delete_book",
+        "api_sheet_revert_purchased",
+        "api_doujin_purge_cancelled",
+    )
+    missing_hooks = []
+    for fname in required_sig_sync_routes:
+        fn_node = func_map.get(fname)
+        if fn_node is None:
+            missing_hooks.append(f"{fname}(不存在)")
+            continue
+        fsrc = ast.get_source_segment(app_src, fn_node) or ""
+        if "_sync_signatures_after_book_updates(" not in fsrc:
+            missing_hooks.append(fname)
+    assert not missing_hooks, f"以下書籍異動入口漏接簽名收藏館連動 _sync_signatures_after_book_updates()：{missing_hooks}"
+
 
 
 
