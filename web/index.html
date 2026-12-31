@@ -4448,7 +4448,7 @@
       <div class="header-top-row">
         <div class="brand" style="margin-bottom:0;">
           📚 BookTracker 追書小幫手
-          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v5.1.6</span>
+          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v5.1.7</span>
         </div>
         <div class="header-actions" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
           <select id="sel-theme-style" class="theme-style-sel" onchange="setThemeStyle(this.value, true)" title="自由切換 11 套旗艦視覺風格（深淺雙色皆通過高對比檢核・自動記憶）">
@@ -9560,8 +9560,9 @@
       const condition = String(r["書況"] || "").trim() || nt.condition || "";
       const circle = String(r["社團"] || "").trim();
       const reading_note = String(r["閱讀心得"] || "").trim();
-      const finM = String(r["備註"] || "").match(/\[完讀[:：]\s*(\d{4}-\d{2}-\d{2})\s*\]/);
-      const finished_date = finM ? finM[1] : "";
+      const finished_date = (window.BTUxStudio && typeof window.BTUxStudio.parseFinishedDateJs === "function")
+        ? window.BTUxStudio.parseFinishedDateJs(r["備註"] || "")
+        : "";
       let loan = null;
       const loanCol = String(r["借閱狀態"] || "").trim();
       if (loanCol) {
@@ -9753,7 +9754,11 @@
       document.getElementById("eb-store").value = r["書店來源"] || "";
       document.getElementById("eb-isbn").value = r["ISBN"] || "";
       document.getElementById("eb-url").value = r["連結"] || "";
-      document.getElementById("eb-note").value = String(r["備註"] || "").replace(/\[分類:[^\[\]\r\n]+\]/g, "").replace(/\[完讀[:：]\s*\d{4}-\d{2}-\d{2}\s*\]/g, "").trim();
+      const _finStripPat = (window.BT_RULES_MANIFEST && window.BT_RULES_MANIFEST.note_tags && window.BT_RULES_MANIFEST.note_tags.finished_date_regex) || "\\[完讀[:：]\\s*\\d{4}-\\d{2}-\\d{2}\\s*\\]";
+      let _finStripRe = null;
+      try { _finStripRe = new RegExp(_finStripPat, "g"); } catch (_) {}
+      const _rawNoteEb = String(r["備註"] || "").replace(/\[分類:[^\[\]\r\n]+\]/g, "");
+      document.getElementById("eb-note").value = (_finStripRe ? _rawNoteEb.replace(_finStripRe, "") : _rawNoteEb).replace(/\s+/g, " ").trim();
       document.getElementById("edit-book-modal").classList.add("open");
     };
 
@@ -16444,22 +16449,25 @@
       return /(?:\(\s*\d+\s*\)\s*完|\(\s*\d+\s*完\s*\)|\d+\s*完(?:\s|$|【|\[|\()|\(\s*完\s*\)|【\s*完\s*】|\[\s*完\s*\]|\(\s*全\s*\)|【\s*全\s*】|\[\s*全\s*\]|全[一1][冊册卷]|\bEND\b|完結|最終卷|最終回)/i.test(s);
     }
 
+    function _detectSignedTitleByManifestJs(rawTitle) {
+      const raw = String(rawTitle || "").normalize("NFKC").trim();
+      if (!raw) return false;
+      const bf = (window.BT_RULES_MANIFEST && window.BT_RULES_MANIFEST.book_flags) || {};
+      let exRe = /(?:複製|印刷)\s*(?:サイン入り?|サイン本|サイン|簽名本|簽名書|簽名版|簽名)|サイン本(?:抽選|応募)(?:付|付き|券|対象)?|サイン会応募用(?:商品)?|応募用(?:商品)?|当選者用|抽選/gi;
+      let detRe = /(?:直筆\s*サイン(?:入り?)?|サイン本|サイン入り|親筆簽名|簽名本|簽名書|簽名版)/i;
+      if (bf.signed_exclude_regex) { try { exRe = new RegExp(String(bf.signed_exclude_regex), "gi"); } catch (_) {} }
+      if (bf.signed_detect_regex) { try { detRe = new RegExp(String(bf.signed_detect_regex), "i"); } catch (_) {} }
+      return detRe.test(raw.replace(exRe, " "));
+    }
+
     function isRowSignedBookJs(rowOrTitle, isDoujinHint = false) {
       if (rowOrTitle && typeof rowOrTitle === "object") {
         const colV = String(rowOrTitle["簽名書"] || "").trim();
         if (colV === "是" || colV.toLowerCase() === "true" || colV === "1" || colV === "簽名書") return true;
         if (rowOrTitle._tags && rowOrTitle._tags.is_signed) return true;
-        const raw = String(rowOrTitle["書名"] || rowOrTitle.title || "").trim();
-        const cir = String(rowOrTitle["社團"] || rowOrTitle.circle || "").trim();
-        const ed = String(rowOrTitle["版本"] || rowOrTitle.edition || "").trim();
-        const isDj = Boolean(isDoujinHint || cir || /同人/.test(ed));
-        if (isDj && /(?:サイン|直筆|簽名|親簽|当選者用)/i.test(raw)) return true;
-        return /(?:親簽版|簽名書|作者簽名|直筆サイン)/i.test(raw);
+        return _detectSignedTitleByManifestJs(rowOrTitle["書名"] || rowOrTitle.title || "");
       }
-      const raw = String(rowOrTitle || "").trim();
-      return isDoujinHint
-        ? /(?:サイン|直筆|簽名|親簽|当選者用)/i.test(raw)
-        : /(?:親簽版|簽名書|作者簽名|直筆サイン)/i.test(raw);
+      return _detectSignedTitleByManifestJs(rowOrTitle || "");
     }
 
     function formatDoujinDisplayTitleJs(rowOrTitle, isDoujinHint = false) {
@@ -16480,7 +16488,7 @@
       } else {
         raw = String(rowOrTitle || "").trim();
       }
-      const isSigned = explicitSigned || (isDj ? /(?:サイン|直筆|簽名|親簽|当選者用)/i.test(raw) : /(?:親簽版|簽名書|作者簽名|直筆サイン)/i.test(raw));
+      const isSigned = explicitSigned || _detectSignedTitleByManifestJs(raw);
       const ruleSet = isDj
         ? ((state.config && state.config.doujin_settings) || {})
         : ((state.config && state.config.commercial_affix_settings) || {});
@@ -18227,6 +18235,6 @@
   <script src="/static/js/sync_panel.js?v=5.0.2"></script>
   <script src="/static/js/series_hub.js?v=5.0.11"></script>
   <script src="/static/js/collection_hub.js?v=5.1.3"></script>
-  <script src="/static/js/v510_ux_studio.js?v=5.1.6"></script>
+  <script src="/static/js/v510_ux_studio.js?v=5.1.7"></script>
 </body>
 </html>

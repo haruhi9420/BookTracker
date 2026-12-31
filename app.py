@@ -161,9 +161,9 @@ from core.tray import start_system_tray
 from routes import register_blueprints
 from routes.lookup import get_books_ext_search_relay
 
-APP_VERSION = "5.1.6"
-# 嚴格所需最新雲端 GAS 版號（v5.0.12：雙端月曆日期格展開＋當月明細一致化、全站安全模糊遮罩與 note_tags 唯一規則源）
-REQUIRED_GAS_VERSION = "5.0.12"
+APP_VERSION = "5.1.7"
+# 嚴格所需最新雲端 GAS 版號（v5.0.13：五大通道全面統一收斂＋清理 6 個未呼叫 GAS 殭屍函式與 9 個手機端殭屍函式）
+REQUIRED_GAS_VERSION = "5.0.13"
 
 
 def _parse_semver_tuple(ver_str: str) -> tuple:
@@ -463,6 +463,7 @@ def create_app() -> Flask:
             "job_manager": job_manager,
             "get_logs_dir": lambda: get_logs_dir(),
             "schedule_collection_sync": _schedule_collection_cloud_sync,
+            "save_sheet_state": lambda state_obj: _save_sheet_state_with_meta(state_obj),
         },
     )
 
@@ -541,7 +542,7 @@ def create_app() -> Flask:
                 if ver:
                     sync_engine._cloud_gas_version = ver
                     state_obj["version"] = ver
-                    storage.set_kv("sheet_state", state_obj)
+                    _save_sheet_state_with_meta(state_obj)
             except Exception:
                 pass
         return ver
@@ -3820,7 +3821,7 @@ def create_app() -> Flask:
                     if not moved.get("ISBN"):
                         moved["ISBN"] = isbn
                     state.setdefault("purchased", []).append(moved)
-                    storage.set_kv("sheet_state", state)
+                    _save_sheet_state_with_meta(state)
                     _schedule_bg_sheet_refresh()
 
                     if play_snd:
@@ -4086,85 +4087,6 @@ def create_app() -> Flask:
             logger.error("FETCH", "discord.test.fail", f"Discord Bot 連線測試失敗：{res.get('error', '')}")
         return jsonify(res), (200 if res.get("ok") else 400)
 
-    @app.route("/api/discord/sync", methods=["POST"])
-    def api_discord_sync():
-        """單獨同步 Discord 速報頻道的博客來新書，補齊 ISBN 後與目前新書列表合併去重。"""
-        t0 = time.monotonic()
-        cfg = load_config()
-        phys_pubs = cfg.get("physical_publishers") or ["東立"]
-        scrapers = load_external_scrapers(cfg.get("enabled_scrapers"))
-        dsc = next((s for s in scrapers if s.store_id == "discord_books" and s.module and not s.load_error), None)
-        if not dsc:
-            logger.error("FETCH", "discord.sync.missing", "找不到可用的 scrapers/discord_books.py 模組")
-            return jsonify({"ok": False, "error": "找不到可用的 scrapers/discord_books.py 模組"}), 404
-        logger.info("FETCH", "discord.sync.start", "開始單獨同步 Discord 博客來速報頻道")
-        res = dsc.module.fetch_new_books(
-            categories=cfg.get("categories") or ["輕小說", "漫畫"],
-            limit_per_category=int(cfg.get("limit_per_category") or 60),
-            config=cfg,
-        )
-        books_raw = res.get("books") or [] if isinstance(res, dict) else (res or [])
-        warn = res.get("warning") or "" if isinstance(res, dict) else ""
-        if not books_raw and warn:
-            logger.warn("FETCH", "discord.sync.empty", f"Discord 同步無資料：{warn}")
-            return jsonify({"ok": False, "error": warn}), 400
-
-        new_items = [BookItem.from_raw(b, default_store="博客來", physical_publishers=phys_pubs) for b in books_raw]
-        for item in new_items:
-            if not item.isbn:
-                try:
-                    enrich_single_book(
-                        item,
-                        scrapers,
-                        storage,
-                        use_cache=True,
-                        physical_publishers=phys_pubs,
-                        require_isbn=True,
-                        weights=cfg.get("enrich_weights"),
-                        config=cfg,
-                        preserve_primary_store=True,
-                    )
-                except Exception:
-                    pass
-
-        latest = storage.get_kv("latest_fetch") or {"fetched_at": "", "books": [], "reports": [], "raw_count": 0}
-        existing_items = [BookItem.from_raw(b, physical_publishers=phys_pubs) for b in latest.get("books", [])]
-        merged = deduplicate_books(
-            existing_items + new_items,
-            store_priority=cfg.get("store_priority"),
-            physical_publishers=phys_pubs,
-            dedup_priority=cfg.get("dedup_priority"),
-        )
-        try:
-            resolve_missing_covers(merged, scrapers, config=cfg)
-        except Exception:
-            pass
-
-        state = refresh_sheet_state_safe()
-        legacy_cache = storage.get_kv("legacy_data")
-        series_pub_map = build_series_publisher_map(state, legacy_cache, extra_books=merged)
-        apply_series_publisher_inference(merged, series_pub_map, physical_publishers=phys_pubs)
-        index = _build_index_for_cfg(cfg, state, legacy_cache)
-        annotated = annotate_new_books(merged, index)
-
-        latest["books"] = [b.to_dict() for b in annotated]
-        latest["deduped_count"] = len(annotated)
-        latest["fetched_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        storage.set_kv("latest_fetch", latest)
-        logger.success(
-            "FETCH",
-            "discord.sync.done",
-            f"Discord 博客來同步完成：讀取 {len(new_items)} 筆，合併去重後共 {len(annotated)} 筆（{time.monotonic() - t0:.1f}s）",
-            warn,
-        )
-
-        return jsonify({
-            "ok": True,
-            "synced_count": len(new_items),
-            "total_count": len(annotated),
-            "warning": warn,
-        })
-
     @app.route("/api/books/preflight", methods=["POST"])
     def api_preflight_books():
         """
@@ -4352,11 +4274,6 @@ def create_app() -> Flask:
         items = data.get("items") or []
         count = storage.dismiss_books(items)
         return jsonify({"ok": True, "dismissed": count})
-
-    @app.route("/api/books/clear_dismissed", methods=["POST"])
-    def api_clear_dismissed():
-        storage.clear_dismissed()
-        return jsonify({"ok": True})
 
     # ==================== 試算表整理、轉移、舊表匯入與追蹤系列 ====================
     @app.route("/api/sheet/cached_state", methods=["GET"])
@@ -4876,7 +4793,7 @@ def create_app() -> Flask:
                 cov_map[n_new_isbn] = resolved_img
             if new_book_key:
                 cov_map[new_book_key] = resolved_img
-            storage.set_kv("sheet_state", state_obj)
+            _save_sheet_state_with_meta(state_obj)
             if get_gas().is_configured():
                 sync_engine.enqueue_cover_urls(
                     [{
@@ -4920,7 +4837,7 @@ def create_app() -> Flask:
                 old_img = cov_map.get(record_id) or cov_map.get(n_orig_isbn) or cov_map.get(orig_book_key) or ""
                 if old_img and n_new_isbn:
                     cov_map[n_new_isbn] = old_img
-                    storage.set_kv("sheet_state", state_obj)
+                    _save_sheet_state_with_meta(state_obj)
                 return {"refreshed": True, "local_cover_url": migrated, "source": "migrated_custom"}
 
         # 3. ISBN 有更新且有新 ISBN：先嘗試商品連結（若有），否則直接以新 ISBN 精準查圖
@@ -6487,8 +6404,12 @@ def create_app() -> Flask:
                 }
                 for t in (index.get("tracked_list") or [])
             ]
-            storage.set_kv("sheet_state", state)
-            res = gas.sync_tracked_series(index["tracked_list"])
+            _save_sheet_state_with_meta(state)
+            sync_engine.enqueue_tracked_series(index["tracked_list"], reason="manual_rebuild", delay_sec=30.0)
+            ok_t, err_t = sync_engine.flush_channel_now("tracked_series", wait_timeout=30.0)
+            if not ok_t:
+                raise GasClientError(err_t or "同步追蹤系列失敗")
+            res = sync_engine.get_last_channel_result("tracked_series") or {"total_series": len(index["tracked_list"])}
             logger.success("BOOKS", "tracked.sync.done", f"已重新彙整並同步 {len(index['tracked_list'])} 個追蹤系列至試算表")
             return jsonify({"ok": True, "result": res, "tracked_list": index["tracked_list"]})
         except GasClientError as exc:
@@ -6531,8 +6452,12 @@ def create_app() -> Flask:
                 "sync_status": sync_engine.get_status(),
             })
         try:
-            res = get_gas().sync_tracked_series(series_list)
             _save_sheet_state_with_meta(state)
+            sync_engine.enqueue_tracked_series(series_list, reason="tracked_toggle_sync", delay_sec=30.0)
+            ok_t, err_t = sync_engine.flush_channel_now("tracked_series", wait_timeout=30.0)
+            if not ok_t:
+                raise GasClientError(err_t or "儲存追蹤系列開關失敗")
+            res = sync_engine.get_last_channel_result("tracked_series") or {"total_series": len(series_list)}
             logger.success("BOOKS", "tracked.update.done", f"已儲存 {len(series_list)} 筆追蹤系列開關變更至試算表")
             return jsonify({"ok": True, "result": res})
         except GasClientError as exc:
@@ -6578,10 +6503,13 @@ def create_app() -> Flask:
 
     @app.route("/api/config/cloud_backup", methods=["POST"])
     def api_config_cloud_backup():
-        """v3.0.0：將不含密鑰的個人規則快照安全備份至 Google 試算表隱藏分頁。"""
+        """v3.0.0 / v5.1.7：經由統一 CloudWriteGateway 將不含密鑰的個人規則快照備份至 Google 試算表隱藏分頁。"""
         try:
-            snap = export_portable_rules(load_config())
-            res = get_gas().save_settings_backup(snap)
+            sync_engine.enqueue_settings_backup(reason="manual_cloud_backup", delay_sec=30.0)
+            ok_sb, err_sb = sync_engine.flush_channel_now("settings_backup", wait_timeout=30.0)
+            if not ok_sb:
+                raise GasClientError(err_sb or "雲端備份規則失敗")
+            res = sync_engine.get_last_channel_result("settings_backup")
             logger.success("SYSTEM", "config.cloud_backup", f"已將個人規則備份至試算表隱藏分頁（{res.get('updated_at', '')}）")
             return jsonify({"ok": True, "result": res})
         except GasClientError as exc:
@@ -6984,7 +6912,7 @@ def create_app() -> Flask:
                             else:
                                 kept.append(x)
                         state[lf] = kept
-                storage.set_kv("sheet_state", state)
+                _save_sheet_state_with_meta(state)
                 _schedule_bg_sheet_refresh()
                 if scan_id:
                     barcode_scanner.patch_scan_result(
@@ -7132,7 +7060,7 @@ def create_app() -> Flask:
                     "簽名書": payload.get("signed_book", ""),
                     "完結": payload.get("completed_book", ""),
                 })
-                storage.set_kv("sheet_state", state)
+                _save_sheet_state_with_meta(state)
                 _schedule_bg_sheet_refresh()
                 logger.success("BARCODE", "barcode.commit_wishlist", f"核對後加入「{dest_label}」：《{item.title}》（ISBN {item.isbn}）")
                 return jsonify({"ok": True, "result": res, "book": payload, "destination": dest_label})
@@ -7898,7 +7826,11 @@ def create_app() -> Flask:
                     tracked_synced = True
                 else:
                     try:
-                        t_res = gas.sync_tracked_series(idx["tracked_list"])
+                        sync_engine.enqueue_tracked_series(idx["tracked_list"], reason="normalize_books_sync", delay_sec=30.0)
+                        ok_t, err_t = sync_engine.flush_channel_now("tracked_series", wait_timeout=30.0)
+                        if not ok_t:
+                            raise GasClientError(err_t or "同步追蹤系列失敗")
+                        t_res = sync_engine.get_last_channel_result("tracked_series")
                         if isinstance(t_res, dict) and t_res.get("revision"):
                             state["revision"] = t_res["revision"]
                             _save_sheet_state_with_meta(state)
@@ -8611,7 +8543,7 @@ def create_app() -> Flask:
             res = get_gas().set_sheet_protection(enabled)
             state = storage.get_kv("sheet_state") or {}
             state["protection_enabled"] = enabled
-            storage.set_kv("sheet_state", state)
+            _save_sheet_state_with_meta(state)
             logger.success("BOOKS", "sheet.protection", f"{'🔒 已啟用分頁保護鎖（待購放行 A 欄勾選）' if enabled else '🔓 已暫時解除分頁保護鎖'}")
             return jsonify({"ok": True, "result": res, "protection_enabled": enabled})
         except GasClientError as exc:
@@ -9008,7 +8940,7 @@ def create_app() -> Flask:
                 cov_map[isbn] = resolved_img_url
             if book_key:
                 cov_map[book_key] = resolved_img_url
-            storage.set_kv("sheet_state", state)
+            _save_sheet_state_with_meta(state)
             if get_gas().is_configured():
                 sync_engine.enqueue_cover_urls(
                     [{
@@ -9081,7 +9013,7 @@ def create_app() -> Flask:
                         if key_cand:
                             c_map[key_cand] = it["cover_url"]
                 st_cur["cover_urls"] = c_map
-                storage.set_kv("sheet_state", st_cur)
+                _save_sheet_state_with_meta(st_cur)
 
         if get_gas().is_configured():
             sl_all = [
@@ -9691,9 +9623,6 @@ def create_app() -> Flask:
         action = str(data.get("action") or "upsert").strip().lower()
         cfg = load_config()
         cur = list(cfg.get("doujin_circles") or [])
-
-        def _bg_sync_circles_sheet(circles_payload: List[Dict[str, Any]], snap_cfg: Dict[str, Any]) -> None:
-            _push_doujin_circles_to_sheet_now(reason="社團設定異動", also_backup_rules=True, log_success=False)
 
         if action == "delete":
             cid = str(data.get("id") or "").strip()
@@ -11851,9 +11780,17 @@ def create_app() -> Flask:
             saved = save_config({"doujin_circles": local_circles})
             push_res: Dict[str, Any] = {}
             if direction in ("push", "both"):
-                push_res = gas.sync_doujin_circles(saved.get("doujin_circles") or [])
+                ok_dc, err_dc = _push_doujin_circles_to_sheet_now(
+                    reason="手動同步同人社團",
+                    also_backup_rules=False,
+                    log_success=False,
+                )
+                if not ok_dc:
+                    raise GasClientError(err_dc or "同步同人社團失敗")
+                push_res = sync_engine.get_last_channel_result("doujin_circles")
+                sync_engine.enqueue_settings_backup(reason="同人社團同步備份規則", delay_sec=5.0)
                 try:
-                    gas.save_settings_backup(export_portable_rules(saved))
+                    sync_engine.flush_channel_now("settings_backup", wait_timeout=20.0)
                 except Exception:
                     pass
             logger.success("DOUJIN", "doujin.circles.sync_sheet", f"已同步「同人社團」試算表分頁（共 {len(saved.get('doujin_circles') or [])} 個社團）")
@@ -13591,7 +13528,7 @@ def create_app() -> Flask:
                 r["載體類型"] = "實體書"
                 local_updated += 1
         state["purchased"] = pur_rows
-        storage.set_kv("sheet_state", state)
+        _save_sheet_state_with_meta(state)
 
         updated_final = int(cloud_res.get("updated", local_updated)) if cloud_res else local_updated
         logger.success(

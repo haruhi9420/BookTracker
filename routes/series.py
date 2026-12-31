@@ -47,6 +47,15 @@ def _storage():
     return _ctx().get("storage")
 
 
+def _save_sheet_state(state: Dict[str, Any]) -> None:
+    """v5.1.7：統一透過 app.py 注入的 _save_sheet_state_with_meta 寫入 sheet_state，確保同步時間戳與版本序號一致。"""
+    fn = _ctx().get("save_sheet_state")
+    if callable(fn):
+        fn(state)
+        return
+    raise RuntimeError("BT_CTX['save_sheet_state'] 尚未注入，禁止繞道寫入 sheet_state")
+
+
 def _sync_engine():
     return _ctx().get("sync_engine")
 
@@ -411,7 +420,7 @@ def api_series_merge_dual():
     if 0 <= a_idx < len(absorb_list):
         absorb_list.pop(a_idx)
         state[a_lfield] = absorb_list
-    st.set_kv("sheet_state", state)
+    _save_sheet_state(state)
 
     # 5. 透過統一寫入閘道（CloudWriteGateway）排入雲端更新與精準單列刪除（使用 GAS 標準 op 欄位＋雲端回滾快照）
     _enqueue_cloud_ops([
@@ -524,7 +533,7 @@ def api_series_upsert_group():
         state = st.get_kv("sheet_state") or {}
         ops = _apply_work_group_to_books(state, member_names, group_name)
         if ops:
-            st.set_kv("sheet_state", state)
+            _save_sheet_state(state)
             updated_books = len(ops)
             _enqueue_cloud_ops(ops)
 
@@ -556,7 +565,7 @@ def api_series_delete_group(group_id: str):
         state = st.get_kv("sheet_state") or {}
         ops = _apply_work_group_to_books(state, released, "")
         if ops:
-            st.set_kv("sheet_state", state)
+            _save_sheet_state(state)
             updated_books = len(ops)
             _enqueue_cloud_ops(ops)
 
@@ -630,7 +639,7 @@ def api_series_decide():
                 state = st.get_kv("sheet_state") or {}
                 ops = _apply_work_group_to_books(state, [sa, sb], gname)
                 if ops:
-                    st.set_kv("sheet_state", state)
+                    _save_sheet_state(state)
                     _enqueue_cloud_ops(ops)
                     extra["updated_books"] = len(ops)
             extra["group"] = grp

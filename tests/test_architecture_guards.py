@@ -180,8 +180,8 @@ def test_guard_heavy_write_actions_and_gas_single_sheet_protection():
 
 
 def test_guard_all_component_versions_aligned():
-    assert app_mod.APP_VERSION == "5.1.6"
-    assert app_mod.REQUIRED_GAS_VERSION == "5.0.12"
+    assert app_mod.APP_VERSION == "5.1.7"
+    assert app_mod.REQUIRED_GAS_VERSION == "5.0.13"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     assert f"v{app_mod.APP_VERSION}" in html
@@ -607,17 +607,18 @@ def test_guard_app_py_no_unapproved_direct_gas_writes_or_bare_threads():
     assert len(re.findall(r"\.sync_hidden_table\s*\(", app_src)) == 0, (
         "app.py 禁止直呼 sync_hidden_table()，請一律使用 CloudWriteGateway hidden_table 通道"
     )
-    # v5.1.6 紅線 #1 零繞道：手動與自動補推封面網址皆 100% 經由 CloudWriteGateway P4 cover_urls 通道，禁止 app.py 直呼 update_cover_urls()！
+    # v5.1.7 紅線 #1 零繞道：app.py 嚴禁直呼任一閘道收口之 GAS 寫入方法，全面經由 CloudWriteGateway！
     assert len(re.findall(r"\.update_cover_urls\s*\(", app_src)) == 0, (
         "app.py 禁止直呼 update_cover_urls()，請一律使用 sync_engine.enqueue_cover_urls() + flush_channel_now('cover_urls')"
     )
-    # 僅允許手動雲端備份按鈕 (/api/settings/cloud_backup) 與手動同步同人社團 (/api/doujin/sync_circles_sheet) 共 2 處
-    assert len(re.findall(r"\.save_settings_backup\s*\(", app_src)) <= 2, (
-        "app.py 新增了未核准的直呼 save_settings_backup()，背景規則備份請一律使用 sync_engine.enqueue_settings_backup()"
+    assert len(re.findall(r"\.save_settings_backup\s*\(", app_src)) == 0, (
+        "app.py 禁止直呼 save_settings_backup()，請一律使用 sync_engine.enqueue_settings_backup() + flush_channel_now('settings_backup')"
     )
-    # 僅允許手動重建 (/api/sheet/tracked/rebuild) 與非 LF 舊版回退 (tracked/update, normalize_books) 共 3 處
-    assert len(re.findall(r"\.sync_tracked_series\s*\(", app_src)) <= 3, (
-        "app.py 新增了未核准的直呼 sync_tracked_series()，背景追蹤同步請一律使用 sync_engine.enqueue_tracked_series()"
+    assert len(re.findall(r"\.sync_doujin_circles\s*\(", app_src)) == 0, (
+        "app.py 禁止直呼 sync_doujin_circles()，請一律使用 CloudWriteGateway doujin_circles 通道"
+    )
+    assert len(re.findall(r"\.sync_tracked_series\s*\(", app_src)) == 0, (
+        "app.py 禁止直呼 sync_tracked_series()，請一律使用 sync_engine.enqueue_tracked_series() + flush_channel_now('tracked_series')"
     )
 
     # 3. 驗證 04_資料字典表.md 已登錄最新 CloudWriteGateway 通道名稱
@@ -723,16 +724,23 @@ def test_guard_all_8_hidden_tables_wired_in_gateway():
 
 def test_guard_logger_uses_canonical_12_modules_only():
     """
-    v5.0.14 守門 ③（紅線 #5）：強制 app.py、core/*.py、routes/*.py 呼叫 logger.(info|success|warn|error)
-    時一律使用標準 12 模組枚舉，嚴禁回流任何舊中文分類字串。
+    v5.0.14 / v5.1.7 守門 ③（紅線 #5）：強制 app.py、core/**/*.py、routes/**/*.py、scrapers/**/*.py
+    呼叫 logger / log / _logger() 的 (info|success|warn|warning|error) 時一律使用標準 12 模組枚舉，
+    嚴禁回流任何舊中文分類字串。
     """
     std12 = {
         "SYSTEM", "SYNC", "FETCH", "BOOKS", "SERIES", "DOUJIN",
         "COLLECTION", "MEDIA", "BARCODE", "EXTENSION", "MIGRATION", "RULES",
     }
-    pat = re.compile(r'logger\.(?:info|success|warn|error)\(\s*(["\'])([^"\']+)\1')
+    pat = re.compile(r'(?:logger|log|_logger\(\))\.(?:info|success|warn|warning|error)\(\s*(["\'])([^"\']+)\1')
     violations = []
-    for p in [ROOT / "app.py"] + sorted((ROOT / "core").rglob("*.py")) + sorted((ROOT / "routes").rglob("*.py")):
+    scan_files = (
+        [ROOT / "app.py"]
+        + sorted((ROOT / "core").rglob("*.py"))
+        + sorted((ROOT / "routes").rglob("*.py"))
+        + sorted((ROOT / "scrapers").rglob("*.py"))
+    )
+    for p in scan_files:
         txt = p.read_text(encoding="utf-8")
         for m in pat.finditer(txt):
             if m.group(2) not in std12:
@@ -1054,6 +1062,58 @@ def test_guard_cross_platform_calendar_safemode_and_note_tags():
         for idx, ln in enumerate(vsrc.splitlines(), 1):
             if "<img" in ln and "src=" in ln and "data-src" not in ln and "data-sig-src" not in ln and "data-cal-src" not in ln:
                 raise AssertionError(f"mobile_src/views/{view_name}:{idx} 禁止裸 <img src=...> 繞過 loadCoverIntoImg()：{ln.strip()}")
+
+
+def test_guard_five_channels_unified_and_zombie_cleaned():
+    """
+    v5.1.7 五大通道全面統一 ＋ 殭屍碼永久清零守門：
+    1. 通知通道：core/notifier.py 僅允許唯一一處 requests.post(（位於 send_discord_webhook），禁止自寫重複 Discord HTTP 發送；
+    2. 本機資料儲存通道：app.py 僅允許唯一一處 set_kv("sheet_state", ...)（位於 _save_sheet_state_with_meta），
+       routes/*.py 嚴禁直接 set_kv("sheet_state", ...)；
+    3. 規則通道：web/index.html 必須消費 BT_RULES_MANIFEST.book_flags 與 note_tags，禁止殘留舊硬編碼「当選者用」簽名正則與寫死 [完讀:...] 正則；
+    4. 已清除之殭屍檔案、孤兒路由與歷史 GAS/手機函式不得回流。
+    """
+    # 1. 通知通道唯一化
+    notifier_src = (ROOT / "core" / "notifier.py").read_text(encoding="utf-8")
+    post_calls = re.findall(r"requests\.post\s*\(", notifier_src)
+    assert len(post_calls) == 1, f"core/notifier.py 僅允許 1 處統一 requests.post(，實際：{len(post_calls)}"
+    assert "def send_discord_webhook(" in notifier_src
+
+    # 2. 本機 sheet_state 儲存唯一化
+    app_src = (ROOT / "app.py").read_text(encoding="utf-8")
+    ss_writes_app = re.findall(r'set_kv\(\s*["\']sheet_state["\']', app_src)
+    assert len(ss_writes_app) == 1, (
+        f"app.py 僅允許 _save_sheet_state_with_meta 內 1 處 set_kv('sheet_state')，實際：{len(ss_writes_app)}"
+    )
+    for fp in sorted((ROOT / "routes").glob("*.py")):
+        rsrc = fp.read_text(encoding="utf-8")
+        assert not re.search(r'set_kv\(\s*["\']sheet_state["\']', rsrc), (
+            f"routes/{fp.name} 禁止直接 set_kv('sheet_state')，請統一透過 BT_CTX['save_sheet_state']！"
+        )
+
+    # 3. 規則通道：web/index.html 消費 book_flags 與 note_tags
+    html_src = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    assert "_detectSignedTitleByManifestJs" in html_src, "web/index.html 缺少 _detectSignedTitleByManifestJs 統一簽名規則消費！"
+    assert "サイン|直筆|簽名|親簽|当選者用" not in html_src, "web/index.html 禁止殘留舊硬編碼簽名正則（含当選者用）！"
+    assert r"\[完讀:" not in html_src, "web/index.html 禁止硬編碼 [完讀:...] 正則，請一律消費 BT_RULES_MANIFEST.note_tags！"
+
+    # 4. 殭屍代碼不可回流
+    assert not (ROOT / "core" / "photo_recognizer.py").exists(), "core/photo_recognizer.py 已正式移除，禁止回流！"
+    sched_src = (ROOT / "core" / "scheduler.py").read_text(encoding="utf-8")
+    for dead_fn in ("register_windows_task", "remove_windows_task", "get_windows_task_status"):
+        assert dead_fn not in sched_src, f"core/scheduler.py 禁止回流已移除之方案 C 函式：{dead_fn}"
+    for dead_app in ("/api/discord/sync", "/api/books/clear_dismissed", "def _bg_sync_circles_sheet"):
+        assert dead_app not in app_src, f"app.py 禁止回流已清理之殭屍端點／函式：{dead_app}"
+    gs_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
+    for dead_gs in (
+        "function hasProcessedOpId_(",
+        "function mobileLookupBook(",
+        "function mobileMarkPurchased(",
+        "function mobileQuickAddPurchased(",
+        "function mobileGetFullBootstrap(",
+        "function mobileRevertPurchased(",
+    ):
+        assert dead_gs not in gs_src, f"gas/Code.gs 禁止回流已清理之殭屍函式：{dead_gs}"
 
 
 

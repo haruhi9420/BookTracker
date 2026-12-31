@@ -315,7 +315,7 @@ def test_v400_gas_and_web_static_integrity():
 
     # 1. GAS v4.0.0 關鍵版本與 24 欄／系統分頁／保護鎖／行事曆／行動 5 分頁檢查
     for marker in (
-        'const GAS_VERSION = "5.0.12"',
+        'const GAS_VERSION = "5.0.13"',
         "SHEET_SYNC_LOG",
         "SHEET_CLOUD_ROLLBACK",
         "SHEET_MOBILE_INDEX",
@@ -331,8 +331,8 @@ def test_v400_gas_and_web_static_integrity():
         "mtab-cal",
         "mtab-stats",
         "openSingleCalModal",
-        "exportMobileIcsScope",
-        "preloadMobileCovers",
+        "openMobileCalDaySheet",
+        "loadCoverIntoImg",
     ):
         assert marker in gas_src, f"GAS 缺少關鍵標記：{marker}"
 

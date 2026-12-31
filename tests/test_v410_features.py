@@ -232,7 +232,7 @@ def test_flask_v410_routes_cover_override_global_search_batch_cn_and_doujin(tmp_
     resp_ping = client.get("/api/doujin/ping", headers={"Origin": "https://www.melonbooks.co.jp"})
     assert resp_ping.status_code == 200
     assert resp_ping.headers.get("Access-Control-Allow-Origin") == "https://www.melonbooks.co.jp"
-    assert resp_ping.get_json()["app_version"] == "5.1.6"
+    assert resp_ping.get_json()["app_version"] == "5.1.7"
 
     r_dc = client.post("/api/doujin/circles", json={"circle_name": "微光社團", "authors": ["測試作者"], "melon_circle_id": "7777"}).get_json()
     assert r_dc["ok"] is True and r_dc["added"] == 1
@@ -281,7 +281,7 @@ def test_browser_extension_and_web_ui_v410_structure():
     assert "media-pill-ebook" in html and "media-pill-physical" in html
 
     gs = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "5.0.12";' in gs
+    assert 'const GAS_VERSION = "5.0.13";' in gs
     assert ".bk-cov.has-cover .bk-cov-fb{display:none}" in gs
     assert "setMobileShelfCat" in gs and "toggleMobileSafeMode" in gs and "bdg-eb" in gs and "bdg-ph" in gs
     assert "function mergeMediaTypeJs_(" in gs and "function resetPurchasedMediaType_(" in gs and "實體+電子" in gs
@@ -597,18 +597,11 @@ def test_v420_doujin_new_releases_baseline_auth_and_category_override(tmp_path, 
     assert rig["ok"] is True and rig["added_count"] == 1
 
 
-def test_v430_photo_recognizer_and_beta_photo_api(tmp_path, monkeypatch):
-    """v4.3.0 / v5.1.0：純解析規則與舊設定去識別化保護，以及瘦身後保留之 /api/beta/features 擴充介面。"""
+def test_v430_beta_photo_removed_and_beta_features_api(tmp_path, monkeypatch):
+    """v4.3.0 / v5.1.0 / v5.1.7：舊拍照辨識模組已全面退場清除，仍保留舊設定去識別化遮罩與 /api/beta/features 擴充介面。"""
     from core.config import get_sanitized_config
-    from core.photo_recognizer import clean_ocr_to_search_queries, extract_isbn_candidates, recognize_book_photo
 
-    # 1. 純規則解析測試
-    isbns = extract_isbn_candidates("條碼 ISBN 978-626-400-123-4 與活動碼 4711289634416")
-    assert "9786264001234" in isbns and "4711289634416" in isbns
-    qs = clean_ocr_to_search_queries("台灣角川\n測試異世界物語 05\nNT$ 260\n作者甲")
-    assert any("測試異世界物語" in q for q in qs)
-
-    # 2. 去識別化仍必須遮罩舊版 beta_photo.gemini_api_key 與 access_token
+    # 1. 去識別化仍必須遮罩舊版 beta_photo.gemini_api_key 與 access_token
     san = get_sanitized_config({
         "beta_photo": {
             "enabled": True,
@@ -620,7 +613,7 @@ def test_v430_photo_recognizer_and_beta_photo_api(tmp_path, monkeypatch):
     assert "SECRET_LAN_TOK_999" not in str(san)
     assert "AIzaSyDEMO_SECRET_KEY_12345" not in str(san)
 
-    # 3. v5.1.0：舊桌面拍照路由已移除（404），Beta 實驗室保留 /api/beta/features 擴充介面
+    # 2. v5.1.0 / v5.1.7：舊桌面拍照路由已移除（404），Beta 實驗室保留 /api/beta/features 擴充介面
     monkeypatch.setattr("core.paths.get_app_root", lambda: tmp_path)
     monkeypatch.setattr("core.paths.get_data_dir", lambda: tmp_path / "data")
     monkeypatch.setattr("core.paths.get_config_path", lambda: tmp_path / "config.json")
@@ -635,14 +628,6 @@ def test_v430_photo_recognizer_and_beta_photo_api(tmp_path, monkeypatch):
     assert r_bf["ok"] is True and isinstance(r_bf["beta_features"], dict)
     r_set = client.post("/api/beta/features", json={"beta_features": {"exp_demo": True}}).get_json()
     assert r_set["ok"] is True and r_set["beta_features"]["exp_demo"] is True
-
-    fake_img = tmp_path / "sample.png"
-    raw_png = _make_sample_png_bytes((40, 120, 220))
-    fake_img.write_bytes(raw_png)
-    with patch("core.photo_recognizer.run_windows_native_ocr", return_value={"ok": True, "text": "測試異世界物語 05\nISBN 9786264001234"}):
-        rec = recognize_book_photo(fake_img, raw_png, ocr_lang="zh-Hant", gemini_api_key="")
-        assert "Windows 原生 OCR" in (rec.get("engines_used") or [])
-        assert rec["isbn"] == "9786264001234"
 
 
 def test_v430_bookwalker_ebook_newbooks_ingest_and_cross_match(tmp_path, monkeypatch):
@@ -808,7 +793,7 @@ def test_v432_strict_gas_version_gate_blocks_writes_and_unlocks(tmp_path, monkey
     r_st = client.get("/api/sync/status").get_json()
     assert r_st["sync"]["gas_version_locked"] is True
     assert r_st["sync"]["sheet_version"] == "4.3.0"
-    assert r_st["sync"]["expected_gas_version"] == "5.0.12"
+    assert r_st["sync"]["expected_gas_version"] == "5.0.13"
 
     # 2. 所有寫入端點皆被 409 攔截，且本機快取資料完全沒被改動！
     for path, payload in (
@@ -822,7 +807,7 @@ def test_v432_strict_gas_version_gate_blocks_writes_and_unlocks(tmp_path, monkey
         assert resp.status_code == 409, f"{path} 應回傳 409 但得到 {resp.status_code}"
         j = resp.get_json()
         assert j["ok"] is False and j["gas_version_mismatch"] is True
-        assert j["cloud_gas_version"] == "4.3.0" and j["expected_gas_version"] == "5.0.12"
+        assert j["cloud_gas_version"] == "4.3.0" and j["expected_gas_version"] == "5.0.13"
 
     # 確認測試書未被任何寫入汙染
     assert (st.get_kv("sheet_state") or {})["purchased"][0]["載體類型"] == "電子書"
@@ -834,7 +819,7 @@ def test_v432_strict_gas_version_gate_blocks_writes_and_unlocks(tmp_path, monkey
     # 4. 使用者在 Apps Script 升級為 4.3.4 後點「重驗版本解鎖」-> 自動解鎖放行！
     class _FakeGas432:
         def is_configured(self): return True
-        def check_revision(self): return {"ok": True, "version": "5.0.12", "revision": 31}
+        def check_revision(self): return {"ok": True, "version": "5.0.13", "revision": 31}
         def reset_purchased_media(self, preserve_bookwalker=True): return {"updated": 1, "preserved": 0, "revision": 32}
 
     monkeypatch.setattr(app_module, "GasClient", lambda *a, **kw: _FakeGas432())

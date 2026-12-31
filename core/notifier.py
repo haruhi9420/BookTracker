@@ -76,13 +76,19 @@ def send_windows_toast(title: str, message: str) -> bool:
     return True
 
 
-def send_discord_webhook(webhook_url: str, title: str, description: str, color: int = 0xF59E0B) -> bool:
-    """透過使用者自訂的 Discord Webhook 推播重要新書或異常警示。"""
+def send_discord_webhook(
+    webhook_url: str,
+    title: str,
+    description: str,
+    color: int = 0xF59E0B,
+    username: str = "BookTracker 追書通知",
+) -> bool:
+    """透過使用者自訂的 Discord Webhook 推播重要新書、發售倒數或異常警示（唯一 Discord 傳送對口）。"""
     url = (webhook_url or "").strip()
     if not url or not url.startswith("http"):
         return False
     payload = {
-        "username": "BookTracker 追書通知",
+        "username": str(username or "BookTracker 追書通知")[:80],
         "embeds": [
             {
                 "title": str(title)[:250],
@@ -120,7 +126,7 @@ def dispatch_notification(
 
     if toast_sent or webhook_sent:
         log.info(
-            "通知",
+            "SYSTEM",
             "notify.sent",
             f"已發送主動通知：{title}",
             f"Windows 桌面通知={toast_sent}｜Discord Webhook={webhook_sent}\n{message[:400]}",
@@ -150,25 +156,17 @@ def dispatch_release_countdown_notification(
 
     wh_url = (ncfg.get("release_discord_webhook_url") or "").strip()
     if wh_url:
-        payload = {
-            "username": "BookTracker 發售倒數提醒",
-            "embeds": [
-                {
-                    "title": str(title)[:250],
-                    "description": str(message)[:3500],
-                    "color": int(color),
-                }
-            ],
-        }
-        try:
-            r = requests.post(wh_url, json=payload, timeout=10)
-            webhook_sent = 200 <= r.status_code < 300
-        except Exception:
-            webhook_sent = False
+        webhook_sent = send_discord_webhook(
+            wh_url,
+            title,
+            message,
+            color=color,
+            username="BookTracker 發售倒數提醒",
+        )
 
     if toast_sent or webhook_sent:
         log.info(
-            "發售倒數",
+            "FETCH",
             "notify.release_countdown",
             f"已發送發售日倒數通知：{title}",
             f"Windows 桌面通知={toast_sent}｜發售倒數專屬 Webhook={webhook_sent}\n{message[:400]}",

@@ -1,18 +1,17 @@
 /**
- * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v5.0.12）
+ * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v5.0.13）
  * ============================================================
- * v5.0.12 升級重點（雙端月曆完整一致化 ＋ 全站安全模糊遮罩 ＋ note_tags 唯一規則源）：
- * 1. 手機端月曆全面對齊電腦端：三種模式（未來發售／入手書封／完讀書封）點日期格即滑出當日完整書名清單 Bottom Sheet；入手／完讀月曆下方顯示當月完整書單明細與雙幣別花費小計。
- * 2. 手機端全站封面（書架、待購、月曆、收藏、查書）100% 統一走 loadCoverIntoImg() 快取代理並同步遵守安全模式（_mSafeMode）敏感書封模糊遮罩。
- * 3. `[完讀:YYYY-MM-DD]` 備註標籤解析統一消費雲端 rules_manifest.note_tags，消除多端重複正則。
- * 4. 完整保留 readExistingCoverUrlMap_() 擴欄防清空（cols < 23）、標準 29 欄主書單、11 套主題雙端同步與 8 張隱藏鎖定備份表。
+ * v5.0.13 升級重點（五大通道全面收斂 ＋ 清理殭屍代碼）：
+ * 1. 清理 6 個已無呼叫端之歷史相容 GAS 函式（hasProcessedOpId_、mobileLookupBook、mobileMarkPurchased、mobileQuickAddPurchased、mobileGetFullBootstrap、mobileRevertPurchased）。
+ * 2. 清理手機端 9 個未呼叫殭屍函式，精簡手機版載入體積並維持全部 5 大分頁與雙向同步功能 100% 不變。
+ * 3. 完整保留 readExistingCoverUrlMap_() 擴欄防清空（cols < 23）、標準 29 欄主書單、11 套主題雙端同步、雙端月曆一致化與 8 張隱藏鎖定備份表。
  *
  * 更新部署方式：
  * 1. 全選貼上覆蓋 Code.gs 並按 Ctrl+S 儲存。
  * 2. 右上角「部署」->「管理部署作業」-> 鉛筆編輯 -> 版本選「新版本」->「部署」（原 /exec 網址不變！）。
  */
 
-const GAS_VERSION = "5.0.12";
+const GAS_VERSION = "5.0.13";
 const API_TOKEN = "";
 // （選填）若需啟用 Google Custom Search API 作為最後一層搜尋備援，請填入 API Key 與搜尋引擎 ID（留空即不啟用）
 const GOOGLE_CSE_API_KEY = "";
@@ -3023,22 +3022,6 @@ function getProcessedOpIdSet_() {
 }
 
 
-function hasProcessedOpId_(opId) {
-  const cleanId = String(opId || "").trim();
-  if (!cleanId) return false;
-  try {
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
-    const sh = ss.getSheetByName(SHEET_SYNC_LOG);
-    if (!sh || sh.getLastRow() <= 1) return false;
-    const vals = sh.getRange(2, 4, sh.getLastRow() - 1, 1).getValues();
-    for (let i = vals.length - 1; i >= 0; i--) {
-      if (String(vals[i][0] || "").trim() === cleanId) return true;
-    }
-  } catch (_) {}
-  return false;
-}
-
-
 function getChangesSince_(sinceRev) {
   const revCutoff = parseInt(sinceRev || "0", 10) || 0;
   const curRev = getSheetRevision_();
@@ -4745,97 +4728,6 @@ function lookupOnlineBooksGas_(rawQuery, originalIsbn, compareAll, diagOut) {
 }
 
 
-function mobileLookupBook(rawQuery) {
-  const q = String(rawQuery || "").trim();
-  if (!q) return { ok: false, error: "請輸入條碼 ISBN 或書名關鍵字" };
-  const isbnQ = normalizeIsbnJs_(q);
-  const kwLower = q.toLowerCase();
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-
-  const matchesPurchased = [];
-  const matchesWishlist = [];
-
-  function scanSheet_(sheetName, isPur) {
-    const sh = ss.getSheetByName(sheetName);
-    if (!sh || sh.getLastRow() <= 1) return;
-    const rows = rowsToObjectsDynamic_(sh);
-    for (let i = 0; i < rows.length; i++) {
-      const r = rows[i];
-      const rIsbn = normalizeIsbnJs_(r["ISBN"]);
-      const rTitle = String(r["書名"] || "");
-      const hitByIsbn = (isbnQ && rIsbn && isbnQ === rIsbn);
-      const hitByTitle = (!isbnQ && fuzzyMatchScoreGas_(q, rTitle + " " + String(r["作者"] || "")) >= 55);
-      if (hitByIsbn || hitByTitle) {
-        const item = {
-          sheet: sheetName,
-          row: r._row,
-          title: rTitle,
-          volume: String(r["集數"] || ""),
-          edition: String(r["版本"] || "普通版"),
-          publisher: String(r["出版社"] || ""),
-          author: String(r["作者"] || ""),
-          sale_price: r["優惠價"] || r["定價"] || "",
-          isbn: rIsbn,
-          date: isPur ? String(r["購買日期"] || "") : String(r["出版日"] || ""),
-          match_type: hitByIsbn ? "ISBN 精準命中" : "書名命中"
-        };
-        if (isPur) matchesPurchased.push(item);
-        else matchesWishlist.push(item);
-      }
-    }
-  }
-
-  scanSheet_(SHEET_PURCHASED, true);
-  scanSheet_(SHEET_WISHLIST, false);
-  scanSheet_(SHEET_EBOOK_WISHLIST, false);
-
-  if (!isbnQ) {
-    const sBo = ss.getSheetByName(LEGACY_BOUGHT_SHEET);
-    if (sBo && sBo.getLastRow() > 1) {
-      const vals = sBo.getRange(2, 1, sBo.getLastRow() - 1, Math.min(3, sBo.getLastColumn())).getValues();
-      for (let i = 0; i < vals.length; i++) {
-        const t = String(vals[i][0] || "").trim();
-        if (t && t.toLowerCase().indexOf(kwLower) >= 0) {
-          matchesPurchased.push({
-            sheet: LEGACY_BOUGHT_SHEET,
-            row: i + 2,
-            title: t,
-            volume: "",
-            edition: "",
-            publisher: vals[i][1] ? normalizePublisherJs_(vals[i][1]) : "",
-            author: "",
-            sale_price: "",
-            isbn: "",
-            date: vals[i][2] ? normalizeDateJs_(vals[i][2]) : "舊表紀錄",
-            match_type: "舊已購買命中"
-          });
-        }
-      }
-    }
-  }
-
-  let status = "not_found";
-  if (matchesPurchased.length > 0) status = "purchased";
-  else if (matchesWishlist.length > 0) status = "wishlist";
-
-  let onlineCandidates = [];
-  if (status === "not_found") {
-    onlineCandidates = lookupOnlineBooksGas_(q, isbnQ, false);
-  }
-
-  return {
-    ok: true,
-    query: q,
-    isbn: isbnQ,
-    status: status,
-    purchased: matchesPurchased.slice(0, 15),
-    wishlist: matchesWishlist.slice(0, 15),
-    online_book: onlineCandidates.length ? onlineCandidates[0] : null,
-    online_candidates: onlineCandidates
-  };
-}
-
-
 function mobileSearchOnline(keyword, originalIsbn) {
   const kw = String(keyword || "").trim();
   if (!kw) return { ok: false, error: "請輸入書名或 ISBN 關鍵字" };
@@ -4847,47 +4739,6 @@ function mobileSearchOnline(keyword, originalIsbn) {
     online_book: cands.length ? cands[0] : null,
     diagnostics: diag
   };
-}
-
-
-function mobileMarkPurchased(sheetName, rowIndex) {
-  let docLock = null;
-  try {
-    docLock = LockService.getDocumentLock();
-    if (!docLock.tryLock(20000)) return { ok: false, error: "試算表正忙於寫入，請稍候 2 秒再試" };
-  } catch (_) { docLock = null; }
-  try {
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
-    if (sheetName !== SHEET_WISHLIST && sheetName !== SHEET_EBOOK_WISHLIST) {
-      return { ok: false, error: "僅支援從待購買清單轉移" };
-    }
-    const sheet = ss.getSheetByName(sheetName);
-    if (!sheet || rowIndex <= 1 || rowIndex > sheet.getLastRow()) {
-      return { ok: false, error: "找不到指定列，請重新查詢" };
-    }
-    migrateSheetSchemaIfNeeded_(sheet, WISHLIST_HEADERS, true);
-    const purchasedSheet = ensureSheet_(ss, SHEET_PURCHASED, PURCHASED_HEADERS, "#14532d");
-    migrateSheetSchemaIfNeeded_(purchasedSheet, PURCHASED_HEADERS, false);
-
-    const rowValues = sheet.getRange(rowIndex, 1, 1, WISHLIST_HEADERS.length).getValues()[0];
-    const title = String(rowValues[1] || "").trim();
-    if (!title) return { ok: false, error: "該列書名為空" };
-
-    rowValues[COL_MEDIA] = (sheetName === SHEET_EBOOK_WISHLIST) ? "電子書" : "實體書";
-    if (!String(rowValues[COL_REC_ID] || "").trim()) rowValues[COL_REC_ID] = generateRecordIdJs_();
-    appendCloudRollback_("mobile", "transfer", sheetName, rowValues[COL_REC_ID], title, rowArrayToObject_(WISHLIST_HEADERS, rowValues));
-
-    const today = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd");
-    const purchasedRow = [today].concat(rowValues.slice(1));
-    purchasedSheet.appendRow(purchasedRow);
-    sheet.deleteRow(rowIndex);
-    sortPurchasedSheet_();
-    const rev = bumpSheetRevision_();
-    appendSyncLog_("mobile", "", "transfer", SHEET_PURCHASED, rowValues[COL_REC_ID], title, { from_sheet: sheetName, media_type: rowValues[COL_MEDIA] }, rev);
-    return { ok: true, title: title, purchased_date: today, media_type: rowValues[COL_MEDIA], record_id: rowValues[COL_REC_ID], revision: rev };
-  } finally {
-    if (docLock) try { docLock.releaseLock(); } catch (_) {}
-  }
 }
 
 
@@ -4965,13 +4816,6 @@ function mobileQuickAddBook(bookObj, destMode) {
   } finally {
     if (docLock) try { docLock.releaseLock(); } catch (_) {}
   }
-}
-
-
-function mobileQuickAddPurchased(title, isbn, publisher, price) {
-  return mobileQuickAddBook({
-    title: title, isbn: isbn, publisher: publisher, list_price: price, sale_price: price
-  }, "purchased_physical");
 }
 
 
@@ -5204,11 +5048,6 @@ function mobileCheckAndSync(localRevision, forceFull) {
 }
 
 
-function mobileGetFullBootstrap(localRevision, forceFull) {
-  return mobileCheckAndSync(localRevision, forceFull);
-}
-
-
 /**
  * v4.12.2：手機端書架圖片快取代理（改用圖片檔頭魔術位元驗證相容金石堂 octet-stream、上限放寬至 1.5MB、補全各店標頭）
  */
@@ -5313,37 +5152,6 @@ function mobileMoveWishlist(fromSheet, toSheet, spec) {
     const rev = bumpSheetRevision_();
     appendSyncLog_("mobile", "", "move", res.destination, res.record_id || sp.record_id || "", res.title || sp.title || "", { from: fromSheet, to: toSheet }, rev);
     return { ok: true, moved: res.moved, destination: res.destination, revision: rev };
-  } finally {
-    if (docLock) try { docLock.releaseLock(); } catch (_) {}
-  }
-}
-
-
-/**
- * v4.0.0：手機端誤購退回待購清單
- */
-function mobileRevertPurchased(spec, targetSheet) {
-  let docLock = null;
-  try {
-    docLock = LockService.getDocumentLock();
-    if (!docLock.tryLock(20000)) return { ok: false, error: "試算表正忙於寫入，請稍候再試" };
-  } catch (_) { docLock = null; }
-  try {
-    const sp = spec || {};
-    const rules = getSavedPublisherRules_();
-    const res = revertPurchasedBooks_(
-      sp.book_key ? [sp.book_key] : [],
-      sp.title || "",
-      sp.isbn || "",
-      targetSheet || "auto",
-      rules.physical_publishers,
-      rules.ebook_publishers,
-      rules.default_target_sheet
-    );
-    if (!res || !res.reverted) return { ok: false, error: "找不到可退回的已購書" };
-    const rev = bumpSheetRevision_();
-    appendSyncLog_("mobile", "", "revert", res.destination, sp.record_id || "", sp.title || "", { target: targetSheet || "auto" }, rev);
-    return { ok: true, reverted: res.reverted, destination: res.destination, revision: rev };
   } finally {
     if (docLock) try { docLock.releaseLock(); } catch (_) {}
   }
@@ -5541,7 +5349,7 @@ function buildMobileScannerHtml_() {
     "  <title>📚 BookTracker 追書小幫手</title>\n",
     "  <script>(function(){try{const s=localStorage.getItem('bt_mobile_style')||'eslite';document.documentElement.setAttribute('data-style',s);if(localStorage.getItem('bt_mobile_theme')==='light')document.documentElement.setAttribute('data-theme','light');}catch(_){}})();</script>\n",
     "  <script src=\"https://cdn.jsdelivr.net/npm/zxing-wasm@2.2.4/dist/iife/reader/index.js\"></script>\n",
-    "  <style>/* BookTracker Mobile App v5.0.12 — 11 套旗艦視覺風格 × 深淺雙色高對比 × HCI 單手元件系統 */\n",
+    "  <style>/* BookTracker Mobile App v5.0.13 — 11 套旗艦視覺風格 × 深淺雙色高對比 × HCI 單手元件系統 */\n",
     "html[data-style='eslite']{--m-bg:#11100f;--m-card:#1a1816;--m-inset:#151311;--m-bd:rgba(217,164,65,.22);--m-bd2:rgba(217,164,65,.4);--m-txt:#f5f2eb;--m-txt2:#d6cfc3;--m-muted:#a39b8f;--m-link:#e8c06a;--m-pri:#d9a441;--m-pfg:#1a1408;--m-psoft:rgba(217,164,65,.18);--m-bnav:rgba(17,16,15,.92)}\n",
     "html[data-style='eslite'][data-theme='light']{--m-bg:#f6f3ec;--m-card:#ffffff;--m-inset:#efeae0;--m-bd:#e5ddd0;--m-bd2:#d5c9b6;--m-txt:#1c1917;--m-txt2:#44403c;--m-muted:#6e655a;--m-link:#9a5b13;--m-pri:#935f1a;--m-pfg:#ffffff;--m-psoft:rgba(147,95,26,.13);--m-bnav:rgba(255,255,255,.95)}\n",
     "html[data-style='linear']{--m-bg:#0a0b0e;--m-card:#111319;--m-inset:#0e1015;--m-bd:#222633;--m-bd2:#30374b;--m-txt:#f1f3f9;--m-txt2:#c3cadb;--m-muted:#7d859c;--m-link:#9da8ff;--m-pri:#5e6ad2;--m-pfg:#ffffff;--m-psoft:rgba(94,106,210,.2);--m-bnav:rgba(10,11,14,.92)}\n",
@@ -5752,7 +5560,7 @@ function buildMobileScannerHtml_() {
     "    <div class=\"m-brand\">\n",
     "      <span id=\"m-sync-dot\" class=\"m-sync-dot\" title=\"同步狀態\"></span>\n",
     "      <span class=\"m-brand-t\">📚 BookTracker</span>\n",
-    "      <span id=\"m-ver-tag\" style=\"font-size:.66rem;color:var(--m-muted);font-weight:700;\">v5.0.12</span>\n",
+    "      <span id=\"m-ver-tag\" style=\"font-size:.66rem;color:var(--m-muted);font-weight:700;\">v5.0.13</span>\n",
     "    </div>\n",
     "    <div class=\"m-top-acts\">\n",
     "      <button type=\"button\" id=\"m-priv-pill\" class=\"m-icon-btn\" onclick=\"toggleMobilePrivacy()\" title=\"切換公開展示／PIN 解鎖私密簽名\">🛡️ 公開</button>\n",
@@ -5900,7 +5708,7 @@ function buildMobileScannerHtml_() {
     "  <div id=\"m-toast\" class=\"m-toast\"></div>\n",
     "\n",
     "  <script>\n",
-    "// BookTracker Mobile App v5.0.12 — 核心狀態、11 套主題雙端同步、離線快取、IndexedDB 縮圖 LRU、私密 PIN 記憶體層與共用元件\n",
+    "// BookTracker Mobile App v5.0.13 — 核心狀態、11 套主題雙端同步、離線快取、IndexedDB 縮圖 LRU、私密 PIN 記憶體層與共用元件\n",
     "\n",
     "const OFFLINE_KEY = \"bt_mobile_snap_v5\";\n",
     "const SHELF_MODE_KEY = \"bt_mobile_shelf_mode_v1\";\n",
@@ -6261,26 +6069,6 @@ function buildMobileScannerHtml_() {
     "  return (cleaned ? cleaned + \" \" : \"\") + \"[分類:\" + label + \"]\";\n",
     "}\n",
     "\n",
-    "function formatMobileDoujinTitle(b) {\n",
-    "  return formatMobileDisplayTitle(b);\n",
-    "}\n",
-    "\n",
-    "function _parseMobCabinetTier(loc) {\n",
-    "  const s = String(loc || \"\").trim();\n",
-    "  const m = s.match(/^([^-－_/／\\s]+)[-\\s_]*(\\d+)?/);\n",
-    "  return { cabinet: m ? m[1] : (s || \"未設定書櫃\"), tier: m && m[2] ? parseInt(m[2], 10) : 0 };\n",
-    "}\n",
-    "\n",
-    "function preloadMobileCovers() {\n",
-    "  const list = (_purData || []).filter(function (b) { return b && b.cover_url; }).slice(0, 40);\n",
-    "  list.forEach(function (b) { idbGetCover(b.cover_url); });\n",
-    "  showToast(\"🖼️ 已預載常用封面快取\");\n",
-    "}\n",
-    "\n",
-    "function toggleMobileTheme() {\n",
-    "  return toggleMobileDarkLight();\n",
-    "}\n",
-    "\n",
     "function classifyMobileCat(x, t) {\n",
     "  const noteCat = parseMobileNoteCat(x && x.note);\n",
     "  if (noteCat) return noteCat;\n",
@@ -6390,10 +6178,6 @@ function buildMobileScannerHtml_() {
     "  });\n",
     "}\n",
     "\n",
-    "function _compressDataUrlToThumb(dataUrl, maxW) {\n",
-    "  return compressDataUrlCanvas(dataUrl, maxW || 260);\n",
-    "}\n",
-    "\n",
     "function _proxyFetchAndCache(imgEl, url, ck) {\n",
     "  if (_inflightCov[ck]) return;\n",
     "  _inflightCov[ck] = true;\n",
@@ -6488,15 +6272,6 @@ function buildMobileScannerHtml_() {
     "  applySnapToMem(snap);\n",
     "  try { localStorage.setItem(OFFLINE_KEY, JSON.stringify(snap)); } catch (_) {}\n",
     "  updateOfflineBar();\n",
-    "}\n",
-    "\n",
-    "function persistMemSnap(newRev) {\n",
-    "  if (!_offlineSnap) return;\n",
-    "  _offlineSnap.purchased = _purData;\n",
-    "  _offlineSnap.physical = _wlData.physical;\n",
-    "  _offlineSnap.ebook = _wlData.ebook;\n",
-    "  if (newRev) _offlineSnap.revision = newRev;\n",
-    "  saveOfflineSnap(_offlineSnap);\n",
     "}\n",
     "\n",
     "function updateOfflineBar(customMsg) {\n",
@@ -6770,7 +6545,7 @@ function buildMobileScannerHtml_() {
     "}\n",
     "\n",
     "// =========================================================================\n",
-    "// BookTracker Mobile v5.0.12 — views/scan.js\n",
+    "// BookTracker Mobile v5.0.13 — views/scan.js\n",
     "// 條碼掃描（ZXing WASM + BarcodeDetector）、台灣 IP 雙源直查 + GAS 查書、\n",
     "// 候選比對與一鍵入庫表單\n",
     "// =========================================================================\n",
@@ -6876,10 +6651,6 @@ function buildMobileScannerHtml_() {
     "  scanArr(_wlData.physical, \"physical\", \"實體待購\");\n",
     "  scanArr(_wlData.ebook, \"ebook\", \"電子待購\");\n",
     "  return hits;\n",
-    "}\n",
-    "\n",
-    "function doSmartSearch() {\n",
-    "  return doSearch();\n",
     "}\n",
     "\n",
     "function doSearch() {\n",
@@ -7199,15 +6970,6 @@ function buildMobileScannerHtml_() {
     "  showToast(\"已互換作者與繪師欄位\");\n",
     "}\n",
     "\n",
-    "function reSearchByKeyword() {\n",
-    "  const t = document.getElementById(\"add-title\");\n",
-    "  const kw = String(t ? t.value : _lastSearchQuery).trim();\n",
-    "  if (!kw) return;\n",
-    "  const inp = document.getElementById(\"q\");\n",
-    "  if (inp) inp.value = kw;\n",
-    "  doOnlineLookup(kw);\n",
-    "}\n",
-    "\n",
     "function quickCommit(target) {\n",
     "  const title = String((document.getElementById(\"add-title\") || {}).value || \"\").trim();\n",
     "  if (!title) return showToast(\"書名為必填欄位\", true);\n",
@@ -7291,7 +7053,7 @@ function buildMobileScannerHtml_() {
     "}\n",
     "\n",
     "// =========================================================================\n",
-    "// BookTracker Mobile v5.0.12 — views/bookshelf.js\n",
+    "// BookTracker Mobile v5.0.13 — views/bookshelf.js\n",
     "// 行動書架（套書／單冊／書櫃 3 視圖、安全模式模糊、封面快取列、\n",
     "// 系列集數 Bottom Sheet、自訂系列封面、單筆編輯與刪除）\n",
     "// =========================================================================\n",
@@ -7774,7 +7536,7 @@ function buildMobileScannerHtml_() {
     "}\n",
     "\n",
     "// =========================================================================\n",
-    "// BookTracker Mobile v5.0.12 — views/wishlist.js\n",
+    "// BookTracker Mobile v5.0.13 — views/wishlist.js\n",
     "// 待購清單（實體／電子切換、已發售／未發售篩選、雙幣別購物籃批次結帳）\n",
     "// =========================================================================\n",
     "\n",
@@ -7969,7 +7731,7 @@ function buildMobileScannerHtml_() {
     "}\n",
     "\n",
     "// =========================================================================\n",
-    "// BookTracker Mobile v5.0.12 — views/collection.js\n",
+    "// BookTracker Mobile v5.0.13 — views/collection.js\n",
     "// 全新「✨ 收藏」分頁：\n",
     "//   1. 👤 創作人關聯（商業書／同人誌／社團／公開與解鎖後私密簽名聚合）\n",
     "//   2. ✍️ 簽名收藏（2B 精緻文字＋徽章畫廊 + 2A 單創作者自選實拍圖本機快取）\n",
@@ -8430,7 +8192,7 @@ function buildMobileScannerHtml_() {
     "}\n",
     "\n",
     "// =========================================================================\n",
-    "// BookTracker Mobile v5.0.12 — views/more.js\n",
+    "// BookTracker Mobile v5.0.13 — views/more.js\n",
     "// 「📊 更多」分頁：發售月曆／斷集偵測 + 消費統計／追蹤系列 + App 啟動初始化\n",
     "// =========================================================================\n",
     "\n",
@@ -8454,15 +8216,6 @@ function buildMobileScannerHtml_() {
     "  const url = base ? (base + \"?action=ics&title=\" + encodeURIComponent(b.title || \"\") + \"&date=\" + encodeURIComponent(b.publish_date || \"\")) : \"\";\n",
     "  openSheet(\"📅 加入行事曆\", \"<div class='meta' style='margin-bottom:10px;'>\" + esc(b.title || \"\") + \"（\" + esc(b.publish_date || \"\") + \"）</div>\" +\n",
     "    (url ? \"<a class='btn btn-pri' style='width:100%;text-decoration:none;display:block;text-align:center;' href='\" + escAttr(url) + \"' target='_blank'>📥 下載 .ics 行事曆檔</a>\" : \"<div class='meta'>請先同步雲端網址</div>\"));\n",
-    "}\n",
-    "\n",
-    "function exportMobileIcsScope(scope) {\n",
-    "  const base = (_offlineSnap && _offlineSnap.webapp_url) || \"\";\n",
-    "  if (!base) return showToast(\"尚未取得雲端 Web App 網址\", true);\n",
-    "  const items = (_wlData.physical || []).concat(_wlData.ebook || []).filter(function (b) {\n",
-    "    return b && b.publish_date && (scope !== \"mrel-special\" || /限定|特裝|首刷/.test(String(b.edition || b.title || \"\")));\n",
-    "  }).slice(0, 30);\n",
-    "  window.open(base + \"?action=ics_batch&items=\" + encodeURIComponent(JSON.stringify(items)), \"_blank\");\n",
     "}\n",
     "\n",
     "function setMobileCalMode(m) {\n",

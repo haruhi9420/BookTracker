@@ -1,4 +1,4 @@
-// BookTracker Mobile App v5.0.12 — 核心狀態、11 套主題雙端同步、離線快取、IndexedDB 縮圖 LRU、私密 PIN 記憶體層與共用元件
+// BookTracker Mobile App v5.0.13 — 核心狀態、11 套主題雙端同步、離線快取、IndexedDB 縮圖 LRU、私密 PIN 記憶體層與共用元件
 
 const OFFLINE_KEY = "bt_mobile_snap_v5";
 const SHELF_MODE_KEY = "bt_mobile_shelf_mode_v1";
@@ -359,26 +359,6 @@ function applyMobileNoteCat(note, cat) {
   return (cleaned ? cleaned + " " : "") + "[分類:" + label + "]";
 }
 
-function formatMobileDoujinTitle(b) {
-  return formatMobileDisplayTitle(b);
-}
-
-function _parseMobCabinetTier(loc) {
-  const s = String(loc || "").trim();
-  const m = s.match(/^([^-－_/／\s]+)[-\s_]*(\d+)?/);
-  return { cabinet: m ? m[1] : (s || "未設定書櫃"), tier: m && m[2] ? parseInt(m[2], 10) : 0 };
-}
-
-function preloadMobileCovers() {
-  const list = (_purData || []).filter(function (b) { return b && b.cover_url; }).slice(0, 40);
-  list.forEach(function (b) { idbGetCover(b.cover_url); });
-  showToast("🖼️ 已預載常用封面快取");
-}
-
-function toggleMobileTheme() {
-  return toggleMobileDarkLight();
-}
-
 function classifyMobileCat(x, t) {
   const noteCat = parseMobileNoteCat(x && x.note);
   if (noteCat) return noteCat;
@@ -488,10 +468,6 @@ function compressDataUrlCanvas(dataUrl, maxW) {
   });
 }
 
-function _compressDataUrlToThumb(dataUrl, maxW) {
-  return compressDataUrlCanvas(dataUrl, maxW || 260);
-}
-
 function _proxyFetchAndCache(imgEl, url, ck) {
   if (_inflightCov[ck]) return;
   _inflightCov[ck] = true;
@@ -586,15 +562,6 @@ function saveOfflineSnap(snap) {
   applySnapToMem(snap);
   try { localStorage.setItem(OFFLINE_KEY, JSON.stringify(snap)); } catch (_) {}
   updateOfflineBar();
-}
-
-function persistMemSnap(newRev) {
-  if (!_offlineSnap) return;
-  _offlineSnap.purchased = _purData;
-  _offlineSnap.physical = _wlData.physical;
-  _offlineSnap.ebook = _wlData.ebook;
-  if (newRev) _offlineSnap.revision = newRev;
-  saveOfflineSnap(_offlineSnap);
 }
 
 function updateOfflineBar(customMsg) {

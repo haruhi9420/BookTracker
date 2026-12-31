@@ -256,7 +256,11 @@ class LocalFirstSyncEngine:
         self._consecutive_failures: int = 0
         self._breaker_open: bool = False
         self._last_cover_urls_updated: int = 0
+        self._last_channel_results: Dict[str, Any] = {}
         self._queue_repo = SyncQueueRepository(storage.db_path)
+
+    def get_last_channel_result(self, channel: str) -> Dict[str, Any]:
+        return dict(self._last_channel_results.get(str(channel or "").strip().lower()) or {})
 
     def get_outbox(self) -> List[Dict[str, Any]]:
         return list(self.storage.get_kv("sync_outbox") or [])
@@ -359,6 +363,29 @@ class LocalFirstSyncEngine:
             immediate=immediate,
             source=source,
             reason=reason or tname,
+            trace_id=trace_id,
+        )
+
+    def enqueue_doujin_circles(
+        self,
+        *,
+        reason: str = "doujin_circles",
+        priority: int = 3,
+        delay_sec: float = 20.0,
+        immediate: bool = False,
+        source: str = "desktop",
+        trace_id: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """v5.1.7：統一將同人社團設定快照納入 CloudWriteGateway 佇列（自動摺疊為最新快照）。"""
+        return self.enqueue_snapshot(
+            channel="doujin_circles",
+            payload={},
+            priority=priority,
+            coalesce_key="doujin_circles_latest",
+            delay_sec=delay_sec,
+            immediate=immediate,
+            source=source,
+            reason=reason,
             trace_id=trace_id,
         )
 
@@ -1084,7 +1111,8 @@ class LocalFirstSyncEngine:
                 if ch == "doujin_circles":
                     cfg_latest = self.cfg_loader() or {}
                     circles = list(cfg_latest.get("doujin_circles") or [])
-                    gas.sync_doujin_circles(circles)
+                    r_dc = gas.sync_doujin_circles(circles)
+                    self._last_channel_results["doujin_circles"] = dict(r_dc) if isinstance(r_dc, dict) else {}
                     ok_ids.append(oid)
                     if self.logger:
                         self.logger.info(
@@ -1094,11 +1122,13 @@ class LocalFirstSyncEngine:
                         )
                 elif ch == "settings_backup":
                     cfg_latest = self.cfg_loader() or {}
-                    gas.save_settings_backup(export_portable_rules(cfg_latest))
+                    r_sb = gas.save_settings_backup(export_portable_rules(cfg_latest))
+                    self._last_channel_results["settings_backup"] = dict(r_sb) if isinstance(r_sb, dict) else {}
                     ok_ids.append(oid)
                 elif ch == "tracked_series":
                     series_list = payload.get("series_list") or []
                     t_res = gas.sync_tracked_series(series_list)
+                    self._last_channel_results["tracked_series"] = dict(t_res) if isinstance(t_res, dict) else {}
                     if isinstance(t_res, dict) and t_res.get("revision"):
                         st_cur = self.storage.get_kv("sheet_state")
                         if isinstance(st_cur, dict):

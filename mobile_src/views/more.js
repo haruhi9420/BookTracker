@@ -1,5 +1,5 @@
 // =========================================================================
-// BookTracker Mobile v5.0.12 — views/more.js
+// BookTracker Mobile v5.0.13 — views/more.js
 // 「📊 更多」分頁：發售月曆／斷集偵測 + 消費統計／追蹤系列 + App 啟動初始化
 // =========================================================================
 
@@ -23,15 +23,6 @@ function openSingleCalModal(b) {
   const url = base ? (base + "?action=ics&title=" + encodeURIComponent(b.title || "") + "&date=" + encodeURIComponent(b.publish_date || "")) : "";
   openSheet("📅 加入行事曆", "<div class='meta' style='margin-bottom:10px;'>" + esc(b.title || "") + "（" + esc(b.publish_date || "") + "）</div>" +
     (url ? "<a class='btn btn-pri' style='width:100%;text-decoration:none;display:block;text-align:center;' href='" + escAttr(url) + "' target='_blank'>📥 下載 .ics 行事曆檔</a>" : "<div class='meta'>請先同步雲端網址</div>"));
-}
-
-function exportMobileIcsScope(scope) {
-  const base = (_offlineSnap && _offlineSnap.webapp_url) || "";
-  if (!base) return showToast("尚未取得雲端 Web App 網址", true);
-  const items = (_wlData.physical || []).concat(_wlData.ebook || []).filter(function (b) {
-    return b && b.publish_date && (scope !== "mrel-special" || /限定|特裝|首刷/.test(String(b.edition || b.title || "")));
-  }).slice(0, 30);
-  window.open(base + "?action=ics_batch&items=" + encodeURIComponent(JSON.stringify(items)), "_blank");
 }
 
 function setMobileCalMode(m) {

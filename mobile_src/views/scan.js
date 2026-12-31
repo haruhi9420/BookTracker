@@ -1,5 +1,5 @@
 // =========================================================================
-// BookTracker Mobile v5.0.12 — views/scan.js
+// BookTracker Mobile v5.0.13 — views/scan.js
 // 條碼掃描（ZXing WASM + BarcodeDetector）、台灣 IP 雙源直查 + GAS 查書、
 // 候選比對與一鍵入庫表單
 // =========================================================================
@@ -105,10 +105,6 @@ function localLookup(q) {
   scanArr(_wlData.physical, "physical", "實體待購");
   scanArr(_wlData.ebook, "ebook", "電子待購");
   return hits;
-}
-
-function doSmartSearch() {
-  return doSearch();
 }
 
 function doSearch() {
@@ -426,15 +422,6 @@ function swapMobFields() {
   a.value = b.value;
   b.value = tmp;
   showToast("已互換作者與繪師欄位");
-}
-
-function reSearchByKeyword() {
-  const t = document.getElementById("add-title");
-  const kw = String(t ? t.value : _lastSearchQuery).trim();
-  if (!kw) return;
-  const inp = document.getElementById("q");
-  if (inp) inp.value = kw;
-  doOnlineLookup(kw);
 }
 
 function quickCommit(target) {

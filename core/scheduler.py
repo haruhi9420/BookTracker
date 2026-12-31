@@ -1,11 +1,9 @@
-"""自動刷新引擎：支援方案 A（啟動自動刷新）、方案 B（程式內建定時器）與方案 C（一鍵註冊 Windows 工作排程器）。"""
+"""自動刷新引擎：支援方案 A（啟動自動刷新）與方案 B（程式內建定時器）。"""
 
 from __future__ import annotations
 
 import os
 import re
-import subprocess
-import sys
 import threading
 import time
 from datetime import datetime, timedelta
@@ -14,14 +12,10 @@ from typing import Any, Callable, Dict, Optional
 
 from core.config import load_config
 from core.logger import ActionLogger, get_action_logger
-from core.paths import get_app_root, get_data_dir
+from core.paths import get_data_dir
 from core.storage import LocalStorage
 
 _TIME_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
-_TASK_NAME_SAFE_RE = re.compile(r'^[^\\/:*?"<>|]{1,64}$')
-_WIN_TASK_CACHE: Dict[str, tuple[float, Dict[str, Any]]] = {}
-_WIN_TASK_CACHE_LOCK = threading.Lock()
-_WIN_TASK_CACHE_TTL = 60.0
 
 
 def _parse_hhmm(raw: str, default: str = "20:00") -> str:
@@ -40,191 +34,6 @@ def _parse_dt(ts_str: str) -> Optional[datetime]:
         except Exception:
             continue
     return None
-
-
-def _decode_win_output(raw: bytes) -> str:
-    if not raw:
-        return ""
-    for enc in ("cp950", "mbcs", "utf-8"):
-        try:
-            return raw.decode(enc)
-        except Exception:
-            continue
-    return raw.decode("utf-8", errors="replace")
-
-
-def _build_windows_task_command() -> str:
-    if getattr(sys, "frozen", False):
-        exe_path = Path(sys.executable).resolve()
-        return f'"{exe_path}" --fetch-only'
-    app_py = get_app_root() / "app.py"
-    return f'"{Path(sys.executable).resolve()}" "{app_py}" --fetch-only'
-
-
-def _sanitize_task_name(name: str) -> str:
-    cleaned = str(name or "").strip() or "BookTracker每日抓書"
-    if not _TASK_NAME_SAFE_RE.match(cleaned):
-        return "BookTracker每日抓書"
-    return cleaned
-
-
-def get_windows_task_status(task_name: str = "BookTracker每日抓書", force_refresh: bool = False) -> Dict[str, Any]:
-    """查詢 Windows 工作排程器是否已註冊指定排程任務（方案 C，內建 60 秒快取避免輪詢頻繁啟子行程）。"""
-    safe_name = _sanitize_task_name(task_name)
-    now_mono = time.monotonic()
-    if not force_refresh:
-        with _WIN_TASK_CACHE_LOCK:
-            cached = _WIN_TASK_CACHE.get(safe_name)
-            if cached and (now_mono - cached[0]) < _WIN_TASK_CACHE_TTL:
-                return dict(cached[1])
-
-    if os.name != "nt":
-        return {
-            "supported": False,
-            "installed": False,
-            "task_name": safe_name,
-            "error": "目前作業系統非 Windows，不支援 Windows 工作排程器",
-        }
-    try:
-        res = subprocess.run(
-            ["schtasks", "/Query", "/TN", safe_name, "/FO", "LIST", "/V"],
-            capture_output=True,
-            timeout=10,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        stdout = _decode_win_output(res.stdout)
-        stderr = _decode_win_output(res.stderr)
-        if res.returncode != 0:
-            out_obj = {
-                "supported": True,
-                "installed": False,
-                "task_name": safe_name,
-                "next_run": "",
-                "status": "未註冊",
-                "command": _build_windows_task_command(),
-                "detail": (stderr or stdout).strip()[:300],
-            }
-            with _WIN_TASK_CACHE_LOCK:
-                _WIN_TASK_CACHE[safe_name] = (time.monotonic(), dict(out_obj))
-            return out_obj
-
-        next_run = ""
-        status_str = "已啟用"
-        task_to_run = ""
-        start_time = ""
-        for line in stdout.splitlines():
-            if ":" not in line:
-                continue
-            k, v = line.split(":", 1)
-            k = k.strip()
-            v = v.strip()
-            if k in ("下次執行時間", "Next Run Time") and not next_run:
-                next_run = v
-            elif k in ("狀態", "Status") and v:
-                status_str = v
-            elif k in ("要執行的工作", "Task To Run") and not task_to_run:
-                task_to_run = v
-            elif k in ("開始時間", "Start Time") and not start_time:
-                start_time = v
-
-        out_obj = {
-            "supported": True,
-            "installed": True,
-            "task_name": safe_name,
-            "next_run": next_run,
-            "start_time": start_time,
-            "status": status_str,
-            "command": task_to_run or _build_windows_task_command(),
-        }
-        with _WIN_TASK_CACHE_LOCK:
-            _WIN_TASK_CACHE[safe_name] = (time.monotonic(), dict(out_obj))
-        return out_obj
-    except Exception as exc:
-        return {
-            "supported": True,
-            "installed": False,
-            "task_name": safe_name,
-            "error": str(exc),
-        }
-
-
-def register_windows_task(
-    task_name: str = "BookTracker每日抓書",
-    daily_time: str = "20:00",
-    logger: Optional[ActionLogger] = None,
-) -> Dict[str, Any]:
-    """一鍵註冊／更新 Windows 工作排程器每日自動抓書任務（方案 C）。"""
-    log = logger or get_action_logger()
-    safe_name = _sanitize_task_name(task_name)
-    hhmm = _parse_hhmm(daily_time, "20:00")
-    if os.name != "nt":
-        return {"ok": False, "error": "非 Windows 環境不支援註冊 Windows 排程"}
-
-    tr_cmd = _build_windows_task_command()
-    log.info("排程", "win_task.register.start", f"開始註冊 Windows 每日排程：{safe_name}（每日 {hhmm}）", f"指令：{tr_cmd}")
-    try:
-        res = subprocess.run(
-            ["schtasks", "/Create", "/F", "/SC", "DAILY", "/TN", safe_name, "/ST", hhmm, "/TR", tr_cmd],
-            capture_output=True,
-            timeout=15,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        stdout = _decode_win_output(res.stdout).strip()
-        stderr = _decode_win_output(res.stderr).strip()
-        if res.returncode != 0:
-            msg = stderr or stdout or f"schtasks 回傳錯誤碼 {res.returncode}"
-            log.error("排程", "win_task.register.fail", f"註冊 Windows 排程失敗：{safe_name}", msg)
-            return {"ok": False, "error": msg}
-
-        st = get_windows_task_status(safe_name, force_refresh=True)
-        log.success(
-            "排程",
-            "win_task.register.done",
-            f"已成功註冊 Windows 每日排程「{safe_name}」（每日 {hhmm}）",
-            f"下次執行：{st.get('next_run', '')}\n指令：{tr_cmd}",
-        )
-        return {"ok": True, "status": st, "message": stdout}
-    except Exception as exc:
-        log.error("排程", "win_task.register.error", f"註冊 Windows 排程發生例外：{exc}")
-        return {"ok": False, "error": str(exc)}
-
-
-def remove_windows_task(
-    task_name: str = "BookTracker每日抓書",
-    logger: Optional[ActionLogger] = None,
-) -> Dict[str, Any]:
-    """一鍵移除 Windows 工作排程器任務（方案 C）。"""
-    log = logger or get_action_logger()
-    safe_name = _sanitize_task_name(task_name)
-    if os.name != "nt":
-        return {"ok": False, "error": "非 Windows 環境不支援"}
-
-    log.info("排程", "win_task.remove.start", f"正在移除 Windows 排程：{safe_name}")
-    try:
-        res = subprocess.run(
-            ["schtasks", "/Delete", "/F", "/TN", safe_name],
-            capture_output=True,
-            timeout=15,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        stdout = _decode_win_output(res.stdout).strip()
-        stderr = _decode_win_output(res.stderr).strip()
-        if res.returncode != 0:
-            # 若原本就不存在也視為已移除
-            low = (stderr + " " + stdout).lower()
-            if "cannot find" in low or "找不到" in low or "does not exist" in low:
-                log.info("排程", "win_task.remove.absent", f"Windows 排程「{safe_name}」原本就不存在")
-                return {"ok": True, "status": get_windows_task_status(safe_name, force_refresh=True), "message": "排程原本未建立"}
-            msg = stderr or stdout or f"schtasks 回傳錯誤碼 {res.returncode}"
-            log.error("排程", "win_task.remove.fail", f"移除 Windows 排程失敗：{safe_name}", msg)
-            return {"ok": False, "error": msg}
-
-        st = get_windows_task_status(safe_name, force_refresh=True)
-        log.success("排程", "win_task.remove.done", f"已移除 Windows 排程「{safe_name}」")
-        return {"ok": True, "status": st, "message": stdout}
-    except Exception as exc:
-        log.error("排程", "win_task.remove.error", f"移除 Windows 排程發生例外：{exc}")
-        return {"ok": False, "error": str(exc)}
 
 
 def should_trigger_startup_refresh(
