@@ -1,5 +1,5 @@
 /**
- * BookTracker v5.1.2 — 精品個人圖書館前端體驗模組（web/js/v510_ux_studio.js）
+ * BookTracker v5.1.3 — 精品個人圖書館前端體驗模組（web/js/v510_ux_studio.js）
  * =========================================================================
  * 職責：
  *   1. 6 主頁 ＋ 右上角 4 快捷圖示統一導覽路由（向下相容既有一切內部跳轉）
@@ -607,7 +607,7 @@
 
     ctx.fillStyle = "#a39b8f";
     ctx.font = "600 18px 'Microsoft JhengHei', sans-serif";
-    ctx.fillText(`BookTracker v5.1.2 · ${d.pubMode ? "公開展示安全版" : "個人典藏版"} · 共收錄 ${drawn} 張封面`, 64, H - 56);
+    ctx.fillText(`BookTracker v5.1.3 · ${d.pubMode ? "公開展示安全版" : "個人典藏版"} · 共收錄 ${drawn} 張封面`, 64, H - 56);
 
     const a = document.createElement("a");
     a.href = cv.toDataURL("image/png");

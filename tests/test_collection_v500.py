@@ -243,7 +243,7 @@ def test_signatures_privacy_media_move_convert_and_cloud_split(tmp_path, monkeyp
 
 def test_gas_v500_unhides_public_signatures_and_keeps_private_hidden():
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "5.0.10";' in gas_src
+    assert 'const GAS_VERSION = "5.0.11";' in gas_src
     # 簽名收藏與創作人主檔皆已正式公開顯示，不得在 HIDDEN_SYSTEM_SHEETS_ 裡；_簽名收藏_私密 與 _人物外部ID 維持隱藏鎖定
     m_hidden = gas_src.split("const HIDDEN_SYSTEM_SHEETS_ = {", 1)[1].split("};", 1)[0]
     assert '"_簽名收藏_私密"' in m_hidden

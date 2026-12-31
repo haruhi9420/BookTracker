@@ -161,9 +161,9 @@ from core.tray import start_system_tray
 from routes import register_blueprints
 from routes.lookup import get_books_ext_search_relay
 
-APP_VERSION = "5.1.2"
-# 嚴格所需最新雲端 GAS 版號（v5.0.10：29 欄含 AC 閱讀心得、11 套主題電腦⇄手機同步、手機 HCI 雙底部抽屜與同人社團 3 段）
-REQUIRED_GAS_VERSION = "5.0.10"
+APP_VERSION = "5.1.3"
+# 嚴格所需最新雲端 GAS 版號（v5.0.11：手機封面擴欄永久防清空、單冊迷你書封、簽名館原書封面預覽連動與自動補推自癒）
+REQUIRED_GAS_VERSION = "5.0.11"
 
 
 def _parse_semver_tuple(ver_str: str) -> tuple:
@@ -243,8 +243,185 @@ def create_app() -> Flask:
         except Exception as exc:
             logger.warn("COLLECTION", "collection.auto_sync.warn", f"創作人與簽名寫入閘道排程失敗（{reason}）：{exc}")
 
+    def _sync_signatures_after_book_updates(changes: List[Dict[str, Any]], *, reason: str = "book_edit") -> Dict[str, Any]:
+        """v5.1.3：當書籍取消「簽名書」標記或修正書名時，自動同步以 linked_record_id 關聯之簽名收藏並經 CloudWriteGateway 寫回雲端。"""
+        if not changes:
+            return {"removed": 0, "renamed": 0, "preserved_with_media": 0}
+        try:
+            from core.db.repositories.collection_repo import CollectionRepository as _CRepoSync
+            res = _CRepoSync().sync_linked_signatures_for_book_changes(changes)
+            if res.get("removed") or res.get("renamed"):
+                parts = []
+                if res.get("removed"):
+                    parts.append(f"自動移除未補照關聯簽名 {res['removed']} 筆")
+                if res.get("renamed"):
+                    parts.append(f"同步更新簽名書名 {res['renamed']} 筆")
+                if res.get("preserved_with_media"):
+                    parts.append(f"保留已上傳實拍圖簽名 {res['preserved_with_media']} 筆")
+                logger.info("COLLECTION", "collection.signature.book_sync", f"簽名收藏館連動更新（{reason}）：{'、'.join(parts)}")
+                _schedule_collection_cloud_sync("signature_book_sync", delay_sec=5.0)
+            return res
+        except Exception as exc:
+            logger.warn("COLLECTION", "collection.signature.book_sync_warn", f"簽名收藏館連動更新失敗（{reason}）：{exc}")
+            return {"removed": 0, "renamed": 0, "preserved_with_media": 0}
+
+    _mobile_cover_heal_done = [False]
+
+    def _collect_local_cover_urls_for_cloud(state_obj: Dict[str, Any], *, force_all: bool = False) -> List[Dict[str, Any]]:
+        """v5.1.3：統一彙整本機既有封面來源（cover_source_urls、enrich_cache、doujin_works_cache、latest_fetch、BW／博客來連結公式）供推送雲端手機精簡索引。"""
+        state = state_obj if isinstance(state_obj, dict) else {}
+        src_map = dict(storage.get_kv("cover_source_urls") or {})
+        existing_cloud = dict(state.get("cover_urls") or {})
+        works_cache = storage.get_kv("doujin_works_cache") or {}
+        latest_fetch = storage.get_kv("latest_fetch") or {}
+
+        by_bk_img: Dict[str, str] = {}
+        by_isbn_img: Dict[str, str] = {}
+        by_title_img: Dict[str, str] = {}
+        by_pid_img: Dict[str, str] = {}
+
+        try:
+            with storage._conn() as con:
+                for bk_row, meta_j in con.execute("SELECT book_key, metadata_json FROM enrich_cache WHERE found=1").fetchall():
+                    try:
+                        m = json.loads(meta_j or "{}")
+                        im = sanitize_melonbooks_cover_url(str(m.get("image_url") or "").strip())
+                        if im and im.startswith("http") and not is_placeholder_cover(im):
+                            if bk_row:
+                                by_bk_img[str(bk_row)] = im
+                            mi = normalize_isbn(str(m.get("isbn") or ""))
+                            if mi:
+                                by_isbn_img[mi] = im
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+        for w in (works_cache.values() if isinstance(works_cache, dict) else []):
+            if not isinstance(w, dict):
+                continue
+            im = sanitize_melonbooks_cover_url(str(w.get("cover_url") or "").strip())
+            if not im or not im.startswith("http") or is_placeholder_cover(im):
+                continue
+            pid = str(w.get("product_id") or "").strip()
+            st_w = str(w.get("store") or "").strip().lower()
+            if pid and st_w:
+                by_pid_img[f"{st_w}::{pid}"] = im
+            tk = normalize_doujin_key(w.get("title") or "")
+            if tk:
+                by_title_img[tk] = im
+
+        for nb in (latest_fetch.get("books") or []):
+            if not isinstance(nb, dict):
+                continue
+            im = sanitize_melonbooks_cover_url(str(nb.get("image_url") or "").strip())
+            if not im or not im.startswith("http") or is_placeholder_cover(im):
+                continue
+            ni = normalize_isbn(str(nb.get("isbn") or ""))
+            if ni and ni not in by_isbn_img:
+                by_isbn_img[ni] = im
+            nbk = str(nb.get("book_key") or "").strip()
+            if nbk and nbk not in by_bk_img:
+                by_bk_img[nbk] = im
+            ntk = normalize_doujin_key(nb.get("title") or "")
+            if ntk and ntk not in by_title_img:
+                by_title_img[ntk] = im
+
+        to_push: List[Dict[str, Any]] = []
+        for sec in ("purchased", "wishlist", "ebook_wishlist"):
+            for r in (state.get(sec) or []):
+                rid = str(r.get("系統ID") or "").strip()
+                bk = str(r.get("辨識鍵") or "").strip()
+                title = str(r.get("書名") or "").strip()
+                isbn_v = normalize_isbn(str(r.get("ISBN") or ""))
+                if not title:
+                    continue
+                if not force_all and any(existing_cloud.get(k) for k in (rid, isbn_v, bk, title) if k):
+                    continue
+                ckey = cover_key_for_book(isbn=isbn_v, book_key=bk, title=title, record_id=rid)
+                url = str(r.get("連結") or "").strip()
+                img = (
+                    src_map.get(rid)
+                    or src_map.get(ckey)
+                    or by_isbn_img.get(isbn_v)
+                    or by_bk_img.get(bk)
+                    or by_title_img.get(normalize_doujin_key(title))
+                    or ""
+                )
+                if not img and url:
+                    st_u, pid_u = extract_product_id_from_url(url)
+                    if st_u and pid_u:
+                        img = by_pid_img.get(f"{st_u}::{pid_u}", "")
+                if not img and url:
+                    m_bw = re.search(r"bookwalker\.com\.tw/product/(\d+)", url, re.I)
+                    if m_bw:
+                        pid_bw = m_bw.group(1)
+                        img = f"https://taiwan-image.bookwalker.com.tw/product/{pid_bw}/{pid_bw}_1.jpg"
+                    else:
+                        m_bks = re.search(r"books\.com\.tw/products/(\d{10})", url, re.I)
+                        if m_bks:
+                            p10 = m_bks.group(1)
+                            img = f"https://www.books.com.tw/img/{p10[:3]}/{p10[3:6]}/{p10[6:8]}/{p10}.jpg"
+                if img:
+                    to_push.append({
+                        "cover_key": ckey,
+                        "record_id": rid,
+                        "book_key": bk,
+                        "isbn": isbn_v,
+                        "title": title,
+                        "cover_url": img,
+                    })
+        return to_push
+
+    def _auto_heal_mobile_cover_urls_if_needed(state_obj: Dict[str, Any], *, reason: str = "sync") -> int:
+        """
+        v5.1.3（規則 #1/#11 自癒防護）：若偵測到雲端 `_BookTracker手機精簡索引` 封面網址幾乎為空（例如舊版 GAS 擴欄重置後）
+        但本機已持有封面來源且雲端 GAS 已升至最新相容版，自動透過 CloudWriteGateway P4 cover_urls 通道背景補推回雲端。
+        """
+        if _mobile_cover_heal_done[0]:
+            return 0
+        try:
+            gas = get_gas()
+            if not gas.is_configured():
+                return 0
+            known_ver = str((state_obj or {}).get("version") or "").strip() or _get_known_cloud_gas_version(live_probe=False)
+            if not is_gas_version_exact_match(known_ver, REQUIRED_GAS_VERSION):
+                return 0
+            cloud_covs = (state_obj or {}).get("cover_urls") if isinstance((state_obj or {}).get("cover_urls"), dict) else {}
+            if len(cloud_covs) >= 20:
+                _mobile_cover_heal_done[0] = True
+                return 0
+            to_push = _collect_local_cover_urls_for_cloud(state_obj, force_all=False)
+            if len(to_push) < 10:
+                return 0
+            _mobile_cover_heal_done[0] = True
+            for i in range(0, len(to_push), 300):
+                sl = [
+                    {
+                        "record_id": it.get("record_id", ""),
+                        "isbn": it.get("isbn", ""),
+                        "book_key": it.get("book_key", ""),
+                        "title": it.get("title", ""),
+                        "cover_url": it.get("cover_url", ""),
+                    }
+                    for it in to_push[i:i + 300]
+                ]
+                sync_engine.enqueue_cover_urls(sl, reason=f"auto_heal_mobile_covers_{reason}")
+            logger.info(
+                "MEDIA",
+                "covers.auto_heal.queued",
+                f"🩺 偵測到雲端手機索引封面偏少（{len(cloud_covs)} 筆），已自動透過寫入閘道排隊補推本機 {len(to_push)} 張封面網址至手機端",
+            )
+            return len(to_push)
+        except Exception as exc:
+            logger.warn("MEDIA", "covers.auto_heal.warn", f"自動補推手機封面檢查略過：{exc}")
+            return 0
+
     def run_startup_schema_cloud_sync(force: bool = False) -> Dict[str, Any]:
         """規則 #11：凡經核准擴充資料表／新雲端分頁，第一次重啟程式後自動寫入雲端備份，免手動點按。"""
+        st_heal = storage.get_kv("sheet_state") or {}
+        if st_heal:
+            _auto_heal_mobile_cover_urls_if_needed(st_heal, reason="startup")
         synced_v = int(storage.get_kv("collection_cloud_synced_schema_v") or 0)
         hidden_v = int(storage.get_kv("hidden_tables_synced_v") or 0)
         target_hidden_v = 2  # v5.0.14：納入 decisions / series_relations / source_links / category_overrides ＋ rules_manifest
@@ -1789,7 +1966,9 @@ def create_app() -> Flask:
             # 二次確認：若拉取期間使用者剛好又刷入新書，絕不覆蓋本機快取！
             if sync_engine.has_pending():
                 return storage.get_kv("sheet_state", {}) or {}
-            return _save_sheet_state_with_meta(state)
+            saved_st = _save_sheet_state_with_meta(state)
+            _auto_heal_mobile_cover_urls_if_needed(saved_st, reason="refresh")
+            return saved_st
         except Exception as exc:
             logger.warn("BOOKS", "sheet.state.fallback", f"即時讀取 Google 試算表失敗，暫改用本機快取：{exc}")
             return storage.get_kv("sheet_state", {}) or {}
@@ -4915,6 +5094,17 @@ def create_app() -> Flask:
                 except Exception as wg_exc:
                     logger.warn("SERIES", "sheet.update_book.work_group_sync_warn", f"單筆編輯同步作品群組關聯失敗：{wg_exc}")
 
+            # v5.1.3：單筆編輯若異動「簽名書」標記或書名，自動連動簽名收藏館（取消簽名書且未補照則移除、改書名同步更新）
+            if record_id and ("signed_book" in updates or "title" in updates):
+                _sync_signatures_after_book_updates(
+                    [{
+                        "record_id": record_id,
+                        "new_title": new_title_val if "title" in updates else None,
+                        "signed_book": updates.get("signed_book") if "signed_book" in updates else None,
+                    }],
+                    reason="update_book",
+                )
+
             # v5.0.10（紅線 #4）：改動 ISBN 或商品連結時：
             # - 若僅改 ISBN 且本機已有手動鎖定封面，純本機檔案複製 < 1ms 立即完成不脫鉤；
             # - 凡需連網抓圖者一律交由 JobManager 背景執行，絕不阻塞儲存按鈕！
@@ -4997,6 +5187,15 @@ def create_app() -> Flask:
             if isinstance(res, dict) and res.get("revision"):
                 state["revision"] = res["revision"]
             _save_sheet_state_with_meta(state)
+            if record_id and ("signed_book" in updates or "title" in updates):
+                _sync_signatures_after_book_updates(
+                    [{
+                        "record_id": record_id,
+                        "new_title": new_title_val if "title" in updates else None,
+                        "signed_book": updates.get("signed_book") if "signed_book" in updates else None,
+                    }],
+                    reason="update_book",
+                )
             if orig_row_snap:
                 rev_fields = {k: orig_row_snap.get(cname, "") for k, cname in col_map.items() if k in updates}
                 if rev_fields:
@@ -5510,6 +5709,17 @@ def create_app() -> Flask:
 
         if _can_use_local_first(state, explicit=bool(data.get("local_first"))):
             _save_sheet_state_with_meta(state)
+            batch_sig_changes = [
+                {
+                    "record_id": gi["record_id"],
+                    "new_title": gi["updates"].get("title") if "title" in gi["updates"] else None,
+                    "signed_book": gi["updates"].get("signed_book") if "signed_book" in gi["updates"] else None,
+                }
+                for gi in gas_items
+                if gi.get("record_id") and ("signed_book" in gi.get("updates", {}) or "title" in gi.get("updates", {}))
+            ]
+            if batch_sig_changes:
+                _sync_signatures_after_book_updates(batch_sig_changes, reason="batch_update")
             if revert_updates:
                 sample_names = "、".join(x["orig_title"] for x in revert_updates[:3] if x.get("orig_title"))
                 _push_undo_snapshot(
@@ -5540,6 +5750,17 @@ def create_app() -> Flask:
             if isinstance(res, dict) and res.get("revision"):
                 state["revision"] = res["revision"]
             _save_sheet_state_with_meta(state)
+            batch_sig_changes_cloud = [
+                {
+                    "record_id": gi["record_id"],
+                    "new_title": gi["updates"].get("title") if "title" in gi["updates"] else None,
+                    "signed_book": gi["updates"].get("signed_book") if "signed_book" in gi["updates"] else None,
+                }
+                for gi in gas_items
+                if gi.get("record_id") and ("signed_book" in gi.get("updates", {}) or "title" in gi.get("updates", {}))
+            ]
+            if batch_sig_changes_cloud:
+                _sync_signatures_after_book_updates(batch_sig_changes_cloud, reason="batch_update")
             if revert_updates:
                 sample_names = "、".join(x["orig_title"] for x in revert_updates[:3] if x.get("orig_title"))
                 _push_undo_snapshot(
@@ -7492,6 +7713,7 @@ def create_app() -> Flask:
                         rows = state.get(field_map[st_k]) or []
                         state[field_map[st_k]] = [r for idx_r, r in enumerate(rows) if idx_r not in dset]
 
+            norm_sig_changes: List[Dict[str, Any]] = []
             if local_patches:
                 touched_ids: Dict[str, set] = {"purchased": set(), "physical": set(), "ebook": set()}
                 for pspec in local_patches:
@@ -7515,9 +7737,15 @@ def create_app() -> Flask:
                             fk = str(fspec["key"])
                             if fk in upd:
                                 rows[hit_i][str(fspec["sheet_col"])] = upd[fk]
+                        rid_norm = str(rows[hit_i].get("系統ID") or "").strip()
+                        if rid_norm:
+                            norm_sig_changes.append({
+                                "record_id": rid_norm,
+                                "new_title": upd.get("title"),
+                                "signed_book": upd.get("signed_book") if "signed_book" in upd else None,
+                            })
                         # v4.15.0：自動寫入決策紀錄（record_id + title_hash），避免已整理過書籍下次重複浮出
                         try:
-                            rid_norm = str(rows[hit_i].get("系統ID") or "").strip()
                             if rid_norm:
                                 from core.db.repositories.decisions_repo import DecisionsRepository
                                 DecisionsRepository().mark_book_normalized(
@@ -7528,6 +7756,8 @@ def create_app() -> Flask:
                                 )
                         except Exception:
                             pass
+            if norm_sig_changes:
+                _sync_signatures_after_book_updates(norm_sig_changes, reason="normalize_books")
 
             latest_rev = upd_res.get("revision") or del_res.get("revision")
             if latest_rev:
@@ -8848,118 +9078,15 @@ def create_app() -> Flask:
     @app.route("/api/covers/push_to_cloud", methods=["POST"])
     def api_covers_push_to_cloud():
         """
-        v4.4.4：一鍵彙整本機既有封面來源（cover_source_urls、enrich_cache、doujin_works_cache、latest_fetch、BW／博客來連結公式），
-        批次推送至雲端 `_BookTracker手機精簡索引` 供手機端首次讀取即自動快取顯示（不更動主表 24 欄）。
+        v4.4.4 / v5.1.3：一鍵彙整本機既有封面來源（cover_source_urls、enrich_cache、doujin_works_cache、latest_fetch、BW／博客來連結公式），
+        批次推送至雲端 `_BookTracker手機精簡索引` 供手機端首次讀取即自動快取顯示（不更動主表 29 欄）。
         """
         g = get_gas()
         if not g.is_configured():
             return jsonify({"ok": False, "error": "尚未設定 Google Apps Script 網址"}), 400
         state = storage.get_kv("sheet_state") or {}
-        src_map = dict(storage.get_kv("cover_source_urls") or {})
-        existing_cloud = dict(state.get("cover_urls") or {})
-        works_cache = storage.get_kv("doujin_works_cache") or {}
-        latest_fetch = storage.get_kv("latest_fetch") or {}
-
-        # 從 enrich_cache / doujin_works_cache / latest_fetch 建索引
-        by_bk_img: Dict[str, str] = {}
-        by_isbn_img: Dict[str, str] = {}
-        by_title_img: Dict[str, str] = {}
-        by_pid_img: Dict[str, str] = {}
-
-        try:
-            with storage._conn() as con:
-                for bk_row, meta_j in con.execute("SELECT book_key, metadata_json FROM enrich_cache WHERE found=1").fetchall():
-                    try:
-                        m = json.loads(meta_j or "{}")
-                        im = sanitize_melonbooks_cover_url(str(m.get("image_url") or "").strip())
-                        if im and im.startswith("http") and not is_placeholder_cover(im):
-                            if bk_row:
-                                by_bk_img[str(bk_row)] = im
-                            mi = normalize_isbn(str(m.get("isbn") or ""))
-                            if mi:
-                                by_isbn_img[mi] = im
-                    except Exception:
-                        pass
-        except Exception:
-            pass
-
-        for w in (works_cache.values() if isinstance(works_cache, dict) else []):
-            if not isinstance(w, dict):
-                continue
-            im = sanitize_melonbooks_cover_url(str(w.get("cover_url") or "").strip())
-            if not im or not im.startswith("http") or is_placeholder_cover(im):
-                continue
-            pid = str(w.get("product_id") or "").strip()
-            st_w = str(w.get("store") or "").strip().lower()
-            if pid and st_w:
-                by_pid_img[f"{st_w}::{pid}"] = im
-            tk = normalize_doujin_key(w.get("title") or "")
-            if tk:
-                by_title_img[tk] = im
-
-        for nb in (latest_fetch.get("books") or []):
-            if not isinstance(nb, dict):
-                continue
-            im = sanitize_melonbooks_cover_url(str(nb.get("image_url") or "").strip())
-            if not im or not im.startswith("http") or is_placeholder_cover(im):
-                continue
-            ni = normalize_isbn(str(nb.get("isbn") or ""))
-            if ni and ni not in by_isbn_img:
-                by_isbn_img[ni] = im
-            nbk = str(nb.get("book_key") or "").strip()
-            if nbk and nbk not in by_bk_img:
-                by_bk_img[nbk] = im
-            ntk = normalize_doujin_key(nb.get("title") or "")
-            if ntk and ntk not in by_title_img:
-                by_title_img[ntk] = im
-
-        to_push: List[Dict[str, Any]] = []
         force_all = bool((request.get_json(silent=True) or {}).get("force_all", False))
-        for sec in ("purchased", "wishlist", "ebook_wishlist"):
-            for r in (state.get(sec) or []):
-                rid = str(r.get("系統ID") or "").strip()
-                bk = str(r.get("辨識鍵") or "").strip()
-                title = str(r.get("書名") or "").strip()
-                isbn_v = normalize_isbn(str(r.get("ISBN") or ""))
-                if not title:
-                    continue
-                if not force_all and any(existing_cloud.get(k) for k in (rid, isbn_v, bk, title) if k):
-                    continue
-                ckey = cover_key_for_book(isbn=isbn_v, book_key=bk, title=title, record_id=rid)
-                url = str(r.get("連結") or "").strip()
-                img = (
-                    src_map.get(rid)
-                    or src_map.get(ckey)
-                    or by_isbn_img.get(isbn_v)
-                    or by_bk_img.get(bk)
-                    or by_title_img.get(normalize_doujin_key(title))
-                    or ""
-                )
-                if not img and url:
-                    st_u, pid_u = extract_product_id_from_url(url)
-                    if st_u and pid_u:
-                        img = by_pid_img.get(f"{st_u}::{pid_u}", "")
-                if not img and url:
-                    # 決定性官方封面網址公式（BOOK☆WALKER 台灣 & 博客來）
-                    m_bw = re.search(r"bookwalker\.com\.tw/product/(\d+)", url, re.I)
-                    if m_bw:
-                        pid_bw = m_bw.group(1)
-                        img = f"https://taiwan-image.bookwalker.com.tw/product/{pid_bw}/{pid_bw}_1.jpg"
-                    else:
-                        m_bks = re.search(r"books\.com\.tw/products/(\d{10})", url, re.I)
-                        if m_bks:
-                            p10 = m_bks.group(1)
-                            img = f"https://www.books.com.tw/img/{p10[:3]}/{p10[3:6]}/{p10[6:8]}/{p10}.jpg"
-                if img:
-                    to_push.append({
-                        "cover_key": ckey,
-                        "record_id": rid,
-                        "book_key": bk,
-                        "isbn": isbn_v,
-                        "title": title,
-                        "cover_url": img,
-                    })
-
+        to_push = _collect_local_cover_urls_for_cloud(state, force_all=force_all)
         updated = _record_and_push_cover_urls(to_push, async_push=False)
         return jsonify({
             "ok": True,
@@ -13250,6 +13377,17 @@ def create_app() -> Flask:
 
         if _can_use_local_first(state, explicit=bool(data.get("local_first"))):
             _save_sheet_state_with_meta(state)
+            batch_sig_changes = [
+                {
+                    "record_id": gi["record_id"],
+                    "new_title": gi["updates"].get("title") if "title" in gi["updates"] else None,
+                    "signed_book": gi["updates"].get("signed_book") if "signed_book" in gi["updates"] else None,
+                }
+                for gi in gas_items
+                if gi.get("record_id") and ("signed_book" in gi.get("updates", {}) or "title" in gi.get("updates", {}))
+            ]
+            if batch_sig_changes:
+                _sync_signatures_after_book_updates(batch_sig_changes, reason="affix_commit_strip")
             tracked_cnt = _sync_tracked_after_strip(state)
             if revert_updates:
                 sample = "、".join(x["updates"]["title"] for x in revert_updates[:3])

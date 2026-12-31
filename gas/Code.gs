@@ -1,18 +1,18 @@
 /**
- * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v5.0.10）
+ * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v5.0.11）
  * ============================================================
- * v5.0.10 升級重點（29 欄閱讀心得 ＋ 11 套主題雙端同步 ＋ 手機 HCI 單手體驗全面升級）：
- * 1. 三張主書單正式擴充為標準 29 欄（A–AC，新增 AC 欄「閱讀心得」reading_note），支援半星評分（0.5–5.0）與 [完讀:YYYY-MM-DD] 非破壞性標籤。
- * 2. mobileGetWishlists() 新增同步回傳 ui_prefs（11 套旗艦主題與深淺模式）與 shelf_prefs（實木書櫃／極簡密度／完整比例），手機端預設自動跟隨電腦端風格。
- * 3. 手機端人機介面（HCI）升級：書架精簡 3 層＋雙底部抽屜（篩選排序／書架風格）、移除重複拍照鈕集中至查書頁、待購改為 3 狀態大按鈕＋迷你書封、收藏升級 3 段（創作人／簽名／同人社團）、設定改為 11 套雙欄色票網格。
- * 4. 完整保留 8 張隱藏鎖定備份表、單頁輕量保護鎖 ensureSingleSheetProtected_、500 萬格配額監控與 Google Drive 分塊備份。
+ * v5.0.11 升級重點（手機封面擴欄永久防清空 ＋ 單冊迷你書封 ＋ 簽名收藏原書封面預覽連動）：
+ * 1. 徹底修正 readExistingCoverUrlMap_()：只要手機精簡索引存在第 23 欄（cover_url）即完整保留既有封面網址，未來擴充任何新欄位都絕不再清空封面！
+ * 2. 手機端書架「單冊」視圖新增迷你書封縮圖，與套書牆及待購清單視覺完全一致。
+ * 3. 手機端簽名收藏支援透過關聯書籍 ID（linked_book_id）在未補實拍前自動以原書封面預覽展示（標註「原書封面預覽・待補實拍」）。
+ * 4. 完整保留標準 29 欄主書單（A–AC 含閱讀心得）、11 套主題雙端同步、8 張隱藏鎖定備份表、單頁輕量保護鎖 ensureSingleSheetProtected_ 與 Google Drive 分塊備份。
  *
  * 更新部署方式：
  * 1. 全選貼上覆蓋 Code.gs 並按 Ctrl+S 儲存。
  * 2. 右上角「部署」->「管理部署作業」-> 鉛筆編輯 -> 版本選「新版本」->「部署」（原 /exec 網址不變！）。
  */
 
-const GAS_VERSION = "5.0.10";
+const GAS_VERSION = "5.0.11";
 const API_TOKEN = "";
 // （選填）若需啟用 Google Custom Search API 作為最後一層搜尋備援，請填入 API Key 與搜尋引擎 ID（留空即不啟用）
 const GOOGLE_CSE_API_KEY = "";
@@ -3232,8 +3232,9 @@ function readExistingCoverUrlMap_(ss) {
   const sh = ss.getSheetByName(SHEET_MOBILE_INDEX);
   if (!sh || sh.getLastRow() <= 1) return map;
   const cols = Math.min(sh.getLastColumn(), MOBILE_INDEX_HEADERS.length);
-  if (cols < MOBILE_INDEX_HEADERS.length) return map;
-  const vals = sh.getRange(2, 1, sh.getLastRow() - 1, MOBILE_INDEX_HEADERS.length).getValues();
+  // v5.0.11：只要存在第 23 欄（索引 22 的 cover_url）即完整保留既有封面網址，絕不因未來擴充欄位而清空！
+  if (cols < 23) return map;
+  const vals = sh.getRange(2, 1, sh.getLastRow() - 1, cols).getValues();
   for (let i = 0; i < vals.length; i++) {
     const cover = String(vals[i][22] || "").trim();
     if (!cover) continue;
@@ -5540,7 +5541,7 @@ function buildMobileScannerHtml_() {
     "  <title>📚 BookTracker 追書小幫手</title>\n",
     "  <script>(function(){try{const s=localStorage.getItem('bt_mobile_style')||'eslite';document.documentElement.setAttribute('data-style',s);if(localStorage.getItem('bt_mobile_theme')==='light')document.documentElement.setAttribute('data-theme','light');}catch(_){}})();</script>\n",
     "  <script src=\"https://cdn.jsdelivr.net/npm/zxing-wasm@2.2.4/dist/iife/reader/index.js\"></script>\n",
-    "  <style>/* BookTracker Mobile App v5.0.10 — 11 套旗艦視覺風格 × 深淺雙色高對比 × HCI 單手元件系統 */\n",
+    "  <style>/* BookTracker Mobile App v5.0.11 — 11 套旗艦視覺風格 × 深淺雙色高對比 × HCI 單手元件系統 */\n",
     "html[data-style='eslite']{--m-bg:#11100f;--m-card:#1a1816;--m-inset:#151311;--m-bd:rgba(217,164,65,.22);--m-bd2:rgba(217,164,65,.4);--m-txt:#f5f2eb;--m-txt2:#d6cfc3;--m-muted:#a39b8f;--m-link:#e8c06a;--m-pri:#d9a441;--m-pfg:#1a1408;--m-psoft:rgba(217,164,65,.18);--m-bnav:rgba(17,16,15,.92)}\n",
     "html[data-style='eslite'][data-theme='light']{--m-bg:#f6f3ec;--m-card:#ffffff;--m-inset:#efeae0;--m-bd:#e5ddd0;--m-bd2:#d5c9b6;--m-txt:#1c1917;--m-txt2:#44403c;--m-muted:#6e655a;--m-link:#9a5b13;--m-pri:#935f1a;--m-pfg:#ffffff;--m-psoft:rgba(147,95,26,.13);--m-bnav:rgba(255,255,255,.95)}\n",
     "html[data-style='linear']{--m-bg:#0a0b0e;--m-card:#111319;--m-inset:#0e1015;--m-bd:#222633;--m-bd2:#30374b;--m-txt:#f1f3f9;--m-txt2:#c3cadb;--m-muted:#7d859c;--m-link:#9da8ff;--m-pri:#5e6ad2;--m-pfg:#ffffff;--m-psoft:rgba(94,106,210,.2);--m-bnav:rgba(10,11,14,.92)}\n",
@@ -5625,6 +5626,7 @@ function buildMobileScannerHtml_() {
     ".m-wl-thumb{width:42px;height:60px;border-radius:7px;background:var(--m-inset);border:1px solid var(--m-bd);flex-shrink:0;overflow:hidden;position:relative;display:flex;align-items:center;justify-content:center;font-size:.66rem;color:var(--m-muted)}\n",
     ".m-wl-thumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .18s}\n",
     ".m-wl-thumb img.loaded{opacity:1}\n",
+    ".m-wl-thumb.blur img{filter:blur(10px) brightness(.72);transform:scale(1.1)}\n",
     ".m-chk-hit{width:40px;min-height:44px;display:flex;align-items:center;justify-content:center;flex-shrink:0;cursor:pointer}\n",
     ".m-chk-hit input[type=checkbox]{width:22px;height:22px;margin:0;accent-color:var(--m-pri)}\n",
     ".bdg{display:inline-flex;align-items:center;gap:3px;padding:2px 7px;border-radius:99px;font-size:.69rem;font-weight:800;margin-right:4px}\n",
@@ -5745,7 +5747,7 @@ function buildMobileScannerHtml_() {
     "    <div class=\"m-brand\">\n",
     "      <span id=\"m-sync-dot\" class=\"m-sync-dot\" title=\"同步狀態\"></span>\n",
     "      <span class=\"m-brand-t\">📚 BookTracker</span>\n",
-    "      <span id=\"m-ver-tag\" style=\"font-size:.66rem;color:var(--m-muted);font-weight:700;\">v5.0.10</span>\n",
+    "      <span id=\"m-ver-tag\" style=\"font-size:.66rem;color:var(--m-muted);font-weight:700;\">v5.0.11</span>\n",
     "    </div>\n",
     "    <div class=\"m-top-acts\">\n",
     "      <button type=\"button\" id=\"m-priv-pill\" class=\"m-icon-btn\" onclick=\"toggleMobilePrivacy()\" title=\"切換公開展示／PIN 解鎖私密簽名\">🛡️ 公開</button>\n",
@@ -5893,7 +5895,7 @@ function buildMobileScannerHtml_() {
     "  <div id=\"m-toast\" class=\"m-toast\"></div>\n",
     "\n",
     "  <script>\n",
-    "// BookTracker Mobile App v5.0.10 — 核心狀態、11 套主題雙端同步、離線快取、IndexedDB 縮圖 LRU、私密 PIN 記憶體層與共用元件\n",
+    "// BookTracker Mobile App v5.0.11 — 核心狀態、11 套主題雙端同步、離線快取、IndexedDB 縮圖 LRU、私密 PIN 記憶體層與共用元件\n",
     "\n",
     "const OFFLINE_KEY = \"bt_mobile_snap_v5\";\n",
     "const SHELF_MODE_KEY = \"bt_mobile_shelf_mode_v1\";\n",
@@ -6755,7 +6757,7 @@ function buildMobileScannerHtml_() {
     "}\n",
     "\n",
     "// =========================================================================\n",
-    "// BookTracker Mobile v5.0.10 — views/scan.js\n",
+    "// BookTracker Mobile v5.0.11 — views/scan.js\n",
     "// 條碼掃描（ZXing WASM + BarcodeDetector）、台灣 IP 雙源直查 + GAS 查書、\n",
     "// 候選比對與一鍵入庫表單\n",
     "// =========================================================================\n",
@@ -7270,7 +7272,7 @@ function buildMobileScannerHtml_() {
     "}\n",
     "\n",
     "// =========================================================================\n",
-    "// BookTracker Mobile v5.0.10 — views/bookshelf.js\n",
+    "// BookTracker Mobile v5.0.11 — views/bookshelf.js\n",
     "// 行動書架（套書／單冊／書櫃 3 視圖、安全模式模糊、封面快取列、\n",
     "// 系列集數 Bottom Sheet、自訂系列封面、單筆編輯與刪除）\n",
     "// =========================================================================\n",
@@ -7567,11 +7569,20 @@ function buildMobileScannerHtml_() {
     "    return;\n",
     "  }\n",
     "\n",
-    "  host.innerHTML = filtered.slice(0, _purLimit).map(function (it) {\n",
+    "  const singleSlice = filtered.slice(0, _purLimit);\n",
+    "  host.innerHTML = singleSlice.map(function (it, idx) {\n",
     "    const disp = formatMobileDisplayTitle(it);\n",
     "    const pills = [renderCreatorPillsMob(it.author, \"✍️\"), renderCreatorPillsMob(it.illustrator, \"🎨\"), renderCreatorPillsMob(it.circle, \"🎪\")].filter(Boolean).join(\" \");\n",
+    "    const sens = _mSafeMode && isMobileSensitive(it, classifyMobileCat(it, getBookAttrs(it)));\n",
+    "    const covId = \"msingle-cov-\" + idx;\n",
+    "    const thumbHtml = _showCovers\n",
+    "      ? \"<div class='m-wl-thumb\" + (sens ? \" blur\" : \"\") + \"'>\" +\n",
+    "        (it.cover_url ? \"<img id='\" + covId + \"' referrerpolicy='no-referrer' loading='lazy' alt='' />\" : \"\") +\n",
+    "        \"<span>📘</span></div>\"\n",
+    "      : \"\";\n",
     "    return \"<div class='card'>\" +\n",
-    "      \"<div class='row' style='justify-content:space-between;align-items:flex-start;'>\" +\n",
+    "      \"<div class='row' style='justify-content:space-between;align-items:flex-start;gap:9px;'>\" +\n",
+    "      thumbHtml +\n",
     "      \"<div style='min-width:0;flex:1;'>\" +\n",
     "      \"<div style='font-weight:800;font-size:.9rem;word-break:break-word;'>\" + esc(disp.text) + \"</div>\" +\n",
     "      \"<div class='meta' style='margin-top:3px;'>\" +\n",
@@ -7583,6 +7594,14 @@ function buildMobileScannerHtml_() {
     "      \"<button type='button' class='btn btn-gray btn-sm' onclick=\\\"openEditBookSheet('purchased','\" + escAttr(it.book_key || it.title) + \"')\\\">✏️</button>\" +\n",
     "      \"</div></div>\";\n",
     "  }).join(\"\");\n",
+    "\n",
+    "  if (_showCovers) {\n",
+    "    singleSlice.slice(0, 90).forEach(function (it, idx) {\n",
+    "      if (!it || !it.cover_url) return;\n",
+    "      const img = document.getElementById(\"msingle-cov-\" + idx);\n",
+    "      if (img) loadCoverIntoImg(img, it.cover_url, \"bk_\" + (it.record_id || it.book_key || it.title));\n",
+    "    });\n",
+    "  }\n",
     "}\n",
     "\n",
     "function toggleMobileDrawerSort() {\n",
@@ -7736,7 +7755,7 @@ function buildMobileScannerHtml_() {
     "}\n",
     "\n",
     "// =========================================================================\n",
-    "// BookTracker Mobile v5.0.10 — views/wishlist.js\n",
+    "// BookTracker Mobile v5.0.11 — views/wishlist.js\n",
     "// 待購清單（實體／電子切換、已發售／未發售篩選、雙幣別購物籃批次結帳）\n",
     "// =========================================================================\n",
     "\n",
@@ -7930,7 +7949,7 @@ function buildMobileScannerHtml_() {
     "}\n",
     "\n",
     "// =========================================================================\n",
-    "// BookTracker Mobile v5.0.10 — views/collection.js\n",
+    "// BookTracker Mobile v5.0.11 — views/collection.js\n",
     "// 全新「✨ 收藏」分頁：\n",
     "//   1. 👤 創作人關聯（商業書／同人誌／社團／公開與解鎖後私密簽名聚合）\n",
     "//   2. ✍️ 簽名收藏（2B 精緻文字＋徽章畫廊 + 2A 單創作者自選實拍圖本機快取）\n",
@@ -8099,17 +8118,33 @@ function buildMobileScannerHtml_() {
     "  renderMobileCollection();\n",
     "}\n",
     "\n",
+    "function _findLinkedBookCoverMob(linkedBookId) {\n",
+    "  const rid = String(linkedBookId || \"\").trim();\n",
+    "  if (!rid) return \"\";\n",
+    "  for (let i = 0; i < (_purData || []).length; i++) {\n",
+    "    const b = _purData[i];\n",
+    "    if (b && String(b.record_id || \"\").trim() === rid && b.cover_url) {\n",
+    "      return String(b.cover_url).trim();\n",
+    "    }\n",
+    "  }\n",
+    "  return \"\";\n",
+    "}\n",
+    "\n",
     "function _renderSignatureCardMob(s) {\n",
     "  const isPriv = s.visibility === \"private\";\n",
     "  const nk = _normCreatorKeyMob(s.signer);\n",
     "  const photoOptIn = !isPriv && !!_sigPhotoOptIn[nk];\n",
     "  const pubThumb = !isPriv ? String(s.thumb_url || s.photo_url || \"\").trim() : \"\";\n",
+    "  const linkedBookCover = (!pubThumb && _showCovers && s.linked_book_id)\n",
+    "    ? _findLinkedBookCoverMob(s.linked_book_id)\n",
+    "    : \"\";\n",
     "\n",
     "  const badges = [];\n",
     "  if (isPriv) badges.push(\"<span class='tag' style='background:rgba(217,119,6,.18);color:#d97706;'>🔒 私密</span>\");\n",
     "  if (s.item_type) badges.push(\"<span class='tag'>\" + esc(s.item_type) + \"</span>\");\n",
     "  if (s.sig_type) badges.push(\"<span class='tag'>\" + esc(s.sig_type) + \"</span>\");\n",
     "  if (s.dedication) badges.push(\"<span class='tag'>上款：\" + esc(s.dedication) + \"</span>\");\n",
+    "  if (linkedBookCover) badges.push(\"<span class='tag badge-info'>📘 原書封面預覽</span>\");\n",
     "\n",
     "  const meta = [s.acquire_date, s.event_name, s.channel, s.storage_loc, s.condition].filter(Boolean).map(esc).join(\" · \");\n",
     "  const signerPills = renderCreatorPillsMob(s.signer, \"✍️\");\n",
@@ -8123,6 +8158,13 @@ function buildMobileScannerHtml_() {
     "    } else {\n",
     "      photoBlock = \"<div style='margin-top:7px;'><button type='button' class='btn btn-gray btn-sm' onclick=\\\"toggleSigCreatorPhotoOptIn('\" + escAttr(s.signer || \"\") + \"')\\\">📸 載入此創作者實拍圖</button></div>\";\n",
     "    }\n",
+    "  } else if (linkedBookCover) {\n",
+    "    photoBlock = \"<div class='row' style='margin-top:8px;gap:10px;align-items:center;'>\" +\n",
+    "      \"<div class='m-wl-thumb' style='width:50px;height:72px;'>\" +\n",
+    "      \"<img data-sig-src='\" + escAttr(linkedBookCover) + \"' referrerpolicy='no-referrer' alt='' />\" +\n",
+    "      \"<span>📘</span></div>\" +\n",
+    "      \"<div class='meta' style='flex:1;'>📘 原書封面預覽（待補實拍照片；日後於電腦端補上傳實拍後自動切換）</div>\" +\n",
+    "      \"</div>\";\n",
     "  }\n",
     "\n",
     "  return \"<div class='sig-card\" + (isPriv ? \" priv\" : \"\") + \"'>\" +\n",
@@ -8363,7 +8405,7 @@ function buildMobileScannerHtml_() {
     "}\n",
     "\n",
     "// =========================================================================\n",
-    "// BookTracker Mobile v5.0.10 — views/more.js\n",
+    "// BookTracker Mobile v5.0.11 — views/more.js\n",
     "// 「📊 更多」分頁：發售月曆／斷集偵測 + 消費統計／追蹤系列 + App 啟動初始化\n",
     "// =========================================================================\n",
     "\n",

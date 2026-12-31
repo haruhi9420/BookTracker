@@ -1,5 +1,5 @@
 // =========================================================================
-// BookTracker Mobile v5.0.10 — views/bookshelf.js
+// BookTracker Mobile v5.0.11 — views/bookshelf.js
 // 行動書架（套書／單冊／書櫃 3 視圖、安全模式模糊、封面快取列、
 // 系列集數 Bottom Sheet、自訂系列封面、單筆編輯與刪除）
 // =========================================================================
@@ -296,11 +296,20 @@ function renderMobilePurchased() {
     return;
   }
 
-  host.innerHTML = filtered.slice(0, _purLimit).map(function (it) {
+  const singleSlice = filtered.slice(0, _purLimit);
+  host.innerHTML = singleSlice.map(function (it, idx) {
     const disp = formatMobileDisplayTitle(it);
     const pills = [renderCreatorPillsMob(it.author, "✍️"), renderCreatorPillsMob(it.illustrator, "🎨"), renderCreatorPillsMob(it.circle, "🎪")].filter(Boolean).join(" ");
+    const sens = _mSafeMode && isMobileSensitive(it, classifyMobileCat(it, getBookAttrs(it)));
+    const covId = "msingle-cov-" + idx;
+    const thumbHtml = _showCovers
+      ? "<div class='m-wl-thumb" + (sens ? " blur" : "") + "'>" +
+        (it.cover_url ? "<img id='" + covId + "' referrerpolicy='no-referrer' loading='lazy' alt='' />" : "") +
+        "<span>📘</span></div>"
+      : "";
     return "<div class='card'>" +
-      "<div class='row' style='justify-content:space-between;align-items:flex-start;'>" +
+      "<div class='row' style='justify-content:space-between;align-items:flex-start;gap:9px;'>" +
+      thumbHtml +
       "<div style='min-width:0;flex:1;'>" +
       "<div style='font-weight:800;font-size:.9rem;word-break:break-word;'>" + esc(disp.text) + "</div>" +
       "<div class='meta' style='margin-top:3px;'>" +
@@ -312,6 +321,14 @@ function renderMobilePurchased() {
       "<button type='button' class='btn btn-gray btn-sm' onclick=\"openEditBookSheet('purchased','" + escAttr(it.book_key || it.title) + "')\">✏️</button>" +
       "</div></div>";
   }).join("");
+
+  if (_showCovers) {
+    singleSlice.slice(0, 90).forEach(function (it, idx) {
+      if (!it || !it.cover_url) return;
+      const img = document.getElementById("msingle-cov-" + idx);
+      if (img) loadCoverIntoImg(img, it.cover_url, "bk_" + (it.record_id || it.book_key || it.title));
+    });
+  }
 }
 
 function toggleMobileDrawerSort() {

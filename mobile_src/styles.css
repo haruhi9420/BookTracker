@@ -1,4 +1,4 @@
-/* BookTracker Mobile App v5.0.10 — 11 套旗艦視覺風格 × 深淺雙色高對比 × HCI 單手元件系統 */
+/* BookTracker Mobile App v5.0.11 — 11 套旗艦視覺風格 × 深淺雙色高對比 × HCI 單手元件系統 */
 html[data-style='eslite']{--m-bg:#11100f;--m-card:#1a1816;--m-inset:#151311;--m-bd:rgba(217,164,65,.22);--m-bd2:rgba(217,164,65,.4);--m-txt:#f5f2eb;--m-txt2:#d6cfc3;--m-muted:#a39b8f;--m-link:#e8c06a;--m-pri:#d9a441;--m-pfg:#1a1408;--m-psoft:rgba(217,164,65,.18);--m-bnav:rgba(17,16,15,.92)}
 html[data-style='eslite'][data-theme='light']{--m-bg:#f6f3ec;--m-card:#ffffff;--m-inset:#efeae0;--m-bd:#e5ddd0;--m-bd2:#d5c9b6;--m-txt:#1c1917;--m-txt2:#44403c;--m-muted:#6e655a;--m-link:#9a5b13;--m-pri:#935f1a;--m-pfg:#ffffff;--m-psoft:rgba(147,95,26,.13);--m-bnav:rgba(255,255,255,.95)}
 html[data-style='linear']{--m-bg:#0a0b0e;--m-card:#111319;--m-inset:#0e1015;--m-bd:#222633;--m-bd2:#30374b;--m-txt:#f1f3f9;--m-txt2:#c3cadb;--m-muted:#7d859c;--m-link:#9da8ff;--m-pri:#5e6ad2;--m-pfg:#ffffff;--m-psoft:rgba(94,106,210,.2);--m-bnav:rgba(10,11,14,.92)}
@@ -83,6 +83,7 @@ input:focus,select:focus{outline:none;border-color:var(--m-pri)}
 .m-wl-thumb{width:42px;height:60px;border-radius:7px;background:var(--m-inset);border:1px solid var(--m-bd);flex-shrink:0;overflow:hidden;position:relative;display:flex;align-items:center;justify-content:center;font-size:.66rem;color:var(--m-muted)}
 .m-wl-thumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .18s}
 .m-wl-thumb img.loaded{opacity:1}
+.m-wl-thumb.blur img{filter:blur(10px) brightness(.72);transform:scale(1.1)}
 .m-chk-hit{width:40px;min-height:44px;display:flex;align-items:center;justify-content:center;flex-shrink:0;cursor:pointer}
 .m-chk-hit input[type=checkbox]{width:22px;height:22px;margin:0;accent-color:var(--m-pri)}
 .bdg{display:inline-flex;align-items:center;gap:3px;padding:2px 7px;border-radius:99px;font-size:.69rem;font-weight:800;margin-right:4px}

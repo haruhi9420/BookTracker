@@ -557,6 +557,12 @@
           const imgs = (s.media_keys || []).map(mk =>
             `<img class="btc-thumb" src="${mediaUrl(s.visibility, mk)}" alt="簽名實拍圖" onclick="window.open(this.src,'_blank')" />`
           ).join("");
+          const coverFallbackHtml = (!imgs && s.linked_book_cover_url)
+            ? `<div class="btc-thumb-row" style="align-items:center;gap:10px;">
+                 <img class="btc-thumb" src="${esc(s.linked_book_cover_url)}" alt="原書封面預覽" referrerpolicy="no-referrer" onclick="window.open(this.src,'_blank')" />
+                 <span class="btc-chip">📘 原書封面預覽（待補實拍）</span>
+               </div>`
+            : "";
           return `
             <div style="padding:8px 0;border-bottom:1px solid var(--border);">
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
@@ -568,7 +574,7 @@
               <div class="btc-meta" style="margin-top:4px;">
                 ${s.event_name ? "活動：" + esc(s.event_name) + " ・ " : ""}${s.acquired_at || ""}${s.location ? " ・ 保存：" + esc(s.location) : ""}
               </div>
-              ${imgs ? `<div class="btc-thumb-row">${imgs}</div>` : ""}
+              ${imgs ? `<div class="btc-thumb-row">${imgs}</div>` : coverFallbackHtml}
             </div>`;
         }).join("")
       : '<div class="btc-meta">尚無關聯簽名收藏（或已於公開展示模式中隱藏）。</div>';
@@ -1040,11 +1046,20 @@
           const dedHtml = (!colState.publicMode && s.has_dedication)
             ? `<div class="btc-meta">🏷️ 上款署名：${esc(s.dedication_text || "（有上款）")}</div>`
             : "";
-          const imgsHtml = (s.media_keys || []).length
+          const hasRealPhoto = (s.media_keys || []).length > 0;
+          const imgsHtml = hasRealPhoto
             ? `<div class="btc-thumb-row">${(s.media_keys || []).map(mk =>
                 `<img class="btc-thumb" src="${mediaUrl(s.visibility, mk)}" alt="簽名實拍圖" onclick="window.open(this.src,'_blank')" />`
               ).join("")}</div>`
-            : "";
+            : (s.linked_book_cover_url
+                ? `<div class="btc-thumb-row" style="align-items:center;gap:10px;">
+                     <img class="btc-thumb" src="${esc(s.linked_book_cover_url)}" alt="原書封面預覽" referrerpolicy="no-referrer" onclick="window.open(this.src,'_blank')" />
+                     <div style="display:flex;flex-direction:column;gap:4px;align-items:flex-start;">
+                       <span class="btc-chip">📘 原書封面預覽（待補實拍）</span>
+                       <span class="btc-meta">補上傳實體照片後自動切換</span>
+                     </div>
+                   </div>`
+                : "");
           const toggleBtn = colState.publicMode
             ? ""
             : `<button type="button" class="btn btn-sm" data-sact="toggle_vis" data-id="${esc(s.signature_id)}">${isPriv ? "🌐 轉公開" : "🔒 轉私密"}</button>`;

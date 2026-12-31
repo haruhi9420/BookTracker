@@ -1,5 +1,5 @@
 // =========================================================================
-// BookTracker Mobile v5.0.10 — views/collection.js
+// BookTracker Mobile v5.0.11 — views/collection.js
 // 全新「✨ 收藏」分頁：
 //   1. 👤 創作人關聯（商業書／同人誌／社團／公開與解鎖後私密簽名聚合）
 //   2. ✍️ 簽名收藏（2B 精緻文字＋徽章畫廊 + 2A 單創作者自選實拍圖本機快取）
@@ -168,17 +168,33 @@ function toggleSigCreatorPhotoOptIn(signerName) {
   renderMobileCollection();
 }
 
+function _findLinkedBookCoverMob(linkedBookId) {
+  const rid = String(linkedBookId || "").trim();
+  if (!rid) return "";
+  for (let i = 0; i < (_purData || []).length; i++) {
+    const b = _purData[i];
+    if (b && String(b.record_id || "").trim() === rid && b.cover_url) {
+      return String(b.cover_url).trim();
+    }
+  }
+  return "";
+}
+
 function _renderSignatureCardMob(s) {
   const isPriv = s.visibility === "private";
   const nk = _normCreatorKeyMob(s.signer);
   const photoOptIn = !isPriv && !!_sigPhotoOptIn[nk];
   const pubThumb = !isPriv ? String(s.thumb_url || s.photo_url || "").trim() : "";
+  const linkedBookCover = (!pubThumb && _showCovers && s.linked_book_id)
+    ? _findLinkedBookCoverMob(s.linked_book_id)
+    : "";
 
   const badges = [];
   if (isPriv) badges.push("<span class='tag' style='background:rgba(217,119,6,.18);color:#d97706;'>🔒 私密</span>");
   if (s.item_type) badges.push("<span class='tag'>" + esc(s.item_type) + "</span>");
   if (s.sig_type) badges.push("<span class='tag'>" + esc(s.sig_type) + "</span>");
   if (s.dedication) badges.push("<span class='tag'>上款：" + esc(s.dedication) + "</span>");
+  if (linkedBookCover) badges.push("<span class='tag badge-info'>📘 原書封面預覽</span>");
 
   const meta = [s.acquire_date, s.event_name, s.channel, s.storage_loc, s.condition].filter(Boolean).map(esc).join(" · ");
   const signerPills = renderCreatorPillsMob(s.signer, "✍️");
@@ -192,6 +208,13 @@ function _renderSignatureCardMob(s) {
     } else {
       photoBlock = "<div style='margin-top:7px;'><button type='button' class='btn btn-gray btn-sm' onclick=\"toggleSigCreatorPhotoOptIn('" + escAttr(s.signer || "") + "')\">📸 載入此創作者實拍圖</button></div>";
     }
+  } else if (linkedBookCover) {
+    photoBlock = "<div class='row' style='margin-top:8px;gap:10px;align-items:center;'>" +
+      "<div class='m-wl-thumb' style='width:50px;height:72px;'>" +
+      "<img data-sig-src='" + escAttr(linkedBookCover) + "' referrerpolicy='no-referrer' alt='' />" +
+      "<span>📘</span></div>" +
+      "<div class='meta' style='flex:1;'>📘 原書封面預覽（待補實拍照片；日後於電腦端補上傳實拍後自動切換）</div>" +
+      "</div>";
   }
 
   return "<div class='sig-card" + (isPriv ? " priv" : "") + "'>" +

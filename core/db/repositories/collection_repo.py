@@ -989,7 +989,9 @@ class CollectionRepository:
         return existing
 
     def convert_signed_books_to_signatures(self, sheet_state: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-        """將書庫中既有標記為「簽名書=是」之書籍一鍵匯入簽名收藏館並透過 linked_record_id 雙向連動（冪等防重）。"""
+        """v5.1.3：僅將已購書庫中標記為「簽名書=是」之書籍一鍵匯入簽名收藏館並透過 linked_record_id 雙向連動（冪等防重、無來源亦自動收錄）。"""
+        from core.normalizer import parse_book_note_tags
+
         st = sheet_state or {}
         existing = self.list_signatures(public_only=False)
         existing_linked = {str(s.get("linked_record_id") or "").strip() for s in existing if s.get("linked_record_id")}
@@ -1005,46 +1007,126 @@ class CollectionRepository:
 
         created = 0
         skipped = 0
-        for sec in ("purchased", "wishlist", "ebook_wishlist"):
-            for r in (st.get(sec) or []):
-                if not isinstance(r, dict):
-                    continue
-                if str(r.get("簽名書") or "").strip() != "是":
-                    continue
-                rid = str(r.get("系統ID") or "").strip()
-                title = str(r.get("書名") or "").strip()
-                if not title:
-                    continue
-                if rid and rid in existing_linked:
-                    skipped += 1
-                    continue
+        for r in (st.get("purchased") or []):
+            if not isinstance(r, dict):
+                continue
+            if str(r.get("簽名書") or "").strip() != "是":
+                continue
+            rid = str(r.get("系統ID") or "").strip()
+            title = str(r.get("書名") or "").strip()
+            if not title:
+                continue
+            if rid and rid in existing_linked:
+                skipped += 1
+                continue
 
-                signers: List[Dict[str, str]] = []
-                ill_names = _clean_str_list(r.get("繪師") or "")
-                au_names = _clean_str_list(r.get("作者") or "")
-                for nm in ill_names:
-                    pid_m, role_m = person_by_key.get(normalize_person_key(nm), ("", "繪師"))
-                    signers.append({"person_id": pid_m, "signer_name": nm, "role_at_event": role_m or "繪師"})
-                for nm in au_names:
-                    if any(normalize_person_key(x["signer_name"]) == normalize_person_key(nm) for x in signers):
-                        continue
-                    pid_m, role_m = person_by_key.get(normalize_person_key(nm), ("", "作者"))
-                    signers.append({"person_id": pid_m, "signer_name": nm, "role_at_event": role_m or "作者"})
+            signers: List[Dict[str, str]] = []
+            ill_names = _clean_str_list(r.get("繪師") or "")
+            au_names = _clean_str_list(r.get("作者") or "")
+            for nm in ill_names:
+                pid_m, role_m = person_by_key.get(normalize_person_key(nm), ("", "繪師"))
+                signers.append({"person_id": pid_m, "signer_name": nm, "role_at_event": role_m or "繪師"})
+            for nm in au_names:
+                if any(normalize_person_key(x["signer_name"]) == normalize_person_key(nm) for x in signers):
+                    continue
+                pid_m, role_m = person_by_key.get(normalize_person_key(nm), ("", "作者"))
+                signers.append({"person_id": pid_m, "signer_name": nm, "role_at_event": role_m or "作者"})
 
-                self.upsert_signature({
-                    "visibility": "public",
-                    "item_title": title,
-                    "item_type": "書籍",
-                    "linked_record_id": rid,
-                    "sign_style": "親筆簽名",
-                    "acquired_at": str(r.get("購買日期") or r.get("出版日") or "")[:10],
-                    "location": str(r.get("書櫃位置") or ""),
-                    "condition": str(r.get("書況") or ""),
-                    "note": str(r.get("備註") or ""),
-                    "signers": signers,
-                })
-                if rid:
-                    existing_linked.add(rid)
-                created += 1
+            raw_note = str(r.get("備註") or "")
+            parsed_tags = parse_book_note_tags(raw_note)
+            event_name = str(parsed_tags.get("event_name") or "").strip()
+            acquire_method = str(r.get("書店來源") or "").strip()
+
+            self.upsert_signature({
+                "visibility": "public",
+                "item_title": title,
+                "item_type": "書籍",
+                "linked_record_id": rid,
+                "sign_style": "親筆簽名",
+                "acquire_method": acquire_method,
+                "event_name": event_name,
+                "acquired_at": str(r.get("購買日期") or r.get("出版日") or "")[:10],
+                "location": str(r.get("書櫃位置") or ""),
+                "condition": str(r.get("書況") or ""),
+                "note": raw_note,
+                "signers": signers,
+            })
+            if rid:
+                existing_linked.add(rid)
+            created += 1
 
         return {"created": created, "skipped": skipped}
+
+    def sync_linked_signatures_for_book_changes(self, changes: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """
+        v5.1.3：當書籍於「書名一致化」或「編輯書籍」變動時，自動同步以 linked_record_id 關聯之簽名收藏：
+        - 若該書取消 `簽名書` 標記（signed_book == ""）：
+          * 若關聯簽名尚無自訂上傳實拍圖（media_keys 為空），自動移除該筆關聯簽名避免殘留；
+          * 若已上傳實體實拍圖，安全保留避免誤刪使用者照片（計入 preserved_with_media）。
+        - 若該書書名已更新（new_title 非空且與簽名原標題不同）：自動同步更新簽名館物品名稱。
+        """
+        if not changes:
+            return {"removed": 0, "renamed": 0, "preserved_with_media": 0}
+        by_rid: Dict[str, Dict[str, Any]] = {}
+        for ch in changes:
+            if not isinstance(ch, dict):
+                continue
+            rid = str(ch.get("record_id") or "").strip()
+            if not rid:
+                continue
+            prev = by_rid.get(rid) or {}
+            if "signed_book" in ch and ch["signed_book"] is not None:
+                prev["signed_book"] = str(ch["signed_book"]).strip()
+            if ch.get("new_title"):
+                prev["new_title"] = str(ch["new_title"]).strip()
+            by_rid[rid] = prev
+        if not by_rid:
+            return {"removed": 0, "renamed": 0, "preserved_with_media": 0}
+
+        db_key = self._resolved()
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        removed = 0
+        renamed = 0
+        preserved_with_media = 0
+
+        existing_sigs = self.list_signatures(public_only=False)
+        to_delete_ids: List[str] = []
+        to_rename: List[Tuple[str, str]] = []
+
+        for s in existing_sigs:
+            lrid = str(s.get("linked_record_id") or "").strip()
+            if not lrid or lrid not in by_rid:
+                continue
+            spec = by_rid[lrid]
+            sid = str(s.get("signature_id") or "")
+            if not sid:
+                continue
+            if spec.get("signed_book") == "":
+                if s.get("media_keys"):
+                    preserved_with_media += 1
+                else:
+                    to_delete_ids.append(sid)
+                    continue
+            nt = str(spec.get("new_title") or "").strip()
+            if nt and nt != str(s.get("item_title") or "").strip():
+                to_rename.append((nt, sid))
+
+        if to_delete_ids or to_rename:
+            with db_transaction(db_key) as conn:
+                for sid in to_delete_ids:
+                    conn.execute("DELETE FROM signature_signers WHERE signature_id = ?", (sid,))
+                    conn.execute("DELETE FROM signatures WHERE signature_id = ?", (sid,))
+                    removed += 1
+                for nt, sid in to_rename:
+                    conn.execute(
+                        "UPDATE signatures SET item_title = ?, updated_at = ? WHERE signature_id = ?",
+                        (nt, now, sid),
+                    )
+                    renamed += 1
+            self._invalidate_match_cache()
+
+        return {
+            "removed": removed,
+            "renamed": renamed,
+            "preserved_with_media": preserved_with_media,
+        }

@@ -169,7 +169,7 @@ def test_desktop_taaze_new_dom_and_tongli_code_lookup(tmp_path, monkeypatch):
 def test_v504_gas_and_extension_static_contracts():
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for tok in (
-        'const GAS_VERSION = "5.0.10";',
+        'const GAS_VERSION = "5.0.11";',
         "fetchMobileDirectSources",
         "athena.eslite.com/api/v2/search",
         "api.openbd.jp/v1/get",

@@ -16,6 +16,7 @@ from typing import Any, Dict, List
 from flask import Blueprint, current_app, jsonify, request
 
 from core.config import load_config
+from core.cover_vault import build_local_cover_index, get_local_cover_url_from_index
 from core.db.repositories.collection_repo import (
     BUILTIN_ITEM_TYPES,
     BUILTIN_PERSON_ROLES,
@@ -27,6 +28,7 @@ from core.db.repositories.collection_repo import (
 from core.db.repositories.sync_queue_repo import UndoSnapshotsRepository
 from core.logger import get_action_logger
 from core.media_vault import move_media_between_privacy_zones
+from core.normalizer import normalize_isbn
 
 bp = Blueprint("bt_collection", __name__)
 
@@ -59,6 +61,49 @@ def _schedule_cloud_sync(reason: str = "") -> None:
 
 def _is_public_mode() -> bool:
     return str(request.args.get("public_mode") or "").strip().lower() in ("1", "true", "yes")
+
+
+def _attach_linked_book_covers(signatures: List[Dict[str, Any]], sheet_state: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """v5.1.3：為帶有 linked_record_id 的簽名收藏附加關聯書籍封面網址（linked_book_cover_url），未補實拍前先以原書封面預覽。"""
+    if not signatures or not isinstance(sheet_state, dict):
+        return signatures
+    need_rids = {
+        str(s.get("linked_record_id") or "").strip()
+        for s in signatures
+        if str(s.get("linked_record_id") or "").strip()
+    }
+    if not need_rids:
+        return signatures
+    cloud_covs = sheet_state.get("cover_urls") if isinstance(sheet_state.get("cover_urls"), dict) else {}
+    cover_idx = build_local_cover_index()
+    rid_to_cover: Dict[str, str] = {}
+    rid_to_title: Dict[str, str] = {}
+    for sec in ("purchased", "wishlist", "ebook_wishlist"):
+        for r in (sheet_state.get(sec) or []):
+            if not isinstance(r, dict):
+                continue
+            rid = str(r.get("系統ID") or "").strip()
+            if not rid or rid not in need_rids or rid in rid_to_cover:
+                continue
+            bk = str(r.get("辨識鍵") or "").strip()
+            isbn = normalize_isbn(str(r.get("ISBN") or ""))
+            title = str(r.get("書名") or "").strip()
+            local_u = get_local_cover_url_from_index(cover_idx, isbn=isbn, book_key=bk, record_id=rid, title=title)
+            cloud_u = str(cloud_covs.get(rid) or cloud_covs.get(isbn) or cloud_covs.get(bk) or "").strip()
+            cov_u = local_u or cloud_u or str(r.get("_cover_url") or "").strip()
+            if cov_u:
+                rid_to_cover[rid] = cov_u
+            if title:
+                rid_to_title[rid] = title
+    for s in signatures:
+        rid = str(s.get("linked_record_id") or "").strip()
+        if rid:
+            s["linked_book_cover_url"] = rid_to_cover.get(rid, "")
+            if rid in rid_to_title:
+                s["linked_book_title"] = rid_to_title[rid]
+        else:
+            s.setdefault("linked_book_cover_url", "")
+    return signatures
 
 
 def _build_creator_works_wall(
@@ -187,7 +232,7 @@ def api_get_person_wall(person_id: str):
     st = _storage()
     state = (st.get_kv("sheet_state") if st else None) or {}
     circles = list((load_config() or {}).get("doujin_circles") or [])
-    sigs = repo.list_signatures(public_only=pub_mode)
+    sigs = _attach_linked_book_covers(repo.list_signatures(public_only=pub_mode), state)
     wall = _build_creator_works_wall(person, state, circles, sigs)
     return jsonify({"ok": True, "public_mode": pub_mode, **wall})
 
@@ -244,7 +289,7 @@ def api_get_person_wall_by_name():
     st = _storage()
     state = (st.get_kv("sheet_state") if st else None) or {}
     circles = list((load_config() or {}).get("doujin_circles") or [])
-    sigs = repo.list_signatures(public_only=pub_mode)
+    sigs = _attach_linked_book_covers(repo.list_signatures(public_only=pub_mode), state)
     wall = _build_creator_works_wall(person, state, circles, sigs)
     return jsonify({"ok": True, "public_mode": pub_mode, "is_virtual": is_virtual, **wall})
 
@@ -413,6 +458,9 @@ def api_list_signatures():
         query=request.args.get("q", ""),
         person_id=request.args.get("person_id", ""),
     )
+    st = _storage()
+    state = (st.get_kv("sheet_state") if st else None) or {}
+    _attach_linked_book_covers(items, state)
     all_all = repo.list_signatures(public_only=False)
     pub_cnt = sum(1 for x in all_all if x.get("visibility") == "public")
     priv_cnt = 0 if pub_mode else sum(1 for x in all_all if x.get("visibility") == "private")
@@ -568,6 +616,7 @@ _REASON_TO_COLLECTION_TABLES = {
     "signature_save": ("signatures_public", "signatures_private"),
     "signature_delete": ("signatures_public", "signatures_private"),
     "signature_convert": ("signatures_public", "signatures_private", "persons"),
+    "signature_book_sync": ("signatures_public", "signatures_private"),
 }
 
 

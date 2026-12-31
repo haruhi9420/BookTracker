@@ -180,8 +180,8 @@ def test_guard_heavy_write_actions_and_gas_single_sheet_protection():
 
 
 def test_guard_all_component_versions_aligned():
-    assert app_mod.APP_VERSION == "5.1.2"
-    assert app_mod.REQUIRED_GAS_VERSION == "5.0.10"
+    assert app_mod.APP_VERSION == "5.1.3"
+    assert app_mod.REQUIRED_GAS_VERSION == "5.0.11"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     assert f"v{app_mod.APP_VERSION}" in html
@@ -940,6 +940,25 @@ def test_guard_no_dangling_getelementbyid_dereferences_and_window_state():
             ln = html[:m.start()].count("\n") + 1
             dangling.append(f"L{ln}: #{gid}.{m.group(2)}")
     assert not dangling, f"web/index.html 存在指向不存在 DOM ID 的無保護直接存取（將導致初始化中斷）：{dangling}"
+
+
+def test_guard_gas_cover_url_map_safe_across_schema_expansion():
+    """
+    v5.1.3 手機封面防清空守門：
+    確保 gas/Code.gs 的 readExistingCoverUrlMap_() 嚴禁寫死 `cols < MOBILE_INDEX_HEADERS.length`
+    （否則日後只要擴充欄位就會把 _BookTracker手機精簡索引 的第 23 欄封面網址全數洗空！），
+    必須僅檢查 `cols < 23` 並依實際 `cols` 讀取。
+    """
+    gs = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
+    m = re.search(r"function readExistingCoverUrlMap_\(ss\)\s*\{([\s\S]*?)^\}", gs, re.M)
+    assert m, "找不到 gas/Code.gs 的 readExistingCoverUrlMap_(ss)"
+    body = m.group(1)
+    assert "cols < MOBILE_INDEX_HEADERS.length" not in body, (
+        "readExistingCoverUrlMap_ 不可比較 MOBILE_INDEX_HEADERS.length，擴欄時會清空既有封面網址！"
+    )
+    assert "cols < 23" in body, "readExistingCoverUrlMap_ 必須檢查 cols < 23（第 23 欄 cover_url）"
+    assert "getRange(2, 1, sh.getLastRow() - 1, cols)" in body, "readExistingCoverUrlMap_ 必須依實際欄數 cols 讀取！"
+
 
 
 
