@@ -169,7 +169,7 @@ def test_v506_kadokawa_403_falls_back_to_extension_then_eslite(tmp_path, monkeyp
 
 def test_v506_extension_kadokawa_relay_static_contracts():
     manifest = json.loads((ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "5.0.6"
+    assert manifest["version"] == "5.0.7"
     assert "https://www.kadokawa.com.tw/*" in manifest["host_permissions"]
 
     bg_js = (ROOT / "browser_extension" / "background.js").read_text(encoding="utf-8")

@@ -109,6 +109,8 @@
 }
 .bt-ext-btn.purple { background: #6d28d9; border-color: #a78bfa; }
 .bt-ext-btn.slate { background: #334155; border-color: #64748b; }
+.bt-ext-btn.subtle { opacity: 0.82; font-weight: 600; }
+.bt-ext-btn.subtle:hover { opacity: 1; }
 
 /* v5.0.2 方案 A：多本列表頁／繪師頁／社團頁底部緊湊小字膠囊（0 本隱藏） */
 .bt-card-slot {

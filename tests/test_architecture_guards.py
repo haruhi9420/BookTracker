@@ -180,7 +180,7 @@ def test_guard_heavy_write_actions_and_gas_single_sheet_protection():
 
 
 def test_guard_all_component_versions_aligned():
-    assert app_mod.APP_VERSION == "5.1.7"
+    assert app_mod.APP_VERSION == "5.1.8"
     assert app_mod.REQUIRED_GAS_VERSION == "5.0.13"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
@@ -188,7 +188,7 @@ def test_guard_all_component_versions_aligned():
     assert "28 欄" not in html, "web/index.html 仍有未更新的舊「28 欄」文案，請同步改為 29 欄！"
 
     manifest = json.loads((ROOT / "browser_extension" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "5.0.6"
+    assert manifest["version"] == "5.0.7"
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     assert f'const GAS_VERSION = "{app_mod.REQUIRED_GAS_VERSION}";' in gas_src
@@ -1114,6 +1114,38 @@ def test_guard_five_channels_unified_and_zombie_cleaned():
         "function mobileRevertPurchased(",
     ):
         assert dead_gs not in gs_src, f"gas/Code.gs 禁止回流已清理之殭屍函式：{dead_gs}"
+
+
+def test_guard_browser_extension_v507_unified_popup_and_concise_buttons():
+    """
+    v5.1.8 / 套件 v5.0.7 介面整合守門：
+    1. popup.html 具備精簡 3 區架構（#btn-open-home、#btn-toggle-settings、#settings-drawer、#ctx-card、
+       #btn-sync-all-nb 合併新書同步、#maint-details 折疊維護區）；
+    2. popup.js 支援一鍵順序同步博客來＋BW、依分頁自動偵測情境卡與紅燈自動展開維護區；
+    3. 哈密瓜與虎之穴商品頁對已收錄社團呈現「✓ 社團已收錄」淡化標記，且按鈕文案簡潔統一。
+    """
+    pop_html = (ROOT / "browser_extension" / "popup.html").read_text(encoding="utf-8")
+    for required_id in (
+        'id="btn-open-home"',
+        'id="btn-toggle-settings"',
+        'id="settings-drawer"',
+        'id="ctx-card"',
+        'id="btn-sync-all-nb"',
+        'id="btn-sync-books-nb"',
+        'id="btn-sync-bw-nb"',
+        'id="maint-details"',
+        'id="maint-badge"',
+    ):
+        assert required_id in pop_html, f"popup.html 缺少 v5.0.7 必要介面元素：{required_id}"
+
+    pop_js = (ROOT / "browser_extension" / "popup.js").read_text(encoding="utf-8")
+    for tok in ("detectActiveTabContext", "btn-sync-all-nb", "updateMaintBadge", "required_extension_version"):
+        assert tok in pop_js, f"popup.js 缺少 v5.0.7 必要函式／標記：{tok}"
+
+    for fname in ("content_melonbooks.js", "content_toranoana.js"):
+        csrc = (ROOT / "browser_extension" / fname).read_text(encoding="utf-8")
+        assert "✓ 社團已收錄" in csrc, f"{fname} 缺少已收錄社團淡化按鈕狀態！"
+        assert "收錄／更新本頁社團（立即同步試算表）" not in csrc, f"{fname} 仍有未精簡之舊版超長按鈕文案！"
 
 
 

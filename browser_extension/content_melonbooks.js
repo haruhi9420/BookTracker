@@ -219,10 +219,14 @@
         ${originDesc} ｜ 作者：${esc(authors.join(" / ") || "未標示")} ${releaseDate ? `｜ 發行日：${esc(releaseDate)}` : ""} ${price ? `｜ ¥${price}` : ""}
       </div>
       <div class="bt-ext-actions">
-        <button type="button" class="bt-ext-btn green" data-dest="purchased">✅ 一鍵收錄「已購買」</button>
-        <button type="button" class="bt-ext-btn blue" data-dest="physical">📦 加入「實體待購」</button>
-        <button type="button" class="bt-ext-btn teal" data-dest="ebook">📱 加入「電子待購」</button>
-        ${(circleName && !isCommercial) ? `<button type="button" class="bt-ext-btn amber" data-act="save-circle">📌 收錄社團↔作者</button>` : ""}
+        <button type="button" class="bt-ext-btn green" data-dest="purchased">✅ 已購</button>
+        <button type="button" class="bt-ext-btn blue" data-dest="physical">📦 實體待購</button>
+        <button type="button" class="bt-ext-btn teal subtle" data-dest="ebook">📱 電子待購</button>
+        ${(circleName && !isCommercial)
+          ? ((match && match.matched_circle)
+            ? `<button type="button" class="bt-ext-btn slate subtle" data-act="save-circle" title="已收錄於同人社團（點擊可更新關聯）">✓ 社團已收錄</button>`
+            : `<button type="button" class="bt-ext-btn amber" data-act="save-circle">📌 收錄社團</button>`)
+          : ""}
         <span class="bt-ext-msg" style="font-size:12px;color:#fde68a;align-self:center;"></span>
       </div>
     `;
@@ -254,6 +258,8 @@
           sync_sheet_now: true,
         });
         if (res && res.ok) {
+          cBtn.className = "bt-ext-btn slate subtle";
+          cBtn.textContent = "✓ 社團已收錄";
           msgEl.textContent = res.sheet_synced
             ? "✅ 已收錄社團↔作者並立即同步試算表！"
             : "✅ 已收錄本機社團表（尚未連線試算表或待同步）";
@@ -373,7 +379,7 @@
     const regBadgeHtml = () => isRegistered
       ? `<span class="bt-ext-pill owned" data-role="reg-badge">✅ 已收錄於同人社團</span>`
       : `<span class="bt-ext-pill new" data-role="reg-badge">🆕 尚未收錄</span>`;
-    const notifyBtnText = () => notifyOn ? "🔔 新刊通知：已開啟（點此關閉）" : "🔕 開啟此社團新刊通知";
+    const notifyBtnText = () => notifyOn ? "🔔 新刊通知：開" : "🔕 新刊通知：關";
 
     banner.innerHTML = `
       <div class="bt-ext-row">
@@ -391,9 +397,9 @@
         ${circleObj.twitter_url ? ` ｜ X ✓` : ""}
       </div>
       <div class="bt-ext-actions">
-        <button type="button" class="bt-ext-btn green" data-act="save-circle-now">📌 收錄／更新本頁社團（立即同步試算表）</button>
-        <button type="button" class="bt-ext-btn purple" data-act="toggle-edit">✏️ 編輯後收錄</button>
-        <button type="button" class="bt-ext-btn ${notifyOn ? "amber" : "slate"}" data-act="toggle-notify">${notifyBtnText()}</button>
+        <button type="button" class="bt-ext-btn green" data-act="save-circle-now">${isRegistered ? "🔄 更新社團" : "📌 收錄社團"}</button>
+        <button type="button" class="bt-ext-btn purple subtle" data-act="toggle-edit">✏️ 編輯</button>
+        <button type="button" class="bt-ext-btn ${notifyOn ? "amber" : "slate subtle"}" data-act="toggle-notify">${notifyBtnText()}</button>
         <span class="bt-ext-msg" style="font-size:12px;color:#fde68a;align-self:center;"></span>
       </div>
       <div class="bt-ext-edit-box" data-role="edit-box">
@@ -424,7 +430,7 @@
           </div>
         </div>
         <div class="bt-ext-actions">
-          <button type="button" class="bt-ext-btn green" data-act="commit-edit">💾 儲存修改並立即同步試算表</button>
+          <button type="button" class="bt-ext-btn green" data-act="commit-edit">💾 儲存並同步</button>
           <button type="button" class="bt-ext-btn slate" data-act="cancel-edit">取消</button>
         </div>
       </div>
@@ -436,6 +442,8 @@
       isRegistered = true;
       const b = banner.querySelector('[data-role="reg-badge"]');
       if (b) { b.className = "bt-ext-pill owned"; b.textContent = "✅ 已收錄於同人社團"; }
+      const sBtn = banner.querySelector('[data-act="save-circle-now"]');
+      if (sBtn) sBtn.textContent = "🔄 更新社團";
       if (!banner.classList.contains("st-sig")) banner.classList.add("st-owned");
     };
 

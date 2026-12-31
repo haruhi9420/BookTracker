@@ -2,90 +2,296 @@
 <html lang="zh-Hant">
 <head>
   <meta charset="UTF-8" />
-  <title>BookTracker 同人追書伴侶</title>
+  <title>BookTracker 追書伴侶</title>
   <style>
+    :root {
+      --bg: #0f141e;
+      --card: #182030;
+      --inset: #111827;
+      --bd: rgba(217, 164, 65, 0.24);
+      --bd-soft: #2d3a50;
+      --txt: #f5f2eb;
+      --txt2: #cbd5e1;
+      --muted: #94a3b8;
+      --gold: #d9a441;
+      --gold-fg: #1a1408;
+    }
+    * { box-sizing: border-box; }
     body {
-      width: 310px;
+      width: 340px;
       margin: 0;
-      padding: 14px;
-      background: #0f172a;
-      color: #f8fafc;
+      padding: 12px;
+      background: var(--bg);
+      color: var(--txt);
       font-family: "Segoe UI", "Microsoft JhengHei", sans-serif;
-      font-size: 13px;
+      font-size: 12.5px;
+      line-height: 1.45;
     }
-    h1 { font-size: 15px; margin: 0 0 8px; }
-    .card {
-      background: #1e293b;
-      border: 1px solid #334155;
-      border-radius: 10px;
-      padding: 10px;
-      margin-bottom: 10px;
+    .hd {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
     }
-    .muted { color: #94a3b8; font-size: 12px; }
-    input {
-      width: 100%;
-      box-sizing: border-box;
-      padding: 6px 8px;
+    .hd-left {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+    .conn-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #64748b;
+      flex: 0 0 auto;
+    }
+    .conn-dot.ok { background: #22c55e; box-shadow: 0 0 8px rgba(34, 197, 94, 0.65); }
+    .conn-dot.warn { background: #f59e0b; box-shadow: 0 0 8px rgba(245, 158, 11, 0.65); }
+    .conn-dot.err { background: #ef4444; box-shadow: 0 0 8px rgba(239, 68, 68, 0.65); }
+    .hd-title {
+      font-size: 14px;
+      font-weight: 800;
+      white-space: nowrap;
+    }
+    .hd-acts {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .icon-btn {
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      margin: 0;
       border-radius: 7px;
-      border: 1px solid #475569;
-      background: #0b1220;
-      color: #f8fafc;
-      margin-top: 4px;
+      border: 1px solid var(--bd-soft);
+      background: var(--card);
+      color: var(--txt);
+      font-size: 13px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
     }
-    button {
+    .icon-btn:hover { border-color: var(--gold); background: #222d42; }
+    .icon-btn.on { border-color: var(--gold); background: rgba(217, 164, 65, 0.22); }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--bd-soft);
+      border-radius: 10px;
+      padding: 9px 10px;
+      margin-bottom: 8px;
+    }
+    .card.ctx {
+      border-color: rgba(34, 197, 94, 0.45);
+      background: linear-gradient(135deg, rgba(20, 83, 45, 0.32), var(--card));
+    }
+    .card.sync-card {
+      border-color: var(--bd);
+    }
+    .card-hd {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-weight: 800;
+      font-size: 12.5px;
+      margin-bottom: 6px;
+      color: var(--txt);
+    }
+    .muted { color: var(--muted); font-size: 11.5px; }
+    .meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      color: var(--txt2);
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      background: var(--inset);
+      border: 1px solid var(--bd-soft);
+      color: var(--txt2);
+    }
+
+    .btn {
       width: 100%;
       padding: 7px 10px;
       border-radius: 8px;
-      border: 1px solid #3b82f6;
-      background: #1d4ed8;
-      color: #fff;
-      font-weight: 700;
+      border: 1px solid transparent;
+      font-weight: 800;
+      font-size: 12.5px;
       cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      transition: filter 0.12s ease;
+    }
+    .btn:hover:not(:disabled) { filter: brightness(1.1); }
+    .btn:disabled { opacity: 0.55; cursor: wait; }
+    .btn-gold { background: var(--gold); color: var(--gold-fg); border-color: #eab95b; }
+    .btn-green { background: #15803d; color: #ffffff; border-color: #22c55e; }
+    .btn-amber { background: #b45309; color: #ffffff; border-color: #f59e0b; }
+    .btn-sec { background: #263348; color: #f8fafc; border-color: #3f506b; font-weight: 700; }
+    .btn-sm { padding: 5px 8px; font-size: 11.5px; border-radius: 7px; }
+    .btn-grid2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
       margin-top: 6px;
     }
-    button.sec { background: #334155; border-color: #475569; }
+
+    .msg-line {
+      margin-top: 6px;
+      font-size: 11.5px;
+      color: var(--muted);
+      line-height: 1.4;
+      word-break: break-word;
+    }
+    .msg-line:empty { display: none; }
+
+    #settings-drawer {
+      display: none;
+      margin-bottom: 8px;
+    }
+    #settings-drawer.open { display: block; }
+    .inline-form {
+      display: flex;
+      gap: 6px;
+      margin-top: 5px;
+    }
+    input[type="text"] {
+      flex: 1;
+      min-width: 0;
+      padding: 6px 8px;
+      border-radius: 7px;
+      border: 1px solid #475569;
+      background: var(--inset);
+      color: var(--txt);
+      font-size: 12px;
+    }
+
+    details.maint {
+      background: var(--card);
+      border: 1px solid var(--bd-soft);
+      border-radius: 10px;
+      padding: 8px 10px;
+      margin-bottom: 8px;
+    }
+    details.maint summary {
+      list-style: none;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-weight: 800;
+      font-size: 12px;
+      color: var(--txt);
+      user-select: none;
+    }
+    details.maint summary::-webkit-details-marker { display: none; }
+    details.maint summary::before {
+      content: "▸";
+      color: var(--gold);
+      margin-right: 4px;
+      display: inline-block;
+      transition: transform 0.14s ease;
+    }
+    details.maint[open] summary::before { transform: rotate(90deg); }
+    .maint-body {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid rgba(148, 163, 184, 0.18);
+    }
+    .auth-box {
+      font-size: 11.5px;
+      line-height: 1.55;
+      color: var(--txt2);
+      margin-bottom: 6px;
+    }
+    .foot {
+      text-align: center;
+      color: var(--muted);
+      font-size: 10.5px;
+    }
   </style>
 </head>
 <body>
-  <h1>📚 BookTracker 追書伴侶</h1>
+  <header class="hd">
+    <div class="hd-left">
+      <span id="conn-dot" class="conn-dot"></span>
+      <span class="hd-title">📚 BookTracker 伴侶</span>
+    </div>
+    <div class="hd-acts">
+      <button type="button" id="btn-open-home" class="icon-btn" title="開啟本機 BookTracker 網頁">🖥️</button>
+      <button type="button" id="btn-toggle-settings" class="icon-btn" title="本機連線網址設定">⚙️</button>
+    </div>
+  </header>
+
   <div class="card">
-    <div id="conn-status">⏳ 正在連線本機 BookTracker...</div>
-    <div id="crawl-status" class="muted" style="margin-top:5px;"></div>
+    <div id="conn-status" style="font-size:12px;">⏳ 正在連線本機 BookTracker...</div>
+    <div id="crawl-status" class="muted" style="margin-top:4px;"></div>
   </div>
-  <div class="card">
-    <div style="font-weight:700;margin-bottom:5px;color:#86efac;">📌 手動／批次收錄目前分頁的社團資訊</div>
-    <div id="capture-circle-status" class="muted">在哈密瓜（單頁／社團總覽頁 circle.php／商品頁）或虎之穴社團頁點一下，即可收錄並立即同步試算表「同人社團」分頁。</div>
-    <button type="button" style="background:#15803d;border-color:#22c55e;" id="btn-capture-circle">📌 收錄目前分頁社團（立即同步試算表）</button>
+
+  <div id="settings-drawer" class="card">
+    <label class="muted" for="inp-base">本機 BookTracker 網址（預設 http://127.0.0.1:8765）</label>
+    <div class="inline-form">
+      <input type="text" id="inp-base" placeholder="http://127.0.0.1:8765" />
+      <button type="button" id="btn-save" class="btn btn-sec btn-sm" style="width:auto;white-space:nowrap;">💾 儲存</button>
+    </div>
   </div>
-  <div class="card">
-    <div style="font-weight:700;margin-bottom:5px;color:#93c5fd;">🔐 商店登入與 R18 保活狀態（不存帳密）</div>
-    <div id="auth-status-box" class="muted">尚未檢測（點擊下方檢測或背景自動保活）</div>
-    <button type="button" class="sec" id="btn-check-auth">🔍 立即檢測哈密瓜／虎之穴登入狀態</button>
+
+  <div id="ctx-card" class="card ctx" style="display:none;">
+    <div class="card-hd">
+      <span id="ctx-title">📍 目前分頁快捷</span>
+      <span id="ctx-site-pill" class="pill"></span>
+    </div>
+    <button type="button" id="btn-capture-circle" class="btn btn-green" style="display:none;">📌 收錄目前分頁社團</button>
+    <div id="capture-circle-status" class="msg-line"></div>
   </div>
-  <div class="card">
-    <div style="font-weight:700;margin-bottom:5px;color:#fcd34d;">🧹 背景分段校正既有哈密瓜／虎之穴書單</div>
-    <div id="audit-status" class="muted">每 10 本即時存檔並覆蓋無遮罩 R18 封面（點下去即可關閉此視窗，背景自動跑完並同步刷新 BookTracker 網頁）。</div>
-    <button type="button" style="background:#b45309;border-color:#f59e0b;" id="btn-audit-store">🧹 啟動背景分段校正（可關視窗）</button>
-    <button type="button" class="sec" id="btn-audit-stop" style="display:none;">⏹️ 暫停校正（已存進度保留）</button>
+
+  <div class="card sync-card">
+    <div class="card-hd">
+      <span>📰 每日新書同步</span>
+      <span class="muted">博客來 ＋ BOOK☆WALKER</span>
+    </div>
+    <button type="button" id="btn-sync-all-nb" class="btn btn-gold">⚡ 一鍵同步全部新書（博客來＋BW）</button>
+    <div class="btn-grid2">
+      <button type="button" id="btn-sync-books-nb" class="btn btn-sec btn-sm">📚 僅博客來</button>
+      <button type="button" id="btn-sync-bw-nb" class="btn btn-sec btn-sm">📘 僅 BW</button>
+    </div>
+    <div id="nb-sync-status" class="msg-line"></div>
   </div>
-  <div class="card">
-    <div style="font-weight:700;margin-bottom:5px;color:#fcd34d;">🇹🇼 博客來新書背景同步 ＋ 三大書店商品頁輔助</div>
-    <div id="books-sync-status" class="muted">利用目前瀏覽器讀取博客來輕小說＋漫畫近期新書並去重併入每日新書（博客來／誠品／金石堂商品頁均自動顯示已購與位置）。</div>
-    <button type="button" style="background:#a66e22;border-color:#d9a441;" id="btn-sync-books-nb">📚 背景同步博客來近期新書（小說＋漫畫）</button>
-  </div>
-  <div class="card">
-    <div style="font-weight:700;margin-bottom:5px;color:#5eead4;">📘 BOOK☆WALKER 電子新書一鍵同步</div>
-    <div id="bw-sync-status" class="muted">透過真實瀏覽器 Session 同步最新輕小說＋漫畫＋預購電子新書至 BookTracker。</div>
-    <button type="button" style="background:#0d9488;border-color:#14b8a6;" id="btn-sync-bw-nb">📘 一鍵同步 BW 最新電子新書</button>
-  </div>
-  <div class="card">
-    <label class="muted">本機 BookTracker 網址（預設 http://127.0.0.1:8765）</label>
-    <input type="text" id="inp-base" placeholder="http://127.0.0.1:8765" />
-    <button type="button" id="btn-save">💾 儲存並重新測試連線</button>
-  </div>
-  <div class="muted">
-    支援站點：博客來、誠品線上、金石堂、BOOK☆WALKER（台／日）、Melonbooks（哈密瓜）與 Toranoana（虎之穴）。
-  </div>
+
+  <details id="maint-details" class="maint">
+    <summary>
+      <span style="flex:1;">🔧 同人維護與登入狀態</span>
+      <span id="maint-badge" class="pill">🍈⚪ 🐯⚪</span>
+    </summary>
+    <div class="maint-body">
+      <div id="auth-status-box" class="auth-box">尚未檢測（點擊檢測或等待背景自動保活）</div>
+      <div id="audit-status" class="msg-line" style="margin-top:0;margin-bottom:6px;"></div>
+      <div class="btn-grid2">
+        <button type="button" id="btn-check-auth" class="btn btn-sec btn-sm">🔍 檢測登入/R18</button>
+        <button type="button" id="btn-audit-store" class="btn btn-amber btn-sm">🧹 分段校正書單</button>
+      </div>
+      <button type="button" id="btn-audit-stop" class="btn btn-sec btn-sm" style="display:none;margin-top:6px;">⏹️ 暫停校正（保留已存進度）</button>
+    </div>
+  </details>
+
+  <div class="foot">博客來・誠品・金石堂・BOOK☆WALKER・哈密瓜・虎之穴</div>
   <script src="popup.js"></script>
 </body>
 </html>
