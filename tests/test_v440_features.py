@@ -31,7 +31,7 @@ from core.sync_engine import LocalFirstSyncEngine
 
 
 def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
-    assert app_mod.APP_VERSION == "5.1.8"
+    assert app_mod.APP_VERSION == "5.1.9"
     assert app_mod.REQUIRED_GAS_VERSION == "5.0.13"
     gas_text = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     assert 'const GAS_VERSION = "5.0.13";' in gas_text
@@ -950,7 +950,7 @@ def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, mo
     import app as app_mod_local
     import time as _time
 
-    assert app_mod_local.APP_VERSION == "5.1.8"
+    assert app_mod_local.APP_VERSION == "5.1.9"
     assert app_mod_local.REQUIRED_GAS_VERSION == "5.0.13"
     gs_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     assert 'const GAS_VERSION = "5.0.13";' in gs_src
@@ -1131,6 +1131,13 @@ def test_v446_extension_deploy_guardrails_and_version_alerts(tmp_path, monkeypat
     assert st3["browser_verified"] is True
     assert st3["needs_browser_reload"] is False
     assert st3["alert_level"] == "ok"
+
+    # 5b. v5.1.9 回歸：若未設定外部資料夾且瀏覽器報到舊版，deploy 必須明確回報 needs_dir_config=True（不再假報覆蓋成功）
+    client.get("/api/doujin/ping", headers={"X-BookTracker-Ext-Version": "5.0.6"})
+    r_empty = client.post("/api/extension/deploy", json={"target_dir": ""})
+    assert r_empty.status_code == 200
+    d_empty = r_empty.get_json()
+    assert d_empty["copied"] == 0 and d_empty["needs_dir_config"] is True and "尚未指定外部套件資料夾" in d_empty["message"]
 
     # 6. 靜態確認前端與擴充套件自動報到標記皆就位
     html_src = (ROOT / "web" / "index.html").read_text(encoding="utf-8")

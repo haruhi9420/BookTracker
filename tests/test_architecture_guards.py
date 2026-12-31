@@ -180,7 +180,7 @@ def test_guard_heavy_write_actions_and_gas_single_sheet_protection():
 
 
 def test_guard_all_component_versions_aligned():
-    assert app_mod.APP_VERSION == "5.1.8"
+    assert app_mod.APP_VERSION == "5.1.9"
     assert app_mod.REQUIRED_GAS_VERSION == "5.0.13"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
@@ -1146,6 +1146,12 @@ def test_guard_browser_extension_v507_unified_popup_and_concise_buttons():
         csrc = (ROOT / "browser_extension" / fname).read_text(encoding="utf-8")
         assert "✓ 社團已收錄" in csrc, f"{fname} 缺少已收錄社團淡化按鈕狀態！"
         assert "收錄／更新本頁社團（立即同步試算表）" not in csrc, f"{fname} 仍有未精簡之舊版超長按鈕文案！"
+
+    # v5.1.9 套件一鍵覆蓋防呆回歸守門：確認彈窗必用獨立 bundled_version、頂部跳轉必切 connect 子分頁
+    html_src = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    assert "state._extStatus.bundled_version" in html_src
+    assert "setSettingsSub('connect')" in html_src
+    assert "res.needs_dir_config" in html_src
 
 
 

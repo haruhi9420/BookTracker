@@ -161,7 +161,7 @@ from core.tray import start_system_tray
 from routes import register_blueprints
 from routes.lookup import get_books_ext_search_relay
 
-APP_VERSION = "5.1.8"
+APP_VERSION = "5.1.9"
 # 嚴格所需最新雲端 GAS 版號（v5.0.13：五大通道全面統一收斂＋清理 6 個未呼叫 GAS 殭屍函式與 9 個手機端殭屍函式）
 REQUIRED_GAS_VERSION = "5.0.13"
 
@@ -9331,9 +9331,14 @@ def create_app() -> Flask:
         elif needs_browser_reload:
             alert_level = "reload"
             old_lbl = "舊版（≤ v4.4.5）" if is_legacy_running else f"舊版 v{running_ver}"
+            extra_hint = (
+                "（若按 ↻ 重載後仍是舊版，代表瀏覽器載入的是其他磁碟的資料夾，請點「⚙️ 套件位置設定」選擇該資料夾再按一鍵覆蓋！）"
+                if not is_custom_dir
+                else ""
+            )
             alert_msg = (
                 f"⛔ 磁碟檔案已為最新 v{bundled_ver}，但偵測到瀏覽器目前仍在執行{old_lbl} —— "
-                f"請至 chrome://extensions/ 或 edge://extensions/ 對 BookTracker 套件點「↻ 重新載入」（重載後會自動報到並轉綠燈）！"
+                f"請至 chrome://extensions/ 或 edge://extensions/ 對 BookTracker 套件點「↻ 重新載入」（重載後會自動報到並轉綠燈）！{extra_hint}"
             )
         elif not browser_verified:
             alert_level = "unverified"
@@ -9382,9 +9387,24 @@ def create_app() -> Flask:
         if not raw_target:
             save_config({"extension_install_dir": ""})
             st_now = _build_extension_status_dict()
+            if st_now.get("needs_browser_reload"):
+                old_v = st_now.get("running_version") or "舊版"
+                return jsonify({
+                    "ok": True,
+                    "already_bundled": True,
+                    "needs_dir_config": True,
+                    "copied": 0,
+                    "version": bundled_ver,
+                    "message": (
+                        f"⚠️ 尚未指定外部套件資料夾（本次未複製任何檔案）：程式內建目錄（{bundled_dir}）已是最新 v{bundled_ver}，"
+                        f"但瀏覽器仍在執行 v{old_v}！若按 ↻ 重載後仍是舊版，請先點「📂 選擇資料夾」指定瀏覽器實際載入的套件路徑，再按一鍵覆蓋！"
+                    ),
+                    "status": st_now,
+                })
             return jsonify({
                 "ok": True,
                 "already_bundled": True,
+                "needs_dir_config": False,
                 "copied": 0,
                 "version": bundled_ver,
                 "message": f"✅ 目前直接使用程式內建目錄（{bundled_dir}），檔案已是最新 v{bundled_ver}，直接到瀏覽器擴充功能頁點 ↻ 重新載入即可！",
@@ -9396,9 +9416,24 @@ def create_app() -> Flask:
             if target_dir.resolve() == bundled_dir.resolve():
                 save_config({"extension_install_dir": str(target_dir)})
                 st_now = _build_extension_status_dict()
+                if st_now.get("needs_browser_reload"):
+                    old_v = st_now.get("running_version") or "舊版"
+                    return jsonify({
+                        "ok": True,
+                        "already_bundled": True,
+                        "needs_dir_config": True,
+                        "copied": 0,
+                        "version": bundled_ver,
+                        "message": (
+                            f"⚠️ 指定路徑與程式內建目錄相同（本次未複製檔案），但瀏覽器仍在執行 v{old_v}！"
+                            f"請確認瀏覽器實際載入的套件資料夾是否位於其他磁碟，若是請改選該路徑再按一鍵覆蓋。"
+                        ),
+                        "status": st_now,
+                    })
                 return jsonify({
                     "ok": True,
                     "already_bundled": True,
+                    "needs_dir_config": False,
                     "copied": 0,
                     "version": bundled_ver,
                     "message": f"✅ 指定路徑與程式內建目錄相同，檔案已是最新 v{bundled_ver}，直接到瀏覽器擴充功能頁點 ↻ 重新載入即可！",
