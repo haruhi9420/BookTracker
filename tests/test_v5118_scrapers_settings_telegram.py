@@ -1,0 +1,281 @@
+"""
+v5.1.18 綜合測試：
+- 誠品新版 Holmes API 解析與非 200／429 誠實告警
+- 墊腳石 search_book limit=36 修正
+- 5 大抽離書目查詢庫（國圖 ISBN／三民／讀冊／openBD／Google Books）模組化載入與解析
+- 統一通知通道（dispatch_scraper_health_alert 含真實失敗原因＋Telegram 推播）
+- 純 Pillow 離線 EAN-13 / ISBN-13 條碼圖片生成與 0°／90° 雙向還原解碼
+- Telegram Bot 三合一查書引擎（fail-closed 白名單、拍照解碼查書、指令、互動按鈕透過注入閘道一鍵入庫）
+- 設定頁 4 子分頁重整與模組管理中心改名
+"""
+
+from __future__ import annotations
+
+import io
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _make_ean13_png_bytes(code13: str, rotate_deg: int = 0) -> bytes:
+    """用標準 EAN-13 規範以 Pillow 繪製真實條碼圖片，驗證離線解碼器精準度。"""
+    from PIL import Image, ImageDraw
+    from core.barcode_decoder import _FIRST_DIGIT_BY_PARITY, _G_PATTERNS, _L_PATTERNS, _R_PATTERNS, is_valid_ean13
+
+    assert is_valid_ean13(code13), f"Invalid EAN-13: {code13}"
+    l_inv = {d: pat for pat, d in _L_PATTERNS.items()}
+    g_inv = {d: pat for pat, d in _G_PATTERNS.items()}
+    r_inv = {d: pat for pat, d in _R_PATTERNS.items()}
+    parity_by_first = {v: k for k, v in _FIRST_DIGIT_BY_PARITY.items()}
+
+    bits = [1, 0, 1]  # Start guard
+    par_str = parity_by_first[int(code13[0])]
+    for idx in range(6):
+        d = int(code13[1 + idx])
+        pat = l_inv[d] if par_str[idx] == "L" else g_inv[d]
+        # L/G: W, B, W, B
+        for color, width in zip((0, 1, 0, 1), pat):
+            bits.extend([color] * width)
+    bits.extend([0, 1, 0, 1, 0])  # Middle guard
+    for idx in range(6):
+        d = int(code13[7 + idx])
+        pat = r_inv[d]
+        # R: B, W, B, W
+        for color, width in zip((1, 0, 1, 0), pat):
+            bits.extend([color] * width)
+    bits.extend([1, 0, 1])  # End guard
+    assert len(bits) == 95
+
+    mod_px = 4
+    margin_x = 40
+    margin_y = 30
+    w = len(bits) * mod_px + margin_x * 2
+    h = 180 + margin_y * 2
+    im = Image.new("RGB", (w, h), (250, 250, 250))
+    draw = ImageDraw.Draw(im)
+    for i, b in enumerate(bits):
+        if b == 1:
+            x0 = margin_x + i * mod_px
+            draw.rectangle([x0, margin_y, x0 + mod_px - 1, h - margin_y], fill=(15, 15, 15))
+    if rotate_deg:
+        im = im.rotate(rotate_deg, expand=True, fillcolor=(250, 250, 250))
+    buf = io.BytesIO()
+    im.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_barcode_decoder_pillow_roundtrip_horizontal_and_rotated():
+    from core.barcode_decoder import decode_ean13_from_image_bytes, extract_best_isbn_from_image_bytes, is_valid_ean13
+
+    sample_isbn = "9789572681237"  # Compute valid check digit dynamically below
+    body12 = "978957268123"
+    s = sum(int(ch) * (1 if i % 2 == 0 else 3) for i, ch in enumerate(body12))
+    valid_isbn = body12 + str((10 - (s % 10)) % 10)
+    assert is_valid_ean13(valid_isbn)
+    assert not is_valid_ean13(body12 + str(((10 - (s % 10)) % 10 + 1) % 10))
+
+    png_h = _make_ean13_png_bytes(valid_isbn, rotate_deg=0)
+    assert extract_best_isbn_from_image_bytes(png_h) == valid_isbn
+
+    png_v = _make_ean13_png_bytes(valid_isbn, rotate_deg=90)
+    assert valid_isbn in decode_ean13_from_image_bytes(png_v)
+
+
+def test_eslite_holmes_parser_and_honest_warning():
+    from scrapers import eslite
+
+    sample_hit = {
+        "id": "2683000001001",
+        "name": "星辰冒險記 (01)",
+        "authors": ["測試作者"],
+        "painter": ["測試繪師"],
+        "manufacturers": ["測試文化股份有限公司"],
+        "publish_time": "2027-01-15T00:00:00Z",
+        "final_price": 220,
+        "mprice": 250,
+        "product_photo_url": "/media/test_cov.jpg",
+        "categories": ["中文書 > 輕小說 > 奇幻冒險"],
+        "is_ebook": "no",
+        "restricted": "no",
+        "isbn13": "9780000000002",
+    }
+    parsed = eslite._parse_hit(sample_hit, category_label="輕小說")
+    assert parsed["title"] == "星辰冒險記 (01)"
+    assert parsed["publisher"] == "測試文化"
+    assert parsed["publish_date"] == "2027-01-15"
+    assert parsed["list_price"] == 250
+    assert parsed["sale_price"] == 220
+    assert parsed["url"] == "https://www.eslite.com/product/2683000001001"
+    assert parsed["image_url"] == "https://s.eslite.com/media/test_cov.jpg"
+    assert eslite._classify_eslite_category(["中文書 > 動漫畫／圖文"], {"輕小說", "漫畫"}) == "漫畫"
+
+    # 非 200 回應必誠實回報 warning，絕不靜默吞錯
+    fake_resp = MagicMock(status_code=503, text="<html>unavailable</html>", headers={"content-type": "text/html"})
+    with patch.object(eslite, "_holmes_get", return_value=fake_resp), patch.object(eslite.time, "sleep"):
+        res = eslite.fetch_new_books(["輕小說"], limit_per_category=10, config={"eslite_publishers": ["輕小說"]})
+    assert res["books"] == []
+    assert "HTTP 503" in res["warning"]
+
+
+def test_tcsb_search_uses_valid_page_size_36():
+    from scrapers import tcsb
+
+    captured = {}
+
+    def _fake_get(url, params=None, headers=None, timeout=12):
+        captured["params"] = dict(params or {})
+        m = MagicMock(status_code=200)
+        m.json.return_value = {
+            "data": [{
+                "name": "測試漫畫 01",
+                "url_key": "test-01",
+                "sku": "9780000000002",
+                "isbn": "9780000000002",
+                "prices": {"regular": {"price": 140}, "final": {"price": 119}},
+            }]
+        }
+        return m
+
+    with patch.object(tcsb.requests, "get", side_effect=_fake_get), patch.object(tcsb, "_enrich_with_details"):
+        hits = tcsb.search_book("測試漫畫", limit=6)
+    assert captured["params"].get("limit") == 36
+    assert len(hits) == 1 and hits[0]["title"] == "測試漫畫 01"
+
+
+def test_dispatch_scraper_health_alert_includes_failure_reasons_and_telegram():
+    from core import notifier
+
+    cfg = {
+        "notifications": {
+            "windows_toast_enabled": False,
+            "discord_webhook_url": "https://discord.com/api/webhooks/test/fake",
+            "telegram_enabled": True,
+            "telegram_bot_token": "12345:TEST_TOKEN",
+            "telegram_chat_id": "999888777",
+        }
+    }
+    sent_payloads = []
+
+    def _fake_dc(url, title, desc, color=0, username=""):
+        sent_payloads.append(("discord", title, desc))
+        return True
+
+    def _fake_tg(tok, cid, title, msg, **kw):
+        sent_payloads.append(("telegram", title, msg))
+        return True
+
+    with patch.object(notifier, "send_discord_webhook", side_effect=_fake_dc), patch.object(
+        notifier, "send_telegram_message", side_effect=_fake_tg
+    ):
+        res = notifier.dispatch_scraper_health_alert(
+            cfg,
+            [{"store_id": "eslite", "store_name": "誠品線上", "consecutive_failures": 3, "last_run": {"warning": "HTTP 404 端點除役"}}],
+        )
+    assert res["webhook"] is True and res["telegram"] is True
+    assert len(sent_payloads) == 2
+    assert "HTTP 404 端點除役" in sent_payloads[0][2]
+    assert "誠品線上" in sent_payloads[1][2]
+
+
+def test_telegram_bot_whitelist_commands_photo_and_callback():
+    from core.telegram_bot import handle_telegram_update
+
+    cfg = {
+        "gas_url": "https://script.google.com/macros/s/TEST_DEPLOY/exec",
+        "notifications": {
+            "telegram_enabled": True,
+            "telegram_bot_token": "12345:FAKE",
+            "telegram_chat_id": "10001",
+            "telegram_allowed_chat_ids": ["10002"],
+        },
+    }
+
+    class _FakeStorage:
+        def get_kv(self, key, default=None):
+            if key == "sheet_state":
+                return {
+                    "purchased": [
+                        {"書名": "星辰冒險記 (01)", "作者": "測試作者A", "出版社": "測試社", "社團": "星塵社", "ISBN": "9789572681239", "簽名書": "是", "優惠價": 200},
+                    ],
+                    "wishlist": [],
+                    "ebook_wishlist": [],
+                }
+            return default if default is not None else {}
+
+    # 1. 未授權 Chat ID 必拒絕（fail-closed）
+    r_unauth = handle_telegram_update(
+        {"message": {"chat": {"id": 99999}, "text": "/stats"}},
+        cfg=cfg,
+        storage=_FakeStorage(),
+        send_reply=False,
+    )
+    assert r_unauth["rejected"] is True
+
+    # 2. /stats 與 /circle
+    r_st = handle_telegram_update({"message": {"chat": {"id": 10001}, "text": "/stats"}}, cfg=cfg, storage=_FakeStorage(), send_reply=False)
+    assert "已購買藏書" in r_st["text_html"] and "簽名書收藏" in r_st["text_html"]
+
+    r_cir = handle_telegram_update({"message": {"chat": {"id": 10002}, "text": "/circle 星塵"}}, cfg=cfg, storage=_FakeStorage(), send_reply=False)
+    assert "星辰冒險記" in r_cir["text_html"]
+
+    # 3. 拍照條碼解碼 → 查書 → 互動按鈕透過注入閘道入庫
+    body12 = "978957268124"
+    s = sum(int(ch) * (1 if i % 2 == 0 else 3) for i, ch in enumerate(body12))
+    valid_isbn = body12 + str((10 - (s % 10)) % 10)
+    png_bytes = _make_ean13_png_bytes(valid_isbn)
+
+    added_log = []
+
+    def _fake_lookup(q, isbn, c):
+        return {
+            "best": {
+                "title": "新書測試物語 (02)",
+                "author": "測試作者B",
+                "publisher": "測試社",
+                "isbn": valid_isbn,
+                "store": "國圖ISBN庫",
+            }
+        }
+
+    def _fake_quick_add(book, dest):
+        added_log.append((book["title"], dest))
+        return {"ok": True, "destination": "待購買清單（實體）"}
+
+    r_photo = handle_telegram_update(
+        {"message": {"chat": {"id": 10001}, "photo": [{"file_id": "fake_f1"}]}, "_test_photo_bytes": png_bytes},
+        cfg=cfg,
+        storage=_FakeStorage(),
+        lookup_fn=_fake_lookup,
+        quick_add_fn=_fake_quick_add,
+        send_reply=False,
+    )
+    assert valid_isbn in r_photo["text_html"]
+    assert "新書測試物語 (02)" in r_photo["text_html"]
+    cb_data = r_photo["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+    assert cb_data.startswith("add:physical:")
+
+    r_cb = handle_telegram_update(
+        {"callback_query": {"id": "cb1", "data": cb_data, "message": {"chat": {"id": 10001}}}},
+        cfg=cfg,
+        storage=_FakeStorage(),
+        quick_add_fn=_fake_quick_add,
+        send_reply=False,
+    )
+    assert added_log == [("新書測試物語 (02)", "wishlist_physical")]
+    assert "入庫完成" in r_cb["text_html"]
+
+
+def test_settings_reorganization_and_gas_webhook_contract():
+    html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    assert "書源與書目查詢模組" in html
+    assert "統一通知中心" in html
+    assert 'id="cfg-sec-routing"' in html
+    assert 'id="cfg-sec-barcode"' in html
+    assert 'id="cfg-sec-share"' in html
+    assert 'id="cfg-tg-token"' in html
+
+    gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
+    assert 'action === "save_telegram_settings"' in gas_src
+    assert "function handleTelegramWebhook_(" in gas_src
+    assert "https://holmes.eslite.com/v1/search" in gas_src

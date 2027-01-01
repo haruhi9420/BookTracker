@@ -1,5 +1,5 @@
 // =========================================================================
-// BookTracker Mobile v5.0.17 — views/scan.js
+// BookTracker Mobile v5.0.18 — views/scan.js
 // 條碼掃描（ZXing WASM + BarcodeDetector）、台灣 IP 雙源直查 + GAS 查書、
 // 候選比對與一鍵入庫表單
 // =========================================================================
@@ -142,38 +142,41 @@ async function fetchMobileDirectSources(q) {
   const out = { candidates: [], diag: [] };
 
   try {
-    const esUrl = "https://athena.eslite.com/api/v2/search?q=" + encodeURIComponent(isIsbn ? cleanIsbn : raw) + "&size=8&start=0";
+    const esUrl = "https://holmes.eslite.com/v1/search?q=" + encodeURIComponent(isIsbn ? cleanIsbn : raw) + "&page_size=8&page_no=1";
     const ctrl1 = typeof AbortController !== "undefined" ? new AbortController() : null;
     const t1 = ctrl1 ? setTimeout(function () { try { ctrl1.abort(); } catch (_) {} }, 5500) : null;
     const r1 = await fetch(esUrl, { signal: ctrl1 ? ctrl1.signal : undefined });
     if (t1) clearTimeout(t1);
     if (r1.ok) {
       const j1 = await r1.json();
-      const prods = (j1 && j1.products) || [];
+      const prods = (j1 && (j1.results || j1.products)) || [];
       let cnt1 = 0;
       prods.forEach(function (p) {
         const title = String(p.name || "").trim();
         if (!title) return;
-        const isbn = normalizeIsbnMob(p.isbn13 || p.isbn10 || p.ean || "");
+        const isbn = normalizeIsbnMob(p.isbn13 || p.isbn10 || p.isbn || p.ean || "");
         if (isIsbn && isbn && isbn !== cleanIsbn) return;
         let pubDate = "";
-        const rawDt = String(p.manufacturer_date || p.release_date || "");
+        const rawDt = String(p.publish_time || p.manufacturer_date || p.release_date || "");
         const mUs = rawDt.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
         if (mUs) pubDate = mUs[3] + "-" + ("0" + mUs[1]).slice(-2) + "-" + ("0" + mUs[2]).slice(-2);
         else if (/^\d{4}-\d{2}-\d{2}/.test(rawDt)) pubDate = rawDt.slice(0, 10);
         let img = String(p.product_photo_url || "");
         if (img && img.indexOf("http") !== 0) img = "https://s.eslite.com" + img;
+        const auVal = Array.isArray(p.authors) ? p.authors.join(" / ") : String(p.author || p.authors || "").trim();
+        const pubVal = Array.isArray(p.manufacturers) ? (p.manufacturers[0] || "") : String(p.manufacturer || p.manufacturers || p.supplier || "").trim();
+        const pidVal = p.id || p.eslite_sn || "";
         out.candidates.push({
           title: title,
-          author: String(p.author || "").trim(),
-          illustrator: "",
-          publisher: String(p.manufacturer || p.supplier || "").trim(),
+          author: auVal,
+          illustrator: Array.isArray(p.painter) ? p.painter.join(" / ") : String(p.painter || "").trim(),
+          publisher: String(pubVal).trim(),
           publish_date: pubDate,
-          list_price: Number(p.price || 0) || 0,
+          list_price: Number(p.mprice || p.retail_price || p.price || p.final_price || 0) || 0,
           sale_price: Number(p.final_price || p.price || 0) || 0,
           isbn: isbn || (isIsbn ? cleanIsbn : ""),
           image_url: img,
-          url: p.eslite_sn ? ("https://www.eslite.com/product/" + p.eslite_sn) : "",
+          url: pidVal ? ("https://www.eslite.com/product/" + pidVal) : "",
           store: "誠品(手機直連)"
         });
         cnt1++;

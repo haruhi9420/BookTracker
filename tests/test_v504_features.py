@@ -140,8 +140,21 @@ def test_desktop_taaze_new_dom_and_tongli_code_lookup(tmp_path, monkeypatch):
             return SimpleNamespace(status_code=200, text=fake_tongli_html)
         return SimpleNamespace(status_code=404, text="", json=lambda: {})
 
-    monkeypatch.setattr(app_mod, "load_external_scrapers", lambda *a, **kw: [])
+    from scrapers import taaze as taaze_mod
+
+    class _TaazeLoaded:
+        store_id = "taaze"
+        store_name = "讀冊生活"
+        enabled = True
+        supports_search = True
+        supports_new_books = False
+        module_kind = "catalog"
+        load_error = ""
+        module = taaze_mod
+
+    monkeypatch.setattr(app_mod, "load_external_scrapers", lambda *a, **kw: [_TaazeLoaded()])
     monkeypatch.setattr(app_mod.requests, "get", _fake_get)
+    monkeypatch.setattr(taaze_mod.requests, "get", _fake_get)
     monkeypatch.setattr(app_mod.requests, "Session", lambda: SimpleNamespace(get=_fake_get, post=_fake_get))
 
     client = app_mod.create_app().test_client()
@@ -169,9 +182,9 @@ def test_desktop_taaze_new_dom_and_tongli_code_lookup(tmp_path, monkeypatch):
 def test_v504_gas_and_extension_static_contracts():
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for tok in (
-        'const GAS_VERSION = "5.0.17";',
+        'const GAS_VERSION = "5.0.18";',
         "fetchMobileDirectSources",
-        "athena.eslite.com/api/v2/search",
+        "holmes.eslite.com/v1/search",
         "api.openbd.jp/v1/get",
         "_fmtMobileDiag",
         "search.books.com.tw/search/query/key/",

@@ -50,7 +50,14 @@ _TOP_SECRET_CONFIG_KEYS = (
 )
 
 _NESTED_SECRET_CONFIG_KEYS: Dict[str, tuple[str, ...]] = {
-    "notifications": ("discord_webhook_url", "release_discord_webhook_url"),
+    "notifications": (
+        "discord_webhook_url",
+        "release_discord_webhook_url",
+        "telegram_bot_token",
+        "telegram_chat_id",
+        "telegram_allowed_chat_ids",
+        "telegram_webhook_secret",
+    ),
     "beta_photo": ("gemini_api_key", "access_token"),
 }
 

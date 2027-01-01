@@ -97,6 +97,11 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "spp_official": True,
         "egmanga_official": True,
         "tohan_official": True,
+        "ncl_isbn": True,
+        "sanmin": True,
+        "taaze": True,
+        "openbd": True,
+        "google_books": True,
     },
     "discord_bot_token": "",
     "discord_channel_ids": [],
@@ -161,6 +166,14 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "notify_release_countdown": True,
         "release_countdown_days": 1,
         "release_discord_webhook_url": "",
+        "telegram_enabled": False,
+        "telegram_bot_token": "",
+        "telegram_chat_id": "",
+        "telegram_allowed_chat_ids": [],
+        "telegram_webhook_secret": "",
+        "telegram_polling_enabled": False,
+        "telegram_notify_on_release": True,
+        "telegram_menu_webapp_url": "",
     },
     "github_repo": "haruhi9420/BookTracker",
     "extension_install_dir": "",
@@ -619,6 +632,14 @@ def get_sanitized_config(cfg: Dict[str, Any] | None = None) -> Dict[str, Any]:
             notif["discord_webhook_url"] = "https://discord.com/api/webhooks/***REDACTED***"
         if notif.get("release_discord_webhook_url"):
             notif["release_discord_webhook_url"] = "https://discord.com/api/webhooks/***REDACTED***"
+        if notif.get("telegram_bot_token"):
+            notif["telegram_bot_token"] = "***REDACTED***"
+        if notif.get("telegram_chat_id"):
+            notif["telegram_chat_id"] = "***REDACTED***"
+        if notif.get("telegram_allowed_chat_ids"):
+            notif["telegram_allowed_chat_ids"] = ["***REDACTED***"]
+        if notif.get("telegram_webhook_secret"):
+            notif["telegram_webhook_secret"] = "***REDACTED***"
     bp = c.get("beta_photo")
     if isinstance(bp, dict):
         if bp.get("gemini_api_key"):

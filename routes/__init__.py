@@ -18,12 +18,13 @@ from routes.media import bp as media_bp
 from routes.rollback import bp as rollback_bp
 from routes.rules import bp as rules_bp
 from routes.series import bp as series_bp
+from routes.telegram import bp as telegram_bp
 
 
 def register_blueprints(app: Flask, ctx: Dict[str, Any]) -> None:
     """註冊所有領域 Blueprint，並注入共用執行期服務上下文。"""
     app.config["BT_CTX"] = ctx
-    for blueprint in (logs_bp, rules_bp, jobs_bp, lookup_bp, media_bp, backup_bp, series_bp, collection_bp, rollback_bp):
+    for blueprint in (logs_bp, rules_bp, jobs_bp, lookup_bp, media_bp, backup_bp, series_bp, collection_bp, rollback_bp, telegram_bp):
         app.register_blueprint(blueprint)
 
 

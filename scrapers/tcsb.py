@@ -23,7 +23,10 @@ from core.analytics import extract_genre_tags
 
 STORE_ID = "tcsb"
 STORE_NAME = "墊腳石"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
+MODULE_KIND = "bookstore"
+SUPPORTS_NEW_BOOKS = True
+SUPPORTS_SEARCH = True
 DESCRIPTION = "抓取墊腳石網路書店漫畫與輕小說最新上架新書（站內商品 API ＋ 6 執行緒快取補齊作者、出版社、出版日與 ISBN/471條碼）。"
 
 BASE_URL = "https://www.tcsb.com.tw"
@@ -482,7 +485,8 @@ def search_book(query: str, config: Dict[str, Any] | None = None, limit: int = 8
                 "channel_id": 1,
                 "status": 1,
                 "visible_individually": 1,
-                "limit": max(limit, 12),
+                # 墊腳石商品 API 僅接受 36 或 72 分頁值，傳其他值會回 HTTP 422
+                "limit": 36,
                 "page": 1,
             },
             headers=API_HEADERS,

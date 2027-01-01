@@ -268,7 +268,19 @@ def test_v253_multi_store_comparison_and_openbd(monkeypatch, tmp_path):
                     "sale_price": 205,
                 }]
 
-    monkeypatch.setattr(app_mod, "load_external_scrapers", lambda enabled=None: [_FakeEslite(), _FakeKingstone()])
+    from scrapers import openbd as openbd_mod
+
+    class _FakeOpenBD:
+        store_id = "openbd"
+        enabled = True
+        supports_search = True
+        supports_new_books = False
+        module_kind = "catalog"
+        load_error = None
+        store_name = "openBD(日本)"
+        module = openbd_mod
+
+    monkeypatch.setattr(app_mod, "load_external_scrapers", lambda enabled=None: [_FakeEslite(), _FakeKingstone(), _FakeOpenBD()])
 
     class _MockResp:
         def __init__(self, code, data):
@@ -277,7 +289,7 @@ def test_v253_multi_store_comparison_and_openbd(monkeypatch, tmp_path):
         def json(self):
             return self._data
 
-    def _fake_get(url, params=None, timeout=6):
+    def _fake_get(url, params=None, headers=None, timeout=6):
         if "openbd.jp" in url:
             return _MockResp(200, [{
                 "summary": {
@@ -294,6 +306,7 @@ def test_v253_multi_store_comparison_and_openbd(monkeypatch, tmp_path):
         return _MockResp(200, {"items": []})
 
     monkeypatch.setattr(app_mod.requests, "get", _fake_get)
+    monkeypatch.setattr(openbd_mod.requests, "get", _fake_get)
 
     flask_app = app_mod.create_app()
     # 先植入一筆現有書單紀錄，測試「我的書單(同系列+1)」範本繼承
@@ -1364,7 +1377,7 @@ def test_v302_all_features(tmp_path, monkeypatch):
     monkeypatch.setattr(log_mod, "_GLOBAL_LOGGER", log_mod.ActionLogger(logs_dir=tmp_path / "logs"))
 
     # 1. 檢查版本與 GAS Code.gs 包含 v3.0.2+ 全部新功能
-    assert app_mod.APP_VERSION == "5.1.17"
+    assert app_mod.APP_VERSION == "5.1.18"
     gas_text = (Path(__file__).resolve().parents[1] / "gas" / "Code.gs").read_text(encoding="utf-8")
     for token in (
         f'const GAS_VERSION = "{app_mod.REQUIRED_GAS_VERSION}"',
@@ -1786,7 +1799,7 @@ def test_v304_normalize_duplicate_delete_and_single_row_safety(tmp_path, monkeyp
     assert 'id="nb-del-warning-box"' in html_src
     assert 'id="chk-nb-confirm-delete"' in html_src
     assert "toggleNbRowDelete" in html_src
-    assert app_mod.APP_VERSION == "5.1.17"
+    assert app_mod.APP_VERSION == "5.1.18"
 
 
 def test_v305_atomic_undo_reconcile_and_safe_rewrite(tmp_path, monkeypatch):

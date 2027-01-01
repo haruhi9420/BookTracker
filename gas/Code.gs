@@ -1,17 +1,18 @@
 /**
- * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v5.0.17）
+ * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v5.0.18）
  * ============================================================
- * v5.0.17 升級重點（書名／集數／簽名旗標單一真相源同步＋嚴格只認 Y 欄顯示簽名徽章）：
- * 1. 手機端書名與狀態規則（BOOK_RULES）全面由 core/rules/title.py 經 scripts/build_gas.py 自動生成，與桌面端 100% 同源零重複。
- * 2. 全系統簽名徽章、篩選、計數與收容嚴格只認 Y 欄（簽名書 == "是"）；編輯視窗遇到尚未標記但書名含親簽標記之書籍自動預勾提示，存檔後正式寫入。
- * 3. 完整保留 v5.0.16 11 套深淺主題海報圖卡、14 欄「創作人主檔」、最愛自訂分群、多平台贊助徽章、29 欄主書單與 8 張隱藏鎖定備份表。
+ * v5.0.18 升級重點（誠品 Holmes 新版 API 同步升級＋Telegram 24H 雲端 Webhook 雙軌查書與掃碼入口）：
+ * 1. 雲端查書與手機直連誠品查詢同步升級至新版 Holmes API（holmes.eslite.com/v1/search），徹底修復誠品舊端點失效。
+ * 2. 新增 Telegram 24H 雲端 Webhook 接手模式（doPost ?tg_webhook=1&tg_secret=... 與 save_telegram_settings）：
+ *    電腦關機時仍可在 Telegram 直接輸入 ISBN／書名／指令查書、一鍵入庫或一鍵開啟手機相機掃碼頁。
+ * 3. 完整保留 v5.0.17 書名／集數／簽名旗標唯一真相源、嚴格只認 Y 欄顯示簽名徽章、11 套主題與 8 張隱藏鎖定備份表。
  *
  * 更新部署方式：
  * 1. 全選貼上覆蓋 Code.gs 並按 Ctrl+S 儲存。
  * 2. 右上角「部署」->「管理部署作業」-> 鉛筆編輯 -> 版本選「新版本」->「部署」（原 /exec 網址不變！）。
  */
 
-const GAS_VERSION = "5.0.17";
+const GAS_VERSION = "5.0.18";
 const API_TOKEN = "";
 // （選填）若需啟用 Google Custom Search API 作為最後一層搜尋備援，請填入 API Key 與搜尋引擎 ID（留空即不啟用）
 const GOOGLE_CSE_API_KEY = "";
@@ -21,6 +22,10 @@ const PROP_SHEET_REVISION = "bt_sheet_revision";
 const PROP_MOBILE_INDEX_REV = "bt_mobile_index_rev";
 const PROP_SHEET_PROTECTION_ON = "bt_sheet_protection_on";
 const PROP_MOBILE_PRIV_PIN_HASH = "bt_mobile_private_pin_hash";
+const PROP_TG_TOKEN = "bt_tg_bot_token";
+const PROP_TG_ALLOWED_CHATS = "bt_tg_allowed_chat_ids";
+const PROP_TG_SECRET = "bt_tg_webhook_secret";
+const PROP_TG_SCANNER_URL = "bt_tg_scanner_url";
 
 function getSheetRevision_() {
   try {
@@ -826,6 +831,17 @@ function doPost(e) {
   let docLock = null;
   try {
     const body = JSON.parse((e && e.postData && e.postData.contents) ? e.postData.contents : "{}");
+    // v5.0.18：Telegram 24H 雲端 Webhook 專用入口（強制比對 Script Properties 內預存之隨機 tg_secret，fail-closed）
+    if (e && e.parameter && String(e.parameter.tg_webhook || "") === "1" && body && body.update_id !== undefined) {
+      const sp = PropertiesService.getScriptProperties();
+      const expectedSec = String(sp.getProperty(PROP_TG_SECRET) || "").trim();
+      const gotSec = String(e.parameter.tg_secret || "").trim();
+      if (!expectedSec || gotSec !== expectedSec) {
+        return jsonResponse_({ ok: false, error: "invalid_tg_secret" });
+      }
+      const tgRes = handleTelegramWebhook_(body);
+      return jsonResponse_({ ok: true, result: tgRes });
+    }
     if (API_TOKEN && body.token !== API_TOKEN) {
       return jsonResponse_({ ok: false, error: "Token 驗證失敗，請確認 config 設定與 GAS 的 API_TOKEN 一致" });
     }
@@ -946,6 +962,21 @@ function doPost(e) {
     if (action === "sync_hidden_table") {
       const res = syncHiddenTable_(body.table_name || "", Array.isArray(body.rows) ? body.rows : []);
       return jsonResponse_({ ok: true, result: res });
+    }
+    if (action === "save_telegram_settings") {
+      const sp = PropertiesService.getScriptProperties();
+      const tok = String(body.bot_token || "").trim();
+      const allowedArr = Array.isArray(body.allowed_chat_ids) ? body.allowed_chat_ids : [];
+      const sec = String(body.webhook_secret || "").trim();
+      const scanUrl = String(body.scanner_url || "").trim();
+      if (!tok || !sec || !allowedArr.length) {
+        return jsonResponse_({ ok: false, error: "缺少 bot_token、allowed_chat_ids 或 webhook_secret" });
+      }
+      sp.setProperty(PROP_TG_TOKEN, tok);
+      sp.setProperty(PROP_TG_ALLOWED_CHATS, JSON.stringify(allowedArr.map(function (x) { return String(x).trim(); }).filter(Boolean)));
+      sp.setProperty(PROP_TG_SECRET, sec);
+      if (scanUrl) sp.setProperty(PROP_TG_SCANNER_URL, scanUrl);
+      return jsonResponse_({ ok: true, result: { ok: true, saved: true, allowed_count: allowedArr.length } });
     }
     if (action === "sort_sheets") {
       sortWishlistSheetByName_(SHEET_WISHLIST);
@@ -4134,37 +4165,45 @@ function lookupOnlineBooksGas_(rawQuery, originalIsbn, compareAll, diagOut) {
     recDiag_("東立官網", tlStatus, tlCnt);
   }
 
-  // 1. 誠品線上公開搜尋 API（v5.0.4：標準瀏覽器 UA、陣列型 manufacturer 拆解、美式日期轉標準格式）
+  // 1. 誠品線上公開搜尋 API（v5.0.18：升級至新版 Holmes API holmes.eslite.com/v1/search）
   {
     let esStatus = "0";
     let esCnt = 0;
     try {
       const esQs = [q].concat(fallbackQs);
       for (let qi = 0; qi < esQs.length; qi++) {
-        const esUrl = "https://athena.eslite.com/api/v2/search?q=" + encodeURIComponent(esQs[qi]) + "&size=5&start=0&sell_out=0,1";
+        const esUrl = "https://holmes.eslite.com/v1/search?q=" + encodeURIComponent(esQs[qi]) + "&page_size=6&page_no=1";
         const resp = UrlFetchApp.fetch(esUrl, {
           muteHttpExceptions: true,
           followRedirects: true,
-          headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36" }
+          headers: {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "Origin": "https://www.eslite.com",
+            "Referer": "https://www.eslite.com/"
+          }
         });
         esStatus = String(resp.getResponseCode());
         if (resp.getResponseCode() === 200) {
           const data = JSON.parse(resp.getContentText() || "{}");
-          const hits = (data.hits && data.hits.hit) ? data.hits.hit : [];
+          const hits = Array.isArray(data.results) ? data.results : ((data.hits && data.hits.hit) ? data.hits.hit : []);
           if (hits.length > 0) {
             for (let i = 0; i < hits.length; i++) {
               const f = hits[i].fields || hits[i] || {};
               const title = String(Array.isArray(f.name) ? (f.name[0] || "") : (f.name || "")).trim();
               if (!title) continue;
               const ve = parseVolAndEditionGas_(title);
-              const author = Array.isArray(f.author) ? f.author.join(" / ") : String(f.author || "");
-              const rawPub = Array.isArray(f.manufacturer) ? (f.manufacturer[0] || "") : (f.manufacturer || "");
-              const rawIsbn = Array.isArray(f.isbn) ? (f.isbn[0] || "") : (f.isbn || "");
+              const rawAu = f.authors || f.author || "";
+              const author = Array.isArray(rawAu) ? rawAu.join(" / ") : String(rawAu || "");
+              const rawPubField = f.manufacturers || f.manufacturer || "";
+              const rawPub = Array.isArray(rawPubField) ? (rawPubField[0] || "") : rawPubField;
+              const rawIsbnField = f.isbn13 || f.isbn || f.ean || f.isbn10 || "";
+              const rawIsbn = Array.isArray(rawIsbnField) ? (rawIsbnField[0] || "") : rawIsbnField;
               let img = String(Array.isArray(f.product_photo_url) ? (f.product_photo_url[0] || "") : (f.product_photo_url || "")).trim();
               if (img && img.indexOf("http") !== 0) img = "https://s.eslite.com" + (img.charAt(0) === "/" ? "" : "/") + img;
               let purl = String(Array.isArray(f.url) ? (f.url[0] || "") : (f.url || "")).trim();
+              if (!purl && (f.id || f.eslite_sn)) purl = "https://www.eslite.com/product/" + String(f.id || f.eslite_sn);
               if (purl && purl.indexOf("http") !== 0) purl = "https://www.eslite.com" + (purl.charAt(0) === "/" ? "" : "/") + purl;
-              const lp = normalizePriceJs_(f.mprice);
+              const lp = normalizePriceJs_(f.mprice || f.retail_price || f.final_price);
               const sp = normalizePriceJs_(f.final_price || f.mprice);
               pushCand_({
                 title: title,
@@ -4172,7 +4211,7 @@ function lookupOnlineBooksGas_(rawQuery, originalIsbn, compareAll, diagOut) {
                 edition: ve.edition,
                 author: author,
                 publisher: normalizePublisherJs_(rawPub),
-                publish_date: normalizeDateJs_(f.manufacturer_date || ""),
+                publish_date: normalizeDateJs_(f.publish_time || f.manufacturer_date || ""),
                 list_price: lp,
                 sale_price: sp || lp,
                 isbn: normalizeIsbnJs_(rawIsbn || (isIsbnQuery ? (qIsbn || normOrig) : "")),
@@ -5366,7 +5405,7 @@ function buildMobileScannerHtml_() {
     "  <title>📚 BookTracker 追書小幫手</title>\n",
     "  <script>(function(){try{const s=localStorage.getItem('bt_mobile_style')||'eslite';document.documentElement.setAttribute('data-style',s);if(localStorage.getItem('bt_mobile_theme')==='light')document.documentElement.setAttribute('data-theme','light');}catch(_){}})();</script>\n",
     "  <script src=\"https://cdn.jsdelivr.net/npm/zxing-wasm@2.2.4/dist/iife/reader/index.js\"></script>\n",
-    "  <style>/* BookTracker Mobile App v5.0.17 — 11 套旗艦視覺風格 × 深淺雙色高對比 × 主題適配海報圖卡牆 × HCI 單手元件系統 */\n",
+    "  <style>/* BookTracker Mobile App v5.0.18 — 11 套旗艦視覺風格 × 深淺雙色高對比 × 主題適配海報圖卡牆 × HCI 單手元件系統 */\n",
     "/* === THEMES_START === */\n",
     "html[data-style='eslite']{--m-bg:#11100f;--m-card:#1a1816;--m-inset:#151311;--m-bd:rgba(217,164,65,.22);--m-bd2:rgba(217,164,65,.4);--m-txt:#f5f2eb;--m-txt2:#d6cfc3;--m-muted:#a39b8f;--m-link:#e8c06a;--m-pri:#d9a441;--m-pfg:#1a1408;--m-psoft:rgba(217,164,65,.18);--m-bnav:rgba(17,16,15,.92)}\n",
     "html[data-style='eslite'][data-theme='light']{--m-bg:#f6f3ec;--m-card:#ffffff;--m-inset:#efeae0;--m-bd:#e5ddd0;--m-bd2:#d5c9b6;--m-txt:#1c1917;--m-txt2:#44403c;--m-muted:#6e655a;--m-link:#9a5b13;--m-pri:#935f1a;--m-pfg:#ffffff;--m-psoft:rgba(147,95,26,.13);--m-bnav:rgba(255,255,255,.95)}\n",
@@ -5605,7 +5644,7 @@ function buildMobileScannerHtml_() {
     "    <div class=\"m-brand\">\n",
     "      <span id=\"m-sync-dot\" class=\"m-sync-dot\" title=\"同步狀態\"></span>\n",
     "      <span class=\"m-brand-t\">📚 BookTracker</span>\n",
-    "      <span id=\"m-ver-tag\" style=\"font-size:.66rem;color:var(--m-muted);font-weight:700;\">v5.0.17</span>\n",
+    "      <span id=\"m-ver-tag\" style=\"font-size:.66rem;color:var(--m-muted);font-weight:700;\">v5.0.18</span>\n",
     "    </div>\n",
     "    <div class=\"m-top-acts\">\n",
     "      <button type=\"button\" id=\"m-priv-pill\" class=\"m-icon-btn\" onclick=\"toggleMobilePrivacy()\" title=\"切換公開展示／PIN 解鎖私密簽名\">🛡️ 公開</button>\n",
@@ -5753,7 +5792,7 @@ function buildMobileScannerHtml_() {
     "  <div id=\"m-toast\" class=\"m-toast\"></div>\n",
     "\n",
     "  <script>\n",
-    "// BookTracker Mobile App v5.0.17 — 核心狀態、11 套主題與贊助徽章雙端同步、唯一真相源書名／簽名規則、離線快取、IndexedDB 縮圖 LRU、私密 PIN 記憶體層與共用元件\n",
+    "// BookTracker Mobile App v5.0.18 — 核心狀態、11 套主題與贊助徽章雙端同步、唯一真相源書名／簽名規則、離線快取、IndexedDB 縮圖 LRU、私密 PIN 記憶體層與共用元件\n",
     "\n",
     "const OFFLINE_KEY = \"bt_mobile_snap_v5\";\n",
     "const SHELF_MODE_KEY = \"bt_mobile_shelf_mode_v1\";\n",
@@ -6759,7 +6798,7 @@ function buildMobileScannerHtml_() {
     "}\n",
     "\n",
     "// =========================================================================\n",
-    "// BookTracker Mobile v5.0.17 — views/scan.js\n",
+    "// BookTracker Mobile v5.0.18 — views/scan.js\n",
     "// 條碼掃描（ZXing WASM + BarcodeDetector）、台灣 IP 雙源直查 + GAS 查書、\n",
     "// 候選比對與一鍵入庫表單\n",
     "// =========================================================================\n",
@@ -6902,38 +6941,41 @@ function buildMobileScannerHtml_() {
     "  const out = { candidates: [], diag: [] };\n",
     "\n",
     "  try {\n",
-    "    const esUrl = \"https://athena.eslite.com/api/v2/search?q=\" + encodeURIComponent(isIsbn ? cleanIsbn : raw) + \"&size=8&start=0\";\n",
+    "    const esUrl = \"https://holmes.eslite.com/v1/search?q=\" + encodeURIComponent(isIsbn ? cleanIsbn : raw) + \"&page_size=8&page_no=1\";\n",
     "    const ctrl1 = typeof AbortController !== \"undefined\" ? new AbortController() : null;\n",
     "    const t1 = ctrl1 ? setTimeout(function () { try { ctrl1.abort(); } catch (_) {} }, 5500) : null;\n",
     "    const r1 = await fetch(esUrl, { signal: ctrl1 ? ctrl1.signal : undefined });\n",
     "    if (t1) clearTimeout(t1);\n",
     "    if (r1.ok) {\n",
     "      const j1 = await r1.json();\n",
-    "      const prods = (j1 && j1.products) || [];\n",
+    "      const prods = (j1 && (j1.results || j1.products)) || [];\n",
     "      let cnt1 = 0;\n",
     "      prods.forEach(function (p) {\n",
     "        const title = String(p.name || \"\").trim();\n",
     "        if (!title) return;\n",
-    "        const isbn = normalizeIsbnMob(p.isbn13 || p.isbn10 || p.ean || \"\");\n",
+    "        const isbn = normalizeIsbnMob(p.isbn13 || p.isbn10 || p.isbn || p.ean || \"\");\n",
     "        if (isIsbn && isbn && isbn !== cleanIsbn) return;\n",
     "        let pubDate = \"\";\n",
-    "        const rawDt = String(p.manufacturer_date || p.release_date || \"\");\n",
+    "        const rawDt = String(p.publish_time || p.manufacturer_date || p.release_date || \"\");\n",
     "        const mUs = rawDt.match(/^(\\d{1,2})\\/(\\d{1,2})\\/(\\d{4})/);\n",
     "        if (mUs) pubDate = mUs[3] + \"-\" + (\"0\" + mUs[1]).slice(-2) + \"-\" + (\"0\" + mUs[2]).slice(-2);\n",
     "        else if (/^\\d{4}-\\d{2}-\\d{2}/.test(rawDt)) pubDate = rawDt.slice(0, 10);\n",
     "        let img = String(p.product_photo_url || \"\");\n",
     "        if (img && img.indexOf(\"http\") !== 0) img = \"https://s.eslite.com\" + img;\n",
+    "        const auVal = Array.isArray(p.authors) ? p.authors.join(\" / \") : String(p.author || p.authors || \"\").trim();\n",
+    "        const pubVal = Array.isArray(p.manufacturers) ? (p.manufacturers[0] || \"\") : String(p.manufacturer || p.manufacturers || p.supplier || \"\").trim();\n",
+    "        const pidVal = p.id || p.eslite_sn || \"\";\n",
     "        out.candidates.push({\n",
     "          title: title,\n",
-    "          author: String(p.author || \"\").trim(),\n",
-    "          illustrator: \"\",\n",
-    "          publisher: String(p.manufacturer || p.supplier || \"\").trim(),\n",
+    "          author: auVal,\n",
+    "          illustrator: Array.isArray(p.painter) ? p.painter.join(\" / \") : String(p.painter || \"\").trim(),\n",
+    "          publisher: String(pubVal).trim(),\n",
     "          publish_date: pubDate,\n",
-    "          list_price: Number(p.price || 0) || 0,\n",
+    "          list_price: Number(p.mprice || p.retail_price || p.price || p.final_price || 0) || 0,\n",
     "          sale_price: Number(p.final_price || p.price || 0) || 0,\n",
     "          isbn: isbn || (isIsbn ? cleanIsbn : \"\"),\n",
     "          image_url: img,\n",
-    "          url: p.eslite_sn ? (\"https://www.eslite.com/product/\" + p.eslite_sn) : \"\",\n",
+    "          url: pidVal ? (\"https://www.eslite.com/product/\" + pidVal) : \"\",\n",
     "          store: \"誠品(手機直連)\"\n",
     "        });\n",
     "        cnt1++;\n",
@@ -7267,7 +7309,7 @@ function buildMobileScannerHtml_() {
     "}\n",
     "\n",
     "// =========================================================================\n",
-    "// BookTracker Mobile v5.0.17 — views/bookshelf.js\n",
+    "// BookTracker Mobile v5.0.18 — views/bookshelf.js\n",
     "// 行動書架（套書／單冊／書櫃 3 視圖、安全模式模糊、封面快取列、\n",
     "// 系列集數 Bottom Sheet、自訂系列封面、單筆編輯與刪除）\n",
     "// =========================================================================\n",
@@ -7767,7 +7809,7 @@ function buildMobileScannerHtml_() {
     "}\n",
     "\n",
     "// =========================================================================\n",
-    "// BookTracker Mobile v5.0.17 — views/wishlist.js\n",
+    "// BookTracker Mobile v5.0.18 — views/wishlist.js\n",
     "// 待購清單（實體／電子切換、已發售／未發售篩選、雙幣別購物籃批次結帳）\n",
     "// =========================================================================\n",
     "\n",
@@ -7977,7 +8019,7 @@ function buildMobileScannerHtml_() {
     "}\n",
     "\n",
     "// =========================================================================\n",
-    "// BookTracker Mobile v5.0.17 — views/collection.js\n",
+    "// BookTracker Mobile v5.0.18 — views/collection.js\n",
     "// 全新「✨ 收藏」分頁（v5.0.15 海報圖卡牆＋最愛分群＋多平台贊助中＋12 大平台彩標）：\n",
     "//   1. 👤 創作人關聯（海報圖卡牆：商業書／同人誌／社團／最愛分群／獨立贊助徽章／12 平台連結）\n",
     "//   2. ✍️ 簽名收藏（2B 精緻文字＋徽章畫廊 + 2A 單創作者自選實拍圖本機快取）\n",
@@ -8598,7 +8640,7 @@ function buildMobileScannerHtml_() {
     "}\n",
     "\n",
     "// =========================================================================\n",
-    "// BookTracker Mobile v5.0.17 — views/more.js\n",
+    "// BookTracker Mobile v5.0.18 — views/more.js\n",
     "// 「📊 更多」分頁：發售月曆／斷集偵測 + 消費統計／追蹤系列 + App 啟動初始化\n",
     "// =========================================================================\n",
     "\n",
@@ -9180,4 +9222,223 @@ function driveBackupFinalize_(body) {
     chunks_merged: totalChunks,
     pruned_drive: pruned
   };
+}
+
+
+// ==================== v5.0.18：Telegram 24H 雲端 Webhook 接手引擎 ====================
+
+function tgEscapeHtml_(s) {
+  return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function tgApiPost_(token, method, payload) {
+  try {
+    const resp = UrlFetchApp.fetch("https://api.telegram.org/bot" + token + "/" + method, {
+      method: "post",
+      contentType: "application/json",
+      muteHttpExceptions: true,
+      payload: JSON.stringify(payload || {})
+    });
+    return JSON.parse(resp.getContentText() || "{}");
+  } catch (err) {
+    Logger.log("tgApiPost_ error (" + method + "): " + err);
+    return { ok: false, error: String(err) };
+  }
+}
+
+function tgScannerMarkup_(scannerUrl) {
+  if (!scannerUrl || scannerUrl.indexOf("https://") !== 0) return null;
+  return {
+    inline_keyboard: [[{ text: "📷 開啟手機掃碼查書頁（24H）", web_app: { url: scannerUrl } }]]
+  };
+}
+
+function handleTelegramWebhook_(update) {
+  const sp = PropertiesService.getScriptProperties();
+  const token = String(sp.getProperty(PROP_TG_TOKEN) || "").trim();
+  const scannerUrl = String(sp.getProperty(PROP_TG_SCANNER_URL) || "").trim();
+  let allowed = [];
+  try {
+    allowed = JSON.parse(sp.getProperty(PROP_TG_ALLOWED_CHATS) || "[]") || [];
+  } catch (_) { allowed = []; }
+  if (!token || !allowed.length) return { handled: false, reason: "not_configured" };
+
+  function isAllowed_(cid) {
+    return allowed.indexOf(String(cid || "").trim()) >= 0;
+  }
+
+  function sendMsg_(chatId, htmlText, markup) {
+    const p = {
+      chat_id: String(chatId),
+      text: String(htmlText || "").slice(0, 4000),
+      parse_mode: "HTML",
+      disable_web_page_preview: true
+    };
+    if (markup) p.reply_markup = markup;
+    return tgApiPost_(token, "sendMessage", p);
+  }
+
+  // 1. 互動按鈕回呼（一鍵入庫）
+  if (update && update.callback_query) {
+    const cb = update.callback_query;
+    const cbId = String(cb.id || "");
+    const chatId = (cb.message && cb.message.chat && cb.message.chat.id) || (cb.from && cb.from.id) || "";
+    if (!isAllowed_(chatId)) {
+      if (cbId) tgApiPost_(token, "answerCallbackQuery", { callback_query_id: cbId, text: "未授權的對話 ID", show_alert: true });
+      return { handled: false, rejected: true };
+    }
+    const parts = String(cb.data || "").split(":");
+    if (parts.length === 3 && parts[0] === "tgadd") {
+      const destCode = parts[1];
+      const tok = parts[2];
+      const rawJson = CacheService.getScriptCache().get("tg_cand_" + tok);
+      if (!rawJson) {
+        tgApiPost_(token, "answerCallbackQuery", { callback_query_id: cbId, text: "查詢結果已過期，請重新查詢", show_alert: true });
+        return { handled: true, expired: true };
+      }
+      const bookObj = JSON.parse(rawJson);
+      const destMap = { physical: "wishlist_physical", ebook: "wishlist_ebook", purchased: "purchased_physical" };
+      const resAdd = mobileQuickAddBook(bookObj, destMap[destCode] || "wishlist_physical");
+      if (resAdd && resAdd.ok) {
+        tgApiPost_(token, "answerCallbackQuery", { callback_query_id: cbId, text: "已寫入 " + (resAdd.destination || "書單") });
+        sendMsg_(chatId, "✅ <b>雲端入庫完成</b>\n書名：《" + tgEscapeHtml_(resAdd.title || bookObj.title) + "》\n目標：" + tgEscapeHtml_(resAdd.destination || destCode));
+      } else {
+        tgApiPost_(token, "answerCallbackQuery", { callback_query_id: cbId, text: "寫入失敗", show_alert: true });
+        sendMsg_(chatId, "❌ 寫入失敗：" + tgEscapeHtml_((resAdd && resAdd.error) || "未知錯誤"));
+      }
+      return { handled: true, action: "quick_add" };
+    }
+    return { handled: false };
+  }
+
+  // 2. 一般訊息
+  const msg = update && (update.message || update.edited_message);
+  if (!msg || !msg.chat) return { handled: false };
+  const chatId = msg.chat.id;
+  if (!isAllowed_(chatId)) return { handled: false, rejected: true };
+
+  // 2a. 傳送條碼照片（GAS 24H 雲端模式無法離線解碼圖片，無縫引導開啟 24H 手機掃碼頁）
+  if (Array.isArray(msg.photo) && msg.photo.length > 0) {
+    sendMsg_(
+      chatId,
+      "📷 <b>目前為 24H 雲端 Webhook 模式</b>\n" +
+      "請直接點下方按鈕開啟「手機即時相機掃碼頁」，對準書背條碼 1 秒查書並一鍵入庫；\n" +
+      "或直接輸入 13 碼 ISBN／書名關鍵字！",
+      tgScannerMarkup_(scannerUrl)
+    );
+    return { handled: true, action: "photo_guide" };
+  }
+
+  const text = String(msg.text || "").trim();
+  if (!text) return { handled: false };
+  const spIdx = text.indexOf(" ");
+  const cmd = (spIdx >= 0 ? text.slice(0, spIdx) : text).toLowerCase().split("@")[0];
+  const arg = spIdx >= 0 ? text.slice(spIdx + 1).trim() : "";
+
+  if (cmd === "/start" || cmd === "/help") {
+    sendMsg_(
+      chatId,
+      "📚 <b>BookTracker 24H 雲端追書機器人</b>\n" +
+      "• 點下方按鈕直接開啟 <b>手機相機掃碼查書頁</b>\n" +
+      "• 直接輸入 <b>ISBN 或書名</b> 即時比對已購／待購並一鍵入庫\n" +
+      "• <code>/stats</code> 查看書庫統計\n" +
+      "• <code>/circle 社團名</code> 查詢同人社團藏書\n" +
+      "• <code>/author 作者名</code> 查詢作者／繪師藏書",
+      tgScannerMarkup_(scannerUrl)
+    );
+    return { handled: true, action: "help" };
+  }
+
+  const st = readCurrentState_();
+  if (cmd === "/stats") {
+    const pur = st.purchased || [];
+    const wl = st.wishlist || [];
+    const ewl = st.ebook_wishlist || [];
+    let sig = 0;
+    [pur, wl, ewl].forEach(function (arr) {
+      arr.forEach(function (r) { if (String(r["簽名書"] || "").trim() === "是") sig++; });
+    });
+    sendMsg_(
+      chatId,
+      "📊 <b>BookTracker 雲端書庫統計</b>\n" +
+      "• ✅ 已購買藏書：<b>" + pur.length + "</b> 本\n" +
+      "• 📦 實體待購買：<b>" + wl.length + "</b> 本\n" +
+      "• 📱 電子待購買：<b>" + ewl.length + "</b> 本\n" +
+      "• ✍️ 簽名書收藏：<b>" + sig + "</b> 本"
+    );
+    return { handled: true, action: "stats" };
+  }
+
+  if (cmd === "/circle" || cmd === "/author") {
+    if (!arg) {
+      sendMsg_(chatId, "請輸入關鍵字，例如：<code>" + cmd + " 關鍵字</code>");
+      return { handled: true };
+    }
+    const kw = arg.toLowerCase();
+    const hits = [];
+    const groups = [["✅ 已購", st.purchased || []], ["📦 待購", st.wishlist || []], ["📱 電子待購", st.ebook_wishlist || []]];
+    groups.forEach(function (g) {
+      g[1].forEach(function (r) {
+        const hay = cmd === "/circle"
+          ? String(r["社團"] || "").toLowerCase()
+          : (String(r["作者"] || "") + " " + String(r["繪師"] || "")).toLowerCase();
+        if (hay.indexOf(kw) >= 0) hits.push("• " + g[0] + "《" + tgEscapeHtml_(r["書名"] || "") + "》");
+      });
+    });
+    if (!hits.length) {
+      sendMsg_(chatId, "查無包含「" + tgEscapeHtml_(arg) + "」的藏書紀錄。");
+    } else {
+      sendMsg_(chatId, "🔍 <b>「" + tgEscapeHtml_(arg) + "」相關藏書（" + hits.length + " 本）</b>\n" + hits.slice(0, 15).join("\n"));
+    }
+    return { handled: true, action: cmd.slice(1) };
+  }
+
+  // ISBN 或書名查書
+  const cleanIsbn = normalizeIsbnJs_(text);
+  const qLow = text.toLowerCase();
+  const localLines = [];
+  const groups = [["✅ 已購買", st.purchased || []], ["📦 實體待購", st.wishlist || []], ["📱 電子待購", st.ebook_wishlist || []]];
+  groups.forEach(function (g) {
+    g[1].forEach(function (r) {
+      const rIsbn = normalizeIsbnJs_(r["ISBN"] || "");
+      const rTitle = String(r["書名"] || "");
+      const rSer = String(r["系列名"] || "");
+      if ((cleanIsbn && rIsbn && rIsbn === cleanIsbn) || (rTitle.toLowerCase().indexOf(qLow) >= 0) || (rSer && rSer.toLowerCase().indexOf(qLow) >= 0)) {
+        localLines.push("• " + g[0] + "《" + tgEscapeHtml_(rTitle) + "》");
+      }
+    });
+  });
+
+  const outLines = [];
+  if (localLines.length) {
+    outLines.push("📚 <b>你的試算表命中 " + localLines.length + " 筆：</b>");
+    Array.prototype.push.apply(outLines, localLines.slice(0, 6));
+  } else {
+    outLines.push("🔍 試算表尚未收錄「" + tgEscapeHtml_(text) + "」");
+  }
+
+  const onlineRes = mobileSearchOnline(text, cleanIsbn);
+  const best = onlineRes && onlineRes.online_book;
+  let markup = tgScannerMarkup_(scannerUrl);
+  if (best && best.title) {
+    outLines.push("");
+    outLines.push("🌐 <b>線上反查（" + tgEscapeHtml_(best.store || "雲端書源") + "）：</b>");
+    outLines.push("《<b>" + tgEscapeHtml_(best.title) + "</b>》");
+    outLines.push("作者：" + tgEscapeHtml_(best.author || "未知") + "｜出版社：" + tgEscapeHtml_(best.publisher || "未知"));
+    const tok = Utilities.getUuid().replace(/-/g, "").slice(0, 10);
+    CacheService.getScriptCache().put("tg_cand_" + tok, JSON.stringify(best), 600);
+    const kb = [
+      [
+        { text: "📦 加實體待購", callback_data: "tgadd:physical:" + tok },
+        { text: "📱 加電子待購", callback_data: "tgadd:ebook:" + tok }
+      ],
+      [{ text: "✅ 記為已購買", callback_data: "tgadd:purchased:" + tok }]
+    ];
+    if (scannerUrl && scannerUrl.indexOf("https://") === 0) {
+      kb.push([{ text: "📷 開啟手機掃碼頁", web_app: { url: scannerUrl } }]);
+    }
+    markup = { inline_keyboard: kb };
+  }
+  sendMsg_(chatId, outLines.join("\n"), markup);
+  return { handled: true, action: "query", local_hits: localLines.length, has_online: !!(best && best.title) };
 }

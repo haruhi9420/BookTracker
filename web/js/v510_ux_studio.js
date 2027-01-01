@@ -831,12 +831,12 @@
     });
   }
 
-  // ==================== 7. ⚙️ 設定與資料中心 4 子分頁 ＋ 📈 統計與月曆 2 子分頁 ====================
+  // ==================== 7. ⚙️ 設定與資料中心 4 子分頁（v5.1.18 精簡重組）＋ 📈 統計與月曆 2 子分頁 ====================
   const SETTINGS_GROUPS = {
-    appearance: new Set(["cfg-sec-appearance", "cfg-sec-v4", "cfg-sec-beta"]),
-    rules: new Set(["cfg-sec-rules", "cfg-sec-notif", "cfg-sec-weights"]),
-    connect: new Set(["cfg-sec-gas", "cfg-sec-discord", "cfg-sec-codegs", "cfg-ext-card", "cfg-sec-scrapers"]),
-    maintenance: new Set(["cfg-sec-sched", "bt-v414-sync-backup-card", "cfg-sec-sheet-maint"]),
+    appearance: new Set(["cfg-sec-appearance", "cfg-sec-v4", "cfg-sec-barcode", "cfg-sec-beta"]),
+    rules: new Set(["cfg-sec-routing", "cfg-sec-rules", "cfg-sec-notif", "cfg-sec-weights"]),
+    connect: new Set(["cfg-sec-gas", "cfg-sec-scrapers", "cfg-sec-discord", "cfg-ext-card"]),
+    maintenance: new Set(["cfg-sec-sched", "cfg-sec-share", "bt-v414-sync-backup-card", "cfg-sec-sheet-maint"]),
   };
 
   function switchSettingsSubtab(sub) {
@@ -854,6 +854,18 @@
         el.style.display = "";
       } else {
         el.style.display = SETTINGS_GROUPS[studio.settingsSub]?.has(cid) ? "" : "none";
+      }
+    });
+    // 同步篩選快速定位膠囊，僅顯示當前子分頁所屬卡片（全部展開時全顯），徹底消除選項雜亂感
+    sec.querySelectorAll(".quick-jump-bar .quick-jump-pill").forEach(pill => {
+      const oc = pill.getAttribute("onclick") || "";
+      const m = oc.match(/jumpToSec\('([^']+)'\)/);
+      if (!m) return;
+      const cid = m[1];
+      if (studio.settingsSub === "all") {
+        pill.style.display = "";
+      } else {
+        pill.style.display = SETTINGS_GROUPS[studio.settingsSub]?.has(cid) ? "" : "none";
       }
     });
     if (studio.settingsSub === "maintenance" || studio.settingsSub === "all") {

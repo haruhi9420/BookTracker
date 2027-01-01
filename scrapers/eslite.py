@@ -12,18 +12,23 @@
 from __future__ import annotations
 
 from datetime import datetime
+import time
 from typing import Any, Dict, List
 import requests
 from core.analytics import extract_genre_tags
 
 STORE_ID = "eslite"
 STORE_NAME = "誠品線上"
-VERSION = "1.1.0"
-DESCRIPTION = "透過誠品線上公開搜尋與商品詳情 API 抓取中文實體漫畫與輕小說新書（含日文原書名、ISBN 網址直讀與日版封面查詢）。"
+VERSION = "1.2.0"
+MODULE_KIND = "bookstore"
+SUPPORTS_NEW_BOOKS = True
+SUPPORTS_SEARCH = True
+DESCRIPTION = "透過誠品線上新版 Holmes 搜尋 API（holmes.eslite.com/v1/search）與商品詳情 API 抓取中文實體漫畫與輕小說新書、查書與日版封面反查。"
 
-API_URL = "https://athena.eslite.com/api/v2/search"
+API_URL = "https://holmes.eslite.com/v1/search"
 DETAIL_API_URL = "https://athena.eslite.com/api/v1/products/{pid}"
 IMG_BASE = "https://s.eslite.com"
+PRODUCT_BASE = "https://www.eslite.com/product/"
 
 # 誠品中文實體書分類代碼（可依需要自行增減）
 CATEGORY_IDS = {
@@ -31,39 +36,54 @@ CATEGORY_IDS = {
     "漫畫": "137",
 }
 
-# 台灣主力漫畫／輕小說出版社清單（用於掃描各家最新上架與預購新書，可自由增減）
+# 誠品 Holmes 精簡高覆蓋查詢詞（兼顧全出版社新書覆蓋率與誠品每分鐘限流額度，零 429 告警）
 DEFAULT_PUBLISHERS = [
+    "輕小說",
+    "漫畫",
     "台灣角川",
     "東立",
     "尖端",
     "青文",
-    "台灣東販",
-    "長鴻",
-    "平心",
-    "三日月",
-    "四季",
-    "蓋亞",
-    "威向",
 ]
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     "Accept": "application/json, text/plain, */*",
     "Accept-Language": "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7",
+    "Origin": "https://www.eslite.com",
+    "Referer": "https://www.eslite.com/",
 }
 
 
 def _format_date(raw_date: str) -> str:
-    """將誠品日期 '01/21/2027 00:00:00' 轉為標準 '2027-01-21'。"""
+    """將誠品日期（ISO '2027-06-29T00:00:00Z' 或舊格式 '01/21/2027 00:00:00'）轉為標準 '2027-06-29'。"""
     if not raw_date:
         return ""
     s = str(raw_date).strip()
+    if len(s) >= 10 and s[4:5] == "-" and s[7:8] == "-":
+        return s[:10]
     for fmt in ("%m/%d/%Y %H:%M:%S", "%Y/%m/%d", "%Y-%m-%d", "%m/%d/%Y"):
         try:
             return datetime.strptime(s, fmt).strftime("%Y-%m-%d")
         except ValueError:
             continue
     return s[:10]
+
+
+def _is_truthy_flag(val: Any) -> bool:
+    if isinstance(val, bool):
+        return val
+    return str(val or "").strip().lower() in ("yes", "true", "1")
+
+
+def _parse_price(val: Any) -> Any:
+    if val in (None, ""):
+        return None
+    try:
+        num = float(str(val).replace(",", "").strip())
+        return int(num) if num.is_integer() else num
+    except Exception:
+        return val
 
 
 def _clean_publisher(raw_pub: Any) -> str:
@@ -80,10 +100,13 @@ def _clean_publisher(raw_pub: Any) -> str:
 
 
 def _parse_hit(hit: Dict[str, Any], category_label: str = "") -> Dict[str, Any]:
+    """相容解析新版 Holmes API 單筆物件（扁平欄位）與舊版 Athena fields 結構。"""
     from core.doujin import split_commercial_author_illustrator
-    f = hit.get("fields") or {}
-    authors = f.get("author") or []
-    raw_author_str = " / ".join(a.strip() for a in authors if isinstance(a, str) and a.strip())
+    f = hit.get("fields") if isinstance(hit.get("fields"), dict) else hit
+    authors = f.get("authors") or f.get("author") or []
+    if isinstance(authors, str):
+        authors = [authors]
+    raw_author_str = " / ".join(str(a).strip() for a in authors if str(a).strip())
     raw_ill_val = f.get("illustrator") or f.get("painter") or ""
     if isinstance(raw_ill_val, list):
         raw_ill_str = " / ".join(str(x).strip() for x in raw_ill_val if str(x).strip())
@@ -95,24 +118,37 @@ def _parse_hit(hit: Dict[str, Any], category_label: str = "") -> Dict[str, Any]:
     if photo and not photo.startswith("http"):
         photo = IMG_BASE + photo
 
-    restricted_val = str(f.get("restricted") or "").strip().lower()
-    is_restricted = restricted_val in ("yes", "true", "1")
+    is_restricted = _is_truthy_flag(f.get("restricted"))
+    is_ebook = _is_truthy_flag(f.get("is_ebook"))
     eslite_cats = f.get("categories") or []
     genre_tags = extract_genre_tags(eslite_categories=eslite_cats, is_restricted=is_restricted)
+
+    raw_url = str(f.get("url") or "").strip()
+    if not raw_url:
+        pid = str(f.get("id") or f.get("eslite_sn") or "").strip()
+        if pid:
+            raw_url = PRODUCT_BASE + pid
+
+    raw_pub = f.get("manufacturers") or f.get("manufacturer") or ""
+    pub_date = _format_date(str(f.get("publish_time") or f.get("manufacturer_date") or ""))
+    sale_price = _parse_price(f.get("final_price"))
+    list_price = _parse_price(f.get("mprice") or f.get("retail_price")) or sale_price
+    isbn_val = str(f.get("isbn13") or f.get("isbn") or f.get("ean") or f.get("isbn10") or "").strip()
+
     return {
         "title": str(f.get("name") or "").strip(),
         "author": author_str,
         "illustrator": illustrator_str,
-        "publisher": _clean_publisher(f.get("manufacturer")),
-        "publish_date": _format_date(f.get("manufacturer_date") or ""),
-        "list_price": f.get("mprice"),
-        "sale_price": f.get("final_price"),
+        "publisher": _clean_publisher(raw_pub),
+        "publish_date": pub_date,
+        "list_price": list_price,
+        "sale_price": sale_price,
         "store": STORE_NAME,
-        "url": str(f.get("url") or "").strip(),
+        "url": raw_url,
         "image_url": photo,
         "category": category_label,
-        "is_ebook": bool(f.get("is_ebook")),
-        "isbn": str(f.get("isbn") or "").strip(),
+        "is_ebook": is_ebook,
+        "isbn": isbn_val,
         "original_name": str(f.get("original_name") or "").strip(),
         "is_restricted": is_restricted,
         "raw_genre": f"誠品分類:{','.join(str(c) for c in eslite_cats)}" if genre_tags else "",
@@ -121,12 +157,40 @@ def _parse_hit(hit: Dict[str, Any], category_label: str = "") -> Dict[str, Any]:
     }
 
 
+def _classify_eslite_category(raw_cats: Any, wanted_cats: set) -> str:
+    """同時支援新版 Holmes 中文階層路徑（'中文書 > 輕小說' / '中文書 > 動漫畫／圖文'）與舊版數字 ID（45 / 137）。"""
+    cats_list = [str(c or "") for c in (raw_cats or [])]
+    cats_set = set(cats_list)
+    joined = " | ".join(cats_list)
+    if ("45" in cats_set or "輕小說" in joined) and "輕小說" in wanted_cats:
+        return "輕小說"
+    if ("137" in cats_set or "動漫畫" in joined or "漫畫" in joined) and "漫畫" in wanted_cats:
+        return "漫畫"
+    return ""
+
+
+def _holmes_get(session_or_req: Any, params: Dict[str, Any], timeout: int = 12) -> requests.Response:
+    """呼叫誠品 Holmes API，遇 HTTP 429 速率限制採兩段退避重試（1.8s → 3.5s）。"""
+    resp = session_or_req.get(API_URL, params=params, headers=HEADERS, timeout=timeout)
+    for wait_sec in (1.8, 3.5):
+        if resp.status_code != 429:
+            break
+        retry_after = resp.headers.get("Retry-After")
+        try:
+            delay = max(wait_sec, min(float(retry_after), 6.0)) if retry_after else wait_sec
+        except Exception:
+            delay = wait_sec
+        time.sleep(delay)
+        resp = session_or_req.get(API_URL, params=params, headers=HEADERS, timeout=timeout)
+    return resp
+
+
 def fetch_new_books(
     categories: List[str] | None = None,
     limit_per_category: int = 60,
     config: Dict[str, Any] | None = None,
 ) -> Dict[str, Any]:
-    """抓取誠品線上漫畫／輕小說最新上架與預購新書（依商品內建分類 ID 精準分流）。"""
+    """抓取誠品線上漫畫／輕小說最新上架與預購新書（新版 Holmes API，含溫和節流與非 200／非 JSON 誠實告警）。"""
     wanted_cats = set(categories or ["輕小說", "漫畫"])
     cfg = config or {}
     publishers = cfg.get("eslite_publishers") or DEFAULT_PUBLISHERS
@@ -139,39 +203,39 @@ def fetch_new_books(
     seen_ids = set()
     warnings: List[str] = []
 
-    # 除了各出版社外，額外用「輕小說」關鍵字補強輕小說新書涵蓋率
     query_terms = list(publishers)
     if "輕小說" in wanted_cats and "輕小說" not in query_terms:
-        query_terms.append("輕小說")
+        query_terms.insert(0, "輕小說")
+    if "漫畫" in wanted_cats and "漫畫" not in query_terms:
+        query_terms.insert(1, "漫畫")
 
-    for pub in query_terms:
+    for idx, pub in enumerate(query_terms):
+        if idx > 0:
+            time.sleep(0.65)
         params = {
             "q": pub,
-            "final_price": "0,",
-            "sort": "manufacturer_date:desc",
-            "size": min(per_pub, 40),
-            "start": 0,
+            "page_size": max(min(per_pub, 40), 30),
+            "page_no": 1,
+            "sort_field": "publish_time",
+            "sort": "desc",
         }
         try:
-            resp = session.get(API_URL, params=params, timeout=12)
-            if resp.status_code != 200 or not resp.text.strip().startswith("{"):
+            resp = _holmes_get(session, params, timeout=12)
+            body_head = (resp.text or "").strip()
+            if resp.status_code != 200 or not body_head.startswith("{"):
+                warnings.append(f"查詢 {pub} 回傳異常（HTTP {resp.status_code}，Content-Type={resp.headers.get('content-type', '')}）")
                 continue
             data = resp.json()
-            hits = (data.get("hits") or {}).get("hit") or []
+            hits = data.get("results") if isinstance(data.get("results"), list) else ((data.get("hits") or {}).get("hit") or [])
             for h in hits:
-                hid = h.get("id")
+                hid = h.get("id") or h.get("eslite_sn")
                 if hid in seen_ids:
                     continue
-                f = h.get("fields") or {}
-                if f.get("is_ebook"):
+                f = h.get("fields") if isinstance(h.get("fields"), dict) else h
+                if _is_truthy_flag(f.get("is_ebook")):
                     continue
-                f_cats = set(str(c) for c in (f.get("categories") or []))
-                # 45 = 中文書^輕小說；137 = 中文書^動漫畫／圖文
-                if "45" in f_cats and "輕小說" in wanted_cats:
-                    cat_label = "輕小說"
-                elif "137" in f_cats and "漫畫" in wanted_cats:
-                    cat_label = "漫畫"
-                else:
+                cat_label = _classify_eslite_category(f.get("categories"), wanted_cats)
+                if not cat_label:
                     continue
 
                 item = _parse_hit(h, category_label=cat_label)
@@ -197,42 +261,34 @@ def fetch_new_books(
 
 
 def search_book(query: str, config: Dict[str, Any] | None = None, limit: int = 10) -> List[Dict[str, Any]]:
-    """依書名／關鍵字／ISBN 搜尋誠品線上（先查中文書，查無時自動放寬全分類以支援日文原版書與會場條碼）。"""
+    """依書名／關鍵字／ISBN 搜尋誠品線上新版 Holmes API（同時支援中文與日文原版書）。"""
     if not query or not query.strip():
         return []
     import re
     cleaned_q = re.sub(r"[\(\)（）\[\]【】〈〉《》「」『』]", " ", query).strip()
     cleaned_q = re.sub(r"\s+", " ", cleaned_q)
-
-    def _query_eslite(with_zh_cat: bool) -> List[Dict[str, Any]]:
-        params: Dict[str, Any] = {
-            "q": cleaned_q,
-            "final_price": "0,",
-            "sort": "_score:desc",
-            "size": limit,
-            "start": 0,
-        }
-        if with_zh_cat:
-            params["categories"] = "3"
-        try:
-            resp = requests.get(API_URL, params=params, headers=HEADERS, timeout=12)
-            if resp.status_code != 200 or not resp.text.strip().startswith("{"):
-                return []
-            hits = (resp.json().get("hits") or {}).get("hit") or []
-            results = []
-            for h in hits:
-                item = _parse_hit(h, category_label="")
-                if item["is_ebook"] or not item["title"]:
-                    continue
-                results.append(item)
-            return results
-        except Exception:
+    params: Dict[str, Any] = {
+        "q": cleaned_q,
+        "page_size": min(max(int(limit or 10), 10), 40),
+        "page_no": 1,
+    }
+    try:
+        resp = _holmes_get(requests, params, timeout=12)
+        if resp.status_code != 200 or not (resp.text or "").strip().startswith("{"):
             return []
-
-    res = _query_eslite(with_zh_cat=True)
-    if not res:
-        res = _query_eslite(with_zh_cat=False)
-    return res
+        data = resp.json()
+        hits = data.get("results") if isinstance(data.get("results"), list) else ((data.get("hits") or {}).get("hit") or [])
+        results = []
+        for h in hits:
+            item = _parse_hit(h, category_label="")
+            if item["is_ebook"] or not item["title"]:
+                continue
+            results.append(item)
+            if len(results) >= limit:
+                break
+        return results
+    except Exception:
+        return []
 
 
 def fetch_product_by_url(url: str) -> Dict[str, Any]:
@@ -298,18 +354,18 @@ def search_jp_cover(original_name: str, volume_num: float | None = None) -> str:
     if volume_num is not None and float(volume_num).is_integer():
         q = f"{q} {int(volume_num)}"
     try:
-        resp = requests.get(
-            API_URL,
-            params={"q": q, "final_price": "0,", "size": 5, "start": 0},
-            headers=HEADERS,
+        resp = _holmes_get(
+            requests,
+            {"q": q, "page_size": 8, "page_no": 1},
             timeout=10,
         )
-        if resp.status_code != 200 or not resp.text.strip().startswith("{"):
+        if resp.status_code != 200 or not (resp.text or "").strip().startswith("{"):
             return ""
-        hits = (resp.json().get("hits") or {}).get("hit") or []
+        data = resp.json()
+        hits = data.get("results") if isinstance(data.get("results"), list) else ((data.get("hits") or {}).get("hit") or [])
         norm_orig = re.sub(r"\s+", "", original_name).lower()
         for h in hits:
-            f = h.get("fields") or {}
+            f = h.get("fields") if isinstance(h.get("fields"), dict) else h
             photo = str(f.get("product_photo_url") or "").strip()
             if not photo or "restricted" in photo.lower():
                 continue

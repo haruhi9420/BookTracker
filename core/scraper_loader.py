@@ -150,8 +150,10 @@ class LoadedScraper:
     module: Optional[ModuleType]
     enabled: bool = True
     load_error: str = ""
+    supports_new_books: bool = True
     supports_search: bool = False
     supports_html_import: bool = False
+    module_kind: str = "bookstore"  # "bookstore"（書店／出版社新書） | "catalog"（通用書目／ISBN 查詢庫）
     version: str = "1.0"
     description: str = ""
 
@@ -163,15 +165,17 @@ class LoadedScraper:
             "file_path": str(self.file_path),
             "enabled": self.enabled,
             "load_error": self.load_error,
+            "supports_new_books": self.supports_new_books,
             "supports_search": self.supports_search,
             "supports_html_import": self.supports_html_import,
+            "module_kind": self.module_kind,
             "version": self.version,
             "description": self.description,
         }
 
 
 def load_external_scrapers(enabled_map: Optional[Dict[str, bool]] = None) -> List[LoadedScraper]:
-    """掃描並動態重新載入 scrapers/ 內所有非底線開頭的 .py 檔。"""
+    """掃描並動態重新載入 scrapers/ 內所有非底線開頭的 .py 檔（統一支援書店新書模組與通用書目查詢模組）。"""
     scrapers_dir = get_scrapers_dir()
     scrapers_dir.mkdir(parents=True, exist_ok=True)
     enabled_map = enabled_map or {}
@@ -196,8 +200,18 @@ def load_external_scrapers(enabled_map: Optional[Dict[str, bool]] = None) -> Lis
             store_name = str(getattr(mod, "STORE_NAME", store_id))
             version = str(getattr(mod, "VERSION", "1.0"))
             description = str(getattr(mod, "DESCRIPTION", ""))
-            if not hasattr(mod, "fetch_new_books"):
-                raise AttributeError("模組缺少必要函式 fetch_new_books(categories, limit, config)")
+            has_fetch = callable(getattr(mod, "fetch_new_books", None))
+            has_search = callable(getattr(mod, "search_book", None)) or callable(getattr(mod, "search_by_keyword", None))
+            if not has_fetch and not has_search:
+                raise AttributeError("模組至少須提供 fetch_new_books() 或 search_book() 介面")
+
+            explicit_new = getattr(mod, "SUPPORTS_NEW_BOOKS", None)
+            supports_new = bool(has_fetch if explicit_new is None else (explicit_new and has_fetch))
+            explicit_search = getattr(mod, "SUPPORTS_SEARCH", None)
+            supports_search = bool(has_search if explicit_search is None else (explicit_search and has_search))
+            mod_kind = str(getattr(mod, "MODULE_KIND", "") or "").strip().lower()
+            if mod_kind not in ("bookstore", "catalog"):
+                mod_kind = "bookstore" if supports_new else "catalog"
 
             loaded.append(
                 LoadedScraper(
@@ -206,8 +220,10 @@ def load_external_scrapers(enabled_map: Optional[Dict[str, bool]] = None) -> Lis
                     file_path=py_file,
                     module=mod,
                     enabled=enabled_map.get(store_id, True),
-                    supports_search=callable(getattr(mod, "search_book", None)),
+                    supports_new_books=supports_new,
+                    supports_search=supports_search,
                     supports_html_import=callable(getattr(mod, "parse_local_html", None)),
+                    module_kind=mod_kind,
                     version=version,
                     description=description,
                 )
@@ -220,6 +236,9 @@ def load_external_scrapers(enabled_map: Optional[Dict[str, bool]] = None) -> Lis
                     file_path=py_file,
                     module=None,
                     enabled=False,
+                    supports_new_books=False,
+                    supports_search=False,
+                    module_kind="bookstore",
                     load_error=f"{type(exc).__name__}: {exc}\n{traceback.format_exc(limit=3)}",
                 )
             )

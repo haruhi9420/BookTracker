@@ -1,11 +1,16 @@
-"""主動通知引擎：支援 Windows 桌面通知、Discord Webhook 反向推播與條碼掃描提示音。"""
+"""
+全系統唯一統一通知通道（core/notifier.py，v5.1.18）：
+- 整合 Windows 桌面氣泡、Discord Webhook、Telegram Bot（支援文字、封面圖與互動按鈕）與條碼提示音。
+- 嚴禁任何 routes/ 或其他 core/ 模組繞過本模組直接呼叫外部通知 API（由 test_architecture_guards.py 守門）。
+"""
 
 from __future__ import annotations
 
+import html as _html
 import os
 import subprocess
 import threading
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import requests
 
@@ -76,6 +81,15 @@ def send_windows_toast(title: str, message: str) -> bool:
     return True
 
 
+def _http_post_json(url: str, payload: Dict[str, Any], timeout: int = 10) -> bool:
+    """全系統唯一外部通知 HTTP POST 對口（統一服務 Discord Webhook 與 Telegram Bot API）。"""
+    try:
+        r = requests.post(url, json=payload, timeout=timeout)
+        return 200 <= r.status_code < 300
+    except Exception:
+        return False
+
+
 def send_discord_webhook(
     webhook_url: str,
     title: str,
@@ -97,11 +111,49 @@ def send_discord_webhook(
             }
         ],
     }
-    try:
-        r = requests.post(url, json=payload, timeout=10)
-        return 200 <= r.status_code < 300
-    except Exception:
+    return _http_post_json(url, payload, timeout=10)
+
+
+def send_telegram_message(
+    bot_token: str,
+    chat_id: str,
+    title: str,
+    message: str,
+    *,
+    photo_url: str = "",
+    reply_markup: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """透過 Telegram Bot API 發送主動通知（唯一 Telegram 推播對口，支援封面圖與互動按鈕）。"""
+    tok = str(bot_token or "").strip()
+    cid = str(chat_id or "").strip()
+    if not tok or not cid:
         return False
+    base = f"https://api.telegram.org/bot{tok}"
+    safe_t = _html.escape(str(title or "BookTracker 通知")[:200])
+    safe_m = _html.escape(str(message or "")[:3200])
+    text_html = f"<b>{safe_t}</b>\n{safe_m}".strip()
+
+    pu = str(photo_url or "").strip()
+    if pu and pu.startswith("http"):
+        payload_p: Dict[str, Any] = {
+            "chat_id": cid,
+            "photo": pu,
+            "caption": text_html[:1000],
+            "parse_mode": "HTML",
+        }
+        if reply_markup:
+            payload_p["reply_markup"] = reply_markup
+        if _http_post_json(f"{base}/sendPhoto", payload_p, timeout=12):
+            return True
+    payload: Dict[str, Any] = {
+        "chat_id": cid,
+        "text": text_html[:4000],
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+    }
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
+    return _http_post_json(f"{base}/sendMessage", payload, timeout=10)
 
 
 def dispatch_notification(
@@ -110,12 +162,18 @@ def dispatch_notification(
     message: str,
     color: int = 0x3B82F6,
     force_test: bool = False,
+    *,
+    photo_url: str = "",
+    telegram_reply_markup: Optional[Dict[str, Any]] = None,
+    category: str = "SYSTEM",
+    action: str = "notify.sent",
 ) -> Dict[str, Any]:
-    """依據設定同時發送 Windows 桌面通知與 Discord Webhook 推播。"""
+    """全系統唯一統一通知分發入口：依設定同步發送 Windows 桌面通知、Discord Webhook 與 Telegram Bot。"""
     log = get_action_logger()
     ncfg = cfg.get("notifications") or {}
     toast_sent = False
     webhook_sent = False
+    telegram_sent = False
 
     if force_test or ncfg.get("windows_toast_enabled", True):
         toast_sent = send_windows_toast(title, message)
@@ -124,14 +182,56 @@ def dispatch_notification(
     if wh_url:
         webhook_sent = send_discord_webhook(wh_url, title, message, color=color)
 
-    if toast_sent or webhook_sent:
-        log.info(
-            "SYSTEM",
-            "notify.sent",
-            f"已發送主動通知：{title}",
-            f"Windows 桌面通知={toast_sent}｜Discord Webhook={webhook_sent}\n{message[:400]}",
+    tg_tok = str(ncfg.get("telegram_bot_token") or "").strip()
+    tg_cid = str(ncfg.get("telegram_chat_id") or "").strip()
+    if tg_tok and tg_cid and (force_test or ncfg.get("telegram_enabled", False)):
+        telegram_sent = send_telegram_message(
+            tg_tok,
+            tg_cid,
+            title,
+            message,
+            photo_url=photo_url,
+            reply_markup=telegram_reply_markup,
         )
-    return {"toast": toast_sent, "webhook": webhook_sent}
+
+    if toast_sent or webhook_sent or telegram_sent:
+        log.info(
+            category,
+            action,
+            f"已發送統一通知：{title}",
+            f"Windows 桌面={toast_sent}｜Discord={webhook_sent}｜Telegram={telegram_sent}\n{message[:400]}",
+        )
+    return {"toast": toast_sent, "webhook": webhook_sent, "telegram": telegram_sent}
+
+
+def dispatch_scraper_health_alert(
+    cfg: Dict[str, Any],
+    broken_entries: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """
+    v5.1.18：書源與通用書目查詢模組異常統一告警入口（必經 dispatch_notification）：
+    附帶每個故障模組的連續失敗次數與最後一次真實失敗原因（不再僅顯示空白警告）。
+    """
+    if not broken_entries:
+        return {"toast": False, "webhook": False, "telegram": False, "skipped": True}
+    lines: List[str] = []
+    for item in broken_entries[:10]:
+        name = str(item.get("store_name") or item.get("store_id") or "未知書源")
+        cf = int(item.get("consecutive_failures") or 0)
+        lr = item.get("last_run") if isinstance(item.get("last_run"), dict) else {}
+        warn_msg = str(lr.get("warning") or item.get("warning") or "").strip()
+        if not warn_msg and int(lr.get("count") or 0) == 0:
+            warn_msg = "回傳 0 筆（疑似端點改版或參數失效）"
+        lines.append(f"• {name}（連續 {cf} 次異常）：{warn_msg[:140]}")
+    body = "\n".join(lines) + "\n請至「設定 → 連線、書源與外掛 → 書源與書目查詢模組」或「紀錄 LOG」檢視詳情。"
+    return dispatch_notification(
+        cfg,
+        f"⚠️ 書源與查書模組異常警示（{len(broken_entries)} 個站點）",
+        body,
+        color=0xEF4444,
+        category="FETCH",
+        action="notify.scraper_health_alert",
+    )
 
 
 def dispatch_release_countdown_notification(
@@ -143,13 +243,14 @@ def dispatch_release_countdown_notification(
 ) -> Dict[str, Any]:
     """
     發售日倒數專屬主動通知：
-    - 嚴格只走專屬的 `notifications.release_discord_webhook_url`（絕不混用一般抓書／系統通知 Webhook！）。
-    - 同時依設定發送 Windows 桌面通知氣泡。
+    - Discord 嚴格只走專屬 `notifications.release_discord_webhook_url`（不混用一般頻道）。
+    - 同步依設定發送 Windows 桌面通知與 Telegram Bot 提醒（`telegram_notify_on_release`）。
     """
     log = get_action_logger()
     ncfg = cfg.get("notifications") or {}
     toast_sent = False
     webhook_sent = False
+    telegram_sent = False
 
     if force_test or ncfg.get("windows_toast_enabled", True):
         toast_sent = send_windows_toast(title, message)
@@ -164,11 +265,16 @@ def dispatch_release_countdown_notification(
             username="BookTracker 發售倒數提醒",
         )
 
-    if toast_sent or webhook_sent:
+    tg_tok = str(ncfg.get("telegram_bot_token") or "").strip()
+    tg_cid = str(ncfg.get("telegram_chat_id") or "").strip()
+    if tg_tok and tg_cid and (force_test or (ncfg.get("telegram_enabled", False) and ncfg.get("telegram_notify_on_release", True))):
+        telegram_sent = send_telegram_message(tg_tok, tg_cid, title, message)
+
+    if toast_sent or webhook_sent or telegram_sent:
         log.info(
             "FETCH",
             "notify.release_countdown",
             f"已發送發售日倒數通知：{title}",
-            f"Windows 桌面通知={toast_sent}｜發售倒數專屬 Webhook={webhook_sent}\n{message[:400]}",
+            f"Windows 桌面={toast_sent}｜發售倒數 Discord={webhook_sent}｜Telegram={telegram_sent}\n{message[:400]}",
         )
-    return {"toast": toast_sent, "release_webhook": webhook_sent}
+    return {"toast": toast_sent, "release_webhook": webhook_sent, "telegram": telegram_sent}

@@ -180,8 +180,8 @@ def test_guard_heavy_write_actions_and_gas_single_sheet_protection():
 
 
 def test_guard_all_component_versions_aligned():
-    assert app_mod.APP_VERSION == "5.1.17"
-    assert app_mod.REQUIRED_GAS_VERSION == "5.0.17"
+    assert app_mod.APP_VERSION == "5.1.18"
+    assert app_mod.REQUIRED_GAS_VERSION == "5.0.18"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     assert f"v{app_mod.APP_VERSION}" in html
@@ -1376,13 +1376,62 @@ def test_guard_v5117_rules_ssot_semantic_surfaces_and_toast_zindex():
     assert m_z and int(m_z.group(1)) >= 9000, f"#toast z-index 過低（{m_z.group(1) if m_z else 'none'}），會被彈窗霧化遮擋！"
 
     # 4. 全端嚴格簽名判定與規則單一真相源
-    assert '/static/js/book_rules.js?v=5.1.17' in html_full
+    assert '/static/js/book_rules.js?v=5.1.18' in html_full
     assert "window.BTBookRules.isConfirmedSigned" in html_full
     doujin_py = (ROOT / "core" / "doujin.py").read_text(encoding="utf-8")
     assert "is_confirmed_signed_book" in doujin_py
     assert 'any(\n                k in title for k in ("サイン"' not in doujin_py
     m_state = (ROOT / "mobile_src" / "state.js").read_text(encoding="utf-8")
     assert "// === BOOK_RULES_START ===" in m_state and "return btIsConfirmedSigned(b);" in m_state
+
+
+def test_guard_v5118_unified_notifier_scrapers_and_telegram():
+    """
+    v5.1.18 永久架構守門：
+    1. 統一通知通道：除 core/notifier.py 外，嚴禁任何 app.py / routes/*.py / core/*.py 繞道直呼 Discord Webhook；
+       除 core/notifier.py 與 core/telegram_bot.py 外，嚴禁任何 Python 模組直呼 api.telegram.org。
+    2. 誠品舊端點歸零：全專案 scrapers/、app.py、gas/Code.gs、mobile_src/ 不得再殘留已除役之 athena.eslite.com/api/v2/search。
+    3. 5 大通用書目／ISBN 查詢庫模組化：ncl_isbn / sanmin / taaze / openbd / google_books 必存在於 scrapers/ 且具 module_kind=='catalog'。
+    4. Telegram 4 項敏感憑證必全部列於 core/export_service.py _CONFIG_SECRET_FIELDS["notifications"]，確保乾淨分享包與去密鑰備份 0 外洩。
+    5. app.py 不得再殘留寫死之 _search_openbd / _run_ncl_isbn / _run_sanmin / _run_taaze / _run_google_books 函式。
+    """
+    from core.export_service import _NESTED_SECRET_CONFIG_KEYS
+    from core.scraper_loader import load_external_scrapers
+
+    # 1. 統一通知通道守門
+    py_scan = [ROOT / "app.py"] + sorted((ROOT / "routes").glob("*.py")) + sorted((ROOT / "core").glob("*.py"))
+    for fp in py_scan:
+        src = fp.read_text(encoding="utf-8")
+        if fp.name not in ("notifier.py", "config.py"):
+            assert "discord.com/api/webhooks" not in src, f"{fp} 禁止繞道直呼 Discord Webhook，請走 core/notifier.py"
+        if fp.name not in ("notifier.py", "telegram_bot.py"):
+            assert "api.telegram.org" not in src, f"{fp} 禁止繞道直呼 Telegram API，請走 core/notifier.py 或 core/telegram_bot.py"
+
+    # 2. 誠品舊 API 歸零
+    eslite_scan = [ROOT / "app.py", ROOT / "gas" / "Code.gs", ROOT / "scrapers" / "eslite.py", ROOT / "mobile_src" / "views" / "scan.js"]
+    for fp in eslite_scan:
+        src = fp.read_text(encoding="utf-8")
+        assert "athena.eslite.com/api/v2/search" not in src, f"{fp} 殘留已除役之誠品舊搜尋 API，請改用 holmes.eslite.com/v1/search"
+
+    # 3. 5 大通用書目查詢庫已抽離並可由統一載入器載入
+    loaded = {s.store_id: s for s in load_external_scrapers()}
+    for cid in ("ncl_isbn", "sanmin", "taaze", "openbd", "google_books"):
+        assert cid in loaded, f"缺少通用書目查詢模組 scrapers/{cid}.py"
+        sc = loaded[cid]
+        assert not sc.load_error, f"scrapers/{cid}.py 載入異常：{sc.load_error}"
+        assert sc.module_kind == "catalog", f"scrapers/{cid}.py 必須標記 MODULE_KIND='catalog'"
+        assert sc.supports_new_books is False and sc.supports_search is True
+
+    # 4. Telegram 密鑰受保護
+    notif_secrets = set(_NESTED_SECRET_CONFIG_KEYS.get("notifications") or ())
+    for sk in ("telegram_bot_token", "telegram_chat_id", "telegram_allowed_chat_ids", "telegram_webhook_secret"):
+        assert sk in notif_secrets, f"敏感欄位 notifications.{sk} 未納入 _NESTED_SECRET_CONFIG_KEYS"
+
+    # 5. app.py 不再殘留寫死的 5 大查詢來源
+    app_src = (ROOT / "app.py").read_text(encoding="utf-8")
+    for dead_fn in ("def _search_openbd(", "def _run_ncl_isbn(", "def _run_sanmin(", "def _run_taaze(", "def _run_google_books("):
+        assert dead_fn not in app_src, f"app.py 仍殘留應已抽離至 scrapers/ 的 {dead_fn}"
+    assert "dispatch_scraper_health_alert(" in app_src, "app.py 書源失敗告警必須走統一 dispatch_scraper_health_alert()"
 
 
 

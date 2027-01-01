@@ -3923,8 +3923,8 @@
       color: var(--surface-ok-fg) !important;
     }
   </style>
-  <link rel="stylesheet" href="/static/css/themes.css?v=5.1.17" />
-  <script src="/static/js/book_rules.js?v=5.1.17"></script>
+  <link rel="stylesheet" href="/static/css/themes.css?v=5.1.18" />
+  <script src="/static/js/book_rules.js?v=5.1.18"></script>
 </head>
 <body>
   <header>
@@ -3932,7 +3932,7 @@
       <div class="header-top-row">
         <div class="brand" style="margin-bottom:0;">
           📚 BookTracker 追書小幫手
-          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v5.1.17</span>
+          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v5.1.18</span>
         </div>
         <div class="header-actions" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
           <select id="sel-theme-style" class="theme-style-sel" onchange="setThemeStyle(this.value, true)" title="自由切換 11 套旗艦視覺風格（深淺雙色皆通過高對比檢核・自動記憶）">
@@ -5045,27 +5045,29 @@
     <section id="tab-settings" class="tab-panel">
       <div class="v510-subnav">
         <span style="font-size:0.78rem;color:var(--muted);font-weight:800;">⚙️ 設定與資料中心：</span>
-        <button type="button" class="subtab-btn active" data-settings-sub="appearance" onclick="window.BTUxStudio && window.BTUxStudio.switchSettingsSubtab('appearance')">🎨 視覺與書架風格</button>
-        <button type="button" class="subtab-btn" data-settings-sub="rules" onclick="window.BTUxStudio && window.BTUxStudio.switchSettingsSubtab('rules')">👑 追書規則與通知</button>
-        <button type="button" class="subtab-btn" data-settings-sub="connect" onclick="window.BTUxStudio && window.BTUxStudio.switchSettingsSubtab('connect')">🔌 雲端與外掛</button>
-        <button type="button" class="subtab-btn" data-settings-sub="maintenance" onclick="window.BTUxStudio && window.BTUxStudio.switchSettingsSubtab('maintenance')">🛠️ 資料維護與備份</button>
+        <button type="button" class="subtab-btn active" data-settings-sub="appearance" onclick="window.BTUxStudio && window.BTUxStudio.switchSettingsSubtab('appearance')">🎨 介面與體驗</button>
+        <button type="button" class="subtab-btn" data-settings-sub="rules" onclick="window.BTUxStudio && window.BTUxStudio.switchSettingsSubtab('rules')">🔔 追書規則與通知</button>
+        <button type="button" class="subtab-btn" data-settings-sub="connect" onclick="window.BTUxStudio && window.BTUxStudio.switchSettingsSubtab('connect')">🔌 連線、書源與外掛</button>
+        <button type="button" class="subtab-btn" data-settings-sub="maintenance" onclick="window.BTUxStudio && window.BTUxStudio.switchSettingsSubtab('maintenance')">☁️ 排程、備份與維護</button>
         <button type="button" class="subtab-btn" data-settings-sub="all" onclick="window.BTUxStudio && window.BTUxStudio.switchSettingsSubtab('all')">📋 全部展開</button>
       </div>
       <div class="quick-jump-bar">
         <span style="font-size:0.78rem;color:var(--muted);font-weight:700;">快速定位：</span>
         <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-sec-appearance')">🎨 視覺風格</button>
-        <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-sec-v4')">🚀 書架與同步</button>
+        <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-sec-v4')">🖼️ 書架與封面圖庫</button>
+        <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-sec-barcode')">🔫 條碼槍硬體</button>
         <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-sec-beta')">🧪 Beta 實驗室</button>
+        <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-sec-routing')">📚 分流與預算</button>
         <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-sec-rules')">👑 關注與黑名單</button>
-        <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-sec-notif')">🔔 通知與條碼</button>
+        <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-sec-notif')">🔔 統一通知與 Telegram</button>
         <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-sec-weights')">⚖️ 排序權重</button>
-        <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-sec-gas')">🔌 試算表連線</button>
-        <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-sec-discord')">🤖 Discord</button>
-        <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-sec-codegs')">📜 Code.gs</button>
+        <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-sec-gas')">🔌 試算表與 Code.gs</button>
+        <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-sec-scrapers')">🧩 書源與查詢模組</button>
+        <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-sec-discord')">🤖 Discord 與搜尋 API</button>
         <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-ext-card')">🧩 伴侶套件</button>
-        <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-sec-scrapers')">🔧 爬蟲模組</button>
-        <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-sec-sched')">⏰ 自動排程</button>
-        <button type="button" class="quick-jump-pill" onclick="jumpToSec('bt-v414-sync-backup-card')">☁️ 備份與配額</button>
+        <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-sec-sched')">⏰ 排程、同步與鎖</button>
+        <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-sec-share')">📦 分享包與規則備份</button>
+        <button type="button" class="quick-jump-pill" onclick="jumpToSec('bt-v414-sync-backup-card')">☁️ 雲端與本機備份</button>
         <button type="button" class="quick-jump-pill" onclick="jumpToSec('cfg-sec-sheet-maint')">📊 表單與補齊</button>
       </div>
       <div class="card" id="cfg-sec-appearance">
@@ -5176,7 +5178,7 @@
         </div>
       </div>
       <div class="card" id="cfg-sec-gas">
-        <h2>🔌 Google 試算表（Apps Script 橋接）設定</h2>
+        <h2>🔌 Google 試算表連線、額外分頁歸類與 <code>Code.gs</code> 部署</h2>
         <div class="form-grid">
           <label>Apps Script 網址（/exec）</label>
           <input type="text" id="cfg-gas-url" placeholder="https://script.google.com/macros/s/....../exec" />
@@ -5184,6 +5186,43 @@
           <label>安全密鑰 Token（選填）</label>
           <input type="password" id="cfg-gas-token" placeholder="若 GAS Code.gs 的 API_TOKEN 留空，這裡也留空即可" />
 
+          <label>🗂️ 試算表額外分頁歸類（自動偵測）</label>
+          <div>
+            <div style="font-size:0.79rem;color:var(--muted);margin-bottom:6px;">
+              自動偵測 Google 試算表中除標準分頁外的<strong>所有自訂分頁</strong>，自由指派是否計入「僅追蹤／待購買／已購買／忽略」，不再寫死固定分頁名稱！
+            </div>
+            <div id="cfg-extra-sheets-box" style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px;">
+              <span style="font-size:0.8rem;color:var(--muted);">請先測試連線或同步一次試算表以自動偵測所有分頁。</span>
+            </div>
+            <button type="button" id="btn-save-extra-sheets" class="btn btn-sm btn-primary">💾 儲存額外分頁歸類並同步讀取</button>
+          </div>
+        </div>
+
+        <div class="toolbar" style="margin-top:16px;">
+          <button id="btn-save-cfg" class="btn btn-primary">💾 儲存全部設定</button>
+          <button id="btn-test-gas" class="btn btn-success">🔌 測試 Google 試算表連線</button>
+        </div>
+        <div id="gas-test-result" style="margin-top:10px;font-size:0.86rem;"></div>
+
+        <details style="margin-top:14px;border-top:1px solid var(--border);padding-top:10px;">
+          <summary style="cursor:pointer;font-size:0.9rem;font-weight:800;color:var(--primary);">📜 初次設定／升級：複製專屬 Google Apps Script（<code>Code.gs</code>）</summary>
+          <ol style="font-size:0.85rem;color:var(--muted);padding-left:20px;margin:8px 0 10px 0;">
+            <li>開啟你的 Google 試算表 → 點選上方 <strong>擴充功能（Extensions）→ Apps Script</strong>。</li>
+            <li>點擊下方「一鍵複製 Code.gs」按鈕，貼上覆蓋編輯器內容並按 <code>Ctrl+S</code> 儲存。</li>
+            <li>點右上角 <strong>部署（Deploy）→ 管理部署作業 → 鉛筆編輯 → 版本選「新版本」→ 部署</strong>（初次請選「新增部署作業 → 網頁應用程式」，執行身分選「我」、存取權限選「所有人」）。</li>
+            <li>複製 <code>/exec</code> 網址貼回上方欄位並按「測試連線」即大功告成！</li>
+          </ol>
+          <div class="toolbar" style="margin-bottom:8px;">
+            <button id="btn-copy-gas" class="btn btn-accent">📋 一鍵複製 Code.gs 程式碼</button>
+            <button id="btn-toggle-gas-code" class="btn btn-sm">👁️ 顯示／隱藏程式碼預覽</button>
+          </div>
+          <pre id="gas-code-preview" class="code-box" style="display:none;"></pre>
+        </details>
+      </div>
+
+      <div class="card" id="cfg-sec-routing">
+        <h2>📚 抓書範圍、出版社實體／電子分流與每月預算</h2>
+        <div class="form-grid">
           <label>追蹤類別</label>
           <div class="toolbar">
             <label><input type="checkbox" id="cfg-cat-ln" checked /> 輕小說</label>
@@ -5242,30 +5281,16 @@
             <input type="number" id="cfg-monthly-budget" min="0" step="100" value="0" style="max-width:180px;" />
             <span style="font-size:0.8rem;color:var(--muted);">設為 0 表示停用警戒條；大於 0 時，待購與統計頁將於達 80% 亮黃燈、超標亮紅燈提醒。</span>
           </div>
-
-          <label>🗂️ 試算表額外分頁歸類（自動偵測）</label>
-          <div>
-            <div style="font-size:0.79rem;color:var(--muted);margin-bottom:6px;">
-              自動偵測 Google 試算表中除 4 張標準分頁外的<strong>所有自訂分頁</strong>，自由指派是否計入「僅追蹤／待購買／已購買／忽略」，不再寫死固定分頁名稱！
-            </div>
-            <div id="cfg-extra-sheets-box" style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px;">
-              <span style="font-size:0.8rem;color:var(--muted);">請先測試連線或同步一次試算表以自動偵測所有分頁。</span>
-            </div>
-            <button type="button" id="btn-save-extra-sheets" class="btn btn-sm btn-primary">💾 儲存額外分頁歸類並同步讀取</button>
-          </div>
         </div>
-
-        <div class="toolbar" style="margin-top:16px;">
-          <button id="btn-save-cfg" class="btn btn-primary">💾 儲存全部設定</button>
-          <button id="btn-test-gas" class="btn btn-success">🔌 測試 Google 試算表連線</button>
+        <div class="toolbar" style="margin-top:12px;">
+          <button type="button" class="btn btn-primary" onclick="saveAllConfig()">💾 儲存分流與預算設定</button>
         </div>
-        <div id="gas-test-result" style="margin-top:10px;font-size:0.86rem;"></div>
       </div>
 
       <div class="card" id="cfg-sec-sched">
-        <h2>⏰ 自動刷新新書排程（方案 A・B・C 自由搭配）與 LOG 上限設定</h2>
-        <p style="margin:0 0 10px 0;font-size:0.86rem;color:var(--muted);">
-          三種自動抓書方式皆可依個人習慣獨立開關或混用；所有觸發紀錄與異常詳情都會完整記載於 <strong>📋 執行紀錄 LOG</strong> 與後台 <code>logs/</code> 資料夾。
+        <h2>⏰ 自動刷新排程・每日滴灌補舊書・Local-First 同步與分頁保護鎖</h2>
+        <p style="margin:0 0 10px 0;font-size:0.85rem;color:var(--muted);">
+          所有自動排程、背景滴灌與雲端同步細節皆會完整記載於 <strong>📋 執行紀錄 LOG</strong>（LOG 上限設定已統一整合於 LOG 分頁上方）。
         </p>
 
         <div class="sched-grid">
@@ -5302,22 +5327,11 @@
                 每 <input type="number" id="cfg-ar-interval-hours" value="6" min="1" max="72" style="width:68px;" /> 小時
               </span>
             </div>
-            <div id="sched-inapp-status" style="font-size:0.78rem;color:#93c5fd;"></div>
+            <div id="sched-inapp-status" style="font-size:0.78rem;color:var(--primary);"></div>
           </div>
         </div>
 
-        <div class="toolbar" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
-          <button id="btn-save-sched" class="btn btn-primary">💾 儲存自動刷新與 LOG 設定</button>
-          <span style="font-size:0.85rem;color:var(--muted);margin-left:10px;">📋 後台 LOG 上限筆數（超過自動裁切舊紀錄）：</span>
-          <input type="number" id="cfg-log-max" value="1000" min="100" max="20000" step="100" style="width:105px;" />
-          <span style="font-size:0.82rem;color:var(--muted);">筆（100 ～ 20,000）</span>
-        </div>
-      </div>
-
-      <!-- v4.0.0：書架牆預設・每日滴灌補舊書・Local-First 本地優先・保護鎖與封面圖庫 -->
-      <div class="card" id="cfg-sec-v4" style="border-color:rgba(59,130,246,0.55);">
-        <h2>🚀 書架牆・每日滴灌補舊書・Local-First 同步與分頁保護鎖</h2>
-        <div class="form-grid">
+        <div class="form-grid" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
           <label>🐢 每日自動分段滴灌補舊書</label>
           <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
             <label style="display:inline-flex;align-items:center;gap:6px;">
@@ -5325,10 +5339,37 @@
             </label>
             <span>每日上限：</span>
             <input type="number" id="cfg-drip-limit" value="20" min="1" max="100" style="width:76px;" />
-            <span>本（預設 20 本，查無則冷卻 30 天）</span>
+            <span>本（查無冷卻 30 天）</span>
             <button type="button" class="btn btn-sm btn-accent" onclick="triggerDripBackfillNow()">🐢 立即補一批</button>
           </div>
 
+          <label>⚡ Local-First 本地優先同步</label>
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
+            <label style="display:inline-flex;align-items:center;gap:6px;">
+              <input type="checkbox" id="cfg-lf-enabled" checked /> 編輯／借還先秒存本機 SQLite，防抖批次推送雲端
+            </label>
+            <span>防抖延遲：</span>
+            <input type="number" id="cfg-lf-debounce" value="6" min="2" max="30" style="width:68px;" />
+            <span>秒</span>
+          </div>
+
+          <label>🔒 Google 試算表分頁保護鎖</label>
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+            <button type="button" class="btn btn-sm btn-success" onclick="toggleSheetProtection(true)">🔒 啟用分頁保護鎖（待購放行 A 欄勾選）</button>
+            <button type="button" class="btn btn-sm btn-warn" onclick="toggleSheetProtection(false)">🔓 暫時解除保護鎖（自由手動編輯）</button>
+            <span id="cfg-protect-status" style="font-size:0.8rem;color:var(--muted);">保護鎖啟動後可大幅防止在 Google Sheets 誤刪列或改壞欄位。</span>
+          </div>
+        </div>
+
+        <div class="toolbar" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
+          <button id="btn-save-sched" class="btn btn-primary">💾 儲存排程與同步設定</button>
+        </div>
+      </div>
+
+      <!-- v5.1.18：純化為「書架牆體驗與封面圖庫」卡片（置於介面與體驗子分頁） -->
+      <div class="card" id="cfg-sec-v4">
+        <h2>🖼️ 書架牆顯示偏好與本機封面圖庫維護</h2>
+        <div class="form-grid">
           <label>🖼️ 書架牆預設視角、質感風格與封面清理</label>
           <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
             <select id="cfg-shelf-mode" style="max-width:210px;">
@@ -5347,39 +5388,51 @@
               <option value="cover">🖼️ 書封滿版整齊</option>
               <option value="fit">📐 完整直立不裁切</option>
             </select>
-            <span id="cfg-vault-stats" style="font-size:0.82rem;color:#93c5fd;">💾 本機永久封面圖庫：統計中...</span>
-            <span id="cfg-orphan-stats" style="font-size:0.8rem;color:#fde68a;"></span>
+            <span id="cfg-vault-stats" style="font-size:0.82rem;color:var(--primary);">💾 本機永久封面圖庫：統計中...</span>
+            <span id="cfg-orphan-stats" style="font-size:0.8rem;color:var(--warn-fg, #f59e0b);"></span>
             <button type="button" id="btn-orphan-cleanup-now" class="btn btn-sm" style="display:none;" onclick="purgeOrphanCoversNow()" title="孤兒封面預設保留 48 小時（2 天）緩衝期後自動刪除；點擊可立即提前清理">🧹 立即清理待刪封面</button>
-          </div>
-
-          <label>⚡ Local-First 本地優先同步</label>
-          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
-            <label style="display:inline-flex;align-items:center;gap:6px;">
-              <input type="checkbox" id="cfg-lf-enabled" checked /> 編輯／借還先秒存本機 SQLite，防抖批次推送雲端（需 GAS v4.0.0）
-            </label>
-            <span>防抖延遲：</span>
-            <input type="number" id="cfg-lf-debounce" value="6" min="2" max="30" style="width:68px;" />
-            <span>秒</span>
-          </div>
-
-          <label>🔒 Google 試算表分頁保護鎖</label>
-          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
-            <button type="button" class="btn btn-sm btn-success" onclick="toggleSheetProtection(true)">🔒 啟用分頁保護鎖（待購放行 A 欄勾選）</button>
-            <button type="button" class="btn btn-sm btn-warn" onclick="toggleSheetProtection(false)">🔓 暫時解除保護鎖（自由手動編輯）</button>
-            <span id="cfg-protect-status" style="font-size:0.8rem;color:var(--muted);">保護鎖啟動後可大幅防止在 Google Sheets 誤刪列或改壞欄位。</span>
           </div>
         </div>
         <div class="toolbar" style="margin-top:12px;">
-          <button type="button" id="btn-save-v4-opts" class="btn btn-primary" onclick="saveAllConfig()">💾 儲存 v4.0+ 偏好設定</button>
+          <button type="button" id="btn-save-v4-opts" class="btn btn-primary" onclick="saveAllConfig()">💾 儲存書架偏好設定</button>
         </div>
       </div>
 
-      <!-- v5.1.0：🧪 Beta 實驗室功能（保留擴充介面框架，原桌面拍照辨識已依瘦身決議移除） -->
-      <div class="card" id="cfg-sec-beta" style="border-color:rgba(168,85,247,0.5);">
-        <h2>🧪 Beta 實驗室功能（保留擴充介面・預設關閉）</h2>
-        <p style="margin:0;font-size:0.84rem;color:var(--muted);">
-          本區保留作為未來實驗性功能之統一掛載介面（對應 <code>config.json</code> 之 <code>beta_features</code> 與 <code>/api/beta/features</code>），目前無啟用中之實驗模組，完全不影響主系統穩定性。
-        </p>
+      <!-- v5.1.18：獨立條碼槍硬體設定卡片（自舊通知卡片拆分出來） -->
+      <div class="card" id="cfg-sec-barcode">
+        <h2>🔫 USB-COM 條碼槍硬體設定（Cino F680 / USB-COM）</h2>
+        <div class="form-grid">
+          <label>背景監聽與提示音</label>
+          <div class="toolbar" style="gap:12px;">
+            <label style="font-size:0.85rem;"><input type="checkbox" id="cfg-bs-enabled" checked /> 啟用背景 USB-COM 硬體監聽</label>
+            <label style="font-size:0.85rem;"><input type="checkbox" id="cfg-bs-autopopup" checked /> 清單外新書自動彈出核對視窗</label>
+            <label style="font-size:0.85rem;"><input type="checkbox" id="cfg-bs-sound" checked /> 刷碼成功／重複播放提示音效</label>
+          </div>
+
+          <label>掃描模式與 COM 埠</label>
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+            <select id="cfg-bs-scan-mode" style="min-width:240px;">
+              <option value="confirm">🟡 手動確認（預設・安全防誤刷）</option>
+              <option value="auto">🟢 自動入庫（命中待購即自動轉已購）</option>
+              <option value="test">🧪 測試／純查詢（100% 唯讀不寫入）</option>
+            </select>
+            <select id="cfg-bs-port" style="min-width:240px;">
+              <option value="AUTO">自動偵測 Cino (VID_1FBB) / USB-COM</option>
+            </select>
+            <button type="button" id="btn-save-barcode" class="btn btn-sm btn-primary">💾 儲存條碼槍設定</button>
+          </div>
+        </div>
+        <div id="cfg-bs-status" style="margin-top:8px;font-size:0.8rem;color:var(--primary);"></div>
+      </div>
+
+      <!-- v5.1.18：Beta 實驗室折疊收容 -->
+      <div class="card" id="cfg-sec-beta">
+        <details>
+          <summary style="cursor:pointer;font-size:0.95rem;font-weight:800;color:var(--text);">🧪 Beta 實驗室功能（低頻進階・點擊展開）</summary>
+          <p style="margin:8px 0 0 0;font-size:0.84rem;color:var(--muted);">
+            本區保留作為未來實驗性功能之統一掛載介面（對應 <code>config.json</code> 之 <code>beta_features</code> 與 <code>/api/beta/features</code>），目前無啟用中之實驗模組，完全不影響主系統穩定性。
+          </p>
+        </details>
       </div>
 
       <div class="card" id="cfg-sec-rules">
@@ -5435,21 +5488,24 @@
       </div>
 
       <div class="card" id="cfg-sec-notif">
-        <h2>🔔 主動通知・🔫 條碼槍硬體設定・🩺 健康監控・📦 乾淨分享包</h2>
+        <h2>🔔 統一通知中心（Windows 桌面 ＋ Discord Webhook ＋ Telegram 雙軌機器人）</h2>
+        <p style="margin:0 0 10px 0;font-size:0.84rem;color:var(--muted);">
+          全系統所有新書速報、發售倒數與書源模組異常警示一律經由 <code>core/notifier.py</code> 統一分發，一次設定即可同步送達桌面氣泡、Discord 與 Telegram！
+        </p>
         <div class="sched-grid">
           <div class="sched-box">
-            <h3>🔔 主動推播通知（一般抓書 ＋ 獨立發售倒數）</h3>
+            <h3>🖥️ Windows 桌面 ＆ Discord Webhook</h3>
             <label style="font-size:0.84rem;"><input type="checkbox" id="cfg-notif-toast" checked /> 啟用 Windows 桌面通知氣泡</label>
             <label style="font-size:0.84rem;"><input type="checkbox" id="cfg-notif-vip" checked /> 背景抓到「👑 特別關注新書」主動通知</label>
             <label style="font-size:0.84rem;"><input type="checkbox" id="cfg-notif-trk" checked /> 背景抓到「⭐ 追蹤系列續集」主動通知</label>
-            <label style="font-size:0.84rem;"><input type="checkbox" id="cfg-notif-fail" checked /> 書店爬蟲連續失敗（疑似改版）主動警告</label>
+            <label style="font-size:0.84rem;"><input type="checkbox" id="cfg-notif-fail" checked /> 書源／查詢模組連續異常（疑似改版）主動警告</label>
             <input type="password" id="cfg-notif-webhook" placeholder="一般抓書／異常通知用 Discord Webhook（選填）" />
             <div class="toolbar" style="gap:6px;">
               <button id="btn-save-notif" class="btn btn-sm btn-primary">💾 儲存通知設定</button>
-              <button id="btn-test-notif" class="btn btn-sm btn-success">🧪 測試一般通知</button>
+              <button id="btn-test-notif" class="btn btn-sm btn-success">🧪 測試統一通知</button>
             </div>
             <div style="border-top:1px solid var(--border);padding-top:8px;margin-top:4px;display:flex;flex-direction:column;gap:6px;">
-              <strong style="font-size:0.83rem;color:#fde047;">📅 發售日倒數獨立通知（獨立 Webhook，不與抓書混用）</strong>
+              <strong style="font-size:0.83rem;color:var(--primary);">📅 發售日倒數獨立通知（獨立 Webhook，不與抓書混用）</strong>
               <label style="font-size:0.82rem;"><input type="checkbox" id="cfg-notif-release" checked /> 啟用「出書當天／前 N 天」自動提醒</label>
               <div style="display:flex;align-items:center;gap:6px;font-size:0.82rem;">
                 <span>提前天數：</span>
@@ -5468,51 +5524,43 @@
           </div>
 
           <div class="sched-box">
-            <h3>🔫 USB-COM 條碼槍硬體（Cino F680）</h3>
-            <label style="font-size:0.84rem;"><input type="checkbox" id="cfg-bs-enabled" checked /> 啟用背景 USB-COM 硬體監聽</label>
-            <div style="display:flex;align-items:center;gap:6px;font-size:0.83rem;">
-              <span>掃描模式：</span>
-              <select id="cfg-bs-scan-mode" style="flex:1;">
-                <option value="confirm">🟡 手動確認（預設・安全防誤刷）</option>
-                <option value="auto">🟢 自動入庫（命中待購即自動轉已購）</option>
-                <option value="test">🧪 測試／純查詢（100% 唯讀不寫入）</option>
-              </select>
-            </div>
-            <label style="font-size:0.84rem;"><input type="checkbox" id="cfg-bs-autopopup" checked /> 清單外新書自動彈出核對視窗</label>
-            <label style="font-size:0.84rem;"><input type="checkbox" id="cfg-bs-sound" checked /> 刷碼成功／重複播放提示音效</label>
-            <div style="display:flex;align-items:center;gap:6px;font-size:0.83rem;">
-              <span>COM 埠：</span>
-              <select id="cfg-bs-port" style="flex:1;">
-                <option value="AUTO">自動偵測 Cino (VID_1FBB) / USB-COM</option>
-              </select>
-            </div>
-            <div id="cfg-bs-status" style="font-size:0.78rem;color:#93c5fd;"></div>
-            <div class="toolbar" style="gap:6px;margin-top:6px;">
-              <button type="button" id="btn-save-barcode" class="btn btn-sm btn-primary">💾 儲存條碼槍設定</button>
-            </div>
-          </div>
-
-          <div class="sched-box">
-            <h3>📦 分享給親友・☁️ 個人規則備份還原</h3>
-            <div class="desc">一鍵匯出不含個資的分享包 <code>.zip</code>，或將你的個人規則（關注／黑名單／系列釘選／分頁歸類／別名／狀態／預算）備份至本機或 Google 試算表隱藏分頁，換電腦一秒還原！</div>
-            <div class="toolbar" style="gap:6px;">
-              <button id="btn-export-share-zip" class="btn btn-sm btn-accent">📦 匯出乾淨分享包（.zip）</button>
-              <button id="btn-check-update" class="btn btn-sm btn-primary">🔄 檢查 GitHub 新版本</button>
-            </div>
+            <h3>✈️ Telegram 通知與三合一查書機器人</h3>
+            <div class="desc">支援 ① 選單直開 24H 手機掃碼頁 ② 傳條碼照片離線解碼查書 ③ 聊天室輸入 ISBN／書名／指令查書並一鍵入庫。</div>
+            <label style="font-size:0.84rem;"><input type="checkbox" id="cfg-tg-enabled" /> 啟用 Telegram 主動推播與查書機器人</label>
+            <label style="font-size:0.83rem;"><input type="checkbox" id="cfg-tg-release" checked /> 發售倒數提醒同步推送至 Telegram</label>
+            <input type="password" id="cfg-tg-token" placeholder="BotFather 取得的 Telegram Bot Token（例：123456:ABC...）" />
+            <input type="text" id="cfg-tg-chat-id" placeholder="主要通知對象 Chat ID（純數字，例：123456789）" />
+            <input type="text" id="cfg-tg-allowed-chats" placeholder="允許查書／入庫白名單 Chat ID（多個以逗號分隔；留空自動納入主要 Chat ID）" />
+            <input type="text" id="cfg-tg-webapp-url" placeholder="手機掃碼 Web App 網址（選填，留空自動帶入 GAS /exec?tab=scan）" />
             <div class="toolbar" style="gap:6px;margin-top:4px;">
-              <button type="button" id="btn-cfg-export-json" class="btn btn-sm">💾 匯出規則 JSON</button>
-              <label class="btn btn-sm" style="margin:0;cursor:pointer;">📂 匯入規則 JSON<input type="file" id="inp-cfg-import-json" accept=".json" style="display:none;" /></label>
-              <button type="button" id="btn-cfg-cloud-backup" class="btn btn-sm btn-success">☁️ 雲端備份規則</button>
-              <button type="button" id="btn-cfg-cloud-restore" class="btn btn-sm btn-warn">☁️ 雲端還原規則</button>
+              <button type="button" id="btn-tg-test" class="btn btn-sm btn-success" onclick="tgTestConnection()">🧪 驗證並測試推播</button>
+              <button type="button" id="btn-tg-menu" class="btn btn-sm btn-primary" onclick="tgSetupMenu()">📷 設定掃碼選單按鈕</button>
             </div>
-            <div id="share-zip-result" style="font-size:0.78rem;color:#86efac;"></div>
-            <div id="update-check-result" style="font-size:0.78rem;color:#93c5fd;">目前版本：載入中...</div>
-            <div style="border-top:1px solid var(--border);padding-top:8px;margin-top:4px;">
-              <strong style="font-size:0.82rem;color:#93c5fd;">🩺 書店模組近 7 次健康燈號</strong>
-              <div id="scraper-health-box" style="margin-top:5px;font-size:0.78rem;color:var(--muted);">尚無抓取紀錄</div>
+            <div class="toolbar" style="gap:6px;">
+              <button type="button" id="btn-tg-webhook" class="btn btn-sm btn-accent" onclick="tgSetupWebhook(true)">☁️ 啟用 24H GAS Webhook</button>
+              <button type="button" id="btn-tg-polling-on" class="btn btn-sm" onclick="tgTogglePolling(true)">💻 啟用本機拍照條碼輪詢</button>
+              <button type="button" id="btn-tg-polling-off" class="btn btn-sm" onclick="tgTogglePolling(false)">⏹️ 停止本機輪詢</button>
             </div>
+            <div id="cfg-tg-status" style="font-size:0.78rem;color:var(--muted);">尚未設定 Telegram Bot（所有 Token 與 Chat ID 均列為敏感密鑰，乾淨分享包自動排除）。</div>
           </div>
         </div>
+      </div>
+
+      <div class="card" id="cfg-sec-share">
+        <h2>📦 乾淨分享包・規則 JSON 匯出入・版本更新檢查</h2>
+        <p style="margin:0 0 10px 0;font-size:0.84rem;color:var(--muted);">
+          一鍵匯出不含個資與密鑰的乾淨分享包 <code>.zip</code>，或將你的個人規則（關注／黑名單／系列釘選／分頁歸類／別名／狀態／預算）備份至本機或 Google 試算表隱藏分頁。
+        </p>
+        <div class="toolbar" style="gap:6px;">
+          <button id="btn-export-share-zip" class="btn btn-sm btn-accent">📦 匯出乾淨分享包（.zip）</button>
+          <button id="btn-check-update" class="btn btn-sm btn-primary">🔄 檢查 GitHub 新版本</button>
+          <button type="button" id="btn-cfg-export-json" class="btn btn-sm">💾 匯出規則 JSON</button>
+          <label class="btn btn-sm" style="margin:0;cursor:pointer;">📂 匯入規則 JSON<input type="file" id="inp-cfg-import-json" accept=".json" style="display:none;" /></label>
+          <button type="button" id="btn-cfg-cloud-backup" class="btn btn-sm btn-success">☁️ 雲端備份規則</button>
+          <button type="button" id="btn-cfg-cloud-restore" class="btn btn-sm btn-warn">☁️ 雲端還原規則</button>
+        </div>
+        <div id="share-zip-result" style="margin-top:8px;font-size:0.8rem;color:var(--success-fg, #10b981);"></div>
+        <div id="update-check-result" style="margin-top:4px;font-size:0.8rem;color:var(--primary);">目前版本：載入中...</div>
       </div>
 
       <div class="card" id="cfg-sec-weights">
@@ -5614,22 +5662,7 @@
         </details>
       </div>
 
-      <div class="card" id="cfg-sec-codegs">
-        <h2>📜 初次設定／升級：複製專屬 Google Apps Script（<code>Code.gs</code>）</h2>
-        <ol style="font-size:0.88rem;color:var(--muted);padding-left:20px;margin:0 0 10px 0;">
-          <li>開啟你的 Google 試算表 → 點選上方 <strong>擴充功能（Extensions）→ Apps Script</strong>。</li>
-          <li>點擊下方「一鍵複製 Code.gs」按鈕，貼上覆蓋編輯器內容並按 <code>Ctrl+S</code> 儲存。</li>
-          <li>點右上角 <strong>部署（Deploy）→ 新增部署作業 → 網頁應用程式（Web app）</strong>，執行身分選「我」、誰可以存取選「所有人」。</li>
-          <li>完成授權後複製產生的 <code>/exec</code> 網址，貼到上方欄位並按「測試連線」即大功告成！</li>
-        </ol>
-        <div class="toolbar" style="margin-bottom:8px;">
-          <button id="btn-copy-gas" class="btn btn-accent">📋 一鍵複製 Code.gs 程式碼</button>
-          <button id="btn-toggle-gas-code" class="btn btn-sm">👁️ 顯示／隱藏程式碼預覽</button>
-        </div>
-        <pre id="gas-code-preview" class="code-box" style="display:none;"></pre>
-      </div>
-
-      <div class="card" id="cfg-ext-card" style="border-color:rgba(245,158,11,0.42);">
+      <div class="card" id="cfg-ext-card">
         <h2>🧩 瀏覽器伴侶擴充套件位置設定與一鍵覆蓋更新（Chrome / Edge）</h2>
         <p style="margin:0 0 10px 0;font-size:0.85rem;color:var(--muted);">
           若您把瀏覽器「載入未封裝項目（Load unpacked）」的套件資料夾放在其他路徑，可在此指定該資料夾並按<strong>「📥 一鍵複製覆蓋更新套件檔案」</strong>；覆蓋完成後只需至瀏覽器擴充功能頁按 <strong>↻ 重新載入（Reload）</strong> 即可！內建安全防呆：若目標資料夾內含其他個人檔案且無 BookTracker <code>manifest.json</code>，系統會自動攔截絕不誤蓋。
@@ -5649,22 +5682,26 @@
           <button type="button" class="btn btn-sm" onclick="copyExtPageUrl('chrome://extensions/')">📋 複製 chrome://extensions/</button>
           <button type="button" class="btn btn-sm" onclick="copyExtPageUrl('edge://extensions/')">📋 複製 edge://extensions/</button>
         </div>
-        <div id="cfg-ext-deploy-msg" style="margin-top:8px;font-size:0.82rem;color:#cbd5e1;"></div>
+        <div id="cfg-ext-deploy-msg" style="margin-top:8px;font-size:0.82rem;color:var(--muted);"></div>
       </div>
 
       <div class="card" id="cfg-sec-scrapers">
-        <h2>🧩 外附書店爬蟲模組（<code>scrapers/</code>）</h2>
+        <h2>🧩 書源與書目查詢模組（<code>scrapers/</code>）</h2>
         <p style="margin:0 0 10px 0;font-size:0.86rem;color:var(--muted);">
           外部模組位置：<code id="scrapers-dir-text"></code><br/>
-          網站改版時直接編輯該資料夾內對應的 <code>.py</code> 檔，再按下方「重新載入外部模組」即可立即生效，完全不用重包 <code>.exe</code>！
+          統一管理 <strong>商業書店新書模組</strong>、<strong>通用書目／ISBN 查詢庫（國圖 ISBN 庫、三民、讀冊、openBD、Google Books）</strong> 與 <strong>同人書店模組（<code>scrapers/doujin/</code>）</strong>；網站改版時直接更新對應 <code>.py</code> 檔並按重新載入即可生效，免重包 <code>.exe</code>！
         </p>
+        <div class="bt-surface-item" style="margin-bottom:12px;padding:10px 12px;">
+          <strong style="font-size:0.84rem;color:var(--primary);">🩺 書源與查詢模組近 7 次健康燈號</strong>
+          <div id="scraper-health-box" style="margin-top:6px;font-size:0.8rem;color:var(--muted);">尚無抓取紀錄</div>
+        </div>
         <div class="toolbar" style="margin-bottom:10px;">
-          <button id="btn-reload-scrapers" class="btn btn-primary">♻️ 重新載入外部模組</button>
+          <button id="btn-reload-scrapers" class="btn btn-primary">♻️ 重新載入全部外部模組</button>
         </div>
         <div class="table-wrap">
           <table>
             <thead>
-              <tr><th>啟用</th><th>書店名稱</th><th>檔案名稱</th><th>版本</th><th>進階能力</th><th>狀態／說明</th></tr>
+              <tr><th>啟用</th><th>模組名稱</th><th>類型</th><th>檔案名稱</th><th>版本</th><th>支援能力</th><th>狀態／說明</th></tr>
             </thead>
             <tbody id="scrapers-body"></tbody>
           </table>
@@ -10959,7 +10996,8 @@
       syncInAppModeVisibility();
 
       const maxEntries = (state.config.logging && state.config.logging.max_entries) || 1000;
-      document.getElementById("cfg-log-max").value = maxEntries;
+      const logMaxEl = document.getElementById("cfg-log-max");
+      if (logMaxEl) logMaxEl.value = maxEntries;
       document.getElementById("log-quick-max").value = maxEntries;
 
       // v4.0.0：每日滴灌・書架預設視角・Local-First 本地優先
@@ -11012,6 +11050,22 @@
         rdSel.value = [...rdSel.options].some(o => o.value === rdVal) ? rdVal : "1";
       }
       document.getElementById("cfg-notif-release-webhook").value = notif.release_discord_webhook_url || "";
+      const tgEnEl = document.getElementById("cfg-tg-enabled");
+      if (tgEnEl) tgEnEl.checked = Boolean(notif.telegram_enabled);
+      const tgRelEl = document.getElementById("cfg-tg-release");
+      if (tgRelEl) tgRelEl.checked = notif.telegram_notify_on_release !== false;
+      const tgTokEl = document.getElementById("cfg-tg-token");
+      if (tgTokEl) tgTokEl.value = notif.telegram_bot_token || "";
+      const tgCidEl = document.getElementById("cfg-tg-chat-id");
+      if (tgCidEl) tgCidEl.value = notif.telegram_chat_id || "";
+      const tgAllowEl = document.getElementById("cfg-tg-allowed-chats");
+      if (tgAllowEl) {
+        const rawAl = notif.telegram_allowed_chat_ids;
+        tgAllowEl.value = Array.isArray(rawAl) ? rawAl.join(", ") : String(rawAl || "");
+      }
+      const tgWebEl = document.getElementById("cfg-tg-webapp-url");
+      if (tgWebEl) tgWebEl.value = notif.telegram_menu_webapp_url || "";
+      if (typeof refreshTelegramStatusUI === "function") refreshTelegramStatusUI();
 
       const bs = state.config.barcode_scanner || {};
       const scanMode = ["confirm", "auto", "test"].includes(bs.scan_mode) ? bs.scan_mode : "confirm";
@@ -11053,9 +11107,10 @@
       if (extDirInp) extDirInp.value = state.config.extension_install_dir || "";
 
       document.getElementById("scrapers-dir-text").textContent = scRes.scrapers_dir;
-      document.getElementById("scrapers-body").innerHTML = state.scrapers.map(s => {
+      const _renderScraperRows = (items, kindBadge) => items.map(s => {
         const caps = [];
-        if (s.supports_search) caps.push("搜尋補齊資訊");
+        if (s.supports_new_books !== false && s.module_kind !== "catalog") caps.push("新書速報");
+        if (s.supports_search) caps.push("ISBN／書名查書");
         if (s.supports_html_import) caps.push("本機 HTML/CSV 匯入");
         const statusHtml = s.load_error
           ? `<span class="badge badge-red">載入錯誤</span> ${esc(s.load_error)}`
@@ -11064,13 +11119,35 @@
           <tr>
             <td><input type="checkbox" class="sc-enable-chk" data-id="${esc(s.store_id)}" ${s.enabled ? "checked" : ""} /></td>
             <td><strong>${esc(s.store_name)}</strong></td>
+            <td>${kindBadge}</td>
             <td><code>${esc(s.file_name)}</code></td>
             <td>${esc(s.version)}</td>
-            <td>${caps.join("、") || "新書抓取"}</td>
+            <td>${caps.join("、") || "新書速報"}</td>
             <td class="wrap">${statusHtml}</td>
           </tr>
         `;
       }).join("");
+      const _bookstoreMods = (state.scrapers || []).filter(s => s.module_kind !== "catalog");
+      const _catalogMods = (state.scrapers || []).filter(s => s.module_kind === "catalog");
+      const _doujinMods = Array.isArray(scRes.doujin_scrapers) ? scRes.doujin_scrapers : [];
+      const _doujinRows = _doujinMods.map(d => `
+        <tr>
+          <td><span class="badge badge-green">常駐</span></td>
+          <td><strong>${esc(d.store_name)}</strong></td>
+          <td><span class="badge badge-purple">🎨 同人書店</span></td>
+          <td><code>doujin/${esc(d.file_name)}</code></td>
+          <td>${esc(d.version)}</td>
+          <td>同人作品與社團解析</td>
+          <td class="wrap">${d.load_error ? `<span class="badge badge-red">載入錯誤</span> ${esc(d.load_error)}` : `<span class="badge badge-green">正常載入</span> ${esc(d.description || "同人誌專屬外掛模組")}`}</td>
+        </tr>
+      `).join("");
+      document.getElementById("scrapers-body").innerHTML =
+        `<tr><td colspan="7" style="font-weight:800;color:var(--primary);padding:8px 10px;">📚 新書與商業書店模組（${_bookstoreMods.length}）</td></tr>` +
+        _renderScraperRows(_bookstoreMods, `<span class="badge badge-blue">📚 書店模組</span>`) +
+        `<tr><td colspan="7" style="font-weight:800;color:var(--primary);padding:8px 10px;">🏛️ 通用書目／ISBN 查詢庫（${_catalogMods.length}）</td></tr>` +
+        _renderScraperRows(_catalogMods, `<span class="badge badge-amber">🏛️ 書目查詢庫</span>`) +
+        (_doujinMods.length ? `<tr><td colspan="7" style="font-weight:800;color:var(--primary);padding:8px 10px;">🎨 同人書店模組（${_doujinMods.length}）</td></tr>` + _doujinRows : "");
+      if (scRes.scraper_health) renderScraperHealthBox(scRes.scraper_health);
     }
 
     async function saveAllConfig() {
@@ -11123,7 +11200,7 @@
           in_app_interval_hours: parseInt(document.getElementById("cfg-ar-interval-hours").value || "6", 10),
         },
         logging: {
-          max_entries: parseInt(document.getElementById("cfg-log-max").value || "1000", 10),
+          max_entries: parseInt((document.getElementById("cfg-log-max")?.value || document.getElementById("log-quick-max")?.value || "1000"), 10),
         },
         drip_backfill: {
           ...(state.config.drip_backfill || {}),
@@ -11144,6 +11221,7 @@
         },
         beta_features: { ...(state.config.beta_features || {}) },
         notifications: {
+          ...(state.config.notifications || {}),
           windows_toast_enabled: document.getElementById("cfg-notif-toast").checked,
           notify_on_vip: document.getElementById("cfg-notif-vip").checked,
           notify_on_tracked: document.getElementById("cfg-notif-trk").checked,
@@ -11152,6 +11230,12 @@
           notify_release_countdown: document.getElementById("cfg-notif-release").checked,
           release_countdown_days: parseInt(document.getElementById("cfg-notif-release-days").value || "1", 10),
           release_discord_webhook_url: document.getElementById("cfg-notif-release-webhook").value.trim(),
+          telegram_enabled: Boolean(document.getElementById("cfg-tg-enabled")?.checked),
+          telegram_notify_on_release: document.getElementById("cfg-tg-release")?.checked !== false,
+          telegram_bot_token: (document.getElementById("cfg-tg-token")?.value || "").trim(),
+          telegram_chat_id: (document.getElementById("cfg-tg-chat-id")?.value || "").trim(),
+          telegram_allowed_chat_ids: (document.getElementById("cfg-tg-allowed-chats")?.value || "").split(/[\s,;，；]+/).map(s => s.trim()).filter(Boolean),
+          telegram_menu_webapp_url: (document.getElementById("cfg-tg-webapp-url")?.value || "").trim(),
         },
         barcode_scanner: {
           ...(state.config.barcode_scanner || {}),
@@ -11381,7 +11465,8 @@
           headers: {"Content-Type": "application/json"},
           body: JSON.stringify({ max_entries: v }),
         });
-        document.getElementById("cfg-log-max").value = res.max_entries;
+        const cfgLogMaxEl = document.getElementById("cfg-log-max");
+        if (cfgLogMaxEl) cfgLogMaxEl.value = res.max_entries;
         document.getElementById("log-quick-max").value = res.max_entries;
         showToast(`✅ LOG 上限已套用為最新 ${res.max_entries} 筆（舊紀錄已自動裁切）`);
         await loadLogs();
@@ -12607,20 +12692,95 @@
         // 5. 斷集表格
         renderGapsTable();
 
-        // 5. 書店健康燈號（設定頁）
-        const health = res.scraper_health || {};
-        const hBox = document.getElementById("scraper-health-box");
-        const hKeys = Object.keys(health);
-        if (hBox) {
-          hBox.innerHTML = hKeys.length
-            ? hKeys.map(k => {
-                const h = health[k];
-                const dot = h.consecutive_failures >= 2 ? "🔴" : (h.consecutive_failures === 1 ? "🟡" : "🟢");
-                return `<div>${dot} <strong>${esc(h.store_name)}</strong>：近 ${h.runs.length} 次成功率 ${h.success_rate}%（均耗時 ${h.avg_elapsed}s）</div>`;
-              }).join("")
-            : "尚未有抓書健康紀錄（抓取一次新書後即自動追蹤）";
-        }
+        // 5. 書源與書目查詢模組健康燈號（設定頁）
+        renderScraperHealthBox(res.scraper_health || {});
       } catch (e) {}
+    }
+
+    function renderScraperHealthBox(health) {
+      const hBox = document.getElementById("scraper-health-box");
+      if (!hBox) return;
+      const hKeys = Object.keys(health || {});
+      hBox.innerHTML = hKeys.length
+        ? hKeys.map(k => {
+            const h = health[k] || {};
+            const dot = h.consecutive_failures >= 2 ? "🔴" : (h.consecutive_failures === 1 ? "🟡" : "🟢");
+            const lastWarn = (h.last_run && h.last_run.warning) ? ` — <span style="color:var(--danger-fg, #ef4444);">${esc(String(h.last_run.warning).slice(0, 90))}</span>` : "";
+            return `<div>${dot} <strong>${esc(h.store_name || k)}</strong>：近 ${(h.runs || []).length} 次成功率 ${h.success_rate ?? 0}%（均耗時 ${h.avg_elapsed ?? 0}s）${lastWarn}</div>`;
+          }).join("")
+        : "尚未有抓書健康紀錄（抓取一次新書或反查書目後即自動追蹤）";
+    }
+
+    async function refreshTelegramStatusUI() {
+      const el = document.getElementById("cfg-tg-status");
+      if (!el) return;
+      try {
+        const st = await api("/api/telegram/status");
+        if (!st.has_token) {
+          el.textContent = "尚未設定 Telegram Bot（所有 Token 與 Chat ID 均列為敏感密鑰，乾淨分享包自動排除）。";
+          return;
+        }
+        const pollTxt = (st.polling && st.polling.running)
+          ? `💻 本機拍照條碼輪詢運行中（已處理 ${st.polling.processed_count || 0} 則）`
+          : "⏸️ 本機輪詢未開啟（可改用 24H GAS Webhook）";
+        el.textContent = `${st.enabled ? "🟢 已啟用" : "⚪ 未啟用"}｜白名單 ${st.allowed_count || 0} 組｜${pollTxt}`;
+      } catch (_) {}
+    }
+
+    async function tgTestConnection() {
+      try {
+        const tok = (document.getElementById("cfg-tg-token")?.value || "").trim();
+        const cid = (document.getElementById("cfg-tg-chat-id")?.value || "").trim();
+        const res = await api("/api/telegram/test", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ telegram_bot_token: tok, telegram_chat_id: cid }),
+        });
+        showToast(res.sent ? `✅ 已驗證 @${res.bot_username} 並成功送出 Telegram 測試推播！` : `✅ Bot Token 有效（@${res.bot_username}），填入 Chat ID 後即可收到推播。`);
+        refreshTelegramStatusUI();
+      } catch (e) { showToast(e.message, true); }
+    }
+
+    async function tgSetupMenu() {
+      try {
+        await saveAllConfig();
+        const tok = (document.getElementById("cfg-tg-token")?.value || "").trim();
+        const webUrl = (document.getElementById("cfg-tg-webapp-url")?.value || "").trim();
+        const res = await api("/api/telegram/setup_menu", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ telegram_bot_token: tok, telegram_menu_webapp_url: webUrl }),
+        });
+        showToast(`✅ 已同步 Telegram 指令清單與左下角「📷 掃碼查書」選單按鈕！`);
+        refreshTelegramStatusUI();
+      } catch (e) { showToast(e.message, true); }
+    }
+
+    async function tgSetupWebhook(enable) {
+      try {
+        await saveAllConfig();
+        const tok = (document.getElementById("cfg-tg-token")?.value || "").trim();
+        const res = await api("/api/telegram/setup_webhook", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enable: Boolean(enable), telegram_bot_token: tok }),
+        });
+        showToast(enable ? "✅ 已啟用 Telegram 24H GAS Webhook 雲端接手模式！" : "✅ 已解除 Telegram Webhook。");
+        refreshTelegramStatusUI();
+      } catch (e) { showToast(e.message, true); }
+    }
+
+    async function tgTogglePolling(enable) {
+      try {
+        await saveAllConfig();
+        const res = await api("/api/telegram/polling", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enable: Boolean(enable) }),
+        });
+        showToast(enable ? "✅ 已啟動 Telegram 本機輪詢（現在可直接於 Telegram 拍條碼查書！）" : "⏹️ 已停止 Telegram 本機輪詢。");
+        refreshTelegramStatusUI();
+      } catch (e) { showToast(e.message, true); }
     }
 
     function renderGapsTable(resetLimit = false) {
@@ -12841,9 +13001,13 @@
         await api("/api/notify/test", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ discord_webhook_url: document.getElementById("cfg-notif-webhook").value.trim() }),
+          body: JSON.stringify({
+            discord_webhook_url: document.getElementById("cfg-notif-webhook").value.trim(),
+            telegram_bot_token: (document.getElementById("cfg-tg-token")?.value || "").trim(),
+            telegram_chat_id: (document.getElementById("cfg-tg-chat-id")?.value || "").trim(),
+          }),
         });
-        showToast("✅ 已發送一般追書測試通知（請查看桌面氣泡或一般通知 Discord 頻道）！");
+        showToast("✅ 已透過統一通知通道送出測試（桌面氣泡／Discord／Telegram）！");
       } catch (e) { showToast(e.message, true); }
     });
 
@@ -18121,10 +18285,10 @@
 
     // bookshelf tab rendering is handled cleanly by the unified .tab-btn switcher above
   </script>
-  <script src="/static/js/logs_center.js?v=5.1.17"></script>
-  <script src="/static/js/sync_panel.js?v=5.1.17"></script>
-  <script src="/static/js/series_hub.js?v=5.1.17"></script>
-  <script src="/static/js/collection_hub.js?v=5.1.17"></script>
-  <script src="/static/js/v510_ux_studio.js?v=5.1.17"></script>
+  <script src="/static/js/logs_center.js?v=5.1.18"></script>
+  <script src="/static/js/sync_panel.js?v=5.1.18"></script>
+  <script src="/static/js/series_hub.js?v=5.1.18"></script>
+  <script src="/static/js/collection_hub.js?v=5.1.18"></script>
+  <script src="/static/js/v510_ux_studio.js?v=5.1.18"></script>
 </body>
 </html>

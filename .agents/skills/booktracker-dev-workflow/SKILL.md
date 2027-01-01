@@ -27,6 +27,7 @@ description: >-
 
 1. **單向依賴、禁止繞道**：
    - 所有雲端寫入一律經由 `core/sync_engine.py`（`CloudWriteGateway`），嚴禁在 `routes/` 或其他 `core/` 模組直呼 `gas.*` 寫入方法（由靜態測試守門）。
+   - 所有外部主動通知推播（Windows 桌面氣泡、Discord Webhook、Telegram Bot 推播與書源模組異常明細告警）一律經由 `core/notifier.py`（`dispatch_notification` / `dispatch_release_countdown_notification` / `dispatch_scraper_health_alert`）統一發送，嚴禁任何路由或業務模組繞道直呼外部 Webhook（由靜態測試守門）。
    - 所有業務規則（書名、集數、嚴格簽名與完結旗標、系列、外傳、防重指紋、分流、商業社、創作者、前後綴）與 **11 套主題配色＋語意表面色槽（`core/rules/themes.py`）** 唯一真相源均為 `core/rules/`，前端／擴充套件／手機端改讀 `/api/rules/manifest`、雲端規則快照及由 `scripts/build_gas.py` 自動產出之 `web/css/themes.css`／`web/js/book_rules.js`／`mobile_src/styles.css`／`mobile_src/state.js`，禁止各自手寫重複規則常數、重複主題色票或行內深色底色。
 2. **設定與資料嚴格分離**：
    - `config.json` 僅放純設定與本機密鑰（約 5 KB）；所有業務與狀態資料存 SQLite 正規化表（WAL 模式 ＋ `schema_version`）。
@@ -42,8 +43,8 @@ description: >-
    - 強制使用標準 12 模組枚舉與 `<模組>.<實體>.<動詞>` 動作代碼，背景鏈延續同一 `trace_id`。
    - **批次作業 LOG 強制逐筆明細（v5.0.3 硬規則）**：凡批次下載封面、滴灌補圖、統一補齊、匯入或同步等批次作業，**必須**於 `details` 詳列每一筆失敗項目的「書名、來源、ISBN／網址與確切失敗原因」；已有／略過項目採「總數＋折疊明細」；進入低頻冷卻退避的歷史失敗項目仍須於每次執行 LOG **誠實回報未修復數**，直至修復或由使用者明確設為永久跳過，嚴禁只報總數不報明細或報喜不報憂。
    - 單檔上限預設 `50 MB`、封存總量預設 `500 MB`（壓縮 `.zip` 存 `logs/archive/`），記憶體僅常駐最新 2,000 筆熱紀錄；**LOG 與封存檔絕不上傳 Google 試算表**。
-6. **外掛爬蟲熱抽換 ＋ 監控真實來源原則**：
-   - 商業書店放 `scrapers/*.py`，同人／收藏站點放 `scrapers/doujin/*.py`，打包時複製於 `BookTracker.exe` 同層，改版免重包 EXE。
+6. **外掛書源與書目查詢模組熱抽換 ＋ 監控真實來源原則**：
+   - 商業書店新書模組（`MODULE_KIND = "bookstore"`）與通用書目／ISBN 查詢庫（`MODULE_KIND = "catalog"`，如 `ncl_isbn`/`sanmin`/`taaze`/`openbd`/`google_books`）放 `scrapers/*.py`，同人／收藏站點放 `scrapers/doujin/*.py`，打包時複製於 `BookTracker.exe` 同層，改版免重包 EXE；禁止再將外部書目查詢邏輯寫死在 `app.py` 內。
    - **監控真實來源原則（v5.0.6 硬規則）**：書源狀態監控只有真的從該目標站點（直連或瀏覽器伴侶套件代抓該站）取得資料時才亮綠燈（`warning: ""`）；若皆無法取得，必須誠實回傳告警維持監控有效，**嚴禁拿其他書店資料冒充補位掩蓋告警**。
 7. **隱私實體隔離與 100% 去識別化**：
    - `visibility=private`（🔒 不可公開）簽名強制分流至隱藏鎖定分頁 `_簽名收藏_私密` 與本機隔離目錄 `data/media/collection_private/`；「🛡️ 公開展示模式」與乾淨分享包強制排除私密資料與密鑰。

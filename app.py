@@ -130,7 +130,12 @@ from core.normalizer import (
     resolve_series_alias,
     update_book_note_tags,
 )
-from core.notifier import dispatch_notification, dispatch_release_countdown_notification, play_scan_sound
+from core.notifier import (
+    dispatch_notification,
+    dispatch_release_countdown_notification,
+    dispatch_scraper_health_alert,
+    play_scan_sound,
+)
 from core.organizer import (
     annotate_new_books,
     apply_series_publisher_inference,
@@ -166,13 +171,14 @@ from core.rules.title import (
 from core.scraper_loader import get_doujin_scraper, load_doujin_scrapers, load_external_scrapers
 from core.storage import LocalStorage
 from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible, is_gas_version_exact_match
+from core.telegram_bot import TelegramPollingService
 from core.tray import start_system_tray
 from routes import register_blueprints
 from routes.lookup import get_books_ext_search_relay
 
-APP_VERSION = "5.1.17"
-# 嚴格所需最新雲端 GAS 版號（v5.0.17：書名／集數／簽名旗標唯一真相源同步＋嚴格只認 Y 欄顯示簽名徽章）
-REQUIRED_GAS_VERSION = "5.0.17"
+APP_VERSION = "5.1.18"
+# 嚴格所需最新雲端 GAS 版號（v5.0.18：書源與書目查詢模組統一化＋Telegram 24H Webhook 雙軌查書與掃碼入口）
+REQUIRED_GAS_VERSION = "5.0.18"
 
 
 def _parse_semver_tuple(ver_str: str) -> tuple:
@@ -2183,6 +2189,9 @@ def create_app() -> Flask:
         runnable_scrapers = []
 
         for sc in scrapers:
+            # v5.1.18：通用書目／ISBN 查詢庫模組（SUPPORTS_NEW_BOOKS = False）僅用於查書與補齊，不參與新書速報抓取
+            if not getattr(sc, "supports_new_books", True):
+                continue
             if not sc.enabled:
                 store_reports.append({
                     "store_id": sc.store_id,
@@ -2582,18 +2591,12 @@ def create_app() -> Flask:
                 storage.set_kv("notified_newbook_keys", sent_nb)
         if ncfg.get("notify_on_scraper_fail", True):
             health = storage.get_scraper_health()
-            broken = [
-                f"{v.get('store_name')}（連續 {v.get('consecutive_failures')} 次異常）"
-                for v in health.values()
-                if int(v.get("consecutive_failures") or 0) >= 2
+            broken_entries = [
+                v for v in health.values()
+                if isinstance(v, dict) and int(v.get("consecutive_failures") or 0) >= 2
             ]
-            if broken:
-                dispatch_notification(
-                    cfg,
-                    "⚠️ 書店爬蟲連續異常警示（疑似網站改版）",
-                    "、".join(broken) + "，請至「執行紀錄 LOG」檢視詳情。",
-                    color=0xEF4444,
-                )
+            if broken_entries:
+                dispatch_scraper_health_alert(cfg, broken_entries)
         try:
             check_and_dispatch_release_countdown(force_send=False)
         except Exception:
@@ -2685,65 +2688,6 @@ def create_app() -> Flask:
         c["filled_fields"] = filled
         c["missing_fields"] = missing
         return c
-
-    def _search_openbd(isbn_str: str, phys_pubs_local: List[str]) -> List[Dict[str, Any]]:
-        """查詢日本官方 openBD 書目 API（支援 9784 開頭日文原版漫畫／輕小說）。"""
-        norm = normalize_isbn(isbn_str)
-        if not norm or not (norm.startswith("9784") or norm.startswith("9794") or (len(norm) == 10 and norm.startswith("4"))):
-            return []
-        try:
-            resp = requests.get("https://api.openbd.jp/v1/get", params={"isbn": norm}, timeout=6)
-            if resp.status_code != 200:
-                return []
-            arr = resp.json() or []
-            out: List[Dict[str, Any]] = []
-            for entry in arr:
-                if not isinstance(entry, dict):
-                    continue
-                sm = entry.get("summary") or {}
-                title = str(sm.get("title") or "").strip()
-                if not title:
-                    continue
-                vol = str(sm.get("volume") or "").strip()
-                if vol and vol not in title:
-                    title = f"{title} ({vol})"
-                pubdate = str(sm.get("pubdate") or "").strip()
-                if len(pubdate) == 8 and pubdate.isdigit():
-                    pubdate = f"{pubdate[:4]}-{pubdate[4:6]}-{pubdate[6:8]}"
-                elif len(pubdate) == 6 and pubdate.isdigit():
-                    pubdate = f"{pubdate[:4]}-{pubdate[4:6]}"
-                lp = None
-                try:
-                    prices = (
-                        ((entry.get("onix") or {}).get("ProductSupply") or {}).get("SupplyDetail") or {}
-                    ).get("Price") or []
-                    for p in prices:
-                        amt = p.get("PriceAmount")
-                        if amt:
-                            lp = int(float(amt))
-                            break
-                except Exception:
-                    pass
-                item = BookItem.from_raw(
-                    {
-                        "title": title,
-                        "author": str(sm.get("author") or "").strip(),
-                        "publisher": str(sm.get("publisher") or "").strip(),
-                        "publish_date": pubdate,
-                        "list_price": lp,
-                        "sale_price": lp,
-                        "store": "openBD(日本)",
-                        "url": f"https://www.hanmoto.com/bd/isbn/{norm}",
-                        "image_url": str(sm.get("cover") or "").strip(),
-                        "isbn": normalize_isbn(str(sm.get("isbn") or norm)),
-                    },
-                    default_store="openBD(日本)",
-                    physical_publishers=phys_pubs_local,
-                )
-                out.append(item.to_dict())
-            return out
-        except Exception:
-            return []
 
     def _norm_fuzzy_text(text: str) -> str:
         s = unicodedata.normalize("NFKC", str(text or "")).lower()
@@ -2965,6 +2909,7 @@ def create_app() -> Flask:
             search_fn = getattr(sc_obj.module, "search_book", None) or getattr(sc_obj.module, "search_by_keyword", None)
             if not callable(search_fn):
                 return (sc_obj.store_name, hits_out)
+            t_q0 = time.monotonic()
             try:
                 queries_to_try = [q] + fallback_qs
                 hits: List[Dict[str, Any]] = []
@@ -2972,9 +2917,12 @@ def create_app() -> Flask:
                     if not try_q:
                         continue
                     try:
-                        hits = search_fn(try_q, limit=6) or []
+                        hits = search_fn(try_q, limit=6, config=cfg_obj) or []
                     except TypeError:
-                        hits = search_fn(try_q) or []
+                        try:
+                            hits = search_fn(try_q, limit=6) or []
+                        except TypeError:
+                            hits = search_fn(try_q) or []
                     if hits:
                         break
                 for h in hits[:6]:
@@ -2985,80 +2933,22 @@ def create_app() -> Flask:
                     if is_isbn_query and norm_isbn and not d.get("isbn"):
                         d["isbn"] = norm_isbn
                     hits_out.append(d)
-            except Exception:
-                pass
+                if hits_out and getattr(sc_obj, "module_kind", "bookstore") == "catalog":
+                    try:
+                        storage.record_scraper_health(
+                            sc_obj.store_id, sc_obj.store_name, "ok", len(hits_out), time.monotonic() - t_q0, ""
+                        )
+                    except Exception:
+                        pass
+            except Exception as exc:
+                if getattr(sc_obj, "module_kind", "bookstore") == "catalog":
+                    try:
+                        storage.record_scraper_health(
+                            sc_obj.store_id, sc_obj.store_name, "error", 0, time.monotonic() - t_q0, str(exc)[:180]
+                        )
+                    except Exception:
+                        pass
             return (sc_obj.store_name, hits_out)
-
-        def _run_google_books() -> tuple:
-            hits_out: List[Dict[str, Any]] = []
-            try:
-                gb_queries = (
-                    [f"isbn:{q_digits or norm_isbn}", q_digits or norm_isbn]
-                    if (is_isbn_query and (q_digits or norm_isbn))
-                    else ([q] + fallback_qs[:2])
-                )
-                items_found = []
-                gb_key = str(cfg_obj.get("google_books_api_key") or "").strip()
-                for gb_q in gb_queries:
-                    if not gb_q:
-                        continue
-                    params_gb: Dict[str, Any] = {"q": gb_q, "maxResults": 5, "printType": "books"}
-                    if gb_key:
-                        params_gb["key"] = gb_key
-                    resp = requests.get(
-                        "https://www.googleapis.com/books/v1/volumes",
-                        params=params_gb,
-                        timeout=7,
-                    )
-                    if resp.status_code == 200:
-                        j = resp.json() or {}
-                        items_found = j.get("items") or []
-                        if items_found:
-                            break
-                for vol in items_found[:5]:
-                    vi = vol.get("volumeInfo") or {}
-                    t_main = str(vi.get("title") or "").strip()
-                    t_sub = str(vi.get("subtitle") or "").strip()
-                    full_title = f"{t_main}：{t_sub}" if (t_main and t_sub and t_sub not in t_main) else t_main
-                    if not full_title:
-                        continue
-                    authors = " / ".join(str(a).strip() for a in (vi.get("authors") or []) if a)
-                    pub = str(vi.get("publisher") or "").strip()
-                    pub_date = str(vi.get("publishedDate") or "").strip()
-                    img_links = vi.get("imageLinks") or {}
-                    img_url = str(img_links.get("thumbnail") or img_links.get("smallThumbnail") or "").strip()
-                    if img_url.startswith("http://"):
-                        img_url = "https://" + img_url[7:]
-                    gb_isbn = ""
-                    for ident in (vi.get("industryIdentifiers") or []):
-                        if ident.get("type") == "ISBN_13":
-                            gb_isbn = normalize_isbn(str(ident.get("identifier") or ""))
-                            break
-                    if not gb_isbn and is_isbn_query:
-                        gb_isbn = q_digits or norm_isbn
-                    si = vol.get("saleInfo") or {}
-                    lp = (si.get("listPrice") or {}).get("amount")
-                    sp = (si.get("retailPrice") or {}).get("amount")
-                    item = BookItem.from_raw(
-                        {
-                            "title": full_title,
-                            "author": authors,
-                            "publisher": pub,
-                            "publish_date": pub_date,
-                            "list_price": lp,
-                            "sale_price": sp,
-                            "store": "Google Books",
-                            "url": str(vi.get("infoLink") or vi.get("canonicalVolumeLink") or ""),
-                            "image_url": img_url,
-                            "isbn": gb_isbn,
-                        },
-                        default_store="Google Books",
-                        physical_publishers=phys_pubs_local,
-                    )
-                    hits_out.append(item.to_dict())
-            except Exception:
-                pass
-            return ("Google Books", hits_out)
 
         def _run_kingstone_detail_fallback() -> tuple:
             """金石堂精準 ISBN 搜尋直跳詳情頁（/basic/...）時，以 JSON-LD 或 og:title 補撈書目。"""
@@ -3121,229 +3011,6 @@ def create_app() -> Flask:
             except Exception:
                 pass
             return ("金石堂(詳情頁)", hits_out)
-
-        def _run_ncl_isbn() -> tuple:
-            """國家圖書館台灣 ISBN 書目庫（isbn.ncl.edu.tw）：涵蓋全台出版漫畫／輕小說／冷門絕版書。"""
-            hits_out: List[Dict[str, Any]] = []
-            try:
-                from bs4 import BeautifulSoup
-                sess = requests.Session()
-                hdr = {"User-Agent": "Mozilla/5.0 BookTracker/" + APP_VERSION}
-                r1 = sess.get("https://isbn.ncl.edu.tw/NEW_ISBNNet/H30_SearchBooks.php?&Pfuncid=281&Pact=init4Simple", headers=hdr, timeout=9)
-                if r1.status_code != 200:
-                    return ("國圖ISBN庫", hits_out)
-                sp1 = BeautifulSoup(r1.text, "html.parser")
-                tok_el = sp1.find("input", {"name": "csrftoken"})
-                tok = str(tok_el.get("value") or "") if tok_el else ""
-                qs_str = urllib.parse.urlencode({
-                    "FO_SearchField0": "ISBN" if is_isbn_query else "Title",
-                    "FO_SearchValue0": (q_digits or norm_isbn or q) if is_isbn_query else q,
-                    "FB_clicked": "FB_開始查詢",
-                    "FB_pageSID": "Simple",
-                    "csrftoken": tok,
-                    "FO_Match": "2",
-                    "FB_Search": " 開始查詢 ",
-                    "FO_每頁筆數": "10",
-                    "FO_目前頁數": "1",
-                    "FB_ListOri": "",
-                })
-                b64 = base64.b64encode(qs_str.encode("utf-8")).decode("ascii")
-                r2 = sess.post(
-                    "https://isbn.ncl.edu.tw/NEW_ISBNNet/H30_SearchBooks.php?&Pact=DisplayAll4Simple",
-                    data={"_b64": b64},
-                    headers=hdr,
-                    timeout=9,
-                )
-                if r2.status_code != 200:
-                    return ("國圖ISBN庫", hits_out)
-                sp2 = BeautifulSoup(r2.text, "html.parser")
-                rb = sp2.find(id="ResultBox")
-                if not rb:
-                    return ("國圖ISBN庫", hits_out)
-                for tr in rb.find_all("tr"):
-                    tds = tr.find_all("td")
-                    if len(tds) < 6:
-                        continue
-                    idx_t = tds[0].get_text(strip=True)
-                    if not idx_t.isdigit():
-                        continue
-                    n_title = tds[2].get_text(" ", strip=True)
-                    if not n_title:
-                        continue
-                    n_author = tds[3].get_text(" ", strip=True)
-                    n_pub = tds[4].get_text(" ", strip=True)
-                    n_date = tds[5].get_text(" ", strip=True)
-                    m_roc = re.match(r"^(\d{2,3})/(\d{1,2})", n_date)
-                    if m_roc:
-                        n_date = f"{int(m_roc.group(1)) + 1911}-{int(m_roc.group(2)):02d}-01"
-                    item = BookItem.from_raw(
-                        {
-                            "title": n_title,
-                            "author": n_author,
-                            "publisher": n_pub,
-                            "publish_date": n_date,
-                            "isbn": (q_digits or norm_isbn) if is_isbn_query else "",
-                            "store": "國圖ISBN庫",
-                            "url": "https://isbn.ncl.edu.tw/NEW_ISBNNet/",
-                        },
-                        default_store="國圖ISBN庫",
-                        physical_publishers=phys_pubs_local,
-                    )
-                    hits_out.append(item.to_dict())
-                    if len(hits_out) >= 4:
-                        break
-            except Exception:
-                pass
-            return ("國圖ISBN庫", hits_out)
-
-        def _run_sanmin() -> tuple:
-            """三民網路書店（sanmin.com.tw）ISBN／書名反查。"""
-            hits_out: List[Dict[str, Any]] = []
-            try:
-                from bs4 import BeautifulSoup
-                sm_url = (
-                    f"https://www.sanmin.com.tw/search/index/?ct=ISBN&qu={urllib.parse.quote(q_digits or norm_isbn or q)}"
-                    if is_isbn_query
-                    else f"https://www.sanmin.com.tw/search/index/?ct=K&qu={urllib.parse.quote(q)}"
-                )
-                r = requests.get(sm_url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}, timeout=8)
-                if r.status_code != 200:
-                    return ("三民網路書店", hits_out)
-                sp = BeautifulSoup(r.text, "html.parser")
-                for info_div in sp.select("div.Info")[:4]:
-                    t_a = info_div.select_one("div.Title a[href*='/product/index/']") or info_div.select_one("div.Title a")
-                    if not t_a:
-                        continue
-                    h3 = t_a.find("h3")
-                    s_title = (h3.get_text(" ", strip=True) if h3 else t_a.get_text(" ", strip=True)).strip()
-                    s_title = re.sub(r"^\d+\.\s*", "", s_title).strip()
-                    if not s_title:
-                        continue
-                    href = str(t_a.get("href") or "")
-                    full_url = href if href.startswith("http") else f"https://www.sanmin.com.tw{href}"
-                    pd_el = info_div.select_one("span.PublishDate")
-                    pd_txt = pd_el.get_text(" ", strip=True) if pd_el else ""
-                    m_pd = re.search(r"(\d{4}[/-]\d{1,2}[/-]\d{1,2})", pd_txt)
-                    au_el = info_div.select_one("span.Author")
-                    s_au = re.sub(r"^作者[：:]\s*", "", au_el.get_text(" ", strip=True)).strip() if au_el else ""
-                    pub_el = info_div.select_one("span.Publisher")
-                    s_pub = re.sub(r"^出版社[：:]\s*", "", pub_el.get_text(" ", strip=True)).strip() if pub_el else ""
-                    parent_txt = info_div.parent.get_text(" ", strip=True) if info_div.parent else info_div.get_text(" ", strip=True)
-                    m_sp = re.search(r"優惠價[^\d]{0,12}(\d{2,5})\s*元", parent_txt)
-                    m_lp = re.search(r"定價[^\d]{0,12}(\d{2,5})\s*元", parent_txt)
-                    lp = int(m_lp.group(1)) if m_lp else None
-                    sp_val = int(m_sp.group(1)) if m_sp else lp
-                    item = BookItem.from_raw(
-                        {
-                            "title": s_title,
-                            "author": s_au,
-                            "publisher": s_pub,
-                            "publish_date": m_pd.group(1).replace("/", "-") if m_pd else "",
-                            "list_price": lp,
-                            "sale_price": sp_val,
-                            "isbn": (q_digits or norm_isbn) if is_isbn_query else "",
-                            "store": "三民網路書店",
-                            "url": full_url,
-                        },
-                        default_store="三民網路書店",
-                        physical_publishers=phys_pubs_local,
-                    )
-                    hits_out.append(item.to_dict())
-            except Exception:
-                pass
-            return ("三民網路書店", hits_out)
-
-        def _run_taaze() -> tuple:
-            """讀冊生活 TAAZE（taaze.tw）ISBN／書名反查（涵蓋新書與絕版二手書目）。"""
-            hits_out: List[Dict[str, Any]] = []
-            try:
-                import urllib3
-                from bs4 import BeautifulSoup
-                tz_url = "https://www.taaze.tw/rwd_searchResult.html?keyType%5B%5D=0&keyword%5B%5D=" + urllib.parse.quote(
-                    (q_digits or norm_isbn or q) if is_isbn_query else q
-                )
-                hdr = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
-                try:
-                    r = requests.get(tz_url, headers=hdr, timeout=8)
-                except requests.exceptions.SSLError:
-                    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-                    r = requests.get(tz_url, headers=hdr, timeout=8, verify=False)
-                if r.status_code != 200:
-                    return ("讀冊生活", hits_out)
-                sp = BeautifulSoup(r.text, "html.parser")
-                # v5.0.4：優先解析讀冊新版 <div class="media" data-TITLE_MAIN=...> 結構
-                for blk in sp.select("div.media[data-title_main], div.media[data-TITLE_MAIN]")[:4]:
-                    t_title = str(blk.get("data-title_main") or blk.get("data-TITLE_MAIN") or "").strip()
-                    if not t_title or "資料搜尋中" in t_title:
-                        continue
-                    a = blk.find("a", href=re.compile(r"/products/\d+"))
-                    href = str(a.get("href") or "") if a else ""
-                    full_url = href if href.startswith("http") else (f"https://www.taaze.tw{href}" if href else tz_url)
-                    pub_s = str(blk.get("data-pubnm_main") or blk.get("data-PUBNM_MAIN") or "").strip()
-                    lp_raw = str(blk.get("data-listprice_28") or "").strip()
-                    sp_raw = str(blk.get("data-saleprice_28") or "").strip()
-                    lp_val = int(lp_raw) if lp_raw.isdigit() else None
-                    sp_val = int(sp_raw) if sp_raw.isdigit() else lp_val
-                    au_el = blk.select_one(".author")
-                    au_s = re.sub(r"^作者[：:]\s*", "", au_el.get_text(" ", strip=True)).strip() if au_el else ""
-                    txt_m = blk.get_text(" ", strip=True)
-                    m_pd = re.search(r"出版日期[：:]\s*(\d{4}[/-]\d{1,2}[/-]\d{1,2})", txt_m)
-                    cov_el = blk.find(attrs={"data-bg_url": True})
-                    cov_u = str(cov_el.get("data-bg_url") or "").strip() if cov_el else ""
-                    if cov_u.startswith("//"):
-                        cov_u = "https:" + cov_u
-                    item = BookItem.from_raw(
-                        {
-                            "title": t_title,
-                            "author": au_s,
-                            "publisher": pub_s,
-                            "publish_date": m_pd.group(1).replace("/", "-") if m_pd else "",
-                            "list_price": lp_val,
-                            "sale_price": sp_val,
-                            "isbn": (q_digits or norm_isbn) if is_isbn_query else "",
-                            "store": "讀冊生活",
-                            "url": full_url,
-                            "image_url": cov_u,
-                        },
-                        default_store="讀冊生活",
-                        physical_publishers=phys_pubs_local,
-                    )
-                    hits_out.append(item.to_dict())
-                if not hits_out:
-                    for blk in sp.select(".bookCaption")[:4]:
-                        a = blk.find("a", href=re.compile(r"/products/\d+"))
-                        if not a:
-                            continue
-                        t_title = a.get_text(" ", strip=True)
-                        if not t_title or "資料搜尋中" in t_title:
-                            continue
-                        href = str(a.get("href") or "")
-                        full_url = href if href.startswith("http") else f"https://www.taaze.tw{href}"
-                        txt = blk.get_text(" ", strip=True)
-                        m_au = re.search(r"作者[：:]\s*([^\s出版]{1,40})", txt)
-                        m_pd = re.search(r"出版日期[：:]\s*(\d{4}[/-]\d{1,2}[/-]\d{1,2})", txt)
-                        m_pub = re.search(r"出版社[：:]\s*([^\s「」『』]{2,30})", txt)
-                        m_pr = re.search(r"(?:特價|優惠價|定價)\s*[：:]?\s*(?:NT\$|\$)?\s*(\d{2,5})", txt)
-                        p_val = int(m_pr.group(1)) if m_pr else None
-                        item = BookItem.from_raw(
-                            {
-                                "title": t_title,
-                                "author": m_au.group(1).strip() if m_au else "",
-                                "publisher": m_pub.group(1).strip() if m_pub else "",
-                                "publish_date": m_pd.group(1).replace("/", "-") if m_pd else "",
-                                "list_price": p_val,
-                                "sale_price": p_val,
-                                "isbn": (q_digits or norm_isbn) if is_isbn_query else "",
-                                "store": "讀冊生活",
-                                "url": full_url,
-                            },
-                            default_store="讀冊生活",
-                            physical_publishers=phys_pubs_local,
-                        )
-                        hits_out.append(item.to_dict())
-            except Exception:
-                pass
-            return ("讀冊生活", hits_out)
 
         def _run_google_cse() -> tuple:
             """預留接口：Google Custom Search API（僅於設定檔同時填入 google_cse_api_key 與 google_cse_cx 時啟用）。"""
@@ -3449,17 +3116,20 @@ def create_app() -> Flask:
             return ("博客來(套件代搜)", items_ext)
 
         tasks = []
-        with ThreadPoolExecutor(max_workers=11) as pool:
+        target_jp_isbn = q_digits or norm_isbn
+        is_jp_isbn_q = bool(
+            target_jp_isbn
+            and (target_jp_isbn.startswith("9784") or target_jp_isbn.startswith("9794") or (len(target_jp_isbn) == 10 and target_jp_isbn.startswith("4")))
+        )
+        with ThreadPoolExecutor(max_workers=12) as pool:
             for sc in scrapers:
                 if sc.enabled and sc.supports_search and sc.module and not sc.load_error:
+                    # openBD 僅受理日本 ISBN（9784 / 9794 / 4 開頭 10 碼）
+                    if getattr(sc, "store_id", "") == "openbd" and not is_jp_isbn_q:
+                        continue
                     sources_tried.append(sc.store_name)
                     tasks.append(pool.submit(_run_scraper, sc))
             if q:
-                sources_tried.extend(["國圖ISBN庫", "三民網路書店", "讀冊生活", "Google Books"])
-                tasks.append(pool.submit(_run_ncl_isbn))
-                tasks.append(pool.submit(_run_sanmin))
-                tasks.append(pool.submit(_run_taaze))
-                tasks.append(pool.submit(_run_google_books))
                 if re.match(r"^[A-Z]{2}\d{5,8}[A-Z]?$", q, re.IGNORECASE):
                     sources_tried.append("東立官網")
                     tasks.append(pool.submit(_run_tongli_code))
@@ -3468,10 +3138,6 @@ def create_app() -> Flask:
                     tasks.append(pool.submit(_run_books_ext_relay))
                 if is_isbn_query:
                     tasks.append(pool.submit(_run_kingstone_detail_fallback))
-                target_jp_isbn = q_digits or norm_isbn
-                if target_jp_isbn and (target_jp_isbn.startswith("9784") or target_jp_isbn.startswith("9794") or (len(target_jp_isbn) == 10 and target_jp_isbn.startswith("4"))):
-                    sources_tried.append("openBD(日本)")
-                    tasks.append(pool.submit(lambda: ("openBD(日本)", _search_openbd(target_jp_isbn, phys_pubs_local))))
                 if compare_all:
                     sources_tried.append("博客來(快取)")
                     tasks.append(pool.submit(lambda: ("博客來(快取)", _search_local_books_cache(q, q_digits, phys_pubs_local))))
@@ -3938,15 +3604,19 @@ def create_app() -> Flask:
     def index_page():
         return send_from_directory(str(web_dir), "index.html")
 
-    # ==================== 外附模組管理 ====================
+    # ==================== 書源與書目查詢模組管理（v5.1.18 統一收容商業書店／通用書目庫／同人書店＋健康燈號） ====================
     @app.route("/api/scrapers", methods=["GET"])
     def api_scrapers():
         cfg = load_config()
         scrapers = load_external_scrapers(cfg.get("enabled_scrapers"))
+        doujin_scrapers = load_doujin_scrapers()
+        health = storage.get_scraper_health()
         return jsonify({
             "ok": True,
             "scrapers_dir": str(get_app_root() / "scrapers"),
             "scrapers": [s.to_meta() for s in scrapers],
+            "doujin_scrapers": [d.to_meta() for d in doujin_scrapers],
+            "scraper_health": health,
         })
 
     # ==================== 新書抓取與勾選 ====================
@@ -8404,12 +8074,17 @@ def create_app() -> Flask:
     def api_notify_test():
         data = request.get_json(silent=True) or {}
         cfg = load_config()
+        ncfg = cfg.setdefault("notifications", {})
         if "discord_webhook_url" in data:
-            cfg.setdefault("notifications", {})["discord_webhook_url"] = data["discord_webhook_url"]
+            ncfg["discord_webhook_url"] = data["discord_webhook_url"]
+        if "telegram_bot_token" in data:
+            ncfg["telegram_bot_token"] = data["telegram_bot_token"]
+        if "telegram_chat_id" in data:
+            ncfg["telegram_chat_id"] = data["telegram_chat_id"]
         res = dispatch_notification(
             cfg,
             f"📚 BookTracker v{APP_VERSION} 一般追書通知測試成功！",
-            "當偵測到特別關注新書、追蹤續集或書店異常時，系統就會像這樣主動提醒你。",
+            "當偵測到特別關注新書、追蹤續集或書源模組異常時，系統就會透過統一通知通道主動提醒你。",
             color=0x10B981,
             force_test=True,
         )
@@ -13753,6 +13428,91 @@ def create_app() -> Flask:
     app.scheduler = scheduler  # type: ignore[attr-defined]
     app.action_logger = logger  # type: ignore[attr-defined]
     app.barcode_scanner = barcode_scanner  # type: ignore[attr-defined]
+
+    def _telegram_quick_add_book(book_dict: Dict[str, Any], dest_mode: str = "wishlist_physical") -> Dict[str, Any]:
+        """v5.1.18：供 Telegram Bot 互動按鈕一鍵入庫（嚴格走 Local-First + CloudWriteGateway + 統一回滾快照）。"""
+        title = str(book_dict.get("title") or "").strip()
+        if not title:
+            return {"ok": False, "error": "缺少書名"}
+        cfg_t = load_config()
+        phys_pubs_t, _, _ = _routing_cfg(cfg_t)
+        is_ebook_t = dest_mode == "wishlist_ebook" or bool(book_dict.get("is_ebook"))
+        bi_t = BookItem.from_raw(book_dict, default_store=str(book_dict.get("store") or "Telegram 查書"), physical_publishers=phys_pubs_t)
+        rec_id_t = generate_record_id()
+        today_t = datetime.now().strftime("%Y-%m-%d")
+        if dest_mode == "purchased":
+            target_code = "purchased"
+            media_t = "電子書" if is_ebook_t else "實體書"
+            dest_lbl = f"已購買清單(新)（{media_t}）"
+        elif dest_mode == "wishlist_ebook":
+            target_code = "ebook"
+            media_t = "電子書"
+            dest_lbl = "電子書待購買清單"
+        else:
+            target_code = "physical"
+            media_t = "實體書"
+            dest_lbl = "待購買清單（實體）"
+        payload_b = {
+            "title": bi_t.title,
+            "volume_label": bi_t.volume_label or "",
+            "edition": bi_t.edition or "普通版",
+            "author": bi_t.author or "",
+            "publisher": bi_t.publisher or "",
+            "publish_date": bi_t.publish_date or "",
+            "list_price": bi_t.list_price if bi_t.list_price is not None else "",
+            "sale_price": bi_t.sale_price if bi_t.sale_price is not None else "",
+            "store": bi_t.store or "Telegram 查書",
+            "url": bi_t.url or "",
+            "note": "",
+            "media_type": media_t,
+            "read_status": "未看" if target_code == "purchased" else "",
+            "isbn": bi_t.isbn or "",
+            "book_key": bi_t.book_key,
+            "record_id": rec_id_t,
+            "series_name": bi_t.series_name or "",
+            "target_sheet": target_code,
+            "purchased_date": today_t if target_code == "purchased" else "",
+        }
+        state_t = storage.get_kv("sheet_state") or {}
+        if target_code == "purchased":
+            m_res = _local_merge_purchased_rows(state_t, [payload_b], today_t)
+        else:
+            m_res = _local_add_wishlist_rows(state_t, [payload_b], target_sheet=target_code, today_str=today_t)
+        dup_skip = (
+            int(m_res.get("added") or 0) == 0
+            and int(m_res.get("upgraded_dual") or 0) == 0
+            and int(m_res.get("skipped") or 0) > 0
+        )
+        if dup_skip:
+            mt = (m_res.get("matched_titles") or [bi_t.title])[0]
+            return {"ok": True, "duplicate_skipped": True, "matched_existing_title": mt, "destination": dest_lbl}
+        _save_sheet_state_with_meta(state_t)
+        try:
+            get_rollback_manager().record_sheet_action(
+                action_type="telegram_quick_add",
+                label=f"Telegram 一鍵入庫：《{bi_t.title}》→ {dest_lbl}",
+                items=[{"sheet_type": target_code, "record_id": rec_id_t, "book_key": bi_t.book_key, "title": bi_t.title}],
+                source="telegram",
+            )
+        except Exception:
+            pass
+        sync_engine.enqueue({
+            "op": "upsert",
+            "sheet_type": target_code,
+            "target_sheet": target_code,
+            "books": [payload_b],
+            "orig_title": bi_t.title,
+        })
+        return {"ok": True, "duplicate_skipped": False, "destination": dest_lbl, "record_id": rec_id_t}
+
+    telegram_service = TelegramPollingService(
+        cfg_loader=load_config,
+        storage=storage,
+        lookup_fn=lambda q_s, isbn_s, cfg_o: lookup_barcode_online(q_s, isbn_s, cfg_o, compare_all=False),
+        quick_add_fn=_telegram_quick_add_book,
+    )
+    app.config["BT_CTX"]["telegram_service"] = telegram_service
+    app.telegram_service = telegram_service  # type: ignore[attr-defined]
     return app
 
 
@@ -13801,6 +13561,12 @@ def main() -> None:
     )
     app.scheduler.start()  # type: ignore[attr-defined]
     app.barcode_scanner.start()  # type: ignore[attr-defined]
+    try:
+        _tg_ncfg = (cfg.get("notifications") or {})
+        if _tg_ncfg.get("telegram_enabled") and _tg_ncfg.get("telegram_polling_enabled") and _tg_ncfg.get("telegram_bot_token"):
+            app.telegram_service.start()  # type: ignore[attr-defined]
+    except Exception:
+        pass
     threading.Timer(6.0, lambda: app.check_release_countdown(False)).start()  # type: ignore[attr-defined]
     # v4.1.0：開程式 18 秒後自動檢查今日是否尚未跑過每日滴灌，若尚未執行便依設定本數於背景自動補一批（一天最多 1 次）
     threading.Timer(18.0, lambda: app.run_daily_drip_backfill(False)).start()  # type: ignore[attr-defined]
@@ -13818,6 +13584,10 @@ def main() -> None:
             pass
         try:
             app.barcode_scanner.stop()  # type: ignore[attr-defined]
+        except Exception:
+            pass
+        try:
+            app.telegram_service.stop()  # type: ignore[attr-defined]
         except Exception:
             pass
         try:
