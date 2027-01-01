@@ -125,7 +125,7 @@
           </label>
           <button type="button" id="btn-sp-export-bundle" class="btn btn-sm btn-primary">📥 打包並下載備份檔</button>
         </div>
-        <div id="sp-export-hint" style="display:none;font-size:0.78rem;color:#f59e0b;margin-bottom:4px;">💡 提醒：您已勾選「含完整系統設定與密鑰」但未勾選加密，產出檔將為不加密 <code>.zip</code>（僅限本人電腦保管，切勿外傳）。</div>
+        <div id="sp-export-hint" style="display:none;font-size:0.78rem;color:var(--warn);margin-bottom:4px;">💡 提醒：您已勾選「含完整系統設定與密鑰」但未勾選加密，產出檔將為不加密 <code>.zip</code>（僅限本人電腦保管，切勿外傳）。</div>
         <div id="sp-export-result" style="font-size:0.8rem;color:var(--muted);"></div>
       </div>
 
@@ -267,7 +267,7 @@
       pv.innerHTML = `✅ <strong>結構預檢通過</strong>（${_esc(res.schema)}${res.created_at ? "・建立於 " + _esc(res.created_at) : ""}）：<br/>${_formatManifestSummary(res)}`;
       document.getElementById("btn-sp-restore-upload").disabled = false;
     } catch (err) {
-      pv.innerHTML = `<span style="color:#ef4444;">❌ 預檢失敗：${_esc(err.message)}</span>`;
+      pv.innerHTML = `<span style="color:var(--danger);">❌ 預檢失敗：${_esc(err.message)}</span>`;
       document.getElementById("btn-sp-restore-upload").disabled = true;
     }
   }
@@ -361,7 +361,7 @@
         gwBox.innerHTML = `
           <strong>⚡ 寫入閘道狀態：</strong>
           待推送佇列 <strong>${pending}</strong> 筆 ｜
-          斷路器：${brk ? `<span style="color:#ef4444;font-weight:700;">已開啟（暫停自動重送）</span>` : `<span style="color:#10b981;font-weight:700;">正常運作</span>`}
+          斷路器：${brk ? `<span style="color:var(--danger);font-weight:700;">已開啟（暫停自動重送）</span>` : `<span style="color:var(--success);font-weight:700;">正常運作</span>`}
           ${resetBtn}
         `;
         const rBtn = document.getElementById("btn-sp-reset-breaker");
@@ -469,7 +469,7 @@
       const res = await _req("/api/sheet/quota");
       const q = res.quota || {};
       const pct = Number(q.usage_pct || 0);
-      const color = q.critical ? "#ef4444" : (q.warning ? "#f59e0b" : "#10b981");
+      const color = q.critical ? "var(--danger)" : (q.warning ? "var(--warn)" : "var(--success)");
       qBox.innerHTML = `
         <strong>📊 Google 試算表 500 萬格配額監控：</strong>
         已使用 <strong style="color:${color};">${Number(q.used_cells || 0).toLocaleString()} / ${Number(q.max_cells || 5000000).toLocaleString()} 格（${pct}%）</strong>
@@ -477,7 +477,7 @@
         ${q.critical ? " ⚠️ 警告：已達 85% 警戒線，建議清理冗餘空列！" : (q.warning ? " 提醒：已超過 70% 使用率。" : " ✅ 空間充裕")}
       `;
     } catch (err) {
-      qBox.innerHTML = `<span style="color:#ef4444;">❌ 查詢配額失敗：${_esc(err.message)}</span>`;
+      qBox.innerHTML = `<span style="color:var(--danger);">❌ 查詢配額失敗：${_esc(err.message)}</span>`;
     }
   }
 

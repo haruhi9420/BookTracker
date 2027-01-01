@@ -215,7 +215,7 @@ def test_guard_all_component_versions_aligned():
 
 
 def test_guard_mobile_src_synced_with_gas_code_gs():
-    """守門（v5.0.5+）：確保 mobile_src/ 模組原始碼與 gas/Code.gs 編譯結果 100% 同步。"""
+    """守門（v5.0.5+ / v5.1.16 主題唯一真相源）：確保 core/rules/themes.py、web/css/themes.css、mobile_src/ 與 gas/Code.gs 100% 同步。"""
     import importlib.util
 
     build_script = ROOT / "scripts" / "build_gas.py"
@@ -224,6 +224,12 @@ def test_guard_mobile_src_synced_with_gas_code_gs():
     mod = importlib.util.module_from_spec(spec)
     assert spec and spec.loader
     spec.loader.exec_module(mod)
+
+    desktop_css = (ROOT / "web" / "css" / "themes.css").read_text(encoding="utf-8")
+    assert desktop_css == mod.render_desktop_themes_css(), "web/css/themes.css 與 core/rules/themes.py 不同步，請執行 python scripts/build_gas.py"
+
+    mob_css = (ROOT / "mobile_src" / "styles.css").read_text(encoding="utf-8")
+    assert mob_css == mod.render_updated_mobile_css(mob_css), "mobile_src/styles.css 與 core/rules/themes.py 不同步，請執行 python scripts/build_gas.py"
 
     gas_text = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     rebuilt = mod.render_updated_gas(gas_text)
@@ -877,15 +883,18 @@ def _wcag_contrast_ratio(hex1: str, hex2: str) -> float:
 
 def test_guard_no_undefined_css_vars_and_all_11_themes_wcag_contrast():
     """
-    v5.1.0 設計總監對比度守門：
-    1. 禁止 web/index.html 使用未定義的 var(--surface)（避免彈窗透明疊字）；
-    2. 強制驗證 11 套旗艦風格 × 深淺雙模式（桌機 22 組＋手機 22 組）之主字／底色、主字／卡片、按鈕字／主色對比度皆 >= 4.5:1（杜絕白底白字／黑底黑字）；
+    v5.1.0 / v5.1.16 設計總監對比度與唯一主題源守門：
+    1. 禁止 web/index.html 使用未定義的 var(--surface) 或內聯重複寫死 html[data-style="eslite"]（必由 web/css/themes.css 統一提供）；
+    2. 強制驗證 11 套旗艦風格 × 深淺雙模式（桌機 22 組於 web/css/themes.css ＋ 手機 22 組於 mobile_src/styles.css）之主字／底色、主字／卡片、按鈕字／主色對比度皆 >= 4.5:1；
     3. 驗證淺色模式 .status-pill.active-normal / vip / tracked / wishlist / purchased 皆明確設定實心背景色。
     """
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    themes_css = (ROOT / "web" / "css" / "themes.css").read_text(encoding="utf-8")
     mob_css = (ROOT / "mobile_src" / "styles.css").read_text(encoding="utf-8")
 
     assert "var(--surface)" not in html, "web/index.html 不得使用未定義變數 var(--surface)，請改用 var(--panel-solid)！"
+    assert f'/static/css/themes.css?v={app_mod.APP_VERSION}' in html, "web/index.html 必須載入統一配色檔 /static/css/themes.css?v=..."
+    assert 'html[data-style="eslite"] {' not in html, "web/index.html 禁止重複內聯手寫主題色票，請統一由 core/rules/themes.py 產出 web/css/themes.css！"
 
     for pill_cls in ("active-all", "active-vip", "active-tracked", "active-normal", "active-wishlist", "active-purchased"):
         pat = rf'html\[data-theme="light"\]\s+\.status-pill\.{pill_cls}[^{{]*\{{[^}}]*background\s*:'
@@ -909,7 +918,7 @@ def test_guard_no_undefined_css_vars_and_all_11_themes_wcag_contrast():
             ("dark", rf'html\[data-style="{sid}"\](?!\[data-theme)'),
             ("light", rf'html\[data-style="{sid}"\]\[data-theme="light"\]'),
         ):
-            v = _extract_vars(html, sel)
+            v = _extract_vars(themes_css, sel)
             for req in ("--bg", "--panel-solid", "--text", "--primary", "--primary-fg"):
                 assert req in v, f"桌機主題 {sid} ({mode_label}) 缺少變數 {req}"
             assert _wcag_contrast_ratio(v["--text"], v["--bg"]) >= 4.5, f"桌機 {sid}({mode_label}) text/bg 對比不足"

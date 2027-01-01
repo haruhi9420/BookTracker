@@ -27,7 +27,7 @@ description: >-
 
 1. **單向依賴、禁止繞道**：
    - 所有雲端寫入一律經由 `core/sync_engine.py`（`CloudWriteGateway`），嚴禁在 `routes/` 或其他 `core/` 模組直呼 `gas.*` 寫入方法（由靜態測試守門）。
-   - 所有業務規則（書名、系列、外傳、防重指紋、分流、商業社、創作者、前後綴）唯一真相源為 `core/rules/`，前端／擴充套件／手機端改讀 `/api/rules/manifest` 或雲端規則快照，禁止各自手寫重複規則常數。
+   - 所有業務規則（書名、系列、外傳、防重指紋、分流、商業社、創作者、前後綴）與 **11 套主題配色（`core/rules/themes.py`）** 唯一真相源均為 `core/rules/`，前端／擴充套件／手機端改讀 `/api/rules/manifest`、雲端規則快照及由 `scripts/build_gas.py` 自動產出之 `web/css/themes.css`／`mobile_src/styles.css`，禁止各自手寫重複規則常數或重複主題色票。
 2. **設定與資料嚴格分離**：
    - `config.json` 僅放純設定與本機密鑰（約 5 KB）；所有業務與狀態資料存 SQLite 正規化表（WAL 模式 ＋ `schema_version`）。
    - `config.legacy.json` 嚴格唯讀保留作為雙軌備份，絕不雙寫。

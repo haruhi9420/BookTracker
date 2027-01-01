@@ -6,7 +6,7 @@ import hashlib
 import json
 from typing import Any, Dict, Optional
 
-from core.rules import affix, category, creators, doujin, identity, routing, series, title
+from core.rules import affix, category, creators, doujin, identity, routing, series, themes, title
 
 
 class RuleEngine:
@@ -24,6 +24,7 @@ class RuleEngine:
     creators = creators
     category = category
     affix = affix
+    themes = themes
 
     @classmethod
     def export_manifest(cls, cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -44,6 +45,7 @@ class RuleEngine:
             "affix": affix.export_affix_rules(c),
             "book_flags": title.export_book_flag_rules(),
             "note_tags": title.export_note_tag_rules(),
+            "themes": themes.export_theme_rules(),
         }
         digest = hashlib.sha256(
             json.dumps(body, ensure_ascii=False, sort_keys=True).encode("utf-8")

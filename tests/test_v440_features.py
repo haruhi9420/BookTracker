@@ -1291,8 +1291,9 @@ def test_v451_custom_cover_protection_and_fast_commercial_backfill(tmp_path, mon
 
 
 def test_v460_four_commercial_themes_and_layout_system():
-    """v4.6.0：驗證電腦端與手機端完整實裝 4 大商業視覺主題（eslite / linear / bookwalker / gallery）× 深淺雙色 × 側欄／網格自由混搭。"""
+    """v4.6.0 / v5.1.16：驗證電腦端（web/css/themes.css 唯一配色檔）與手機端完整實裝 4 大商業視覺主題 × 深淺雙色 × 側欄／網格自由混搭。"""
     html_src = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    themes_css = (ROOT / "web" / "css" / "themes.css").read_text(encoding="utf-8")
     for marker in (
         'html[data-style="eslite"]',
         'html[data-style="eslite"][data-theme="light"]',
@@ -1302,6 +1303,10 @@ def test_v460_four_commercial_themes_and_layout_system():
         'html[data-style="bookwalker"][data-theme="light"]',
         'html[data-style="gallery"]',
         'html[data-style="gallery"][data-theme="light"]',
+    ):
+        assert marker in themes_css, f"web/css/themes.css 缺少主題標記：{marker}"
+    for marker in (
+        '/static/css/themes.css?v=',
         'html[data-layout="sidebar"]',
         'html[data-nb-view="grid"]',
         'id="sel-theme-style"',

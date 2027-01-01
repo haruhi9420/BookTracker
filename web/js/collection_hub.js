@@ -298,17 +298,17 @@
       }
       .btc-fav-pill {
         display: inline-flex; align-items: center; gap: 3px; padding: 2px 8px; border-radius: 999px;
-        font-size: 0.73rem; font-weight: 800; background: linear-gradient(135deg, #f59e0b, #fbbf24);
-        color: #1f1300; box-shadow: 0 2px 8px rgba(245,158,11,0.4); white-space: nowrap;
+        font-size: 0.73rem; font-weight: 800; background: var(--fav-grad, linear-gradient(135deg, #f59e0b, #fbbf24));
+        color: var(--fav-fg, #1f1300); box-shadow: 0 2px 8px rgba(245,158,11,0.35); white-space: nowrap;
       }
       .btc-sup-pill {
         display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px;
         font-size: 0.73rem; font-weight: 800; color: #ffffff; border: 1px solid rgba(255,255,255,0.35);
-        white-space: nowrap; box-shadow: 0 2px 8px rgba(0,0,0,0.32);
+        white-space: nowrap; box-shadow: 0 2px 8px rgba(0,0,0,0.28);
       }
-      .btc-sup-royal { background: linear-gradient(135deg, #1d4ed8, #06b6d4); }
-      .btc-sup-violet { background: linear-gradient(135deg, #7c3aed, #db2777); }
-      .btc-sup-emerald { background: linear-gradient(135deg, #0d9488, #10b981); }
+      .btc-sup-royal { background: var(--sup-royal, linear-gradient(135deg, #1d4ed8, #06b6d4)); }
+      .btc-sup-violet { background: var(--sup-violet, linear-gradient(135deg, #7c3aed, #db2777)); }
+      .btc-sup-emerald { background: var(--sup-emerald, linear-gradient(135deg, #0d9488, #10b981)); }
       .btc-sup-dot {
         display: inline-flex; align-items: center; justify-content: center; width: 17px; height: 17px;
         border-radius: 5px; color: #ffffff; border: 1px solid rgba(255,255,255,0.45);
