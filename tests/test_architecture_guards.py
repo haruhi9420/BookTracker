@@ -180,8 +180,8 @@ def test_guard_heavy_write_actions_and_gas_single_sheet_protection():
 
 
 def test_guard_all_component_versions_aligned():
-    assert app_mod.APP_VERSION == "5.1.15"
-    assert app_mod.REQUIRED_GAS_VERSION == "5.0.15"
+    assert app_mod.APP_VERSION == "5.1.16"
+    assert app_mod.REQUIRED_GAS_VERSION == "5.0.16"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     assert f"v{app_mod.APP_VERSION}" in html
@@ -1296,6 +1296,13 @@ def test_guard_v5112_unified_rollback_isbn_creator_cards_and_storage():
         assert tok in gas_src, f"gas/Code.gs PERSONS_HEADERS 缺少擴充欄位：{tok}"
     m_col = (ROOT / "mobile_src" / "views" / "collection.js").read_text(encoding="utf-8")
     assert "mposter" in m_col and "msup-pill" in m_col and "mplat-pill" in m_col
+    # v5.1.16 / GAS v5.0.16 主題適配守門：桌機與手機創作者海報圖卡必跟隨 11 套主題變數，禁止寫死深色 #141926 或 #312e81
+    assert "background: #141926" not in col_js and "#312e81" not in col_js, "collection_hub.js 創作者圖卡必須跟隨網頁主題變數！"
+    assert "background: var(--panel-solid);" in col_js and "html[data-theme=\"light\"] .btc-poster-scrim" in col_js
+    m_css_src = (ROOT / "mobile_src" / "styles.css").read_text(encoding="utf-8")
+    assert "background:#141926" not in m_css_src and "background:var(--m-card)" in m_css_src
+    assert "html[data-theme='light'] .mposter-scrim" in m_css_src
+    assert "#312e81" not in m_col, "mobile_src/views/collection.js 創作者圖卡必須使用主題適配 fallback 類別！"
 
 
 

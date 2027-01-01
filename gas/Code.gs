@@ -1,17 +1,16 @@
 /**
- * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v5.0.15）
+ * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v5.0.16）
  * ============================================================
- * v5.0.15 升級重點（創作者海報圖卡牆・最愛自訂分群・多平台贊助中・12 平台彩標雙端同步）：
- * 1. 「創作人主檔」正式擴欄新增 is_favorite、favorite_group、is_supporting、support_platforms_json、avatar_media、banner_media（共 14 欄，完全向下相容舊表頭）。
- * 2. 手機端「✨ 收藏 → 👤 創作人」全面升級海報圖卡牆：支援 ❤️ 我的最愛＋分群篩選、✦ 贊助中多平台小圖標（同步電腦端 3 款風格切換）與 12 大平台品牌彩標點擊開新分頁。
- * 3. 完整保留 setupMobileAutoLoad 統一自動展開、readExistingCoverUrlMap_() 擴欄防清空（cols < 23）、標準 29 欄主書單、11 套主題雙端同步與 8 張隱藏鎖定備份表。
+ * v5.0.16 升級重點（創作者海報圖卡全面跟隨 11 套主題×深淺雙色配色）：
+ * 1. 手機端創作者海報圖卡（.mposter）全面改用主動主題 CSS 變數（--m-card / --m-pri / --m-txt / --m-pfg）與 color-mix() 漸層遮罩，深淺雙模式皆與網頁風格渾然一體且文字清晰高對比。
+ * 2. 完整保留 v5.0.15 14 欄「創作人主檔」、最愛自訂分群、獨立多平台贊助徽章、12 平台彩標、29 欄主書單、11 套主題雙端同步與 8 張隱藏鎖定備份表。
  *
  * 更新部署方式：
  * 1. 全選貼上覆蓋 Code.gs 並按 Ctrl+S 儲存。
  * 2. 右上角「部署」->「管理部署作業」-> 鉛筆編輯 -> 版本選「新版本」->「部署」（原 /exec 網址不變！）。
  */
 
-const GAS_VERSION = "5.0.15";
+const GAS_VERSION = "5.0.16";
 const API_TOKEN = "";
 // （選填）若需啟用 Google Custom Search API 作為最後一層搜尋備援，請填入 API Key 與搜尋引擎 ID（留空即不啟用）
 const GOOGLE_CSE_API_KEY = "";
@@ -5366,7 +5365,7 @@ function buildMobileScannerHtml_() {
     "  <title>📚 BookTracker 追書小幫手</title>\n",
     "  <script>(function(){try{const s=localStorage.getItem('bt_mobile_style')||'eslite';document.documentElement.setAttribute('data-style',s);if(localStorage.getItem('bt_mobile_theme')==='light')document.documentElement.setAttribute('data-theme','light');}catch(_){}})();</script>\n",
     "  <script src=\"https://cdn.jsdelivr.net/npm/zxing-wasm@2.2.4/dist/iife/reader/index.js\"></script>\n",
-    "  <style>/* BookTracker Mobile App v5.0.15 — 11 套旗艦視覺風格 × 深淺雙色高對比 × 海報圖卡牆 × HCI 單手元件系統 */\n",
+    "  <style>/* BookTracker Mobile App v5.0.16 — 11 套旗艦視覺風格 × 深淺雙色高對比 × 主題適配海報圖卡牆 × HCI 單手元件系統 */\n",
     "html[data-style='eslite']{--m-bg:#11100f;--m-card:#1a1816;--m-inset:#151311;--m-bd:rgba(217,164,65,.22);--m-bd2:rgba(217,164,65,.4);--m-txt:#f5f2eb;--m-txt2:#d6cfc3;--m-muted:#a39b8f;--m-link:#e8c06a;--m-pri:#d9a441;--m-pfg:#1a1408;--m-psoft:rgba(217,164,65,.18);--m-bnav:rgba(17,16,15,.92)}\n",
     "html[data-style='eslite'][data-theme='light']{--m-bg:#f6f3ec;--m-card:#ffffff;--m-inset:#efeae0;--m-bd:#e5ddd0;--m-bd2:#d5c9b6;--m-txt:#1c1917;--m-txt2:#44403c;--m-muted:#6e655a;--m-link:#9a5b13;--m-pri:#935f1a;--m-pfg:#ffffff;--m-psoft:rgba(147,95,26,.13);--m-bnav:rgba(255,255,255,.95)}\n",
     "html[data-style='linear']{--m-bg:#0a0b0e;--m-card:#111319;--m-inset:#0e1015;--m-bd:#222633;--m-bd2:#30374b;--m-txt:#f1f3f9;--m-txt2:#c3cadb;--m-muted:#7d859c;--m-link:#9da8ff;--m-pri:#5e6ad2;--m-pfg:#ffffff;--m-psoft:rgba(94,106,210,.2);--m-bnav:rgba(10,11,14,.92)}\n",
@@ -5571,20 +5570,25 @@ function buildMobileScannerHtml_() {
     ".mcal-thumb.loaded{opacity:1}\n",
     ".mcal-thumb-wrap.blur .mcal-thumb{filter:blur(8px) brightness(.72);transform:scale(1.1)}\n",
     ".mcal-cnt{font-size:.6rem;font-weight:800;color:var(--m-pri)}\n",
-    "/* v5.0.15 創作者海報圖卡牆＋12 平台彩標＋獨立贊助徽章 */\n",
-    ".mposter{position:relative;overflow:hidden;border-radius:14px;border:1.5px solid var(--m-bd2);background:#141926;min-height:94px;margin-bottom:9px;cursor:pointer;box-shadow:0 4px 12px rgba(0,0,0,.2)}\n",
-    ".mposter.fav{border-color:rgba(251,191,36,.88);box-shadow:0 0 0 1px rgba(251,191,36,.32),0 6px 16px rgba(245,158,11,.22)}\n",
+    "/* v5.0.16 創作者海報圖卡牆（全面跟隨 11 套主題×深淺雙色）＋12 平台彩標＋獨立贊助徽章 */\n",
+    ".mposter{position:relative;overflow:hidden;border-radius:14px;border:1.5px solid var(--m-bd2);background:var(--m-card);min-height:94px;margin-bottom:9px;cursor:pointer;box-shadow:0 4px 12px rgba(0,0,0,.14)}\n",
+    ".mposter.fav{border-color:color-mix(in srgb,#f59e0b 82%,var(--m-pri));box-shadow:0 0 0 1px rgba(245,158,11,.3),0 6px 16px rgba(245,158,11,.18)}\n",
     ".mposter-bg{position:absolute;inset:0;background-size:cover;background-position:center;transform:scale(1.05)}\n",
-    ".mposter-scrim{position:absolute;inset:0;background:linear-gradient(95deg,rgba(15,18,28,.92) 0%,rgba(15,18,28,.78) 50%,rgba(15,18,28,.44) 100%)}\n",
-    ".mposter.fav .mposter-scrim{background:linear-gradient(95deg,rgba(24,18,14,.92) 0%,rgba(24,18,14,.78) 50%,rgba(44,28,12,.42) 100%)}\n",
-    ".mposter-blur{filter:blur(14px) brightness(.72)!important}\n",
+    ".mposter-bg.fallback{background:linear-gradient(135deg,color-mix(in srgb,var(--m-pri) 24%,var(--m-card)) 0%,var(--m-inset) 100%)}\n",
+    ".mposter-scrim{position:absolute;inset:0;background:linear-gradient(95deg,color-mix(in srgb,var(--m-card) 94%,transparent) 0%,color-mix(in srgb,var(--m-card) 82%,transparent) 52%,color-mix(in srgb,var(--m-card) 42%,transparent) 100%)}\n",
+    ".mposter.fav .mposter-scrim{background:linear-gradient(95deg,color-mix(in srgb,var(--m-card) 90%,#f59e0b 10%) 0%,color-mix(in srgb,var(--m-card) 78%,#f59e0b 10%) 52%,color-mix(in srgb,var(--m-card) 44%,#f59e0b 10%) 100%)}\n",
+    "html[data-theme='light'] .mposter-scrim{background:linear-gradient(95deg,color-mix(in srgb,var(--m-card) 96%,transparent) 0%,color-mix(in srgb,var(--m-card) 88%,transparent) 54%,color-mix(in srgb,var(--m-card) 48%,transparent) 100%)}\n",
+    "html[data-theme='light'] .mposter.fav .mposter-scrim{background:linear-gradient(95deg,color-mix(in srgb,var(--m-card) 92%,#f59e0b 8%) 0%,color-mix(in srgb,var(--m-card) 84%,#f59e0b 8%) 54%,color-mix(in srgb,var(--m-card) 50%,#f59e0b 8%) 100%)}\n",
+    ".mposter-blur{filter:blur(14px) brightness(.76)!important}\n",
+    "html[data-theme='light'] .mposter-blur{filter:blur(14px) opacity(.55)!important}\n",
     ".mposter-in{position:relative;z-index:2;display:flex;align-items:center;gap:11px;padding:11px}\n",
-    ".mposter-av{width:56px;height:56px;border-radius:11px;overflow:hidden;flex-shrink:0;border:2px solid rgba(255,255,255,.85);background:linear-gradient(135deg,#334155,#1e293b);display:flex;align-items:center;justify-content:center;color:#f8fafc;font-size:1.25rem;font-weight:800}\n",
+    ".mposter-av{width:56px;height:56px;border-radius:11px;overflow:hidden;flex-shrink:0;border:2px solid color-mix(in srgb,var(--m-card) 55%,var(--m-bd2));background:linear-gradient(135deg,var(--m-pri),var(--m-link,var(--m-pri)));display:flex;align-items:center;justify-content:center;color:var(--m-pfg);font-size:1.25rem;font-weight:800}\n",
     ".mposter-av img{width:100%;height:100%;object-fit:cover;display:block}\n",
     ".mposter-bd{min-width:0;flex:1;display:flex;flex-direction:column;gap:4px}\n",
     ".mposter-tags{display:flex;flex-wrap:wrap;align-items:center;gap:4px}\n",
-    ".mposter-nm{font-size:.98rem;font-weight:800;color:#fff;line-height:1.25;text-shadow:0 1px 4px rgba(0,0,0,.5);word-break:break-word}\n",
-    ".mposter-sub{font-size:.73rem;color:rgba(226,232,240,.9)}\n",
+    ".mposter-nm{font-size:.98rem;font-weight:800;color:var(--m-txt);line-height:1.25;text-shadow:0 1px 3px rgba(0,0,0,.35);word-break:break-word}\n",
+    "html[data-theme='light'] .mposter-nm{text-shadow:none}\n",
+    ".mposter-sub{font-size:.73rem;color:var(--m-txt2)}\n",
     ".mfav-pill{display:inline-flex;align-items:center;gap:2px;padding:1.5px 7px;border-radius:99px;font-size:.69rem;font-weight:800;background:linear-gradient(135deg,#f59e0b,#fbbf24);color:#1f1300;white-space:nowrap}\n",
     ".msup-pill{display:inline-flex;align-items:center;gap:3px;padding:1.5px 7px;border-radius:99px;font-size:.69rem;font-weight:800;color:#fff;border:1px solid rgba(255,255,255,.35);white-space:nowrap}\n",
     ".msup-royal{background:linear-gradient(135deg,#1d4ed8,#06b6d4)}\n",
@@ -5598,7 +5602,7 @@ function buildMobileScannerHtml_() {
     "    <div class=\"m-brand\">\n",
     "      <span id=\"m-sync-dot\" class=\"m-sync-dot\" title=\"同步狀態\"></span>\n",
     "      <span class=\"m-brand-t\">📚 BookTracker</span>\n",
-    "      <span id=\"m-ver-tag\" style=\"font-size:.66rem;color:var(--m-muted);font-weight:700;\">v5.0.15</span>\n",
+    "      <span id=\"m-ver-tag\" style=\"font-size:.66rem;color:var(--m-muted);font-weight:700;\">v5.0.16</span>\n",
     "    </div>\n",
     "    <div class=\"m-top-acts\">\n",
     "      <button type=\"button\" id=\"m-priv-pill\" class=\"m-icon-btn\" onclick=\"toggleMobilePrivacy()\" title=\"切換公開展示／PIN 解鎖私密簽名\">🛡️ 公開</button>\n",
@@ -5746,7 +5750,7 @@ function buildMobileScannerHtml_() {
     "  <div id=\"m-toast\" class=\"m-toast\"></div>\n",
     "\n",
     "  <script>\n",
-    "// BookTracker Mobile App v5.0.15 — 核心狀態、11 套主題與贊助徽章雙端同步、離線快取、IndexedDB 縮圖 LRU、私密 PIN 記憶體層與共用元件\n",
+    "// BookTracker Mobile App v5.0.16 — 核心狀態、11 套主題與贊助徽章雙端同步、離線快取、IndexedDB 縮圖 LRU、私密 PIN 記憶體層與共用元件\n",
     "\n",
     "const OFFLINE_KEY = \"bt_mobile_snap_v5\";\n",
     "const SHELF_MODE_KEY = \"bt_mobile_shelf_mode_v1\";\n",
@@ -6618,7 +6622,7 @@ function buildMobileScannerHtml_() {
     "}\n",
     "\n",
     "// =========================================================================\n",
-    "// BookTracker Mobile v5.0.15 — views/scan.js\n",
+    "// BookTracker Mobile v5.0.16 — views/scan.js\n",
     "// 條碼掃描（ZXing WASM + BarcodeDetector）、台灣 IP 雙源直查 + GAS 查書、\n",
     "// 候選比對與一鍵入庫表單\n",
     "// =========================================================================\n",
@@ -7126,7 +7130,7 @@ function buildMobileScannerHtml_() {
     "}\n",
     "\n",
     "// =========================================================================\n",
-    "// BookTracker Mobile v5.0.15 — views/bookshelf.js\n",
+    "// BookTracker Mobile v5.0.16 — views/bookshelf.js\n",
     "// 行動書架（套書／單冊／書櫃 3 視圖、安全模式模糊、封面快取列、\n",
     "// 系列集數 Bottom Sheet、自訂系列封面、單筆編輯與刪除）\n",
     "// =========================================================================\n",
@@ -7622,7 +7626,7 @@ function buildMobileScannerHtml_() {
     "}\n",
     "\n",
     "// =========================================================================\n",
-    "// BookTracker Mobile v5.0.15 — views/wishlist.js\n",
+    "// BookTracker Mobile v5.0.16 — views/wishlist.js\n",
     "// 待購清單（實體／電子切換、已發售／未發售篩選、雙幣別購物籃批次結帳）\n",
     "// =========================================================================\n",
     "\n",
@@ -7832,7 +7836,7 @@ function buildMobileScannerHtml_() {
     "}\n",
     "\n",
     "// =========================================================================\n",
-    "// BookTracker Mobile v5.0.15 — views/collection.js\n",
+    "// BookTracker Mobile v5.0.16 — views/collection.js\n",
     "// 全新「✨ 收藏」分頁（v5.0.15 海報圖卡牆＋最愛分群＋多平台贊助中＋12 大平台彩標）：\n",
     "//   1. 👤 創作人關聯（海報圖卡牆：商業書／同人誌／社團／最愛分群／獨立贊助徽章／12 平台連結）\n",
     "//   2. ✍️ 簽名收藏（2B 精緻文字＋徽章畫廊 + 2A 單創作者自選實拍圖本機快取）\n",
@@ -8201,9 +8205,8 @@ function buildMobileScannerHtml_() {
     "      const avUrl = c.avatar_media || (_showCovers ? c.rep_cover : \"\");\n",
     "      const bnUrl = c.banner_media || (_showCovers ? c.rep_cover : \"\");\n",
     "      const blur = (_mSafeMode || !_privUnlocked) && c.rep_is_doujin && !c.banner_media;\n",
-    "      const bgStyle = bnUrl\n",
-    "        ? \"background-image:url('\" + escAttr(bnUrl) + \"');\"\n",
-    "        : \"background:linear-gradient(135deg,#312e81 0%,#1e293b 55%,#0f172a 100%);\";\n",
+    "      const bgStyle = bnUrl ? \"background-image:url('\" + escAttr(bnUrl) + \"');\" : \"\";\n",
+    "      const bgCls = \"mposter-bg\" + (bnUrl ? \"\" : \" fallback\") + (blur ? \" mposter-blur\" : \"\");\n",
     "\n",
     "      const tags = [];\n",
     "      if (c.is_favorite) {\n",
@@ -8238,7 +8241,7 @@ function buildMobileScannerHtml_() {
     "      if (c.wishlist.length) stats.push(\"🛒 待購 \" + c.wishlist.length);\n",
     "\n",
     "      return \"<div class='mposter\" + (c.is_favorite ? \" fav\" : \"\") + \"' onclick=\\\"openCreatorSheet('\" + escAttr(c.name) + \"')\\\">\" +\n",
-    "        \"<div class='mposter-bg\" + (blur ? \" mposter-blur\" : \"\") + \"' style=\\\"\" + bgStyle + \"\\\"></div>\" +\n",
+    "        \"<div class='\" + bgCls + \"'\" + (bgStyle ? \" style=\\\"\" + bgStyle + \"\\\"\" : \"\") + \"></div>\" +\n",
     "        \"<div class='mposter-scrim'></div>\" +\n",
     "        \"<div class='mposter-in'>\" +\n",
     "          \"<div class='mposter-av'>\" +\n",
@@ -8454,7 +8457,7 @@ function buildMobileScannerHtml_() {
     "}\n",
     "\n",
     "// =========================================================================\n",
-    "// BookTracker Mobile v5.0.15 — views/more.js\n",
+    "// BookTracker Mobile v5.0.16 — views/more.js\n",
     "// 「📊 更多」分頁：發售月曆／斷集偵測 + 消費統計／追蹤系列 + App 啟動初始化\n",
     "// =========================================================================\n",
     "\n",

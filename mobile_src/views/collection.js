@@ -1,5 +1,5 @@
 // =========================================================================
-// BookTracker Mobile v5.0.15 — views/collection.js
+// BookTracker Mobile v5.0.16 — views/collection.js
 // 全新「✨ 收藏」分頁（v5.0.15 海報圖卡牆＋最愛分群＋多平台贊助中＋12 大平台彩標）：
 //   1. 👤 創作人關聯（海報圖卡牆：商業書／同人誌／社團／最愛分群／獨立贊助徽章／12 平台連結）
 //   2. ✍️ 簽名收藏（2B 精緻文字＋徽章畫廊 + 2A 單創作者自選實拍圖本機快取）
@@ -368,9 +368,8 @@ function renderMobileCollection() {
       const avUrl = c.avatar_media || (_showCovers ? c.rep_cover : "");
       const bnUrl = c.banner_media || (_showCovers ? c.rep_cover : "");
       const blur = (_mSafeMode || !_privUnlocked) && c.rep_is_doujin && !c.banner_media;
-      const bgStyle = bnUrl
-        ? "background-image:url('" + escAttr(bnUrl) + "');"
-        : "background:linear-gradient(135deg,#312e81 0%,#1e293b 55%,#0f172a 100%);";
+      const bgStyle = bnUrl ? "background-image:url('" + escAttr(bnUrl) + "');" : "";
+      const bgCls = "mposter-bg" + (bnUrl ? "" : " fallback") + (blur ? " mposter-blur" : "");
 
       const tags = [];
       if (c.is_favorite) {
@@ -405,7 +404,7 @@ function renderMobileCollection() {
       if (c.wishlist.length) stats.push("🛒 待購 " + c.wishlist.length);
 
       return "<div class='mposter" + (c.is_favorite ? " fav" : "") + "' onclick=\"openCreatorSheet('" + escAttr(c.name) + "')\">" +
-        "<div class='mposter-bg" + (blur ? " mposter-blur" : "") + "' style=\"" + bgStyle + "\"></div>" +
+        "<div class='" + bgCls + "'" + (bgStyle ? " style=\"" + bgStyle + "\"" : "") + "></div>" +
         "<div class='mposter-scrim'></div>" +
         "<div class='mposter-in'>" +
           "<div class='mposter-av'>" +

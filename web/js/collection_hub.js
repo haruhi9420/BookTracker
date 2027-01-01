@@ -1,5 +1,5 @@
 /**
- * BookTracker v5.1.13 — 👤 創作人共通樞紐（海報圖卡牆＋最愛分群＋多平台贊助＋12 平台彩標）＋ ✍️ 簽名收藏館前端模組
+ * BookTracker v5.1.16 — 👤 創作人共通樞紐（海報圖卡牆全面跟隨 11 套主題深淺配色＋最愛分群＋多平台贊助＋12 平台彩標）＋ ✍️ 簽名收藏館前端模組
  * -------------------------------------------------------------------------------------------------------------
  * - 零編譯原生 ES6，12 大平台與 3 款贊助徽章規則直接讀取 /api/rules/manifest（單一真相源）。
  * - 頭像與背景橫幅上傳統一收容至 data/media/creators/（/api/media/creators/<key>），未設定時自動帶代表作書封。
@@ -176,7 +176,7 @@
       }
       .btc-subtab-btn:hover { border-color: var(--primary); color: var(--text); }
       .btc-subtab-btn.active {
-        background: var(--primary); color: #fff; border-color: var(--primary);
+        background: var(--primary); color: var(--primary-fg, #fff); border-color: var(--primary);
       }
       .btc-public-toggle {
         display: inline-flex; align-items: center; gap: 8px; padding: 7px 14px;
@@ -197,64 +197,105 @@
       }
       .btc-poster-card {
         position: relative; overflow: hidden; border-radius: 14px; min-height: 118px;
-        border: 1.5px solid var(--border-strong); background: #141926;
+        border: 1.5px solid var(--border-strong); background: var(--panel-solid);
         box-shadow: var(--shadow-card); cursor: pointer;
         transition: transform 0.16s ease, box-shadow 0.18s ease, border-color 0.18s ease;
         display: flex; flex-direction: column; justify-content: space-between;
       }
-      .btc-poster-card:hover { transform: translateY(-2px); box-shadow: 0 12px 26px rgba(0,0,0,0.32); }
+      .btc-poster-card:hover {
+        transform: translateY(-2px); border-color: var(--primary);
+        box-shadow: var(--shadow-hover, 0 12px 26px rgba(0,0,0,0.28));
+      }
       .btc-poster-card.is-fav {
-        border-color: rgba(251, 191, 36, 0.88);
-        box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.32), 0 8px 22px rgba(245, 158, 11, 0.22);
+        border-color: color-mix(in srgb, #f59e0b 82%, var(--primary));
+        box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.3), 0 8px 20px rgba(245, 158, 11, 0.18);
       }
       .btc-poster-bg {
         position: absolute; inset: 0; background-size: cover; background-position: center;
         transform: scale(1.04); transition: filter 0.2s ease, transform 0.25s ease;
       }
+      .btc-poster-bg.is-fallback {
+        background: linear-gradient(135deg,
+          color-mix(in srgb, var(--primary) 24%, var(--panel-solid)) 0%,
+          var(--panel-2) 56%,
+          var(--surface-inset) 100%);
+      }
       .btc-poster-card:hover .btc-poster-bg { transform: scale(1.09); }
       .btc-poster-scrim {
         position: absolute; inset: 0;
-        background: linear-gradient(95deg, rgba(15,18,28,0.92) 0%, rgba(15,18,28,0.78) 48%, rgba(15,18,28,0.44) 100%);
+        background: linear-gradient(95deg,
+          color-mix(in srgb, var(--panel-solid) 94%, transparent) 0%,
+          color-mix(in srgb, var(--panel-solid) 82%, transparent) 52%,
+          color-mix(in srgb, var(--panel-solid) 42%, transparent) 100%);
       }
       .btc-poster-card.is-fav .btc-poster-scrim {
-        background: linear-gradient(95deg, rgba(24,18,14,0.92) 0%, rgba(24,18,14,0.78) 48%, rgba(44,28,12,0.42) 100%);
+        background: linear-gradient(95deg,
+          color-mix(in srgb, var(--panel-solid) 90%, #f59e0b 10%) 0%,
+          color-mix(in srgb, var(--panel-solid) 78%, #f59e0b 10%) 52%,
+          color-mix(in srgb, var(--panel-solid) 44%, #f59e0b 10%) 100%);
       }
-      .btc-safe-blur { filter: blur(16px) brightness(0.72) !important; }
+      html[data-theme="light"] .btc-poster-scrim {
+        background: linear-gradient(95deg,
+          color-mix(in srgb, var(--panel-solid) 96%, transparent) 0%,
+          color-mix(in srgb, var(--panel-solid) 88%, transparent) 54%,
+          color-mix(in srgb, var(--panel-solid) 48%, transparent) 100%);
+      }
+      html[data-theme="light"] .btc-poster-card.is-fav .btc-poster-scrim {
+        background: linear-gradient(95deg,
+          color-mix(in srgb, var(--panel-solid) 92%, #f59e0b 8%) 0%,
+          color-mix(in srgb, var(--panel-solid) 84%, #f59e0b 8%) 54%,
+          color-mix(in srgb, var(--panel-solid) 50%, #f59e0b 8%) 100%);
+      }
+      .btc-safe-blur { filter: blur(16px) brightness(0.76) !important; }
+      html[data-theme="light"] .btc-safe-blur { filter: blur(16px) opacity(0.55) !important; }
       .btc-poster-inner {
         position: relative; z-index: 2; display: flex; align-items: center; gap: 13px;
         padding: 13px 44px 10px 13px;
       }
       .btc-poster-avatar {
         width: 68px; height: 68px; border-radius: 12px; overflow: hidden; flex-shrink: 0;
-        border: 2px solid rgba(255,255,255,0.85); box-shadow: 0 4px 12px rgba(0,0,0,0.42);
-        background: linear-gradient(135deg, #334155, #1e293b);
-        display: flex; align-items: center; justify-content: center; color: #f8fafc;
+        border: 2px solid color-mix(in srgb, var(--panel-solid) 55%, var(--border-strong));
+        box-shadow: 0 4px 12px rgba(0,0,0,0.22);
+        background: linear-gradient(135deg, var(--primary), var(--accent, var(--primary)));
+        display: flex; align-items: center; justify-content: center; color: var(--primary-fg, #ffffff);
         font-size: 1.45rem; font-weight: 800; position: relative;
       }
       .btc-poster-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
       .btc-poster-body { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 5px; }
       .btc-poster-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
       .btc-poster-name {
-        font-size: 1.08rem; font-weight: 800; color: #ffffff; line-height: 1.25;
-        text-shadow: 0 1px 4px rgba(0,0,0,0.55); word-break: break-word;
+        font-size: 1.08rem; font-weight: 800; color: var(--text); line-height: 1.25;
+        text-shadow: 0 1px 3px rgba(0,0,0,0.35); word-break: break-word;
       }
-      .btc-poster-role { font-size: 0.74rem; font-weight: 600; color: rgba(226,232,240,0.88); margin-left: 5px; }
-      .btc-poster-sub { font-size: 0.76rem; color: rgba(226,232,240,0.9); line-height: 1.35; }
+      html[data-theme="light"] .btc-poster-name { text-shadow: none; }
+      .btc-poster-role { font-size: 0.74rem; font-weight: 600; color: var(--text-2); margin-left: 5px; }
+      .btc-poster-sub { font-size: 0.76rem; color: var(--text-2); line-height: 1.35; }
       .btc-poster-foot {
         position: relative; z-index: 2; display: flex; align-items: center; justify-content: space-between;
-        gap: 6px; padding: 6px 12px 9px; border-top: 1px solid rgba(255,255,255,0.1);
-        background: rgba(10,14,22,0.42);
+        gap: 6px; padding: 6px 12px 9px; border-top: 1px solid var(--border);
+        background: color-mix(in srgb, var(--surface-inset) 86%, transparent);
+        backdrop-filter: blur(4px);
+      }
+      .btc-poster-foot-meta {
+        font-size: 0.73rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis;
+        white-space: nowrap; max-width: 52%;
       }
       .btc-poster-foot .btn { font-size: 0.74rem; padding: 3px 8px; }
       .btc-heart-btn {
         position: absolute; top: 9px; right: 9px; z-index: 4; width: 30px; height: 30px;
-        border-radius: 999px; border: 1px solid rgba(255,255,255,0.32);
-        background: rgba(15,23,42,0.62); backdrop-filter: blur(5px);
+        border-radius: 999px; border: 1px solid var(--border-strong);
+        background: color-mix(in srgb, var(--panel-solid) 86%, transparent);
+        color: var(--text); backdrop-filter: blur(5px);
         display: inline-flex; align-items: center; justify-content: center; font-size: 0.9rem;
-        cursor: pointer; transition: transform 0.14s ease, background 0.14s ease;
+        cursor: pointer; transition: transform 0.14s ease, background 0.14s ease, border-color 0.14s ease;
       }
-      .btc-heart-btn:hover { transform: scale(1.1); background: rgba(15,23,42,0.88); }
-      .btc-heart-btn.active { background: rgba(245,158,11,0.28); border-color: rgba(251,191,36,0.92); }
+      .btc-heart-btn:hover { transform: scale(1.1); background: var(--panel-solid); border-color: var(--primary); }
+      .btc-heart-btn.active { background: rgba(245,158,11,0.22); border-color: rgba(245,158,11,0.92); }
+      .btc-plat-more {
+        display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 6px;
+        font-size: 0.72rem; font-weight: 700;
+        background: var(--surface-inset); color: var(--text); border: 1px solid var(--border-strong);
+      }
       .btc-fav-pill {
         display: inline-flex; align-items: center; gap: 3px; padding: 2px 8px; border-radius: 999px;
         font-size: 0.73rem; font-weight: 800; background: linear-gradient(135deg, #f59e0b, #fbbf24);
@@ -540,7 +581,7 @@
       return `<a class="btc-plat-pill" href="${esc(url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation();" style="background:${pl.color};${bd}" title="開啟 ${esc(pl.label)} 頁面 ↗">${PLAT_ICONS[pl.key] || ""}<span>${esc(pl.label)}</span></a>`;
     }).join("");
     const extra = active.length > shown.length
-      ? `<span class="btc-plat-pill" style="background:rgba(15,23,42,0.72);border:1px solid rgba(255,255,255,0.22);">+${active.length - shown.length}</span>`
+      ? `<span class="btc-plat-more">+${active.length - shown.length}</span>`
       : "";
     return html + extra;
   }
@@ -629,8 +670,8 @@
           const bnUrl = customBn || repUrl;
           const blurImg = safeBlur && !customBn && p.rep_cover_is_doujin;
           const blurAv = safeBlur && !customAv && p.rep_cover_is_doujin;
-          const fallbackGrad = "linear-gradient(135deg, #312e81 0%, #1e293b 55%, #0f172a 100%)";
-          const bgStyle = bnUrl ? `background-image:url('${esc(bnUrl)}');` : `background:${fallbackGrad};`;
+          const bgStyle = bnUrl ? `background-image:url('${esc(bnUrl)}');` : "";
+          const bgCls = `btc-poster-bg${bnUrl ? "" : " is-fallback"}${blurImg ? " btc-safe-blur" : ""}`;
           const initials = String(p.display_name || "？").trim().slice(0, 1);
           const favPill = p.is_favorite ? `<span class="btc-fav-pill">❤️ ${esc(p.favorite_group || "我的最愛")}</span>` : "";
           const supPill = _renderSponsorBadgeHtml(p);
@@ -639,7 +680,7 @@
           const dtTxt = p.latest_date || String(p.updated_at || "").slice(0, 10);
           return `
             <div class="btc-poster-card ${p.is_favorite ? "is-fav" : ""}" data-row-anchor="person:${esc(p.person_id)}" data-card-wall="${esc(p.person_id)}">
-              <div class="btc-poster-bg ${blurImg ? "btc-safe-blur" : ""}" style="${bgStyle}"></div>
+              <div class="${bgCls}" ${bgStyle ? `style="${bgStyle}"` : ""}></div>
               <div class="btc-poster-scrim"></div>
               <button type="button" class="btc-heart-btn ${p.is_favorite ? "active" : ""}" data-act="toggle_fav" data-id="${esc(p.person_id)}" title="${p.is_favorite ? "取消我的最愛" : "加入我的最愛"}">${p.is_favorite ? "❤️" : "🤍"}</button>
               <div class="btc-poster-inner">
@@ -652,12 +693,12 @@
                   </div>
                   <div class="btc-poster-name">${esc(p.display_name)}${roleTxt ? `<span class="btc-poster-role">${esc(roleTxt)}</span>` : ""}</div>
                   <div class="btc-poster-sub">
-                    ${dtTxt ? `<span style="opacity:0.8;">${esc(dtTxt)}</span> · ` : ""}📚 商業 ${p.commercial_count || 0} ｜ 🎨 同人 ${p.doujin_count || 0}${p.signature_count ? ` ｜ ✍️ 簽名 ${p.signature_count}` : ""}
+                    ${dtTxt ? `<span style="opacity:0.82;">${esc(dtTxt)}</span> · ` : ""}📚 商業 ${p.commercial_count || 0} ｜ 🎨 同人 ${p.doujin_count || 0}${p.signature_count ? ` ｜ ✍️ 簽名 ${p.signature_count}` : ""}
                   </div>
                 </div>
               </div>
               <div class="btc-poster-foot">
-                <span style="font-size:0.73rem;color:rgba(226,232,240,0.82);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:52%;">
+                <span class="btc-poster-foot-meta">
                   ${p.affiliation ? `🏢 ${esc(p.affiliation)}` : ((p.alias_names || []).length ? `🏷️ ${esc((p.alias_names || []).slice(0, 2).join("、"))}` : `總計 ${p.total_works || 0} 件`)}
                 </span>
                 <div style="display:flex;gap:4px;flex-wrap:wrap;">
