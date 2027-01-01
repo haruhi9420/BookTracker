@@ -176,9 +176,10 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     },
     "ui_prefs": {
         "selected_publishers": [],
-        # v5.1.0 網站視覺風格與深淺模式（隨可攜規則同步至雲端，手機端可自動跟隨電腦端風格）
+        # v5.1.0 / v5.1.12 網站視覺風格、深淺模式與創作者贊助徽章風格（隨可攜規則同步至雲端與手機端）
         "theme_style": "eslite",
         "theme_mode": "dark",
+        "sponsor_badge_style": "royal",  # "royal"（冰藍星鑽・預設）| "violet"（皇冠紫粉）| "emerald"（翠綠徽盾）
     },
     "drip_backfill": {
         "enabled": True,

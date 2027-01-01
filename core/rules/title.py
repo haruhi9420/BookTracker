@@ -300,6 +300,70 @@ def export_book_flag_rules() -> Dict[str, Any]:
     }
 
 
+def validate_isbn_check_digit(raw_isbn: Any) -> Dict[str, Any]:
+    """
+    v5.1.12：統一 ISBN 校驗規則（單一真相源）：
+    - 空白：視為無碼（ok=True, kind="empty"），不誤報。
+    - 非 ISBN 商品條碼（例如台灣 471 開頭條碼、日本 49/45 開頭 JAN 碼或同人站編號）：
+      自動放行（ok=True, kind="non_isbn_barcode"），絕不誤報為 ISBN 格式異常。
+    - 978 / 979 開頭 13 碼 ISBN 與 10 碼 ISBN：嚴格驗證校驗碼，抓出誤植或打錯字。
+    """
+    raw = unicodedata.normalize("NFKC", str(raw_isbn or "")).strip()
+    if not raw:
+        return {"ok": True, "kind": "empty", "clean": "", "reason": ""}
+    clean = re.sub(r"[\s\-－_]+", "", raw).upper()
+    if not clean:
+        return {"ok": True, "kind": "empty", "clean": "", "reason": ""}
+
+    # 放行常見非 ISBN 商品條碼（471 台灣商品碼 / 45, 49 日本 JAN 碼 / 純數字非 978,979 之 8~13 碼）
+    if re.fullmatch(r"\d{13}", clean) and not clean.startswith(("978", "979")):
+        return {"ok": True, "kind": "non_isbn_barcode", "clean": clean, "reason": ""}
+    if re.fullmatch(r"(?:471|49|45)\d{5,11}", clean):
+        return {"ok": True, "kind": "non_isbn_barcode", "clean": clean, "reason": ""}
+
+    # ISBN-13（978 / 979 開頭）
+    if clean.startswith(("978", "979")):
+        if not re.fullmatch(r"\d{13}", clean):
+            return {
+                "ok": False,
+                "kind": "isbn13_length",
+                "clean": clean,
+                "reason": f"ISBN-13 位數異常（目前 {len(clean)} 碼，應為 13 碼純數字）",
+            }
+        total = sum(int(ch) * (1 if i % 2 == 0 else 3) for i, ch in enumerate(clean[:12]))
+        expected = (10 - (total % 10)) % 10
+        if int(clean[12]) != expected:
+            return {
+                "ok": False,
+                "kind": "isbn13_checksum",
+                "clean": clean,
+                "reason": f"ISBN-13 校驗碼錯誤（末碼為 {clean[12]}，應為 {expected}，疑打錯字）",
+            }
+        return {"ok": True, "kind": "isbn13", "clean": clean, "reason": ""}
+
+    # ISBN-10（9 碼數字 ＋ 末碼 0-9 或 X）
+    if re.fullmatch(r"\d{9}[\dX]", clean):
+        total = sum((10 if ch == "X" else int(ch)) * (10 - i) for i, ch in enumerate(clean))
+        if total % 11 != 0:
+            return {
+                "ok": False,
+                "kind": "isbn10_checksum",
+                "clean": clean,
+                "reason": "ISBN-10 校驗碼錯誤（疑打錯字）",
+            }
+        return {"ok": True, "kind": "isbn10", "clean": clean, "reason": ""}
+
+    # 若混入異常字元或 11/12 碼純數字，提示格式異常
+    if re.fullmatch(r"\d{11,12}", clean) or re.fullmatch(r"\d{14,}", clean):
+        return {
+            "ok": False,
+            "kind": "isbn_length",
+            "clean": clean,
+            "reason": f"ISBN 位數異常（目前 {len(clean)} 碼，標準為 10 或 13 碼）",
+        }
+    return {"ok": True, "kind": "non_isbn_barcode", "clean": clean, "reason": ""}
+
+
 def normalize_search_text(text: str) -> str:
     """統一搜尋比對字串正規化：NFKC 全半形統一並去除空白與常見括號／標點符號。"""
     raw = unicodedata.normalize("NFKC", str(text or "")).lower().strip()
@@ -348,4 +412,5 @@ __all__ = [
     "parse_book_title",
     "resolve_book_flag_updates",
     "strip_signed_title_markers",
+    "validate_isbn_check_digit",
 ]

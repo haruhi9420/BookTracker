@@ -1,4 +1,4 @@
-// BookTracker Mobile App v5.0.14 — 核心狀態、11 套主題雙端同步、離線快取、IndexedDB 縮圖 LRU、私密 PIN 記憶體層與共用元件
+// BookTracker Mobile App v5.0.15 — 核心狀態、11 套主題與贊助徽章雙端同步、離線快取、IndexedDB 縮圖 LRU、私密 PIN 記憶體層與共用元件
 
 const OFFLINE_KEY = "bt_mobile_snap_v5";
 const SHELF_MODE_KEY = "bt_mobile_shelf_mode_v1";
@@ -46,6 +46,8 @@ let _wlRelMode = "released";
 let _basketMap = {};
 let _colSub = "creators";
 let _colFilter = "all";
+let _colFavGroup = "all";
+let _mSponsorBadgeStyle = localStorage.getItem("bt_mobile_sup_style_v1") || "royal";
 let _moreSub = "cal";
 let _mCalMode = "release"; // v5.1.0: "release"（未來發售）| "bought"（入手書封）| "finished"（完讀書封）
 let _mCalYm = "";
@@ -535,6 +537,10 @@ function applySnapToMem(snap) {
     if ((followDk || !localStorage.getItem("bt_mob_shelf_fit_v1")) && snap.shelf_prefs.cover_fit) _mShelfCoverFit = snap.shelf_prefs.cover_fit;
   }
   if (snap.ui_prefs && typeof snap.ui_prefs === "object") {
+    if (snap.ui_prefs.sponsor_badge_style) {
+      _mSponsorBadgeStyle = String(snap.ui_prefs.sponsor_badge_style || "royal").trim().toLowerCase();
+      try { localStorage.setItem("bt_mobile_sup_style_v1", _mSponsorBadgeStyle); } catch (_) {}
+    }
     const followDk = (localStorage.getItem("bt_mob_follow_desktop_v1") !== "0");
     if (followDk) {
       if (snap.ui_prefs.theme_style && _MOBILE_VALID_STYLES.indexOf(snap.ui_prefs.theme_style) >= 0) {

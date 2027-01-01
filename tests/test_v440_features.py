@@ -31,10 +31,10 @@ from core.sync_engine import LocalFirstSyncEngine
 
 
 def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
-    assert app_mod.APP_VERSION == "5.1.11"
-    assert app_mod.REQUIRED_GAS_VERSION == "5.0.14"
+    assert app_mod.APP_VERSION == "5.1.12"
+    assert app_mod.REQUIRED_GAS_VERSION == "5.0.15"
     gas_text = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "5.0.14";' in gas_text
+    assert 'const GAS_VERSION = "5.0.15";' in gas_text
     assert "const COL_SERIES = 23;" in gas_text
     assert "const COL_SIGNED = 24;" in gas_text
     assert "const COL_COMPLETED = 25;" in gas_text
@@ -950,10 +950,10 @@ def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, mo
     import app as app_mod_local
     import time as _time
 
-    assert app_mod_local.APP_VERSION == "5.1.11"
-    assert app_mod_local.REQUIRED_GAS_VERSION == "5.0.14"
+    assert app_mod_local.APP_VERSION == "5.1.12"
+    assert app_mod_local.REQUIRED_GAS_VERSION == "5.0.15"
     gs_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "5.0.14";' in gs_src
+    assert 'const GAS_VERSION = "5.0.15";' in gs_src
 
     monkeypatch.setattr("core.paths.get_app_root", lambda: tmp_path)
     monkeypatch.setattr("core.paths.get_config_path", lambda: tmp_path / "config.json")
@@ -985,7 +985,7 @@ def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, mo
     st = LocalStorage(tmp_path / "data" / "booktracker.db")
     assert st.get_kv("sheet_state") is None or True
     st.set_kv("sheet_state", {
-        "version": "5.0.14",
+        "version": "5.0.15",
         "revision": 3,
         "purchased": [
             {
@@ -1172,7 +1172,7 @@ def test_v450_commercial_theme_calendar_mobile_parity_and_signed_badge():
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for marker in (
-        'const GAS_VERSION = "5.0.14";',
+        'const GAS_VERSION = "5.0.15";',
         "function mobileDeleteBook(",
         "series_statuses: seriesStatuses",
         "toggleMobileDarkLight",
@@ -1322,7 +1322,7 @@ def test_v460_four_commercial_themes_and_layout_system():
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for marker in (
-        'const GAS_VERSION = "5.0.14";',
+        'const GAS_VERSION = "5.0.15";',
         "html[data-style='eslite']",
         "html[data-style='linear']",
         "html[data-style='bookwalker']",
@@ -1466,7 +1466,7 @@ def test_v470_unified_category_sync_and_multi_field_batch_edit(tmp_path, monkeyp
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for marker in (
-        'const GAS_VERSION = "5.0.14";',
+        'const GAS_VERSION = "5.0.15";',
         "book_category_overrides: bookCatOverrides",
         "series_category_overrides: seriesCatOverrides",
         "parseMobileNoteCat",
@@ -1746,7 +1746,7 @@ def test_v490_signed_book_col_and_commercial_affixes(tmp_path, monkeypatch):
     assert len(idx_after["tracked_list"]) == 1
     assert idx_after["tracked_list"][0]["series_name"] == "銀月紀事"
     assert idx_after["tracked_list"][0]["bought_count"] == 2
-    undo_hist = st.get_kv("sheet_undo_history") or []
+    undo_hist = client.get("/api/sheet/undo_history").get_json()["history"]
     assert any("批次刪除商業書前後綴" in (u.get("label") or "") for u in undo_hist)
 
     # 6. 驗證桌面前端與手機端 v4.9.0 關鍵 UI／同步標記
@@ -1767,7 +1767,7 @@ def test_v490_signed_book_col_and_commercial_affixes(tmp_path, monkeypatch):
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for marker in (
-        'const GAS_VERSION = "5.0.14";',
+        'const GAS_VERSION = "5.0.15";',
         "const COL_SIGNED = 24;",
         "const COL_COMPLETED = 25;",
         "function normalizeSignedJs_(",

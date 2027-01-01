@@ -4448,7 +4448,7 @@
       <div class="header-top-row">
         <div class="brand" style="margin-bottom:0;">
           📚 BookTracker 追書小幫手
-          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v5.1.11</span>
+          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v5.1.12</span>
         </div>
         <div class="header-actions" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
           <select id="sel-theme-style" class="theme-style-sel" onchange="setThemeStyle(this.value, true)" title="自由切換 11 套旗艦視覺風格（深淺雙色皆通過高對比檢核・自動記憶）">
@@ -6497,6 +6497,7 @@
       <div id="nb-stage-1">
         <div class="toolbar" style="margin-bottom:10px;gap:8px;">
           <button type="button" id="nb-subtab-auto" class="ms-subtab-btn active" onclick="switchNbSubtab('auto')">🤖 相近書名自動分群</button>
+          <button type="button" id="nb-subtab-isbn" class="ms-subtab-btn" onclick="switchNbSubtab('isbn')">🔢 ISBN 撞碼／異常 (<span id="nb-isbn-cnt">0</span>)</button>
           <button type="button" id="nb-subtab-signed" class="ms-subtab-btn" onclick="switchNbSubtab('signed')">✍️ 簽名標記待整理 (<span id="nb-signed-cnt">0</span>)</button>
           <button type="button" id="nb-subtab-search" class="ms-subtab-btn" onclick="switchNbSubtab('search')">🔎 關鍵字搜尋聚集</button>
           <label style="display:inline-flex;align-items:center;gap:6px;font-size:0.82rem;color:#fde68a;margin-left:4px;cursor:pointer;">
@@ -6506,6 +6507,12 @@
           <span id="nb-sel-badge" class="badge badge-green" style="font-size:0.8rem;">已選 0 本</span>
           <button type="button" id="btn-nb-clear-sel" class="btn btn-sm" style="display:none;">🧹 清空已選</button>
           <button type="button" id="btn-nb-to-step2" class="btn btn-sm btn-primary" disabled>➡️ 下一步：進入規格化預覽 (0)</button>
+        </div>
+
+        <!-- v5.1.12：誤點「標記已整理」8 秒即時反悔條 -->
+        <div id="nb-ignore-undo-bar" style="display:none;margin-bottom:8px;padding:8px 12px;border-radius:10px;border:1px solid #f59e0b;background:rgba(245,158,11,0.16);align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:0.82rem;">
+          <span id="nb-ignore-undo-text"></span>
+          <button type="button" id="btn-nb-ignore-undo" class="btn btn-sm btn-primary">↩️ 立即復原剛才隱藏</button>
         </div>
 
         <div id="nb-auto-wrap">
@@ -6520,6 +6527,14 @@
             </div>
             <div id="nb-ignored-chips" class="rule-chips"></div>
           </div>
+        </div>
+
+        <div id="nb-isbn-wrap" style="display:none;">
+          <div class="toolbar" style="margin-bottom:8px;gap:8px;">
+            <span style="font-size:0.82rem;color:var(--muted);flex:1;">自動集中全書庫「跨集數／跨套書 ISBN 撞碼（疑似誤植）」與「ISBN-10／13 校驗碼異常」書籍（已自動放行台灣 471／日本 JAN 非 ISBN 條碼與空白同人誌）。勾選後進步驟 2 即可原地反查正確 ISBN 或清空誤植碼！</span>
+            <button type="button" class="btn btn-sm btn-primary" onclick="nbSelectAllIsbnAnomalies()">☑️ 全選全部 ISBN 異常書籍</button>
+          </div>
+          <div id="nb-isbn-list" style="display:flex;flex-direction:column;gap:5px;max-height:50vh;overflow-y:auto;"></div>
         </div>
 
         <div id="nb-signed-wrap" style="display:none;">
@@ -6555,6 +6570,9 @@
             </select>
             <label style="display:inline-flex;align-items:center;gap:5px;font-size:0.8rem;color:#fde68a;cursor:pointer;">
               <input type="checkbox" id="chk-nb-keep-suffix" checked /> 保留版本／完結尾綴
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:5px;font-size:0.8rem;color:#93c5fd;cursor:pointer;">
+              <input type="checkbox" id="chk-nb-show-all-isbn" onchange="renderNbPreviewTable()" /> 🔢 展開全部列 ISBN 編輯
             </label>
             <button type="button" id="btn-nb-apply-fmt" class="btn btn-sm btn-primary">⚡ 一鍵套用至全部</button>
           </div>
@@ -11792,6 +11810,9 @@
           container.innerHTML = `<div style="padding:20px;text-align:center;color:var(--muted);">目前沒有符合篩選條件的動作紀錄。</div>`;
           return;
         }
+        const traceMap = (window.BTLogsCenter && typeof window.BTLogsCenter.getRestorableTraceMap === "function")
+          ? window.BTLogsCenter.getRestorableTraceMap()
+          : {};
         container.innerHTML = state.lastLogEntries.map(e => {
           const isErr = String(e.level || "").toUpperCase() === "ERROR";
           const isAcked = Boolean(e.acked);
@@ -11801,13 +11822,17 @@
                 ? `<span class="badge badge-green" style="font-size:0.68rem;margin-left:8px;">✅ 已確認</span>`
                 : `<button type="button" class="btn btn-sm btn-outline-green" style="margin-left:8px;padding:1px 7px;font-size:0.7rem;" onclick="ackLogError(${Number(e.id || 0)})" title="標記此錯誤已處理並關閉紅點提示">✅ 確認／關閉警示</button>`)
             : "";
+          const rbUndoId = e.trace_id ? traceMap[e.trace_id] : "";
+          const rbBadge = rbUndoId
+            ? `<button type="button" class="btn btn-sm" style="margin-left:6px;padding:1px 7px;font-size:0.7rem;border-color:var(--primary);color:var(--primary);" onclick="openLogsRollbackCenter('${esc(rbUndoId).replace(/'/g, "\\'")}')" title="跳轉至統一操作回滾中心還原此筆操作">↩️ 可還原</button>`
+            : "";
           return `
             <div class="log-row lvl-${esc(e.level)}${isAcked ? " acked" : ""}">
               <span class="log-ts">${esc(e.ts)}</span>
               <span><span class="log-lvl ${esc(e.level)}">${esc(e.level)}</span></span>
               <span><span class="log-cat">${esc(e.category)}</span></span>
               <div class="log-msg">
-                ${esc(e.message)}<span class="log-act">${esc(e.action)}</span>${ackCtrl}
+                ${esc(e.message)}<span class="log-act">${esc(e.action)}</span>${rbBadge}${ackCtrl}
                 ${detHtml}
               </div>
             </div>
@@ -13658,17 +13683,58 @@
     }
 
     window.switchNbSubtab = (tab) => {
-      nbWizard.subtab = (tab === "search" || tab === "signed") ? tab : "auto";
+      nbWizard.subtab = (tab === "search" || tab === "signed" || tab === "isbn") ? tab : "auto";
       document.getElementById("nb-subtab-auto")?.classList.toggle("active", nbWizard.subtab === "auto");
+      document.getElementById("nb-subtab-isbn")?.classList.toggle("active", nbWizard.subtab === "isbn");
       document.getElementById("nb-subtab-signed")?.classList.toggle("active", nbWizard.subtab === "signed");
       document.getElementById("nb-subtab-search")?.classList.toggle("active", nbWizard.subtab === "search");
       document.getElementById("nb-auto-wrap").style.display = (nbWizard.subtab === "auto") ? "block" : "none";
+      const isbnWrap = document.getElementById("nb-isbn-wrap");
+      if (isbnWrap) isbnWrap.style.display = (nbWizard.subtab === "isbn") ? "block" : "none";
       const sigWrap = document.getElementById("nb-signed-wrap");
       if (sigWrap) sigWrap.style.display = (nbWizard.subtab === "signed") ? "block" : "none";
       document.getElementById("nb-search-wrap").style.display = (nbWizard.subtab === "search") ? "block" : "none";
       if (nbWizard.subtab === "search") renderNbSearchList();
       else if (nbWizard.subtab === "signed") renderNbSignedCleanupList();
+      else if (nbWizard.subtab === "isbn") renderNbIsbnAnomalyList();
       else renderNbAutoGroups();
+    };
+
+    function renderNbIsbnAnomalyList() {
+      const box = document.getElementById("nb-isbn-list");
+      if (!box) return;
+      const list = nbWizard.isbnAnomalyBooks || [];
+      if (!list.length) {
+        box.innerHTML = `<div style="padding:14px;color:#86efac;font-size:0.84rem;">🎉 全書庫目前沒有 ISBN 撞碼誤植或校驗碼格式異常的書籍！</div>`;
+        return;
+      }
+      box.innerHTML = list.map(b => {
+        const on = nbWizard.selectedUids.has(b.uid);
+        const badges = [];
+        if (b.is_isbn_conflict) badges.push(`<span class="badge badge-amber" title="${esc(b.isbn_conflict_reason)}">🔢 疑似 ISBN 誤植</span>`);
+        if (b.is_isbn_invalid) badges.push(`<span class="badge badge-amber" title="${esc(b.isbn_invalid_reason)}">🔢 ISBN 格式異常</span>`);
+        const reasonTxt = [b.isbn_conflict_reason, b.isbn_invalid_reason].filter(Boolean).join("｜");
+        return `
+          <label data-nb-uid="${esc(b.uid)}" style="display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:8px;background:${on ? "rgba(20,83,45,0.3)" : "rgba(180,83,9,0.16)"};border:1px solid ${on ? "#22c55e" : "rgba(245,158,11,0.55)"};font-size:0.81rem;cursor:pointer;">
+            <input type="checkbox" ${on ? "checked" : ""} onchange="toggleNbBookUid('${esc(b.uid)}', this)" style="width:16px;height:16px;" />
+            ${_nbSheetBadgeHtml(b.sheet_type)}
+            ${badges.join(" ")}
+            <div style="flex:1;min-width:0;">
+              <div><strong>${esc(b.orig_title)}</strong> <code style="margin-left:6px;color:#fde68a;">ISBN:${esc(b.orig_isbn || "空")}</code></div>
+              <div style="font-size:0.73rem;color:var(--muted);margin-top:2px;">${esc(reasonTxt)}</div>
+            </div>
+          </label>
+        `;
+      }).join("");
+    }
+
+    window.nbSelectAllIsbnAnomalies = () => {
+      const list = nbWizard.isbnAnomalyBooks || [];
+      if (!list.length) return showToast("目前沒有 ISBN 異常書籍", true);
+      list.forEach(b => nbWizard.selectedUids.add(b.uid));
+      _nbUpdateSelBadge();
+      renderNbIsbnAnomalyList();
+      showToast(`☑️ 已勾選全部 ${list.length} 本 ISBN 異常／撞碼書籍，點「下一步」即可原地反查正確 ISBN 或清空誤植碼！`);
     };
 
     function renderNbSignedCleanupList() {
@@ -13749,19 +13815,23 @@
         const rowsHtml = g.books.map(b => {
           const on = nbWizard.selectedUids.has(b.uid);
           const dupTag = b.is_dup ? `<span class="nb-dup-badge" title="${esc(b.dup_reason || "疑似重複錄入")}">⚠️ 疑似重複</span>` : "";
+          const isbnTag = b.is_isbn_conflict
+            ? `<span class="badge badge-amber" style="font-size:0.72rem;" title="${esc(b.isbn_conflict_reason)}">🔢 疑似 ISBN 誤植</span>`
+            : (b.is_isbn_invalid ? `<span class="badge badge-amber" style="font-size:0.72rem;" title="${esc(b.isbn_invalid_reason)}">🔢 ISBN 格式異常</span>` : "");
+          const hasIsbnIssue = Boolean(b.is_isbn_conflict || b.is_isbn_invalid);
           const metaSub = [b.date ? `📅${b.date}` : "", b.sale_price ? `$${b.sale_price}` : "", b.orig_isbn ? `ISBN:${b.orig_isbn}` : ""].filter(Boolean).join("｜");
           return `
-            <label data-nb-uid="${esc(b.uid)}" data-is-dup="${b.is_dup ? "1" : "0"}" style="display:flex;align-items:center;gap:8px;padding:4px 8px;border-radius:6px;background:${on ? "rgba(20,83,45,0.28)" : (b.is_dup ? "rgba(127,29,29,0.22)" : "rgba(15,23,42,0.5)")};border:1px solid ${on ? "#22c55e" : (b.is_dup ? "rgba(248,113,113,0.55)" : "rgba(51,65,85,0.65)")};font-size:0.81rem;cursor:pointer;">
+            <label data-nb-uid="${esc(b.uid)}" data-is-dup="${b.is_dup ? "1" : "0"}" style="display:flex;align-items:center;gap:8px;padding:4px 8px;border-radius:6px;background:${on ? "rgba(20,83,45,0.28)" : (b.is_dup ? "rgba(127,29,29,0.22)" : (hasIsbnIssue ? "rgba(180,83,9,0.16)" : "rgba(15,23,42,0.5)"))};border:1px solid ${on ? "#22c55e" : (b.is_dup ? "rgba(248,113,113,0.55)" : (hasIsbnIssue ? "rgba(245,158,11,0.55)" : "rgba(51,65,85,0.65)"))};font-size:0.81rem;cursor:pointer;">
               <input type="checkbox" data-nb-chk="${esc(b.uid)}" ${on ? "checked" : ""} onchange="toggleNbBookUid('${esc(b.uid)}', this)" style="width:15px;height:15px;" />
               ${_nbSheetBadgeHtml(b.sheet_type)}
-              ${dupTag}
+              ${dupTag}${isbnTag}
               <strong style="flex:1;">${esc(b.orig_title)}</strong>
               <span style="color:var(--muted);font-size:0.75rem;">集數：${esc(b.orig_vol || b.vol_guess || "空")}｜${esc(b.orig_edition || "普通版")}${metaSub ? "｜" + esc(metaSub) : ""}</span>
             </label>
           `;
         }).join("");
-        const grpBorder = g.has_duplicates ? "rgba(248,113,113,0.65)" : (g.has_split ? "rgba(245,158,11,0.55)" : "var(--border)");
-        const grpBadgeCls = g.has_duplicates ? "badge-warn-solid" : (g.has_split ? "badge-amber" : "badge-blue");
+        const grpBorder = g.has_duplicates ? "rgba(248,113,113,0.65)" : ((g.has_isbn_issues || g.has_split) ? "rgba(245,158,11,0.55)" : "var(--border)");
+        const grpBadgeCls = g.has_duplicates ? "badge-warn-solid" : ((g.has_isbn_issues || g.has_split) ? "badge-amber" : "badge-blue");
         const wgBadge = g.work_group
           ? `<button type="button" class="badge badge-purple" style="cursor:pointer;border:1px solid rgba(168,85,247,0.45);" onclick="jumpToSeriesHubFromNormalize('${esc(g.work_group).replace(/'/g, "\\'")}')" title="已歸入系列關係中心作品群組，點擊跳轉檢視">🧭 群組：${esc(g.work_group)}（${esc(g.relation_label || "本篇")}）</button>`
           : (g.relation_type && g.relation_type !== "main"
@@ -13770,20 +13840,23 @@
         return `
           <div data-nb-grp="${gi}" style="padding:10px 12px;border-radius:10px;border:1px solid ${grpBorder};background:var(--surface-inset);">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
-              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;flex:1;">
                 <span class="badge ${grpBadgeCls}">${esc(g.reason)}</span>
                 ${wgBadge}
                 <strong style="color:var(--text);">建議主名：${esc(g.suggested_series)}</strong>
                 <span style="font-size:0.77rem;color:var(--muted);">（共 ${g.book_count} 本：已購 ${g.purchased_count}・待購 ${g.wishlist_count}）</span>
               </div>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                <button type="button" class="btn btn-sm btn-outline-green" onclick="ignoreNbGroup(${gi})" title="標記此群組已完成名稱一致性整理，日後不再重複顯示（隨時可於下方還原）">✅ 標記已整理（不再顯示）</button>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;flex-shrink:0;">
                 <button type="button" class="btn btn-sm" data-nb-grp-btn="${gi}" onclick="toggleNbGroupAll(${gi})">${allPicked ? "取消整組勾選" : "☑️ 勾選整組"}</button>
                 <button type="button" class="btn btn-sm btn-primary" onclick="pickNbGroupAndProceed(${gi})">⚡ 整組進入整理 →</button>
               </div>
             </div>
             <div style="margin-bottom:6px;">${seriesTags}</div>
             <div style="display:flex;flex-direction:column;gap:4px;">${rowsHtml}</div>
+            <!-- v5.1.12 防誤擊布局：將「標記已整理（不再顯示）」獨立弱化置於卡片最底部右側，徹底遠離上方勾選區 -->
+            <div class="nb-grp-footer" style="display:flex;align-items:center;justify-content:flex-end;margin-top:8px;padding-top:6px;border-top:1px dashed var(--border);">
+              <button type="button" class="btn btn-sm nb-btn-ignore-muted" style="font-size:0.74rem;opacity:0.78;color:var(--muted);" onclick="ignoreNbGroup(${gi})" title="標記此群組已完成名稱一致性整理，日後不再重複顯示（點擊後 8 秒內可於上方立即復原，亦可至 LOG 回滾中心還原）">✅ 標記已整理（不再顯示）</button>
+            </div>
           </div>
         `;
       }).join("");
@@ -13809,28 +13882,52 @@
       renderNbAutoGroups();
     };
 
+    let _nbIgnoreUndoTimer = null;
     window.ignoreNbGroup = async (gi) => {
       const g = nbWizard.groups[gi];
       if (!g) return;
+      if (g.has_duplicates || g.has_isbn_issues) {
+        const warnDetail = [
+          g.has_duplicates ? `⚠️ 含 ${g.dup_count} 筆疑似重複` : "",
+          g.has_isbn_issues ? `🔢 含 ${g.isbn_issue_count} 筆 ISBN 異常／撞碼` : "",
+        ].filter(Boolean).join("、");
+        if (!confirm(`提醒：「${g.suggested_series}」目前仍有未處理項目（${warnDetail}）。\n\n確定仍要將此群組標記為「已整理（不再顯示）」嗎？`)) return;
+      }
+      const gKey = g.group_key || g.suggested_series;
+      const gLabel = g.suggested_series;
       try {
         const res = await api("/api/sheet/normalize_ignore", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "add",
-            key: g.group_key || g.suggested_series,
-            label: g.suggested_series,
+            key: gKey,
+            label: gLabel,
             book_count: g.book_count || 0,
             dup_count: g.dup_count || 0,
           }),
         });
         nbWizard.ignoredGroups = res.ignored_groups || [];
-        // 立刻從目前畫面移除該組並取消已選 uid，零網路重掃！
         (g.books || []).forEach(b => nbWizard.selectedUids.delete(b.uid));
         nbWizard.groups.splice(gi, 1);
         _nbUpdateSelBadge();
         renderNbAutoGroups();
-        showToast(`✅ 已標記「${g.suggested_series}」為已整理完成（日後不再重複顯示，可隨時於下方還原）`);
+        showToast(`✅ 已標記「${gLabel}」為已整理完成（8 秒內可於上方立即復原）`);
+        // 顯示 8 秒即時反悔條
+        const ubar = document.getElementById("nb-ignore-undo-bar");
+        const utxt = document.getElementById("nb-ignore-undo-text");
+        const ubtn = document.getElementById("btn-nb-ignore-undo");
+        if (ubar && utxt && ubtn) {
+          utxt.textContent = `✅ 已隱藏群組「${gLabel}」（若不小心誤點，點右側立即原地復原）：`;
+          ubar.style.display = "flex";
+          if (_nbIgnoreUndoTimer) clearTimeout(_nbIgnoreUndoTimer);
+          ubtn.onclick = async () => {
+            if (_nbIgnoreUndoTimer) clearTimeout(_nbIgnoreUndoTimer);
+            ubar.style.display = "none";
+            await restoreNbIgnored(gKey, gLabel);
+          };
+          _nbIgnoreUndoTimer = setTimeout(() => { ubar.style.display = "none"; }, 8000);
+        }
       } catch (e) { showToast("標記失敗：" + e.message, true); }
     };
 
@@ -13979,6 +14076,11 @@
           event_note: eventNote,
           is_dup: Boolean(b.is_dup),
           dup_reason: b.dup_reason || "",
+          is_isbn_conflict: Boolean(b.is_isbn_conflict),
+          isbn_conflict_reason: b.isbn_conflict_reason || "",
+          is_isbn_invalid: Boolean(b.is_isbn_invalid),
+          isbn_invalid_reason: b.isbn_invalid_reason || "",
+          new_isbn: String(b.orig_isbn || ""),
           new_vol: vol,
           new_edition: ed,
           new_title: newT,
@@ -13998,6 +14100,7 @@
           r.new_title !== r.orig_title
           || r.new_vol !== r.orig_vol
           || r.new_edition !== r.orig_edition
+          || String(r.new_isbn ?? r.orig_isbn ?? "").trim() !== String(r.orig_isbn || "").trim()
           || Boolean(r.new_signed) !== Boolean(r.orig_signed)
           || Boolean(r.new_completed) !== Boolean(r.orig_completed)
         )
@@ -14025,24 +14128,40 @@
     function renderNbPreviewTable() {
       const tbody = document.getElementById("nb-preview-tbody");
       if (!tbody) return;
+      const showAllIsbn = Boolean(document.getElementById("chk-nb-show-all-isbn")?.checked);
       tbody.innerHTML = nbWizard.draftRows.map((r, i) => {
         const isDel = Boolean(r.mark_delete);
         const dupBadge = r.is_dup ? ` <span class="nb-dup-badge" title="${esc(r.dup_reason || "疑似重複錄入")}">⚠️ 疑似重複</span>` : "";
+        const isbnConflictBadge = r.is_isbn_conflict ? ` <span class="badge badge-amber" style="font-size:0.7rem;" title="${esc(r.isbn_conflict_reason)}">🔢 疑似 ISBN 誤植</span>` : "";
+        const isbnInvalidBadge = r.is_isbn_invalid ? ` <span class="badge badge-amber" style="font-size:0.7rem;" title="${esc(r.isbn_invalid_reason)}">🔢 ISBN 格式異常</span>` : "";
         const delBadge = isDel ? ` <span class="badge badge-warn-solid" style="background:#dc2626;color:#fff;">🗑️ 預定刪除</span>` : "";
+        const isbnChanged = String(r.new_isbn ?? r.orig_isbn ?? "").trim() !== String(r.orig_isbn || "").trim();
+        const showIsbnEdit = showAllIsbn || r.is_isbn_conflict || r.is_isbn_invalid || isbnChanged;
         const metaParts = [
           r.date ? `📅 ${r.date}` : "",
           r.sale_price ? `$${r.sale_price}` : "",
           r.orig_isbn ? `ISBN:${r.orig_isbn}` : "",
           r.store ? r.store : "",
         ].filter(Boolean);
+        const isbnEditorHtml = showIsbnEdit ? `
+          <div style="margin-top:5px;padding:5px 7px;border-radius:7px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.42);display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+            <span style="font-size:0.71rem;font-weight:700;color:#fcd34d;">🔢 ISBN：</span>
+            <input type="text" class="nb-row-isbn ${isbnChanged ? "nb-changed-input" : ""}" data-idx="${i}" value="${esc(r.new_isbn ?? r.orig_isbn ?? "")}" ${isDel ? "disabled" : ""} placeholder="輸入正確 ISBN 或留空清除" style="width:142px;padding:3px 6px;font-size:0.76rem;font-family:monospace;" />
+            <button type="button" class="btn btn-sm" style="padding:2px 6px;font-size:0.71rem;" ${isDel ? "disabled" : ""} onclick="lookupNbRowIsbn(${i})" title="跨 6 大書店＋openBD 反查此集正確 ISBN">🔎 反查正確 ISBN</button>
+            <button type="button" class="btn btn-sm" style="padding:2px 6px;font-size:0.71rem;" ${isDel ? "disabled" : ""} onclick="clearNbRowIsbn(${i})" title="清空誤植 ISBN（解除撞碼）">🧹 清空</button>
+            ${r.isbn_conflict_reason ? `<div style="width:100%;font-size:0.69rem;color:#fde68a;">${esc(r.isbn_conflict_reason)}</div>` : ""}
+            ${r.isbn_invalid_reason ? `<div style="width:100%;font-size:0.69rem;color:#fca5a5;">${esc(r.isbn_invalid_reason)}</div>` : ""}
+          </div>
+        ` : "";
         return `
         <tr class="${isDel ? "nb-row-del" : ""}">
           <td>${_nbSheetBadgeHtml(r.sheet_type)}${r.row_num ? `<div style="font-size:0.7rem;color:var(--muted);margin-top:2px;">第 ${r.row_num} 列</div>` : ""}</td>
           <td class="wrap" style="font-size:0.79rem;color:var(--muted);">
-            <div class="nb-orig-title" style="color:var(--text);font-weight:700;">${esc(r.orig_title)}${dupBadge}${delBadge}</div>
+            <div class="nb-orig-title" style="color:var(--text);font-weight:700;">${esc(r.orig_title)}${dupBadge}${isbnConflictBadge}${isbnInvalidBadge}${delBadge}</div>
             <div style="font-size:0.72rem;margin-top:2px;">原集數：<code>${esc(r.orig_vol || "空")}</code>｜原版本：${esc(r.orig_edition || "普通版")}</div>
             ${metaParts.length ? `<div style="font-size:0.71rem;color:var(--link);margin-top:2px;">${esc(metaParts.join("｜"))}</div>` : ""}
             ${r.note ? `<div style="font-size:0.7rem;color:var(--text-2);margin-top:1px;opacity:0.9;">備註：${esc(r.note)}</div>` : ""}
+            ${isbnEditorHtml}
           </td>
           <td><input type="text" class="nb-row-vol" data-idx="${i}" value="${esc(r.new_vol)}" ${isDel ? "disabled" : ""} placeholder="例: 1 / 全" style="width:86px;padding:5px 7px;font-size:0.82rem;" /></td>
           <td><input type="text" class="nb-row-ed" data-idx="${i}" value="${esc(r.new_edition)}" ${isDel ? "disabled" : ""} placeholder="普通版" style="width:96px;padding:5px 7px;font-size:0.82rem;" /></td>
@@ -14103,8 +14222,62 @@
           _nbUpdateStep2NextBtn();
         });
       });
+      tbody.querySelectorAll(".nb-row-isbn").forEach(inp => {
+        inp.addEventListener("input", () => {
+          const i = parseInt(inp.dataset.idx, 10);
+          if (!nbWizard.draftRows[i] || nbWizard.draftRows[i].mark_delete) return;
+          nbWizard.draftRows[i].new_isbn = inp.value.trim();
+          inp.classList.toggle("nb-changed-input", nbWizard.draftRows[i].new_isbn !== String(nbWizard.draftRows[i].orig_isbn || "").trim());
+          _nbUpdateStep2NextBtn();
+        });
+      });
       _nbUpdateStep2NextBtn();
     }
+
+    window.clearNbRowIsbn = (i) => {
+      const row = nbWizard.draftRows[i];
+      if (!row || row.mark_delete) return;
+      row.new_isbn = "";
+      renderNbPreviewTable();
+      showToast(`🧹 已清空《${row.orig_title}》的 ISBN（步驟 3 確認寫入後即解除撞碼）`);
+    };
+
+    window.lookupNbRowIsbn = async (i) => {
+      const row = nbWizard.draftRows[i];
+      if (!row || row.mark_delete) return;
+      const origB = nbWizard.byUid[row.uid] || {};
+      const q = `${row.new_title || row.orig_title}${origB.publisher ? " " + origB.publisher : ""}`.trim();
+      showToast(`🔎 正在跨書店反查《${row.orig_title}》正確 ISBN...`);
+      try {
+        const res = await api("/api/barcode/lookup_keyword", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ keyword: q, isbn: "" }),
+        });
+        const cands = (res.candidates || []).filter(c => String(c.isbn || "").trim() && String(c.isbn || "").trim() !== String(row.orig_isbn || "").trim());
+        if (!cands.length) {
+          showToast(`未查到與原 ISBN 不同的候選碼，可手動修改或點「🧹 清空」`, true);
+          return;
+        }
+        if (cands.length === 1) {
+          row.new_isbn = String(cands[0].isbn).trim();
+          renderNbPreviewTable();
+          showToast(`✅ 已自動填入「${cands[0].store || "書店"}」查得之正確 ISBN：${row.new_isbn}`);
+          return;
+        }
+        const pickLines = cands.slice(0, 6).map((c, idx) => `${idx + 1}. [${c.store || "來源"}] ${c.title} ｜ ISBN: ${c.isbn}`).join("\n");
+        const ans = prompt(`🔎 跨書店查到以下不同於原碼的候選 ISBN，請輸入編號（1～${Math.min(6, cands.length)}）套用：\n\n${pickLines}`, "1");
+        if (!ans) return;
+        const pickIdx = parseInt(ans, 10) - 1;
+        if (!isNaN(pickIdx) && cands[pickIdx]) {
+          row.new_isbn = String(cands[pickIdx].isbn).trim();
+          renderNbPreviewTable();
+          showToast(`✅ 已套用正確 ISBN：${row.new_isbn}`);
+        }
+      } catch (e) {
+        showToast("反查 ISBN 失敗：" + e.message, true);
+      }
+    };
 
     window.toggleNbRowSigned = (i) => {
       const row = nbWizard.draftRows[i];
@@ -14167,48 +14340,132 @@
       const origB = nbWizard.byUid[row.uid] || {};
       const master = (document.getElementById("nb-master-series")?.value || "").trim() || (origB.group_label || "");
       const subDefault = String(origB.parsed_series || origB.orig_series || row.orig_title || "").trim();
-      const groupName = prompt(
-        `🧭 將續作／前作／外傳拆出並設為「同作品群組」\n\n步驟 1／2：請確認「作品群組名稱」（將寫入 AB 作品群組欄）：`,
-        master || subDefault
-      );
-      if (!groupName || !groupName.trim()) return;
-      const subSeries = prompt(
-        `步驟 2／2：請確認要拆出獨立的子系列名稱（此子系列將保留原名，不跟著改成「${master}」）：`,
-        subDefault
-      );
-      if (!subSeries || !subSeries.trim()) return;
-      const gClean = groupName.trim();
-      const subClean = subSeries.trim();
-      const members = [];
-      if (master && master !== subClean) {
-        members.push({ series_name: master, relation_type: "main" });
+
+      // 直接讀取統一規則源（/api/rules/manifest）全部 8 種標準關係類型
+      const relLabels = (window.__btRulesManifest && window.__btRulesManifest.series && window.__btRulesManifest.series.relation_type_labels) || {
+        main: "本篇", sequel: "續作／篇別", spinoff: "外傳", prequel: "前傳／前作",
+        short: "短篇集", artbook: "畫集・設定集", manga_adapt: "衍生漫畫", other: "其他衍生",
+      };
+      const relOrder = ["sequel", "spinoff", "prequel", "short", "artbook", "manga_adapt", "other", "main"];
+      // 依子系列名自動預選最可能的關係類型
+      let guessRel = "spinoff";
+      if (/(?:年級篇|第.{1,2}部|新約|創約|續篇|續・|after\s*story|2nd|3rd|\bII\b|\bIII\b)/i.test(subDefault)) guessRel = "sequel";
+      else if (/(?:前傳|前作|前篇|zero|零卷|序章)/i.test(subDefault)) guessRel = "prequel";
+      else if (/(?:短篇|短編|ss集|小冊子)/i.test(subDefault)) guessRel = "short";
+      else if (/(?:畫集|画集|設定集|公式書|導讀|artbook)/i.test(subDefault)) guessRel = "artbook";
+      else if (/(?:漫畫版|漫画版|四格|4コマ|選集)/i.test(subDefault)) guessRel = "manga_adapt";
+
+      // 建立／開啟單頁拆群小彈窗（取代原本兩次 prompt）
+      let modal = document.getElementById("nb-split-group-modal");
+      if (!modal) {
+        modal = document.createElement("div");
+        modal.id = "nb-split-group-modal";
+        modal.className = "modal-backdrop";
+        modal.style.zIndex = "1100";
+        modal.innerHTML = `
+          <div class="modal-dialog" style="max-width:520px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+              <h3 style="margin:0;">🧭 拆出子系列並設定同作品群組</h3>
+              <button type="button" class="btn btn-sm" id="btn-nbsg-close">關閉</button>
+            </div>
+            <div style="font-size:0.8rem;color:var(--muted);margin-bottom:10px;">
+              確認後會<strong>立即寫入本機 SQLite 並排程同步至雲端</strong>（同時寫入 <code>AB 作品群組</code> 與 <code>_系列關係</code>，日後不再與本篇混排，且留存於「📋 紀錄 LOG → ♻️ 統一操作回滾中心」）。
+            </div>
+            <div style="display:flex;flex-direction:column;gap:9px;">
+              <label style="font-size:0.82rem;display:flex;flex-direction:column;gap:4px;">
+                <strong>1. 作品群組名稱（寫入 AB 作品群組欄，可選既有或新建）</strong>
+                <input type="text" id="nbsg-group-name" list="nbsg-existing-groups" />
+                <datalist id="nbsg-existing-groups"></datalist>
+              </label>
+              <label style="font-size:0.82rem;display:flex;flex-direction:column;gap:4px;">
+                <strong>2. 本篇主系列名稱（選填，將一併關聯為本篇）</strong>
+                <input type="text" id="nbsg-main-series" />
+              </label>
+              <label style="font-size:0.82rem;display:flex;flex-direction:column;gap:4px;">
+                <strong>3. 拆出獨立的子系列名稱（將保留原名、從步驟 2 抽離）</strong>
+                <input type="text" id="nbsg-sub-series" />
+              </label>
+              <label style="font-size:0.82rem;display:flex;flex-direction:column;gap:4px;">
+                <strong>4. 子系列關係類型（8 種標準類型・可隨時於系列關係中心修改）</strong>
+                <select id="nbsg-sub-rel"></select>
+              </label>
+            </div>
+            <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
+              <button type="button" class="btn" id="btn-nbsg-cancel">取消</button>
+              <button type="button" class="btn btn-primary" id="btn-nbsg-confirm">💾 確認拆出並立即存檔</button>
+            </div>
+          </div>
+        `;
+        document.body.appendChild(modal);
+        const closeFn = () => modal.classList.remove("open");
+        document.getElementById("btn-nbsg-close").onclick = closeFn;
+        document.getElementById("btn-nbsg-cancel").onclick = closeFn;
       }
-      members.push({ series_name: subClean, relation_type: "" });
+
+      document.getElementById("nbsg-group-name").value = master || subDefault;
+      document.getElementById("nbsg-main-series").value = (master && master !== subDefault) ? master : "";
+      document.getElementById("nbsg-sub-series").value = subDefault;
+      document.getElementById("nbsg-sub-rel").innerHTML = relOrder
+        .filter(k => relLabels[k])
+        .map(k => `<option value="${esc(k)}" ${k === guessRel ? "selected" : ""}>${esc(relLabels[k])} (${esc(k)})</option>`)
+        .join("");
+
+      // 預填既有群組名稱供下拉挑選
       try {
-        await api("/api/series/group", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ group_name: gClean, members, apply_to_books: true }),
-        });
-        // 立刻將屬於該拆出子系列的書籍從目前步驟 2 清單抽離，避免誤洗書名
-        const removed = [];
-        nbWizard.draftRows = nbWizard.draftRows.filter(r => {
-          const b = nbWizard.byUid[r.uid] || {};
-          const bSer = String(b.parsed_series || b.orig_series || "").trim();
-          const hit = (r.uid === row.uid) || (bSer && bSer === subClean);
-          if (hit) {
-            removed.push(r.uid);
-            nbWizard.selectedUids.delete(r.uid);
-          }
-          return !hit;
-        });
-        renderNbPreviewTable();
-        _nbUpdateSelBadge();
-        if (typeof window.refreshSeriesHub === "function") window.refreshSeriesHub();
-        showToast(`🧭 已將「${subClean}」（${removed.length} 本）拆出並歸入作品群組「${gClean}」，日後書名一致化不再與本篇混排！`);
-      } catch (e) {
-        showToast("拆出作品群組失敗：" + e.message, true);
-      }
+        const hubRes = await api("/api/series/hub");
+        const dl = document.getElementById("nbsg-existing-groups");
+        if (dl) {
+          dl.innerHTML = (hubRes.groups || []).map(g => `<option value="${esc(g.group_name)}"></option>`).join("");
+        }
+      } catch (_) {}
+
+      const confirmBtn = document.getElementById("btn-nbsg-confirm");
+      confirmBtn.disabled = false;
+      confirmBtn.onclick = async () => {
+        const gClean = (document.getElementById("nbsg-group-name").value || "").trim();
+        const mainClean = (document.getElementById("nbsg-main-series").value || "").trim();
+        const subClean = (document.getElementById("nbsg-sub-series").value || "").trim();
+        const subRel = (document.getElementById("nbsg-sub-rel").value || "spinoff").trim();
+        if (!gClean || !subClean) {
+          showToast("請填寫作品群組名稱與拆出子系列名稱", true);
+          return;
+        }
+        const members = [];
+        if (mainClean && mainClean !== subClean) {
+          members.push({ series_name: mainClean, relation_type: "main", sort_order: 0 });
+        }
+        members.push({ series_name: subClean, relation_type: subRel, sort_order: 1 });
+        confirmBtn.disabled = true;
+        try {
+          await api("/api/series/group", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ group_name: gClean, members, apply_to_books: true }),
+          });
+          const removed = [];
+          nbWizard.draftRows = nbWizard.draftRows.filter(r => {
+            const b = nbWizard.byUid[r.uid] || {};
+            const bSer = String(b.parsed_series || b.orig_series || "").trim();
+            const hit = (r.uid === row.uid) || (bSer && bSer === subClean);
+            if (hit) {
+              removed.push(r.uid);
+              nbWizard.selectedUids.delete(r.uid);
+            }
+            return !hit;
+          });
+          modal.classList.remove("open");
+          renderNbPreviewTable();
+          _nbUpdateSelBadge();
+          if (typeof window.refreshSeriesHub === "function") window.refreshSeriesHub();
+          const relTxt = relLabels[subRel] || subRel;
+          showToast(`🧭 已將「${subClean}」（${relTxt}・${removed.length} 本）拆出並歸入作品群組「${gClean}」！`);
+        } catch (e) {
+          showToast("拆出作品群組失敗：" + e.message, true);
+          confirmBtn.disabled = false;
+        }
+      };
+
+      modal.classList.add("open");
     };
 
     window.rebuildNbSingleRow = (i) => {
@@ -14308,17 +14565,22 @@
           } else if (r.orig_completed && !r.new_completed) {
             compBadge = ` <span class="badge badge-red">↩️ 取消完結標記</span>`;
           }
+          const newIsbnStr = String(r.new_isbn ?? r.orig_isbn ?? "").trim();
+          const origIsbnStr = String(r.orig_isbn || "").trim();
+          const isbnDiffBadge = newIsbnStr !== origIsbnStr
+            ? ` <span class="badge badge-amber">🔢 ISBN：${esc(origIsbnStr || "空")} ➜ ${esc(newIsbnStr || "清空")}</span>`
+            : "";
           const uidEsc = esc(r.uid).replace(/'/g, "\\'");
         return `
           <tr>
             <td>${_nbSheetBadgeHtml(r.sheet_type)}</td>
             <td class="wrap" style="font-size:0.82rem;color:#cbd5e1;">
               <div style="text-decoration:${r.new_title !== r.orig_title ? "line-through" : "none"};opacity:0.85;">${esc(r.orig_title)}</div>
-              <div style="font-size:0.74rem;color:var(--muted);">集數：<code>${esc(r.orig_vol || "空")}</code>｜版本：${esc(r.orig_edition || "普通版")}${r.orig_signed ? "｜原：✍️ 簽名" : ""}${r.orig_completed ? "｜原：🏁 完結" : ""}</div>
+              <div style="font-size:0.74rem;color:var(--muted);">集數：<code>${esc(r.orig_vol || "空")}</code>｜版本：${esc(r.orig_edition || "普通版")}${origIsbnStr ? `｜ISBN:${esc(origIsbnStr)}` : ""}${r.orig_signed ? "｜原：✍️ 簽名" : ""}${r.orig_completed ? "｜原：🏁 完結" : ""}</div>
             </td>
             <td style="text-align:center;color:#4ade80;font-weight:900;">➜</td>
             <td class="wrap" style="font-size:0.84rem;">
-              <div style="font-weight:800;color:#86efac;">${esc(r.new_title)}${signBadge}${compBadge}</div>
+              <div style="font-weight:800;color:#86efac;">${esc(r.new_title)}${signBadge}${compBadge}${isbnDiffBadge}</div>
               <div style="font-size:0.74rem;color:#fde68a;">集數：<code>${esc(r.new_vol || "空")}</code>${r.new_vol !== r.orig_vol ? " ✨" : ""}｜版本：${esc(r.new_edition || "普通版")}${r.new_edition !== r.orig_edition ? " ✨" : ""}</div>
             </td>
             <td style="text-align:center;">
@@ -14419,8 +14681,11 @@
         nbWizard.groupsLimit = 30;
         nbWizard.allBooks = res.all_books || [];
         nbWizard.signedCleanupBooks = res.signed_cleanup_books || [];
+        nbWizard.isbnAnomalyBooks = res.isbn_anomaly_books || [];
         const sigCntEl = document.getElementById("nb-signed-cnt");
         if (sigCntEl) sigCntEl.textContent = String(nbWizard.signedCleanupBooks.length);
+        const isbnCntEl = document.getElementById("nb-isbn-cnt");
+        if (isbnCntEl) isbnCntEl.textContent = String(nbWizard.isbnAnomalyBooks.length);
         nbWizard.byUid = {};
         nbWizard.allBooks.forEach(b => { nbWizard.byUid[b.uid] = b; });
         // 移除不存在於新清單中的 uid
@@ -14436,6 +14701,7 @@
           renderNbAutoGroups();
           if (nbWizard.subtab === "search") renderNbSearchList();
           if (nbWizard.subtab === "signed") renderNbSignedCleanupList();
+          if (nbWizard.subtab === "isbn") renderNbIsbnAnomalyList();
         }
       } catch (e) {
         document.getElementById("nb-groups-box").innerHTML = `<div style="color:#fca5a5;">掃描失敗：${esc(e.message)}</div>`;
@@ -14513,6 +14779,7 @@
               new_title: r.new_title,
               new_volume_label: r.new_vol,
               new_edition: r.new_edition,
+              new_isbn: String(r.new_isbn ?? r.orig_isbn ?? "").trim(),
               new_series: masterSeriesVal,
               signed_book: r.new_signed ? "是" : "",
               completed_book: r.new_completed ? "是" : "",
@@ -14681,6 +14948,12 @@
     };
 
     window.openUndoHistoryModal = async () => {
+      // v5.1.12：統一收斂至「📋 紀錄 LOG → ♻️ 統一操作回滾中心」，單一入口管理本機 100 筆＋雲端回滾庫
+      document.getElementById("normalize-books-modal")?.classList.remove("open");
+      if (typeof window.openLogsRollbackCenter === "function") {
+        window.openLogsRollbackCenter("");
+        return;
+      }
       const modal = document.getElementById("undo-history-modal");
       const box = document.getElementById("undo-history-list");
       document.getElementById("undo-tab-local")?.classList.add("active");
@@ -18418,10 +18691,10 @@
 
     // bookshelf tab rendering is handled cleanly by the unified .tab-btn switcher above
   </script>
-  <script src="/static/js/logs_center.js?v=5.0.2"></script>
+  <script src="/static/js/logs_center.js?v=5.1.12"></script>
   <script src="/static/js/sync_panel.js?v=5.0.2"></script>
-  <script src="/static/js/series_hub.js?v=5.1.11"></script>
-  <script src="/static/js/collection_hub.js?v=5.1.11"></script>
-  <script src="/static/js/v510_ux_studio.js?v=5.1.11"></script>
+  <script src="/static/js/series_hub.js?v=5.1.12"></script>
+  <script src="/static/js/collection_hub.js?v=5.1.12"></script>
+  <script src="/static/js/v510_ux_studio.js?v=5.1.12"></script>
 </body>
 </html>

@@ -180,8 +180,8 @@ def test_guard_heavy_write_actions_and_gas_single_sheet_protection():
 
 
 def test_guard_all_component_versions_aligned():
-    assert app_mod.APP_VERSION == "5.1.11"
-    assert app_mod.REQUIRED_GAS_VERSION == "5.0.14"
+    assert app_mod.APP_VERSION == "5.1.12"
+    assert app_mod.REQUIRED_GAS_VERSION == "5.0.15"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     assert f"v{app_mod.APP_VERSION}" in html
@@ -1212,6 +1212,52 @@ def test_guard_browser_extension_v507_unified_popup_and_concise_buttons():
     assert "setupMobileAutoLoad(" in m_col
     for banned in ("arr.slice(0, 100)", "filteredC.slice(0, 120)", "sigs.slice(0, 100)"):
         assert banned not in m_col, f"mobile_src/views/collection.js 仍殘留硬上限 {banned}！"
+
+
+def test_guard_v5112_unified_rollback_isbn_creator_cards_and_storage():
+    """
+    v5.1.12 / GAS v5.0.15 全面收斂守門：
+    1. 統一儲存路徑（data/backups/{db,sheets}、data/cache/scrapers、data/media/creators）與 media_vault 4 分區；
+    2. 統一回滾核心 RollbackManager（SQLite undo_snapshots）＋ routes/rollback.py 納入 _SHEET_MUTATING_PATHS；
+    3. 統一 12 大創作者平台註冊表＋3 款贊助徽章風格透過 /api/rules/manifest 單一真相源匯出；
+    4. ISBN 誤植分流與精靈防誤擊（底部弱化按鈕＋8 秒反悔條＋單頁拆群彈窗）＋ 系列中心行內群組編修；
+    5. 手機端 GAS v5.0.15 同步 14 欄 PERSONS_HEADERS 與海報圖卡／最愛分群／多平台贊助。
+    """
+    from core.media_vault import VALID_ZONES
+    from core.rules import RuleEngine
+
+    assert "creators" in VALID_ZONES
+    manifest = RuleEngine.export_manifest({})
+    plats = manifest["creators"]["platforms"]
+    plat_keys = {p["key"] for p in plats}
+    for req_p in ("pixiv", "x", "fanbox", "patreon", "fantia", "fanza", "dlsite", "booth", "skeb", "discord", "youtube", "site"):
+        assert req_p in plat_keys, f"rules_manifest 缺少標準創作者平台：{req_p}"
+    assert manifest["creators"]["default_sponsor_badge_style"] == "royal"
+
+    app_src = (ROOT / "app.py").read_text(encoding="utf-8")
+    assert '"/api/rollback/restore"' in app_src
+    assert 'get_backups_dir("sheets")' in app_src
+    assert "data\" / \"sheet_backups" not in app_src, "app.py 不可再寫入舊散落路徑 data/sheet_backups！"
+
+    html_src = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    for tok in ("nb-subtab-isbn", "nb-ignore-undo-bar", "nb-btn-ignore-muted", "nb-split-group-modal", "lookupNbRowIsbn", "openLogsRollbackCenter"):
+        assert tok in html_src, f"web/index.html 缺少 v5.1.12 必備元件：{tok}"
+
+    logs_js = (ROOT / "web" / "js" / "logs_center.js").read_text(encoding="utf-8")
+    assert "/api/rollback/list" in logs_js and "/api/rollback/restore" in logs_js
+
+    sh_js = (ROOT / "web" / "js" / "series_hub.js").read_text(encoding="utf-8")
+    assert "replace_members: true" in sh_js and "data-edit-gid" in sh_js
+
+    col_js = (ROOT / "web" / "js" / "collection_hub.js").read_text(encoding="utf-8")
+    for tok in ("btc-poster-card", "btc-sup-royal", "/api/persons/sponsor_badge_style", "/api/persons/sync_favorites_vip", "event.stopPropagation()"):
+        assert tok in col_js, f"collection_hub.js 缺少海報圖卡／贊助徽章標記：{tok}"
+
+    gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
+    for tok in ('"is_favorite"', '"favorite_group"', '"is_supporting"', '"support_platforms_json"', '"avatar_media"', '"banner_media"'):
+        assert tok in gas_src, f"gas/Code.gs PERSONS_HEADERS 缺少擴充欄位：{tok}"
+    m_col = (ROOT / "mobile_src" / "views" / "collection.js").read_text(encoding="utf-8")
+    assert "mposter" in m_col and "msup-pill" in m_col and "mplat-pill" in m_col
 
 
 

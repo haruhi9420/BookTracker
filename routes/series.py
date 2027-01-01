@@ -391,27 +391,25 @@ def api_series_merge_dual():
         merged_from_record_id=absorb_rid,
     )
 
-    # 3. 寫入可逆還原快照（undo_snapshots）
+    # 3. 寫入統一可逆還原快照（RollbackManager -> undo_snapshots）
+    undo_id = ""
     undo_entry = {
-        "id": f"undo_dual_{uuid.uuid4().hex[:8]}",
-        "op_type": "merge_dual",
-        "label": f"🔗 雙版本合併：{k_before.get('書名', '')}",
-        "summary": f"合併 {a_before.get('書店來源') or a_before.get('載體類型')} 至 {k_before.get('書名', '')}（實體+電子）",
-        "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "keep_sheet_type": k_stype,
         "keep_before": k_before,
         "absorb_sheet_type": a_stype,
         "absorb_before": a_before,
+        "count": 2,
     }
     try:
-        from core.db.repositories.sync_queue_repo import SyncQueueRepository
-        SyncQueueRepository().save_undo_snapshot(
-            undo_entry["id"],
-            "merge_dual",
-            undo_entry["label"],
-            undo_entry["summary"],
-            undo_entry,
+        from core.rollback_manager import get_rollback_manager
+        undo_rec = get_rollback_manager().record(
+            op_type="merge_dual",
+            module="BOOKS",
+            label=f"🔗 雙版本合併：{k_before.get('書名', '')}",
+            summary=f"合併 {a_before.get('書店來源') or a_before.get('載體類型')} 至 {k_before.get('書名', '')}（實體+電子）",
+            payload=undo_entry,
         )
+        undo_id = str(undo_rec.get("id") or "")
     except Exception:
         pass
 
@@ -459,7 +457,7 @@ def api_series_merge_dual():
         "merged_book": k_row,
         "kept_links": kept_links,
         "tombstone_links": tomb_links,
-        "undo_id": undo_entry["id"],
+        "undo_id": undo_id,
     })
 
 
@@ -495,22 +493,30 @@ def _apply_work_group_to_books(
 
 @bp.route("/api/series/group", methods=["POST"])
 def api_series_upsert_group():
-    """建立或更新作品群組（Franchise），綁定多組本篇／外傳系列並同步寫入 AB 作品群組欄。"""
+    """建立或編修作品群組（Franchise），支援 group_id 原地更名與 replace_members 精準增刪成員並留存回滾點。"""
     data = request.get_json(silent=True) or {}
     group_name = str(data.get("group_name") or "").strip()
     if not group_name:
         return jsonify({"ok": False, "error": "作品群組名稱不可為空"}), 400
     note = str(data.get("note") or "").strip()
+    req_gid = str(data.get("group_id") or "").strip()
+    replace_members = bool(data.get("replace_members"))
     members_in = data.get("members") or []
     if not isinstance(members_in, list):
         return jsonify({"ok": False, "error": "members 必須為陣列"}), 400
 
     ser_repo = SeriesRepository()
-    grp = ser_repo.upsert_group(group_name, note=note)
+    prev_group = ser_repo.get_group_with_members(req_gid) if req_gid else None
+    if prev_group is None:
+        for ex_g in ser_repo.list_groups_with_members():
+            if str(ex_g.get("group_key") or "").lower() == group_name.lower():
+                prev_group = ex_g
+                break
+
+    grp = ser_repo.upsert_group(group_name, note=note, group_id=req_gid)
     gid = grp["group_id"]
 
-    saved_members: List[Dict[str, Any]] = []
-    member_names: List[str] = []
+    parsed_members: List[Dict[str, Any]] = []
     for idx, m in enumerate(members_in):
         if isinstance(m, str):
             sname = m.strip()
@@ -524,20 +530,57 @@ def api_series_upsert_group():
             continue
         if not sname:
             continue
-        saved_members.append(ser_repo.set_series_relation(sname, group_id=gid, relation_type=rel, sort_order=order))
-        member_names.append(sname)
+        parsed_members.append({"series_name": sname, "relation_type": rel, "sort_order": order})
+
+    removed_series: List[str] = []
+    if replace_members:
+        rep = ser_repo.replace_group_members(gid, parsed_members)
+        saved_members = rep["saved"]
+        removed_series = rep["removed_series"]
+    else:
+        saved_members = []
+        for pm in parsed_members:
+            saved_members.append(
+                ser_repo.set_series_relation(
+                    pm["series_name"],
+                    group_id=gid,
+                    relation_type=pm["relation_type"],
+                    sort_order=pm["sort_order"],
+                )
+            )
+    member_names = [m["series_name"] for m in saved_members]
 
     updated_books = 0
     st = _storage()
-    if st is not None and member_names:
+    if st is not None and (member_names or removed_series):
         state = st.get_kv("sheet_state") or {}
-        ops = _apply_work_group_to_books(state, member_names, group_name)
+        ops: List[Dict[str, Any]] = []
+        if member_names:
+            ops.extend(_apply_work_group_to_books(state, member_names, group_name))
+        if removed_series:
+            ops.extend(_apply_work_group_to_books(state, removed_series, ""))
         if ops:
             _save_sheet_state(state)
             updated_books = len(ops)
             _enqueue_cloud_ops(ops)
 
     _enqueue_hidden_table("series_relations", reason="group_save")
+    try:
+        from core.rollback_manager import get_rollback_manager
+        get_rollback_manager().record(
+            op_type="series_group_save",
+            module="SERIES",
+            label=f"🧭 {'編修' if prev_group else '建立'}作品群組：{group_name}",
+            summary=f"成員 {len(saved_members)} 個系列" + (f"・移出 {len(removed_series)} 個" if removed_series else ""),
+            payload={
+                "group_id": gid,
+                "prev_group": prev_group,
+                "created_members": member_names,
+                "count": len(saved_members) + len(removed_series),
+            },
+        )
+    except Exception:
+        pass
     _logger().success(
         "SERIES",
         "series.group.save",
@@ -546,14 +589,16 @@ def api_series_upsert_group():
     return jsonify({
         "ok": True,
         "group": {**grp, "members": saved_members},
+        "removed_series": removed_series,
         "updated_books": updated_books,
     })
 
 
 @bp.route("/api/series/group/<group_id>", methods=["DELETE"])
 def api_series_delete_group(group_id: str):
-    """解散作品群組（保留所有書籍不動，僅清空 AB 作品群組標記）。"""
+    """解散作品群組（保留所有書籍不動，僅清空 AB 作品群組標記，並留存統一回滾點）。"""
     ser_repo = SeriesRepository()
+    prev_group = ser_repo.get_group_with_members(group_id)
     res = ser_repo.delete_group(group_id)
     if not res.get("deleted"):
         return jsonify({"ok": False, "error": f"找不到作品群組：{group_id}"}), 404
@@ -570,6 +615,17 @@ def api_series_delete_group(group_id: str):
             _enqueue_cloud_ops(ops)
 
     _enqueue_hidden_table("series_relations", reason="group_delete")
+    try:
+        from core.rollback_manager import get_rollback_manager
+        get_rollback_manager().record(
+            op_type="series_group_delete",
+            module="SERIES",
+            label=f"🗑️ 解散作品群組：{res.get('group_name')}",
+            summary=f"解除 {len(released)} 個系列關聯（可一鍵還原整組與 AB 作品群組）",
+            payload={"group_id": group_id, "prev_group": prev_group, "count": len(released) or 1},
+        )
+    except Exception:
+        pass
     _logger().info(
         "SERIES",
         "series.group.delete",
@@ -647,6 +703,17 @@ def api_series_decide():
         _enqueue_hidden_table("decisions", reason=dtype)
         if dtype == "series_franchise":
             _enqueue_hidden_table("series_relations", reason=dtype)
+        try:
+            from core.rollback_manager import get_rollback_manager
+            get_rollback_manager().record(
+                op_type="series_decision",
+                module="SERIES",
+                label=f"🧭 系列決策（{'設為同群組' if dtype == 'series_franchise' else '標記不同系列'}）：{sa} ↔ {sb}",
+                summary=f"decision_key={dkey}",
+                payload={"decision_key": dkey, "decision_type": dtype, "pair": [sa, sb], "count": 1},
+            )
+        except Exception:
+            pass
         _logger().success("SERIES", f"series.decide.{dtype}", f"已記錄系列決策（{dtype}）：{sa} ↔ {sb}")
         return jsonify({"ok": True, "decision_key": dkey, "decision_type": dtype, **extra})
 

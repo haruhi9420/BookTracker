@@ -15,7 +15,7 @@ from typing import Any, Dict, List
 
 from flask import Blueprint, current_app, jsonify, request
 
-from core.config import load_config
+from core.config import load_config, save_config
 from core.cover_vault import build_local_cover_index, get_local_cover_url_from_index
 from core.db.repositories.collection_repo import (
     BUILTIN_ITEM_TYPES,
@@ -25,10 +25,11 @@ from core.db.repositories.collection_repo import (
     extract_clean_creator_names,
     normalize_person_key,
 )
-from core.db.repositories.sync_queue_repo import UndoSnapshotsRepository
 from core.logger import get_action_logger
-from core.media_vault import move_media_between_privacy_zones
+from core.media_vault import move_media_between_privacy_zones, save_media_image
 from core.normalizer import normalize_isbn
+from core.rollback_manager import get_rollback_manager
+from core.rules.creators import DEFAULT_SPONSOR_BADGE_STYLE, SPONSOR_BADGE_STYLES
 
 bp = Blueprint("bt_collection", __name__)
 
@@ -195,18 +196,144 @@ def api_list_persons():
     sigs = repo.list_signatures(public_only=pub_mode)
     st = _storage()
     state = (st.get_kv("sheet_state") if st else None) or {}
-    circles = list((load_config() or {}).get("doujin_circles") or [])
-    repo.attach_work_counts_to_persons(persons, state, circles, sigs)
+    cfg = load_config() or {}
+    circles = list(cfg.get("doujin_circles") or [])
+    repo.attach_work_counts_to_persons(persons, state, circles, sigs, public_mode=pub_mode)
     ignored = repo.list_ignored_persons()
+    fav_groups = repo.list_favorite_groups()
+    ui_prefs = cfg.get("ui_prefs") if isinstance(cfg.get("ui_prefs"), dict) else {}
+    sup_style = str(ui_prefs.get("sponsor_badge_style") or DEFAULT_SPONSOR_BADGE_STYLE).strip().lower()
+    valid_styles = {s["key"] for s in SPONSOR_BADGE_STYLES}
+    if sup_style not in valid_styles:
+        sup_style = DEFAULT_SPONSOR_BADGE_STYLE
 
     return jsonify({
         "ok": True,
         "persons": persons,
         "count": len(persons),
         "ignored_count": len(ignored),
+        "favorite_groups": fav_groups,
+        "sponsor_badge_style": sup_style,
         "builtin_roles": list(BUILTIN_PERSON_ROLES),
         "public_mode": pub_mode,
     })
+
+
+@bp.route("/api/persons/<person_id>/flags", methods=["POST"])
+def api_set_person_flags(person_id: str):
+    """快速切換創作人之「❤️ 我的最愛／分群」與「✦ 贊助中／多平台」標記。"""
+    data = request.get_json(silent=True) or {}
+    repo = CollectionRepository()
+    updated = repo.set_person_flags(
+        person_id,
+        is_favorite=data.get("is_favorite") if "is_favorite" in data else None,
+        favorite_group=data.get("favorite_group") if "favorite_group" in data else None,
+        is_supporting=data.get("is_supporting") if "is_supporting" in data else None,
+        support_platforms=data.get("support_platforms") if "support_platforms" in data else None,
+    )
+    if not updated:
+        return jsonify({"ok": False, "error": f"找不到創作人：{person_id}"}), 404
+    _logger().info(
+        "COLLECTION",
+        "collection.person.flags",
+        f"已更新創作人標記：{updated['display_name']}（最愛={updated['is_favorite']}、贊助中={updated['is_supporting']}）",
+    )
+    _schedule_cloud_sync("person_flags")
+    return jsonify({"ok": True, "person": updated, "favorite_groups": repo.list_favorite_groups()})
+
+
+@bp.route("/api/persons/<person_id>/media", methods=["POST"])
+def api_upload_person_media(person_id: str):
+    """上傳創作人專屬頭像（avatar）或背景橫幅（banner）至統一素材庫 data/media/creators/。"""
+    repo = CollectionRepository()
+    person = repo.get_person(person_id)
+    if not person:
+        return jsonify({"ok": False, "error": f"找不到創作人：{person_id}"}), 404
+    slot = str(request.form.get("slot") or "avatar").strip().lower()
+    if slot not in ("avatar", "banner"):
+        return jsonify({"ok": False, "error": "slot 僅支援 avatar 或 banner"}), 400
+    f = request.files.get("file")
+    if not f:
+        return jsonify({"ok": False, "error": "缺少上傳圖片 file"}), 400
+    raw = f.read()
+    if not raw or len(raw) > 20 * 1024 * 1024:
+        return jsonify({"ok": False, "error": "圖片檔案為空或超過 20 MB 上限"}), 400
+    try:
+        max_w = 512 if slot == "avatar" else 1280
+        pref = f"{person_id}_{slot}_{uuid.uuid4().hex[:6]}"
+        saved_m = save_media_image("creators", raw, preferred_key=pref, max_width=max_w)
+        field = "avatar_media" if slot == "avatar" else "banner_media"
+        upd = dict(person)
+        upd[field] = saved_m["media_key"]
+        saved_p = repo.upsert_person(upd)
+        _logger().success("COLLECTION", "collection.person.media", f"已上傳創作人{slot}圖：{person['display_name']}（{saved_m['media_key']}）")
+        _schedule_cloud_sync("person_media")
+        return jsonify({"ok": True, "media_key": saved_m["media_key"], "url": saved_m["url"], "person": saved_p})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+
+@bp.route("/api/persons/sync_favorites_vip", methods=["POST"])
+def api_sync_favorites_to_vip():
+    """一鍵將「❤️ 我的最愛」創作者同步加入每日新書 VIP 特別關注名單（不覆蓋既有 VIP，自動備份雲端設定）。"""
+    repo = CollectionRepository()
+    favs = [p for p in repo.list_persons() if p.get("is_favorite")]
+    cfg = load_config() or {}
+    vip = dict(cfg.get("vip_watch") or {})
+    cur_authors = list(vip.get("authors") or [])
+    cur_ills = list(vip.get("illustrators") or [])
+    seen_a = {str(x).strip().lower() for x in cur_authors if str(x).strip()}
+    seen_i = {str(x).strip().lower() for x in cur_ills if str(x).strip()}
+    added_a = 0
+    added_i = 0
+    for p in favs:
+        nm = str(p.get("display_name") or "").strip()
+        if not nm:
+            continue
+        nk = nm.lower()
+        roles = set(p.get("roles") or [])
+        if "繪師" in roles or "插畫家" in roles:
+            if nk not in seen_i:
+                cur_ills.append(nm)
+                seen_i.add(nk)
+                added_i += 1
+        if nk not in seen_a:
+            cur_authors.append(nm)
+            seen_a.add(nk)
+            added_a += 1
+    vip["authors"] = cur_authors
+    vip["illustrators"] = cur_ills
+    save_config({"vip_watch": vip})
+    se = _ctx().get("sync_engine")
+    if se is not None:
+        se.enqueue_settings_backup(reason="sync_favorites_vip", delay_sec=4.0)
+    _logger().success(
+        "COLLECTION",
+        "collection.person.sync_vip",
+        f"已將 {len(favs)} 位最愛創作者同步至每日新書 VIP 關注（新增作者 +{added_a}、繪師 +{added_i}）",
+    )
+    return jsonify({
+        "ok": True,
+        "favorite_count": len(favs),
+        "added_authors": added_a,
+        "added_illustrators": added_i,
+    })
+
+
+@bp.route("/api/persons/sponsor_badge_style", methods=["POST"])
+def api_set_sponsor_badge_style():
+    """切換並同步「贊助中」徽章風格（royal 冰藍星鑽／violet 皇冠紫粉／emerald 翠綠徽盾），同步至雲端設定供手機端跟隨。"""
+    data = request.get_json(silent=True) or {}
+    style = str(data.get("style") or DEFAULT_SPONSOR_BADGE_STYLE).strip().lower()
+    valid = {s["key"] for s in SPONSOR_BADGE_STYLES}
+    if style not in valid:
+        return jsonify({"ok": False, "error": f"不支援的贊助徽章風格：{style}"}), 400
+    save_config({"ui_prefs": {"sponsor_badge_style": style}})
+    se = _ctx().get("sync_engine")
+    if se is not None:
+        se.enqueue_settings_backup(reason="sponsor_badge_style", delay_sec=4.0)
+    _logger().info("COLLECTION", "collection.sponsor_badge.style", f"已切換贊助中徽章風格為：{style}")
+    return jsonify({"ok": True, "sponsor_badge_style": style})
 
 
 @bp.route("/api/persons", methods=["POST"])
@@ -516,14 +643,15 @@ def api_delete_signature(signature_id: str):
     deleted = repo.delete_signature(signature_id)
     if not deleted:
         return jsonify({"ok": False, "error": f"找不到簽名收藏：{signature_id}"}), 404
-    # 留存本機可逆還原快照（undo_snapshots）
+    # 留存統一本機可逆還原快照（RollbackManager -> undo_snapshots）
     undo_id = f"undo_sig_{uuid.uuid4().hex[:8]}"
-    UndoSnapshotsRepository().push(
+    get_rollback_manager().record(
         undo_id=undo_id,
         op_type="signature",
+        module="COLLECTION",
         label=f"✍️ 刪除簽名收藏：{deleted.get('item_title', '')}",
         summary=f"visibility={deleted.get('visibility')}",
-        payload={"signature": deleted, "deleted_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")},
+        payload={"signature": deleted, "deleted_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "count": 1},
     )
     _logger().info("COLLECTION", "collection.signature.delete", f"已刪除簽名收藏：{deleted.get('item_title', '')}")
     _schedule_cloud_sync("signature_delete")
@@ -580,6 +708,12 @@ def _person_to_sheet_row(p: Dict[str, Any]) -> Dict[str, Any]:
         "affiliation": str(p.get("affiliation") or ""),
         "links_json": json.dumps(p.get("links") or {}, ensure_ascii=False),
         "note": str(p.get("note") or ""),
+        "is_favorite": 1 if p.get("is_favorite") else 0,
+        "favorite_group": str(p.get("favorite_group") or ""),
+        "is_supporting": 1 if p.get("is_supporting") else 0,
+        "support_platforms_json": json.dumps(p.get("support_platforms") or [], ensure_ascii=False),
+        "avatar_media": str(p.get("avatar_media") or ""),
+        "banner_media": str(p.get("banner_media") or ""),
         "updated_at": str(p.get("updated_at") or ""),
     }
 
@@ -606,6 +740,8 @@ _REASON_TO_COLLECTION_TABLES = {
     "person_ext_id": ("person_external_ids",),
     "person_ext_id_delete": ("person_external_ids",),
     "person_save": ("persons", "person_external_ids"),
+    "person_flags": ("persons",),
+    "person_media": ("persons",),
     "person_delete": ("persons", "person_external_ids"),
     "person_delete_ignore": ("persons", "person_external_ids", "decisions"),
     "person_ignore": ("decisions",),

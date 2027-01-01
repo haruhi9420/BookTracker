@@ -259,10 +259,12 @@ def test_affix_commit_strip_auto_locks_signed_and_preserves_undo(tmp_path, monke
     assert by_id["rec_aff_1"]["完結"] == "是"
     assert by_id["rec_aff_2"]["簽名書"] == ""
 
-    # 還原快照必須含 signed_book 與 completed_book 原值
-    snaps = storage.get_kv("sheet_undo_history") or []
-    assert snaps
-    rev_map = {u["record_id"]: u["updates"] for u in snaps[0]["revert_updates"]}
+    # 還原快照必須含 signed_book 與 completed_book 原值（v5.1.12 統一收斂於 SQLite undo_snapshots）
+    from core.rollback_manager import get_rollback_manager
+    entries = get_rollback_manager().list_entries()
+    assert entries
+    full_snap = get_rollback_manager().get_entry(entries[0]["id"])
+    rev_map = {u["record_id"]: u["updates"] for u in full_snap["payload"]["revert_updates"]}
     assert rev_map["rec_aff_1"]["signed_book"] == ""
     assert rev_map["rec_aff_1"]["completed_book"] == ""
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from typing import Optional
 
 
 def get_app_root() -> Path:
@@ -29,9 +30,36 @@ def get_scrapers_dir() -> Path:
 
 
 def get_data_dir() -> Path:
+    """唯一使用者個人資料總根目錄（data/，發布與乾淨分享包一刀切排除）。"""
     d = get_app_root() / "data"
     d.mkdir(parents=True, exist_ok=True)
     return d
+
+
+def get_backups_dir(category: str = "", data_dir: Optional[Path] = None) -> Path:
+    """
+    統一備份收容目錄（v5.1.12 規範）：
+    - data/backups/db/      : SQLite Schema 升級前自動備份 .bak
+    - data/backups/sheets/  : 全表重寫前本機 JSON 快照
+    - data/backups/config/  : 舊版設定歸檔
+    """
+    base = (Path(data_dir) if data_dir is not None else get_data_dir()) / "backups"
+    cat = str(category or "").strip().lower()
+    target = (base / cat) if cat else base
+    target.mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def get_cache_dir(category: str = "", data_dir: Optional[Path] = None) -> Path:
+    """
+    統一暫存快取收容目錄（v5.1.12 規範，可隨時安全清除重抓）：
+    - data/cache/scrapers/  : 書店詳情與封面解析暫存檔
+    """
+    base = (Path(data_dir) if data_dir is not None else get_data_dir()) / "cache"
+    cat = str(category or "").strip().lower()
+    target = (base / cat) if cat else base
+    target.mkdir(parents=True, exist_ok=True)
+    return target
 
 
 def get_logs_dir() -> Path:

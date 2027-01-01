@@ -9,7 +9,7 @@ from typing import Optional, Set
 
 from core.db.connection import backup_db_file, db_transaction, get_db_path
 
-CURRENT_SCHEMA_VERSION = 3
+CURRENT_SCHEMA_VERSION = 4
 
 _MIGRATED_PATHS: Set[str] = set()
 _MIGRATION_LOCK = threading.Lock()
@@ -225,8 +225,14 @@ def get_schema_version(db_path: Optional[str] = None) -> int:
         return int(row["v"] or 0) if row else 0
 
 
+def _ensure_column(conn, table: str, column: str, col_ddl: str) -> None:
+    cols = {str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    if column not in cols:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_ddl}")
+
+
 def ensure_db_migrated(db_path: Optional[str] = None, force: bool = False) -> int:
-    """確保資料庫已升級至 CURRENT_SCHEMA_VERSION；升級前自動備份舊資料庫檔案。"""
+    """確保資料庫已升級至 CURRENT_SCHEMA_VERSION；升級前自動備份舊資料庫檔案至 data/backups/db/。"""
     resolved = str(get_db_path(db_path).resolve())
     with _MIGRATION_LOCK:
         if not force and resolved in _MIGRATED_PATHS and Path(resolved).exists():
@@ -261,6 +267,27 @@ def ensure_db_migrated(db_path: Optional[str] = None, force: bool = False) -> in
                     conn.execute(
                         "INSERT OR REPLACE INTO schema_migrations (version, name, applied_at, backup_path) VALUES (?, ?, ?, ?)",
                         (3, "v510_retire_series_aliases", now, bak_path),
+                    )
+                if cur_ver < 4:
+                    # v5.1.12：創作者海報圖卡（最愛＋分群＋獨立多平台贊助中＋頭像／橫幅）與統一回滾中心擴欄
+                    _ensure_column(conn, "persons", "is_favorite", "INTEGER NOT NULL DEFAULT 0")
+                    _ensure_column(conn, "persons", "favorite_group", "TEXT DEFAULT ''")
+                    _ensure_column(conn, "persons", "is_supporting", "INTEGER NOT NULL DEFAULT 0")
+                    _ensure_column(conn, "persons", "support_platforms_json", "TEXT NOT NULL DEFAULT '[]'")
+                    _ensure_column(conn, "persons", "avatar_media", "TEXT DEFAULT ''")
+                    _ensure_column(conn, "persons", "banner_media", "TEXT DEFAULT ''")
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_persons_fav ON persons(is_favorite)")
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_persons_sup ON persons(is_supporting)")
+
+                    _ensure_column(conn, "undo_snapshots", "module", "TEXT NOT NULL DEFAULT 'BOOKS'")
+                    _ensure_column(conn, "undo_snapshots", "trace_id", "TEXT DEFAULT ''")
+                    _ensure_column(conn, "undo_snapshots", "restored", "INTEGER NOT NULL DEFAULT 0")
+                    _ensure_column(conn, "undo_snapshots", "restored_at", "TEXT DEFAULT ''")
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_undo_module ON undo_snapshots(module, created_at)")
+
+                    conn.execute(
+                        "INSERT OR REPLACE INTO schema_migrations (version, name, applied_at, backup_path) VALUES (?, ?, ?, ?)",
+                        (4, "v5112_creator_cards_and_unified_rollback", now, bak_path),
                     )
         _MIGRATED_PATHS.add(resolved)
         return CURRENT_SCHEMA_VERSION

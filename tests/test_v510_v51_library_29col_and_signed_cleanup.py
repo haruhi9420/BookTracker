@@ -120,8 +120,8 @@ def test_v510_29col_reading_note_half_star_and_auto_finished_date(tmp_path, monk
     assert row["閱讀心得"] == "世界觀鋪陳極佳，結局留白令人回味。"
     assert "[完讀:" in row["備註"] and "初版書腰" in row["備註"]
 
-    # 還原快照應記錄原 reading_note、rating 與 note
-    hist = storage.get_kv("sheet_undo_history") or []
+    # 還原快照應記錄原 reading_note、rating 與 note（v5.1.12 統一存於 SQLite undo_snapshots）
+    hist = client.get("/api/sheet/undo_history").get_json()["history"]
     assert hist
     undo_id = hist[0]["id"]
     resp_u = client.post("/api/sheet/undo_restore", json={"id": undo_id, "local_first": True})

@@ -1,30 +1,49 @@
 /**
- * BookTracker 🧭 系列關係中心 & 資料健康檢查（web/js/series_hub.js，Stage 1 v4.15.0）
+ * BookTracker 🧭 系列關係中心 & 資料健康檢查（web/js/series_hub.js，v5.1.12）
  * 掛載於「追蹤系列」分頁（#tab-tracked），提供：
  *  1. 🔗 實體＋BOOK☆WALKER 雙版本一鍵合併（升級為 實體+電子 ＋ 寫入永久防重墓碑）
- *  2. 🧭 作品群組（AB 作品群組 ＋ 外傳類型，不干擾本篇斷集警報）
- *  3. 🧩 疑似同名系列與決策紀錄（合併／設為同作品群組／標記不同系列／撤銷決策）
+ *  2. 🧭 作品群組（AB 作品群組 ＋ 8 種標準關係類型直接吃 /api/rules/manifest ＋ 行內編修／改類型／增刪成員）
+ *  3. 🧩 疑似同名系列與決策紀錄（設為同作品群組／統一書名／標記不同系列／撤銷決策）
  *  4. 🩺 資料健康檢查（健康分數、重複載體、缺系統ID、未歸群組外傳與 config.legacy.json 安全清理）
  */
 (function () {
   if (window.__btSeriesHubInit) return;
   window.__btSeriesHubInit = true;
 
-  const REL_LABELS = {
+  const DEFAULT_REL_LABELS = {
     main: "本篇",
+    sequel: "續作／篇別",
     spinoff: "外傳",
-    prequel: "前傳",
+    prequel: "前傳／前作",
     short: "短篇集",
     artbook: "畫集・設定集",
     manga_adapt: "衍生漫畫",
     other: "其他衍生",
   };
 
+  function _getRelLabels() {
+    const m = window.__btRulesManifest && window.__btRulesManifest.series && window.__btRulesManifest.series.relation_type_labels;
+    return (m && typeof m === "object" && Object.keys(m).length) ? m : DEFAULT_REL_LABELS;
+  }
+
+  function _relOptionsHtml(selected, { includeMain = true } = {}) {
+    const labels = _getRelLabels();
+    const order = ["main", "sequel", "spinoff", "prequel", "short", "artbook", "manga_adapt", "other"];
+    const keys = order.filter((k) => labels[k] && (includeMain || k !== "main"));
+    Object.keys(labels).forEach((k) => {
+      if (!keys.includes(k) && (includeMain || k !== "main")) keys.push(k);
+    });
+    return keys.map((k) =>
+      `<option value="${_esc(k)}" ${k === selected ? "selected" : ""}>${_esc(labels[k])} (${_esc(k)})</option>`
+    ).join("");
+  }
+
   let _activeSubTab = "dual";
   let _lastHubData = null;
   let _lastHealthData = null;
   let _similarLimit = 30;
   let _decisionsLimit = 20;
+  let _editingGroupId = "";
 
   function _captureShAnchor(rowKey) {
     return typeof window.captureScrollAnchor === "function"
@@ -190,22 +209,17 @@
     const hub = _lastHubData || {};
     const groups = hub.groups || [];
     const allSeries = hub.all_series || [];
+    const labels = _getRelLabels();
     const datalistOpts = allSeries.map((s) => `<option value="${_esc(s.series_name)}"></option>`).join("");
 
     const formHtml = `
       <div style="padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--panel-2);margin-bottom:12px;">
-        <div style="font-weight:700;margin-bottom:8px;">➕ 建立／更新作品群組（保留各自書名，透過 AB 作品群組串聯本篇與外傳）</div>
+        <div style="font-weight:700;margin-bottom:8px;">➕ 建立／新增作品群組（保留各自書名，透過 AB 作品群組串聯本篇與續作／外傳）</div>
         <div class="toolbar" style="flex-wrap:wrap;gap:8px;margin-bottom:6px;">
           <input type="text" id="sh-grp-name" placeholder="作品群組名稱（例：星光物語系列）" style="min-width:200px;" />
           <input type="text" id="sh-grp-main" list="sh-series-datalist" placeholder="本篇系列名" style="min-width:190px;" />
-          <input type="text" id="sh-grp-sub" list="sh-series-datalist" placeholder="外傳／短篇集／畫集系列名（可填多個，用逗號分隔）" style="min-width:260px;flex:1;" />
-          <select id="sh-grp-sub-rel">
-            <option value="spinoff">外傳 (spinoff)</option>
-            <option value="short">短篇集 (short)</option>
-            <option value="prequel">前傳 (prequel)</option>
-            <option value="artbook">畫集・設定集 (artbook)</option>
-            <option value="manga_adapt">衍生漫畫 (manga_adapt)</option>
-          </select>
+          <input type="text" id="sh-grp-sub" list="sh-series-datalist" placeholder="續作／外傳／短篇集／畫集系列名（可填多個，用逗號分隔）" style="min-width:250px;flex:1;" />
+          <select id="sh-grp-sub-rel">${_relOptionsHtml("spinoff", { includeMain: false })}</select>
           <button type="button" id="btn-sh-save-group" class="btn btn-sm btn-primary">💾 建立／儲存群組</button>
         </div>
         <datalist id="sh-series-datalist">${datalistOpts}</datalist>
@@ -213,18 +227,58 @@
     `;
 
     const listHtml = !groups.length
-      ? `<div style="padding:16px;text-align:center;color:var(--muted);border:1px dashed var(--border);border-radius:10px;">尚未建立任何作品群組（外傳系列編入群組後，將自動排除本篇斷集誤報）。</div>`
+      ? `<div style="padding:16px;text-align:center;color:var(--muted);border:1px dashed var(--border);border-radius:10px;">尚未建立任何作品群組（外傳／續作系列編入群組後，將自動排除本篇斷集誤報且不再與本篇混排一致化）。</div>`
       : groups.map((g) => {
-          const memHtml = (g.members || []).map((m) =>
-            `<span class="badge" style="margin:2px 6px 2px 0;">${_esc(REL_LABELS[m.relation_type] || m.relation_type)}：${_esc(m.series_name)}</span>`
+          const isEditing = _editingGroupId && _editingGroupId === g.group_id;
+          const mems = g.members || [];
+          const memHtml = mems.map((m) =>
+            `<span class="badge" style="margin:2px 6px 2px 0;">${_esc(labels[m.relation_type] || m.relation_type)}：${_esc(m.series_name)}</span>`
           ).join("");
-          return `
-            <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--panel-2);margin-bottom:8px;">
-              <div>
-                <div style="font-weight:700;margin-bottom:4px;">🧭 ${_esc(g.group_name)}</div>
-                <div>${memHtml || "<span style='color:var(--muted);'>（無成員）</span>"}</div>
+          const editorHtml = isEditing ? `
+            <div data-edit-box="${_esc(g.group_id)}" style="margin-top:10px;padding:10px 12px;border-top:1px dashed var(--border-strong);background:var(--surface-inset);border-radius:8px;">
+              <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+                <label style="font-size:0.78rem;display:flex;flex-direction:column;gap:3px;min-width:200px;flex:1;">
+                  <span>作品群組名稱</span>
+                  <input type="text" class="sh-ed-gname" value="${_esc(g.group_name)}" style="padding:5px 8px;font-size:0.84rem;" />
+                </label>
+                <label style="font-size:0.78rem;display:flex;flex-direction:column;gap:3px;min-width:200px;flex:1;">
+                  <span>群組備註（可選）</span>
+                  <input type="text" class="sh-ed-gnote" value="${_esc(g.note || "")}" placeholder="例：本篇＋續篇＋外傳" style="padding:5px 8px;font-size:0.84rem;" />
+                </label>
               </div>
-              <button type="button" class="btn btn-sm btn-danger" data-del-gid="${_esc(g.group_id)}">🗑️ 解散群組</button>
+              <div style="font-size:0.78rem;font-weight:700;margin-bottom:6px;color:var(--text-2);">成員系列與關係類型（可直接修改類型、更名或單獨移出）：</div>
+              <div class="sh-ed-members" style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px;">
+                ${mems.map((m) => `
+                  <div class="sh-ed-row" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <input type="text" class="sh-ed-sname" list="sh-series-datalist" value="${_esc(m.series_name)}" placeholder="子系列名稱" style="flex:1;min-width:200px;padding:5px 8px;font-size:0.83rem;" />
+                    <select class="sh-ed-srel" style="padding:5px 8px;font-size:0.83rem;">${_relOptionsHtml(m.relation_type || "main", { includeMain: true })}</select>
+                    <button type="button" class="btn btn-sm btn-danger sh-ed-remove" title="僅從本群組移出此系列（不刪書）">✕ 移出</button>
+                  </div>
+                `).join("")}
+              </div>
+              <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+                <button type="button" class="btn btn-sm sh-ed-add">➕ 新增子系列成員</button>
+                <div style="display:flex;gap:6px;">
+                  <button type="button" class="btn btn-sm sh-ed-cancel">取消</button>
+                  <button type="button" class="btn btn-sm btn-primary sh-ed-save" data-save-gid="${_esc(g.group_id)}">💾 儲存群組修改</button>
+                </div>
+              </div>
+            </div>
+          ` : "";
+
+          return `
+            <div data-row-anchor="sh_grp:${_esc(g.group_id)}" style="padding:10px 12px;border:1px solid ${isEditing ? "var(--primary)" : "var(--border)"};border-radius:10px;background:var(--panel-2);margin-bottom:8px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+                <div>
+                  <div style="font-weight:700;margin-bottom:4px;">🧭 ${_esc(g.group_name)}${g.note ? ` <span style="font-size:0.78rem;color:var(--muted);font-weight:400;">— ${_esc(g.note)}</span>` : ""}</div>
+                  <div>${memHtml || "<span style='color:var(--muted);'>（無成員）</span>"}</div>
+                </div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-sm ${isEditing ? "btn-primary" : ""}" data-edit-gid="${_esc(g.group_id)}">${isEditing ? "📂 收合編輯" : "✏️ 編輯群組"}</button>
+                  <button type="button" class="btn btn-sm btn-danger" data-del-gid="${_esc(g.group_id)}">🗑️ 解散群組</button>
+                </div>
+              </div>
+              ${editorHtml}
             </div>
           `;
         }).join("");
@@ -256,14 +310,103 @@
       }
     });
 
+    body.querySelectorAll("[data-edit-gid]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const gid = btn.dataset.editGid;
+        const anchor = _captureShAnchor("sh_grp:" + gid);
+        _editingGroupId = (_editingGroupId === gid) ? "" : gid;
+        renderGroupsPanel(body);
+        _restoreShAnchor(anchor);
+      });
+    });
+
+    const editBox = body.querySelector("[data-edit-box]");
+    if (editBox) {
+      const bindRemoveBtns = () => {
+        editBox.querySelectorAll(".sh-ed-remove").forEach((rmBtn) => {
+          rmBtn.onclick = () => {
+            const row = rmBtn.closest(".sh-ed-row");
+            if (row) row.remove();
+          };
+        });
+      };
+      bindRemoveBtns();
+      const addBtn = editBox.querySelector(".sh-ed-add");
+      if (addBtn) {
+        addBtn.addEventListener("click", () => {
+          const wrap = editBox.querySelector(".sh-ed-members");
+          if (!wrap) return;
+          const div = document.createElement("div");
+          div.className = "sh-ed-row";
+          div.style.cssText = "display:flex;align-items:center;gap:6px;flex-wrap:wrap;";
+          div.innerHTML = `
+            <input type="text" class="sh-ed-sname" list="sh-series-datalist" value="" placeholder="輸入要加入的子系列名稱" style="flex:1;min-width:200px;padding:5px 8px;font-size:0.83rem;" />
+            <select class="sh-ed-srel" style="padding:5px 8px;font-size:0.83rem;">${_relOptionsHtml("spinoff", { includeMain: true })}</select>
+            <button type="button" class="btn btn-sm btn-danger sh-ed-remove" title="移出此列">✕ 移出</button>
+          `;
+          wrap.appendChild(div);
+          bindRemoveBtns();
+          div.querySelector(".sh-ed-sname")?.focus();
+        });
+      }
+      const cancelBtn = editBox.querySelector(".sh-ed-cancel");
+      if (cancelBtn) {
+        cancelBtn.addEventListener("click", () => {
+          const anchor = _captureShAnchor("sh_grp:" + _editingGroupId);
+          _editingGroupId = "";
+          renderGroupsPanel(body);
+          _restoreShAnchor(anchor);
+        });
+      }
+      const saveBtn = editBox.querySelector(".sh-ed-save");
+      if (saveBtn) {
+        saveBtn.addEventListener("click", async () => {
+          const gid = saveBtn.dataset.saveGid;
+          const gname = (editBox.querySelector(".sh-ed-gname")?.value || "").trim();
+          const gnote = (editBox.querySelector(".sh-ed-gnote")?.value || "").trim();
+          if (!gname) return _toast("作品群組名稱不可為空", true);
+          const members = [];
+          editBox.querySelectorAll(".sh-ed-row").forEach((r, idx) => {
+            const sn = (r.querySelector(".sh-ed-sname")?.value || "").trim();
+            const rel = (r.querySelector(".sh-ed-srel")?.value || "main").trim();
+            if (sn) members.push({ series_name: sn, relation_type: rel, sort_order: rel === "main" ? 0 : idx + 1 });
+          });
+          if (!members.length) return _toast("請至少保留 1 個子系列成員（若要清空請點解散群組）", true);
+          const anchor = _captureShAnchor("sh_grp:" + gid);
+          saveBtn.disabled = true;
+          try {
+            const res = await _req("/api/series/group", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                group_id: gid,
+                group_name: gname,
+                note: gnote,
+                members,
+                replace_members: true,
+              }),
+            });
+            _editingGroupId = "";
+            const rmTxt = (res.removed_series || []).length ? `、移出 ${res.removed_series.length} 個成員` : "";
+            _toast(`✅ 已儲存群組「${gname}」（${members.length} 個成員${rmTxt}・同步更新 ${res.updated_books || 0} 本書）！`);
+            loadSeriesHub(anchor);
+          } catch (err) {
+            _toast("儲存群組失敗：" + err.message, true);
+            saveBtn.disabled = false;
+          }
+        });
+      }
+    }
+
     body.querySelectorAll("[data-del-gid]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const gid = btn.dataset.delGid;
-        if (!confirm("確定解散此作品群組？（僅清空 AB 作品群組標記，絕不刪除書籍）")) return;
+        if (!confirm("確定解散此作品群組？（僅清空 AB 作品群組標記，絕不刪除書籍，且可至「📋 紀錄 LOG → ♻️ 統一操作回滾中心」一鍵復原）")) return;
         const anchor = _captureShAnchor("");
         try {
           await _req(`/api/series/group/${encodeURIComponent(gid)}`, { method: "DELETE" });
-          _toast("已解散作品群組");
+          if (_editingGroupId === gid) _editingGroupId = "";
+          _toast("已解散作品群組（已留存統一回滾點）");
           loadSeriesHub(anchor);
         } catch (err) {
           _toast("解散失敗：" + err.message, true);

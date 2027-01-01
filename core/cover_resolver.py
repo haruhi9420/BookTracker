@@ -82,17 +82,19 @@ def evaluate_jp_monitor_schedule(
 
 
 def _cover_cache_path() -> Path:
-    return get_data_dir() / "cover_cache.json"
+    from core.paths import get_cache_dir
+    return get_cache_dir("scrapers") / "cover_cache.json"
 
 
 def _load_cover_cache() -> Dict[str, Any]:
-    p = _cover_cache_path()
-    if p.exists():
-        try:
-            d = json.loads(p.read_text(encoding="utf-8"))
-            if isinstance(d, dict) and d.get("_v") == CACHE_VERSION:
-                return d
-        except Exception:
+    for p in (_cover_cache_path(), get_data_dir() / "cover_cache.json"):
+        if p.exists():
+            try:
+                d = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(d, dict) and d.get("_v") == CACHE_VERSION:
+                    return d
+            except Exception:
+                pass
             pass
     return {"_v": CACHE_VERSION}
 

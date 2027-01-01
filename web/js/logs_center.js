@@ -1,13 +1,29 @@
 /**
- * BookTracker LOG 中心擴充模組（web/js/logs_center.js，零編譯原生 JS）
+ * BookTracker LOG 中心與統一操作回滾中心擴充模組（web/js/logs_center.js，v5.1.12，零編譯原生 JS）
  * 負責：
- *  1. 檔案大小輪轉（50 MB 預設）與封存上限（500 MB 預設／淘汰或僅提醒）設定面板
- *  2. 立即手動封存目前 LOG 為 .zip 壓縮檔
- *  3. 歷史封存檔（logs/archive/BookTracker_LOG_*.zip）清單瀏覽與串流關鍵字檢索
+ *  1. 「📋 紀錄 LOG」頂部雙子分頁切換：📜 活動紀錄與封存 ｜ ♻️ 統一操作回滾中心
+ *  2. 統一收容全系統本機可逆操作（SQLite undo_snapshots 最近 100 筆：書籍／系列群組／決策／簽名／雙版本合併）＋ ☁️ 雲端回滾庫
+ *  3. 提供 trace_id 雙向索引供一般 LOG 列自動顯示「[↩️ 可還原]」徽章並一鍵定位
+ *  4. 檔案大小輪轉（50 MB 預設）與封存上限（500 MB 預設）設定面板與 .zip 歷史檢索
  */
 (function () {
   if (window.__btLogsCenterInit) return;
   window.__btLogsCenterInit = true;
+
+  let _activeLogsSub = "activity"; // "activity" | "rollback"
+  let _rbModule = "ALL";           // "ALL" | "BOOKS" | "SERIES" | "COLLECTION" | "CLOUD"
+  let _rbEntries = [];
+  let _rbCounts = {};
+  let _rbTraceMap = {};            // trace_id -> undo_id（僅未還原之最新一筆）
+  let _focusUndoId = "";
+
+  const MOD_LABELS = {
+    BOOKS: "📚 書籍與一致化",
+    SERIES: "🧭 系列與群組",
+    COLLECTION: "✍️ 創作者與收藏",
+    DOUJIN: "🎨 同人社團",
+    SYSTEM: "⚙️ 系統設定",
+  };
 
   function _esc(s) {
     return String(s || "").replace(/[&<>"']/g, (c) => ({
@@ -34,7 +50,262 @@
     return data;
   }
 
+  function setLogsSubTab(sub) {
+    _activeLogsSub = sub === "rollback" ? "rollback" : "activity";
+    const tabLogs = document.getElementById("tab-logs");
+    if (!tabLogs) return;
+    const rbCard = document.getElementById("bt-logs-rollback-card");
+    const archCard = document.getElementById("bt-logs-archive-card");
+    const btnAct = document.getElementById("btn-logs-sub-activity");
+    const btnRb = document.getElementById("btn-logs-sub-rollback");
+
+    // 原始活動紀錄卡為 #tab-logs 內除了導覽條、回滾卡與封存卡以外的子卡
+    Array.from(tabLogs.children).forEach((ch) => {
+      if (ch.id === "bt-logs-subbar") return;
+      if (ch.id === "bt-logs-rollback-card") {
+        ch.style.display = _activeLogsSub === "rollback" ? "block" : "none";
+      } else {
+        ch.style.display = _activeLogsSub === "activity" ? "" : "none";
+      }
+    });
+    if (archCard) archCard.style.display = _activeLogsSub === "activity" ? "block" : "none";
+    if (rbCard) rbCard.style.display = _activeLogsSub === "rollback" ? "block" : "none";
+    if (btnAct) btnAct.className = `btn btn-sm ${_activeLogsSub === "activity" ? "btn-primary" : ""}`;
+    if (btnRb) btnRb.className = `btn btn-sm ${_activeLogsSub === "rollback" ? "btn-primary" : ""}`;
+
+    if (_activeLogsSub === "rollback") {
+      loadRollbackCenter();
+    }
+  }
+
+  function mountSubNavAndRollbackPanel() {
+    const tabLogs = document.getElementById("tab-logs");
+    if (!tabLogs) return;
+
+    if (!document.getElementById("bt-logs-subbar")) {
+      const bar = document.createElement("div");
+      bar.id = "bt-logs-subbar";
+      bar.className = "card";
+      bar.style.cssText = "margin-bottom:12px;padding:10px 14px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;";
+      bar.innerHTML = `
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <button type="button" id="btn-logs-sub-activity" class="btn btn-sm btn-primary">📜 活動紀錄與封存</button>
+          <button type="button" id="btn-logs-sub-rollback" class="btn btn-sm">♻️ 統一操作回滾中心 <span id="bt-rb-restorable-badge" class="badge badge-blue" style="margin-left:4px;">0</span></button>
+        </div>
+        <span style="font-size:0.8rem;color:var(--muted);">全系統可逆操作統一收容（本機最近 100 筆 SQLite 快照 ＋ 雲端回滾庫）</span>
+      `;
+      tabLogs.insertBefore(bar, tabLogs.firstChild);
+      document.getElementById("btn-logs-sub-activity").addEventListener("click", () => setLogsSubTab("activity"));
+      document.getElementById("btn-logs-sub-rollback").addEventListener("click", () => setLogsSubTab("rollback"));
+    }
+
+    if (!document.getElementById("bt-logs-rollback-card")) {
+      const rb = document.createElement("div");
+      rb.id = "bt-logs-rollback-card";
+      rb.className = "card";
+      rb.style.display = "none";
+      rb.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+          <div>
+            <h3 style="margin:0;font-size:1.06rem;">♻️ 統一操作回滾與還原中心</h3>
+            <div style="font-size:0.81rem;color:var(--muted);margin-top:2px;">
+              收容全站「書籍刪除／編修／一致化／雙版本合併」、「系列群組與決策／已整理隱藏」、「簽名刪除」與「☁️ 雲端試算表回滾庫」，一鍵還原並自動走統一寫入閘道同步。
+            </div>
+          </div>
+          <button type="button" id="btn-rb-refresh" class="btn btn-sm">🔄 重新整理</button>
+        </div>
+        <div id="bt-rb-mod-bar" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;"></div>
+        <div id="bt-rb-list" style="display:flex;flex-direction:column;gap:8px;"></div>
+      `;
+      const bar = document.getElementById("bt-logs-subbar");
+      tabLogs.insertBefore(rb, bar ? bar.nextSibling : tabLogs.firstChild);
+      document.getElementById("btn-rb-refresh").addEventListener("click", loadRollbackCenter);
+    }
+  }
+
+  function renderRbModBar() {
+    const bar = document.getElementById("bt-rb-mod-bar");
+    if (!bar) return;
+    const c = _rbCounts || {};
+    const tabs = [
+      { k: "ALL", lbl: `全部本機 (${c.ALL || 0})` },
+      { k: "BOOKS", lbl: `📚 書籍與一致化 (${c.BOOKS || 0})` },
+      { k: "SERIES", lbl: `🧭 系列與群組 (${c.SERIES || 0})` },
+      { k: "COLLECTION", lbl: `✍️ 創作者與收藏 (${c.COLLECTION || 0})` },
+      { k: "CLOUD", lbl: "☁️ 雲端試算表回滾庫" },
+    ];
+    bar.innerHTML = tabs.map((t) =>
+      `<button type="button" class="btn btn-sm ${_rbModule === t.k ? "btn-primary" : ""}" data-rb-mod="${t.k}">${t.lbl}</button>`
+    ).join("");
+    bar.querySelectorAll("[data-rb-mod]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        _rbModule = btn.dataset.rbMod;
+        loadRollbackCenter();
+      });
+    });
+  }
+
+  async function refreshRollbackIndexSilent() {
+    try {
+      const res = await _req("/api/rollback/list?limit=100");
+      _rbEntries = res.entries || [];
+      _rbCounts = res.counts || {};
+      _rbTraceMap = {};
+      _rbEntries.forEach((e) => {
+        if (!e.restored && e.trace_id && !_rbTraceMap[e.trace_id]) {
+          _rbTraceMap[e.trace_id] = e.id;
+        }
+      });
+      const badge = document.getElementById("bt-rb-restorable-badge");
+      if (badge) badge.textContent = String(_rbCounts.RESTORABLE || 0);
+    } catch (_) {}
+  }
+
+  async function loadRollbackCenter() {
+    mountSubNavAndRollbackPanel();
+    const box = document.getElementById("bt-rb-list");
+    if (!box) return;
+    renderRbModBar();
+    box.innerHTML = `<div style="padding:18px;text-align:center;color:var(--muted);">⏳ 載入統一回滾紀錄中...</div>`;
+
+    if (_rbModule === "CLOUD") {
+      try {
+        const res = await _req("/api/sheet/cloud_rollback?limit=50");
+        const rows = res.records || res.items || [];
+        if (!rows.length) {
+          box.innerHTML = `<div style="padding:20px;text-align:center;color:var(--muted);border:1px dashed var(--border);border-radius:10px;">☁️ 雲端回滾庫目前沒有紀錄（或尚未連線 Google 試算表）。</div>`;
+          return;
+        }
+        box.innerHTML = rows.map((r) => `
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--surface-inset);">
+            <div style="min-width:220px;flex:1;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span class="badge badge-blue">☁️ 雲端</span>
+                <span class="badge">${_esc(r.sheet || r.sheet_name || "")}</span>
+                <strong>${_esc(r.title || r.action || "雲端紀錄")}</strong>
+                <span style="font-size:0.76rem;color:var(--muted);">${_esc(r.timestamp || r.time || "")}</span>
+              </div>
+              <div style="font-size:0.78rem;color:var(--muted);margin-top:3px;">動作：${_esc(r.action || "")}｜來源：${_esc(r.source || "")}</div>
+            </div>
+            <button type="button" class="btn btn-sm btn-primary" data-cloud-rb-row="${_esc(r.row_num)}">↩️ 從雲端救回</button>
+          </div>
+        `).join("");
+        box.querySelectorAll("[data-cloud-rb-row]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const rnum = Number(btn.dataset.cloudRbRow || 0);
+            if (!rnum || !confirm("確定從雲端試算表回滾庫救回此列資料嗎？")) return;
+            btn.disabled = true;
+            try {
+              await _req("/api/sheet/cloud_rollback/restore", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ row_num: rnum }),
+              });
+              _toast("✅ 已從雲端回滾庫救回書籍！");
+              if (typeof window.loadCachedSheetState === "function") window.loadCachedSheetState();
+              loadRollbackCenter();
+            } catch (err) {
+              _toast("雲端救回失敗：" + err.message, true);
+              btn.disabled = false;
+            }
+          });
+        });
+      } catch (err) {
+        box.innerHTML = `<div style="padding:18px;text-align:center;color:#f87171;">❌ 讀取雲端回滾庫失敗：${_esc(err.message)}</div>`;
+      }
+      return;
+    }
+
+    try {
+      const params = new URLSearchParams({ limit: "100" });
+      if (_rbModule && _rbModule !== "ALL") params.set("module", _rbModule);
+      const res = await _req("/api/rollback/list?" + params.toString());
+      _rbEntries = res.entries || [];
+      _rbCounts = res.counts || {};
+      const badge = document.getElementById("bt-rb-restorable-badge");
+      if (badge) badge.textContent = String(_rbCounts.RESTORABLE || 0);
+      renderRbModBar();
+
+      if (!_rbEntries.length) {
+        box.innerHTML = `<div style="padding:20px;text-align:center;color:var(--muted);border:1px dashed var(--border);border-radius:10px;">目前此分類尚無可回滾的操作紀錄。</div>`;
+        return;
+      }
+
+      box.innerHTML = _rbEntries.map((e) => {
+        const isFocus = _focusUndoId && _focusUndoId === e.id;
+        const modLbl = MOD_LABELS[e.module] || e.module;
+        const statusHtml = e.restored
+          ? `<span class="badge" style="opacity:0.75;">✅ 已還原（${_esc(e.restored_at)}）</span>`
+          : `<button type="button" class="btn btn-sm btn-primary" data-rb-restore="${_esc(e.id)}">↩️ 一鍵還原</button>`;
+        return `
+          <div data-rb-card="${_esc(e.id)}" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:10px 12px;border:1.5px solid ${isFocus ? "var(--primary)" : "var(--border)"};border-radius:10px;background:${e.restored ? "var(--panel-2)" : "var(--surface-inset)"};opacity:${e.restored ? "0.72" : "1"};">
+            <div style="min-width:240px;flex:1;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span class="badge badge-blue">${_esc(modLbl)}</span>
+                <strong style="font-size:0.88rem;">${_esc(e.label)}</strong>
+                <span class="badge" style="font-size:0.72rem;">影響 ${e.count || 1} 項</span>
+                <span style="font-size:0.75rem;color:var(--muted);">${_esc(e.created_at)}</span>
+                ${e.trace_id ? `<code style="font-size:0.7rem;opacity:0.75;">#${_esc(e.trace_id)}</code>` : ""}
+              </div>
+              ${e.summary ? `<div style="font-size:0.78rem;color:var(--muted);margin-top:3px;">${_esc(e.summary)}</div>` : ""}
+            </div>
+            <div>${statusHtml}</div>
+          </div>
+        `;
+      }).join("");
+
+      box.querySelectorAll("[data-rb-restore]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const uid = btn.dataset.rbRestore;
+          const ent = _rbEntries.find((x) => x.id === uid);
+          if (!ent) return;
+          if (!confirm(`確定要一鍵還原以下操作嗎？\n\n「${ent.label}」\n時間：${ent.created_at}\n摘要：${ent.summary || "共 " + ent.count + " 項"}`)) return;
+          btn.disabled = true;
+          btn.textContent = "⏳ 還原中...";
+          try {
+            await _req("/api/rollback/restore", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ id: uid, local_first: true }),
+            });
+            _toast(`♻️ 已完成還原「${ent.label}」！`);
+            if (typeof window.loadCachedSheetState === "function") window.loadCachedSheetState();
+            if (typeof window.refreshSeriesHub === "function") window.refreshSeriesHub();
+            if (window.BTCollectionHub && typeof window.BTCollectionHub.refresh === "function") window.BTCollectionHub.refresh();
+            if (typeof window.loadLogs === "function") window.loadLogs();
+            await loadRollbackCenter();
+          } catch (err) {
+            _toast("還原失敗：" + err.message, true);
+            btn.disabled = false;
+            btn.textContent = "↩️ 一鍵還原";
+          }
+        });
+      });
+
+      if (_focusUndoId) {
+        const hit = box.querySelector(`[data-rb-card="${CSS.escape(_focusUndoId)}"]`);
+        if (hit) hit.scrollIntoView({ behavior: "smooth", block: "center" });
+        _focusUndoId = "";
+      }
+    } catch (err) {
+      box.innerHTML = `<div style="padding:18px;text-align:center;color:#f87171;">❌ 載入回滾清單失敗：${_esc(err.message)}</div>`;
+    }
+  }
+
+  window.openLogsRollbackCenter = (focusUndoId = "") => {
+    _focusUndoId = String(focusUndoId || "").trim();
+    _rbModule = "ALL";
+    if (typeof window.switchTab === "function") {
+      window.switchTab("logs");
+    } else {
+      document.querySelector('[data-tab="logs"]')?.click();
+    }
+    mountSubNavAndRollbackPanel();
+    setLogsSubTab("rollback");
+  };
+
   function mountArchivePanel() {
+    mountSubNavAndRollbackPanel();
     const tabLogs = document.getElementById("tab-logs");
     if (!tabLogs || document.getElementById("bt-logs-archive-card")) return;
 
@@ -94,6 +365,7 @@
 
   async function loadLogArchives() {
     mountArchivePanel();
+    refreshRollbackIndexSilent();
     try {
       const [cfgRes, archRes] = await Promise.all([
         _req("/api/logs/config"),
@@ -200,6 +472,10 @@
   window.BTLogsCenter = {
     mountArchivePanel,
     loadLogArchives,
+    loadRollbackCenter,
+    refreshRollbackIndexSilent,
+    setLogsSubTab,
+    getRestorableTraceMap: () => ({ ..._rbTraceMap }),
     rotateLogsNow,
     searchSelectedArchive,
   };

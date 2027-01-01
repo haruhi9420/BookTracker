@@ -249,7 +249,7 @@ def test_v510_scheme_b_retire_series_aliases_migration_and_ui(tmp_path, monkeypa
 
     reset_migration_cache()
     ver = ensure_db_migrated(str(db_file), force=True)
-    assert ver == CURRENT_SCHEMA_VERSION == 3
+    assert ver == CURRENT_SCHEMA_VERSION and CURRENT_SCHEMA_VERSION >= 3
 
     with sqlite3.connect(str(db_file)) as conn:
         # 舊系列別名與 series_merge 決策已清空

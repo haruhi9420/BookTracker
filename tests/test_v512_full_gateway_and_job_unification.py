@@ -263,8 +263,8 @@ def test_normalize_books_local_first_enqueues_gateway_without_blocking_gas(tmp_p
     assert st_after["purchased"][0]["書名"] == "星辰旅記 (01)"
     assert st_after["purchased"][0]["完結"] == "是"
 
-    # 驗證 undo_snapshots 與 decisions 已寫入
-    undos = storage.get_kv("sheet_undo_history") or []
+    # 驗證 undo_snapshots（RollbackManager 單一真相源）與 decisions 已寫入
+    undos = client.get("/api/rollback/list").get_json()["entries"]
     assert any(u.get("op_type") == "normalize" for u in undos)
     dec_repo = DecisionsRepository()
     norm_decs = dec_repo.list_by_type("book_normalized")

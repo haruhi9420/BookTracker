@@ -121,9 +121,12 @@ def vacuum_snapshot_db(
 
 
 def backup_db_file(db_path: Path, suffix: str) -> Optional[Path]:
-    """在執行 Schema 升級前快速備份舊版資料庫檔案。"""
+    """在執行 Schema 升級前快速備份舊版資料庫檔案至統一備份區 data/backups/db/。"""
     if not db_path.exists():
         return None
-    dst = db_path.with_name(f"{db_path.name}.{suffix}.bak")
+    from core.paths import get_backups_dir
+
+    bdir = get_backups_dir("db", data_dir=db_path.parent)
+    dst = bdir / f"{db_path.name}.{suffix}.bak"
     shutil.copy2(db_path, dst)
     return dst

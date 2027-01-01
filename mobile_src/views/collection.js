@@ -1,10 +1,34 @@
 // =========================================================================
-// BookTracker Mobile v5.0.14 — views/collection.js
-// 全新「✨ 收藏」分頁：
-//   1. 👤 創作人關聯（商業書／同人誌／社團／公開與解鎖後私密簽名聚合）
+// BookTracker Mobile v5.0.15 — views/collection.js
+// 全新「✨ 收藏」分頁（v5.0.15 海報圖卡牆＋最愛分群＋多平台贊助中＋12 大平台彩標）：
+//   1. 👤 創作人關聯（海報圖卡牆：商業書／同人誌／社團／最愛分群／獨立贊助徽章／12 平台連結）
 //   2. ✍️ 簽名收藏（2B 精緻文字＋徽章畫廊 + 2A 單創作者自選實拍圖本機快取）
 //   3. 點擊創作者膠囊開啟 Creator Relation Bottom Sheet（openCreatorSheet）
 // =========================================================================
+
+const _M_PLATFORMS_FALLBACK = [
+  { key: "pixiv", label: "Pixiv", color: "#0096FA" },
+  { key: "x", label: "X", color: "#18181B" },
+  { key: "fanbox", label: "FANBOX", color: "#D97706" },
+  { key: "patreon", label: "Patreon", color: "#E63946" },
+  { key: "fantia", label: "Fantia", color: "#059669" },
+  { key: "fanza", label: "FANZA", color: "#BE123C" },
+  { key: "dlsite", label: "DLsite", color: "#1D4ED8" },
+  { key: "booth", label: "BOOTH", color: "#F43F5E" },
+  { key: "skeb", label: "Skeb", color: "#0F766E" },
+  { key: "discord", label: "Discord", color: "#5865F2" },
+  { key: "youtube", label: "YouTube", color: "#DC2626" },
+  { key: "site", label: "官網", color: "#475569" }
+];
+const _M_PLAT_ICONS = {
+  pixiv: "P", x: "𝕏", fanbox: "F", patreon: "P", fantia: "★",
+  fanza: "F", dlsite: "D", booth: "B", skeb: "S", discord: "D", youtube: "▶", site: "🌐"
+};
+
+function _getMobPlatforms() {
+  const m = _rulesManifest && _rulesManifest.creators && _rulesManifest.creators.platforms;
+  return (Array.isArray(m) && m.length) ? m : _M_PLATFORMS_FALLBACK;
+}
 
 function _normCreatorKeyMob(s) {
   return String(s || "").trim().toLowerCase().replace(/[\s\u3000・･\-_()（）【】\[\]]+/g, "");
@@ -54,6 +78,13 @@ function openMobileCircleSheet(circleName) {
 
 function setMobileColFilter(f) {
   _colFilter = f || "all";
+  _colFavGroup = "all";
+  _mColLimit = 80;
+  renderMobileCollection();
+}
+
+function setMobileColFavGroup(fg) {
+  _colFavGroup = fg || "all";
   _mColLimit = 80;
   renderMobileCollection();
 }
@@ -86,7 +117,10 @@ function _buildCreatorIndexMob() {
     if (!map[targetKey]) {
       map[targetKey] = {
         key: targetKey, name: clean, roles: [], aliases: [], circles: [],
-        commercial: [], doujin: [], wishlist: [], signatures: []
+        commercial: [], doujin: [], wishlist: [], signatures: [],
+        links: {}, is_favorite: false, favorite_group: "",
+        is_supporting: false, support_platforms: [],
+        avatar_media: "", banner_media: "", rep_cover: "", rep_is_doujin: false, latest_date: ""
       };
     }
     aliasToKey[nk] = targetKey;
@@ -105,6 +139,13 @@ function _buildCreatorIndexMob() {
       const ank = _normCreatorKeyMob(a);
       if (ank) aliasToKey[ank] = rec.key;
     });
+    if (p.links && typeof p.links === "object") rec.links = Object.assign({}, rec.links, p.links);
+    if (p.is_favorite) rec.is_favorite = true;
+    if (p.favorite_group) rec.favorite_group = String(p.favorite_group).trim();
+    if (p.is_supporting) rec.is_supporting = true;
+    if (Array.isArray(p.support_platforms) && p.support_platforms.length) rec.support_platforms = p.support_platforms.slice();
+    if (p.avatar_media && /^https?:\/\//i.test(p.avatar_media)) rec.avatar_media = p.avatar_media;
+    if (p.banner_media && /^https?:\/\//i.test(p.banner_media)) rec.banner_media = p.banner_media;
   });
 
   (_circlesData || []).forEach(function (c) {
@@ -121,6 +162,8 @@ function _buildCreatorIndexMob() {
     if (!b) return;
     const isDj = classifyMobileCat(b, getBookAttrs(b)) === "doujin" || !!b.circle;
     const names = splitCreatorNamesMob(b.author).concat(splitCreatorNamesMob(b.illustrator));
+    const cov = String(b.cover_url || "").trim();
+    const dt = String(b.date || "").slice(0, 10);
     const seenBook = {};
     names.forEach(function (nm) {
       const rec = ensureCreator(nm);
@@ -128,6 +171,11 @@ function _buildCreatorIndexMob() {
       seenBook[rec.key] = true;
       if (isDj) rec.doujin.push(b);
       else rec.commercial.push(b);
+      if (dt && dt > rec.latest_date) rec.latest_date = dt;
+      if (cov && (!rec.rep_cover || (!isDj && rec.rep_is_doujin))) {
+        rec.rep_cover = cov;
+        rec.rep_is_doujin = isDj;
+      }
       if (b.circle && rec.circles.indexOf(b.circle) < 0) rec.circles.push(b.circle);
     });
   });
@@ -246,25 +294,55 @@ function renderMobileCollection() {
   const kw = String((document.getElementById("mcol-q") || {}).value || "").trim();
 
   if (_colSub === "creators") {
+    const idxObj = _buildCreatorIndexMob();
+    const allCreators = Object.keys(idxObj.map).map(function (k) { return idxObj.map[k]; });
+    const favCnt = allCreators.filter(function (c) { return c.is_favorite; }).length;
+    const supCnt = allCreators.filter(function (c) { return c.is_supporting; }).length;
+
     if (chipsEl) {
-      chipsEl.innerHTML = [["all", "全部創作者"], ["signed", "✍️ 有簽名"], ["cross", "🌐 商業＋同人跨界"]].map(function (p) {
+      let fHtml = [
+        ["all", "全部 (" + allCreators.length + ")"],
+        ["favorite", "❤️ 最愛 (" + favCnt + ")"],
+        ["supporting", "✦ 贊助中 (" + supCnt + ")"],
+        ["signed", "✍️ 有簽名"],
+        ["cross", "🌐 商業＋同人"]
+      ].map(function (p) {
         return "<button type='button' class='chip " + (_colFilter === p[0] ? "on" : "") + "' onclick=\"setMobileColFilter('" + p[0] + "')\">" + p[1] + "</button>";
       }).join("");
+      if (_colFilter === "favorite") {
+        const fgMap = {};
+        allCreators.forEach(function (c) { if (c.is_favorite && c.favorite_group) fgMap[c.favorite_group] = (fgMap[c.favorite_group] || 0) + 1; });
+        const fgs = Object.keys(fgMap);
+        if (fgs.length) {
+          fHtml += "<div style='width:100%;display:flex;gap:5px;overflow-x:auto;padding-top:4px;'>" +
+            "<button type='button' class='chip " + (_colFavGroup === "all" ? "on" : "") + "' onclick=\"setMobileColFavGroup('all')\">全部最愛</button>" +
+            fgs.map(function (fg) {
+              return "<button type='button' class='chip " + (_colFavGroup === fg ? "on" : "") + "' onclick=\"setMobileColFavGroup('" + escAttr(fg) + "')\">" + esc(fg) + " (" + fgMap[fg] + ")</button>";
+            }).join("") + "</div>";
+        }
+      }
+      chipsEl.innerHTML = fHtml;
     }
 
-    const idxObj = _buildCreatorIndexMob();
-    let arr = Object.keys(idxObj.map).map(function (k) { return idxObj.map[k]; });
-    arr = arr.filter(function (c) {
+    let arr = allCreators.filter(function (c) {
+      if (_colFilter === "favorite") {
+        if (!c.is_favorite) return false;
+        if (_colFavGroup !== "all" && c.favorite_group !== _colFavGroup) return false;
+      }
+      if (_colFilter === "supporting" && !c.is_supporting) return false;
       if (_colFilter === "signed" && !c.signatures.length) return false;
       if (_colFilter === "cross" && !(c.commercial.length > 0 && (c.doujin.length > 0 || c.circles.length > 0))) return false;
       if (kw) {
-        const hay = [c.name].concat(c.aliases, c.circles, c.roles).join(" ");
+        const hay = [c.name, c.favorite_group].concat(c.aliases, c.circles, c.roles).join(" ");
         if (!localFuzzyHit(kw, hay, "")) return false;
       }
       return true;
     });
 
     arr.sort(function (a, b) {
+      const wa = (a.is_favorite ? 2 : 0) + (a.is_supporting ? 1 : 0);
+      const wb = (b.is_favorite ? 2 : 0) + (b.is_supporting ? 1 : 0);
+      if (wb !== wa) return wb - wa;
       const sa = a.signatures.length * 10 + a.commercial.length + a.doujin.length;
       const sb = b.signatures.length * 10 + b.commercial.length + b.doujin.length;
       return sb - sa || a.name.localeCompare(b.name, "zh-Hant");
@@ -280,22 +358,74 @@ function renderMobileCollection() {
       return;
     }
 
-    let cHtml = arr.slice(0, _mColLimit).map(function (c) {
-      const badges = [];
-      if (c.commercial.length) badges.push("<span class='tag'>📘 商業 " + c.commercial.length + "</span>");
-      if (c.doujin.length) badges.push("<span class='tag'>🎨 同人 " + c.doujin.length + "</span>");
-      if (c.signatures.length) badges.push("<span class='tag'>✍️ 簽名 " + c.signatures.length + "</span>");
-      if (c.wishlist.length) badges.push("<span class='tag'>🛒 待購 " + c.wishlist.length + "</span>");
+    const plats = _getMobPlatforms();
+    const platMap = {};
+    plats.forEach(function (pl) { platMap[pl.key] = pl; });
+    const supCls = _mSponsorBadgeStyle === "violet" ? "msup-violet" : (_mSponsorBadgeStyle === "emerald" ? "msup-emerald" : "msup-royal");
+    const supIco = _mSponsorBadgeStyle === "violet" ? "👑" : (_mSponsorBadgeStyle === "emerald" ? "🛡️" : "✦");
 
-      return "<div class='card' style='cursor:pointer;' onclick=\"openCreatorSheet('" + escAttr(c.name) + "')\">" +
-        "<div class='row' style='justify-content:space-between;'><strong>👤 " + esc(c.name) + "</strong><span class='meta'>查看詳情 ›</span></div>" +
-        (c.circles.length ? "<div class='meta' style='margin-top:3px;'>🎪 社團：" + esc(c.circles.slice(0, 3).join("、")) + "</div>" : "") +
-        "<div style='display:flex;gap:5px;flex-wrap:wrap;margin-top:7px;'>" + badges.join("") + "</div></div>";
+    let cHtml = arr.slice(0, _mColLimit).map(function (c) {
+      const avUrl = c.avatar_media || (_showCovers ? c.rep_cover : "");
+      const bnUrl = c.banner_media || (_showCovers ? c.rep_cover : "");
+      const blur = (_mSafeMode || !_privUnlocked) && c.rep_is_doujin && !c.banner_media;
+      const bgStyle = bnUrl
+        ? "background-image:url('" + escAttr(bnUrl) + "');"
+        : "background:linear-gradient(135deg,#312e81 0%,#1e293b 55%,#0f172a 100%);";
+
+      const tags = [];
+      if (c.is_favorite) {
+        tags.push("<span class='mfav-pill'>❤️ " + esc(c.favorite_group || "最愛") + "</span>");
+      }
+      if (c.is_supporting) {
+        const dots = (c.support_platforms || []).map(function (pk) {
+          const pl = platMap[pk];
+          if (!pl) return "";
+          const u = pk === "x" ? (c.links.x || c.links.twitter || "") : (c.links[pk] || "");
+          const ic = _M_PLAT_ICONS[pk] || "•";
+          if (u) {
+            return "<a class='msup-dot' href='" + escAttr(u) + "' target='_blank' rel='noopener' onclick='event.stopPropagation()' style='background:" + pl.color + ";'>" + ic + "</a>";
+          }
+          return "<span class='msup-dot' style='background:" + pl.color + ";'>" + ic + "</span>";
+        }).join("");
+        tags.push("<span class='msup-pill " + supCls + "' onclick='event.stopPropagation()'>" + supIco + " 贊助中" + dots + "</span>");
+      }
+      let pCnt = 0;
+      plats.forEach(function (pl) {
+        const u = pl.key === "x" ? (c.links.x || c.links.twitter || "") : (c.links[pl.key] || "");
+        if (u && pCnt < 2) {
+          pCnt++;
+          tags.push("<a class='mplat-pill' href='" + escAttr(u) + "' target='_blank' rel='noopener' onclick='event.stopPropagation()' style='background:" + pl.color + ";'>" + esc(pl.label) + " ↗</a>");
+        }
+      });
+
+      const stats = [];
+      if (c.commercial.length) stats.push("📘 商業 " + c.commercial.length);
+      if (c.doujin.length) stats.push("🎨 同人 " + c.doujin.length);
+      if (c.signatures.length) stats.push("✍️ 簽名 " + c.signatures.length);
+      if (c.wishlist.length) stats.push("🛒 待購 " + c.wishlist.length);
+
+      return "<div class='mposter" + (c.is_favorite ? " fav" : "") + "' onclick=\"openCreatorSheet('" + escAttr(c.name) + "')\">" +
+        "<div class='mposter-bg" + (blur ? " mposter-blur" : "") + "' style=\"" + bgStyle + "\"></div>" +
+        "<div class='mposter-scrim'></div>" +
+        "<div class='mposter-in'>" +
+          "<div class='mposter-av'>" +
+            (avUrl ? "<img data-sig-src='" + escAttr(avUrl) + "' referrerpolicy='no-referrer' loading='lazy' class='" + (blur ? "mposter-blur" : "") + "' onerror=\"this.style.display='none'\" />" : esc(String(c.name || "？").slice(0, 1))) +
+          "</div>" +
+          "<div class='mposter-bd'>" +
+            (tags.length ? "<div class='mposter-tags'>" + tags.join("") + "</div>" : "") +
+            "<div class='mposter-nm'>" + esc(c.name) + (c.roles.length ? " <span style='font-size:.7rem;opacity:.82;font-weight:600;'>" + esc(c.roles.slice(0, 2).join("・")) + "</span>" : "") + "</div>" +
+            "<div class='mposter-sub'>" + (c.latest_date ? esc(c.latest_date) + " · " : "") + (stats.join(" ｜ ") || "查看作品 ›") + "</div>" +
+          "</div>" +
+        "</div></div>";
     }).join("");
     if (arr.length > _mColLimit) {
       cHtml += "<button type='button' id='mcol-more-btn' class='btn btn-gray' style='width:100%;margin-top:8px;' onclick='_mColLimit+=80;renderMobileCollection()'>➕ 往下滑自動展開創作者（剩餘 " + (arr.length - _mColLimit) + "）</button>";
     }
     host.innerHTML = cHtml;
+    host.querySelectorAll("img[data-sig-src]").forEach(function (img) {
+      const u = img.getAttribute("data-sig-src");
+      if (u && typeof loadCoverIntoImg === "function") loadCoverIntoImg(img, u);
+    });
     setupMobileAutoLoad("mob_collection", document.getElementById("mcol-more-btn"), function () {
       _mColLimit += 80;
       renderMobileCollection();

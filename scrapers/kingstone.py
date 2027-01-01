@@ -43,24 +43,20 @@ HEADERS = {
 
 
 def _get_cache_path() -> Path:
-    if getattr(sys, "frozen", False):
-        root = Path(sys.executable).resolve().parent
-    else:
-        root = Path(__file__).resolve().parent.parent
-    data_dir = root / "data"
-    data_dir.mkdir(parents=True, exist_ok=True)
-    return data_dir / "kingstone_detail_cache.json"
+    from core.paths import get_cache_dir
+    return get_cache_dir("scrapers") / "kingstone_detail_cache.json"
 
 
 def _load_detail_cache() -> Dict[str, Dict[str, Any]]:
-    p = _get_cache_path()
-    if p.exists():
-        try:
-            d = json.loads(p.read_text(encoding="utf-8"))
-            if isinstance(d, dict):
-                return d
-        except Exception:
-            pass
+    from core.paths import get_data_dir
+    for p in (_get_cache_path(), get_data_dir() / "kingstone_detail_cache.json"):
+        if p.exists():
+            try:
+                d = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(d, dict):
+                    return d
+            except Exception:
+                pass
     return {}
 
 

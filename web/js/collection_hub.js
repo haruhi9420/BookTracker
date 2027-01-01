@@ -1,14 +1,9 @@
 /**
- * BookTracker v5.1.11 — 👤 創作人共通樞紐 ＋ ✍️ 簽名收藏館前端模組（web/js/collection_hub.js）
- * --------------------------------------------------------------------------------------
- * - 零編譯原生 ES6，100% 遵循 CSS 變數設計，確保 4 套主題於深色／淺色模式下皆具備高對比可讀性。
- * - 內建全域「🛡️ 公開展示模式」開關：開啟後所有請求自動附帶 ?public_mode=1，
- *   嚴格隱藏不可公開（private）簽名、私密計數、私密實拍圖與上款文字。
- * - v5.0.1 升級：
- *   - 方案 B（自動增量匯入 ＋ 手動「📥 同步／匯入全書庫作者與繪師」）＋ 無 100 筆截斷上限
- *   - 🚫 非相同創作者／排除名單（永不再自動匯入，可隨時檢視與還原）
- *   - 創作人卡片顯示「📚 商業 X ｜ 🎨 同人 Y ｜ ✍️ 簽名 Z」統計、排序與快篩
- *   - 全站點擊創作者姓名跳轉（window.openCreatorWallByName）直達一站式三區作品展示牆
+ * BookTracker v5.1.12 — 👤 創作人共通樞紐（海報圖卡牆＋最愛分群＋多平台贊助＋12 平台彩標）＋ ✍️ 簽名收藏館前端模組
+ * -------------------------------------------------------------------------------------------------------------
+ * - 零編譯原生 ES6，12 大平台與 3 款贊助徽章規則直接讀取 /api/rules/manifest（單一真相源）。
+ * - 頭像與背景橫幅上傳統一收容至 data/media/creators/（/api/media/creators/<key>），未設定時自動帶代表作書封。
+ * - 內建全域「🛡️ 公開展示模式」與防窺模糊連動，嚴格隔離私密實拍圖與敏感封面。
  */
 (function () {
   "use strict";
@@ -27,19 +22,94 @@
     "簽名會", "抽選", "通販", "展場", "二手購入", "贈品", "其他"
   ];
 
+  const FALLBACK_PLATFORMS = [
+    { key: "pixiv", label: "Pixiv", color: "#0096FA", primary: true, support_eligible: false },
+    { key: "x", label: "X", color: "#18181B", border: "rgba(255,255,255,0.28)", primary: true, support_eligible: false },
+    { key: "fanbox", label: "FANBOX", color: "#D97706", primary: true, support_eligible: true },
+    { key: "patreon", label: "Patreon", color: "#E63946", primary: true, support_eligible: true },
+    { key: "fantia", label: "Fantia", color: "#059669", primary: true, support_eligible: true },
+    { key: "fanza", label: "FANZA", color: "#BE123C", primary: true, support_eligible: true },
+    { key: "dlsite", label: "DLsite", color: "#1D4ED8", primary: false, support_eligible: true },
+    { key: "booth", label: "BOOTH", color: "#F43F5E", primary: false, support_eligible: true },
+    { key: "skeb", label: "Skeb", color: "#0F766E", primary: false, support_eligible: true },
+    { key: "discord", label: "Discord", color: "#5865F2", primary: false, support_eligible: true },
+    { key: "youtube", label: "YouTube", color: "#DC2626", primary: false, support_eligible: true },
+    { key: "site", label: "官網", color: "#475569", primary: false, support_eligible: false },
+  ];
+
+  const PLAT_ICONS = {
+    pixiv: `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M5 4h7.5a6.5 6.5 0 0 1 0 13H9v4H5V4zm4 4v5h3.5a2.5 2.5 0 0 0 0-5H9z"/></svg>`,
+    x: `<svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><path d="M18.2 2H21l-6.6 7.5L22 22h-6l-4.7-6.2L5.8 22H3l7-8L2 2h6.1l4.2 5.6L18.2 2z"/></svg>`,
+    fanbox: `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M4 6l8-3 8 3v12l-8 3-8-3V6zm8 1.5L7 9.4v5.2l5 1.9 5-1.9V9.4l-5-1.9z"/></svg>`,
+    patreon: `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="4" width="4" height="16" rx="1"/><circle cx="15" cy="10" r="6"/></svg>`,
+    fantia: `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l2.9 6.2 6.8.9-5 4.7 1.3 6.7L12 17.3 6 20.5l1.3-6.7-5-4.7 6.8-.9L12 2z"/></svg>`,
+    fanza: `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M5 4h14v4H9v3h8v4H9v5H5V4z"/></svg>`,
+    dlsite: `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M4 5h7a7 7 0 0 1 0 14H4V5zm4 4v6h3a3 3 0 0 0 0-6H8z"/></svg>`,
+    booth: `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M4 9l2-5h12l2 5v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V9zm4 3v5h8v-5H8z"/></svg>`,
+    skeb: `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M3 17.2V21h3.8L18.9 8.9l-3.8-3.8L3 17.2zM20.7 7a1 1 0 0 0 0-1.4l-2.3-2.3a1 1 0 0 0-1.4 0l-1.8 1.8 3.8 3.8L20.7 7z"/></svg>`,
+    discord: `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M20 5.5A17 17 0 0 0 15.8 4l-.6 1.2a15 15 0 0 0-6.4 0L8.2 4A17 17 0 0 0 4 5.5C1.8 8.8 1.2 12 1.5 15.2A17 17 0 0 0 6.7 18l1.1-1.7a11 11 0 0 1-1.8-.9l.4-.3a12 12 0 0 0 11.2 0l.4.3c-.6.4-1.2.7-1.8.9l1.1 1.7a17 17 0 0 0 5.2-2.8c.4-3.7-.6-7-2.5-9.7zM9 13.5a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm6 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z"/></svg>`,
+    youtube: `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M22 12c0-3-.3-4.7-1-5.4-.7-.8-2.3-1-9-1s-8.3.2-9 1c-.7.7-1 2.4-1 5.4s.3 4.7 1 5.4c.7.8 2.3 1 9 1s8.3-.2 9-1c.7-.7 1-2.4 1-5.4zM10 15V9l5.5 3L10 15z"/></svg>`,
+    site: `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm7 9h-3a14 14 0 0 0-1.4-5.2A8 8 0 0 1 19 11zm-7-7c1 1.4 1.8 3.9 2 7h-4c.2-3.1 1-5.6 2-7zM5 13h3c.2 2 .7 3.8 1.4 5.2A8 8 0 0 1 5 13z"/></svg>`,
+  };
+
+  const SUP_BADGE_META = {
+    royal: {
+      cls: "btc-sup-pill btc-sup-royal",
+      label: "✦ 冰藍星鑽",
+      icon: `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l3.2 6.5 7.2 1-5.2 5.1 1.2 7.2L12 18.4 5.6 21.8l1.2-7.2L1.6 9.5l7.2-1L12 2z"/></svg>`,
+    },
+    violet: {
+      cls: "btc-sup-pill btc-sup-violet",
+      label: "👑 皇冠紫粉",
+      icon: `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M3 18h18v2H3v-2zm0-2L5 7l4.5 4L12 5l2.5 6L19 7l2 9H3z"/></svg>`,
+    },
+    emerald: {
+      cls: "btc-sup-pill btc-sup-emerald",
+      label: "🛡️ 翠綠徽盾",
+      icon: `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2L4 5v6.1c0 5.1 3.4 9.8 8 10.9 4.6-1.1 8-5.8 8-10.9V5l-8-3zm-1 14l-3.5-3.5 1.4-1.4L11 13.2l4.6-4.6 1.4 1.4L11 16z"/></svg>`,
+    },
+  };
+
+  function getPlatformList() {
+    const m = window.__btRulesManifest && window.__btRulesManifest.creators && window.__btRulesManifest.creators.platforms;
+    return (Array.isArray(m) && m.length) ? m : FALLBACK_PLATFORMS;
+  }
+
+  function getPlatformMap() {
+    const map = {};
+    getPlatformList().forEach(p => { map[p.key] = p; });
+    return map;
+  }
+
+  function getDefaultFavGroups() {
+    const m = window.__btRulesManifest && window.__btRulesManifest.creators && window.__btRulesManifest.creators.default_favorite_groups;
+    return (Array.isArray(m) && m.length) ? m : ["🌟 本命必收", "🎨 畫風神級", "📚 長期追更", "💎 珍藏大師"];
+  }
+
+  function creatorMediaUrl(val) {
+    const v = String(val || "").trim();
+    if (!v) return "";
+    if (/^https?:\/\//i.test(v) || v.startsWith("/")) return v;
+    return `/api/media/creators/${encodeURIComponent(v)}`;
+  }
+
   const colState = {
     initialized: false,
     publicMode: false,
     subTab: "persons", // "persons" | "signatures"
     persons: [],
     ignoredCount: 0,
+    favoriteGroups: [],
+    sponsorBadgeStyle: "royal", // "royal" | "violet" | "emerald"
     signatures: [],
     publicCount: 0,
     privateCount: 0,
     personQuery: "",
     personRole: "",
-    personSort: "works_desc", // "works_desc" | "sig_desc" | "name_asc"
-    personQuick: "all",       // "all" | "signed" | "doujin" | "crossover"
+    personSort: "fav_works_desc", // "fav_works_desc" | "works_desc" | "sig_desc" | "name_asc"
+    personQuick: "all",           // "all" | "favorite" | "supporting" | "signed" | "doujin" | "crossover"
+    personFavGroup: "all",
+    personView: "poster",         // "poster"（預設海報圖卡牆）| "compact"
     personShowLimit: 120,
     sigShowLimit: 80,
     sigVisibility: "",
@@ -123,8 +193,92 @@
         font-weight: 600; display: flex; align-items: center; justify-content: space-between; gap: 10px;
       }
       .btc-grid {
-        display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 14px;
+        display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 14px;
       }
+      .btc-poster-card {
+        position: relative; overflow: hidden; border-radius: 14px; min-height: 118px;
+        border: 1.5px solid var(--border-strong); background: #141926;
+        box-shadow: var(--shadow-card); cursor: pointer;
+        transition: transform 0.16s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+        display: flex; flex-direction: column; justify-content: space-between;
+      }
+      .btc-poster-card:hover { transform: translateY(-2px); box-shadow: 0 12px 26px rgba(0,0,0,0.32); }
+      .btc-poster-card.is-fav {
+        border-color: rgba(251, 191, 36, 0.88);
+        box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.32), 0 8px 22px rgba(245, 158, 11, 0.22);
+      }
+      .btc-poster-bg {
+        position: absolute; inset: 0; background-size: cover; background-position: center;
+        transform: scale(1.04); transition: filter 0.2s ease, transform 0.25s ease;
+      }
+      .btc-poster-card:hover .btc-poster-bg { transform: scale(1.09); }
+      .btc-poster-scrim {
+        position: absolute; inset: 0;
+        background: linear-gradient(95deg, rgba(15,18,28,0.92) 0%, rgba(15,18,28,0.78) 48%, rgba(15,18,28,0.44) 100%);
+      }
+      .btc-poster-card.is-fav .btc-poster-scrim {
+        background: linear-gradient(95deg, rgba(24,18,14,0.92) 0%, rgba(24,18,14,0.78) 48%, rgba(44,28,12,0.42) 100%);
+      }
+      .btc-safe-blur { filter: blur(16px) brightness(0.72) !important; }
+      .btc-poster-inner {
+        position: relative; z-index: 2; display: flex; align-items: center; gap: 13px;
+        padding: 13px 44px 10px 13px;
+      }
+      .btc-poster-avatar {
+        width: 68px; height: 68px; border-radius: 12px; overflow: hidden; flex-shrink: 0;
+        border: 2px solid rgba(255,255,255,0.85); box-shadow: 0 4px 12px rgba(0,0,0,0.42);
+        background: linear-gradient(135deg, #334155, #1e293b);
+        display: flex; align-items: center; justify-content: center; color: #f8fafc;
+        font-size: 1.45rem; font-weight: 800; position: relative;
+      }
+      .btc-poster-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+      .btc-poster-body { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 5px; }
+      .btc-poster-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+      .btc-poster-name {
+        font-size: 1.08rem; font-weight: 800; color: #ffffff; line-height: 1.25;
+        text-shadow: 0 1px 4px rgba(0,0,0,0.55); word-break: break-word;
+      }
+      .btc-poster-role { font-size: 0.74rem; font-weight: 600; color: rgba(226,232,240,0.88); margin-left: 5px; }
+      .btc-poster-sub { font-size: 0.76rem; color: rgba(226,232,240,0.9); line-height: 1.35; }
+      .btc-poster-foot {
+        position: relative; z-index: 2; display: flex; align-items: center; justify-content: space-between;
+        gap: 6px; padding: 6px 12px 9px; border-top: 1px solid rgba(255,255,255,0.1);
+        background: rgba(10,14,22,0.42);
+      }
+      .btc-poster-foot .btn { font-size: 0.74rem; padding: 3px 8px; }
+      .btc-heart-btn {
+        position: absolute; top: 9px; right: 9px; z-index: 4; width: 30px; height: 30px;
+        border-radius: 999px; border: 1px solid rgba(255,255,255,0.32);
+        background: rgba(15,23,42,0.62); backdrop-filter: blur(5px);
+        display: inline-flex; align-items: center; justify-content: center; font-size: 0.9rem;
+        cursor: pointer; transition: transform 0.14s ease, background 0.14s ease;
+      }
+      .btc-heart-btn:hover { transform: scale(1.1); background: rgba(15,23,42,0.88); }
+      .btc-heart-btn.active { background: rgba(245,158,11,0.28); border-color: rgba(251,191,36,0.92); }
+      .btc-fav-pill {
+        display: inline-flex; align-items: center; gap: 3px; padding: 2px 8px; border-radius: 999px;
+        font-size: 0.73rem; font-weight: 800; background: linear-gradient(135deg, #f59e0b, #fbbf24);
+        color: #1f1300; box-shadow: 0 2px 8px rgba(245,158,11,0.4); white-space: nowrap;
+      }
+      .btc-sup-pill {
+        display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px;
+        font-size: 0.73rem; font-weight: 800; color: #ffffff; border: 1px solid rgba(255,255,255,0.35);
+        white-space: nowrap; box-shadow: 0 2px 8px rgba(0,0,0,0.32);
+      }
+      .btc-sup-royal { background: linear-gradient(135deg, #1d4ed8, #06b6d4); }
+      .btc-sup-violet { background: linear-gradient(135deg, #7c3aed, #db2777); }
+      .btc-sup-emerald { background: linear-gradient(135deg, #0d9488, #10b981); }
+      .btc-sup-dot {
+        display: inline-flex; align-items: center; justify-content: center; width: 17px; height: 17px;
+        border-radius: 5px; color: #ffffff; border: 1px solid rgba(255,255,255,0.45);
+        text-decoration: none; cursor: pointer;
+      }
+      .btc-plat-pill {
+        display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 6px;
+        font-size: 0.72rem; font-weight: 700; color: #ffffff; text-decoration: none;
+        box-shadow: 0 2px 6px rgba(0,0,0,0.28); white-space: nowrap; transition: filter 0.12s ease;
+      }
+      .btc-plat-pill:hover { filter: brightness(1.12); color: #ffffff; }
       .btc-card {
         background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
         padding: 14px 16px; display: flex; flex-direction: column; gap: 8px;
@@ -280,6 +434,8 @@
     const data = await reqJson("/api/persons" + (qstr ? "?" + qstr : ""));
     colState.persons = data.persons || [];
     colState.ignoredCount = Number(data.ignored_count || 0);
+    colState.favoriteGroups = Array.isArray(data.favorite_groups) ? data.favorite_groups : [];
+    if (data.sponsor_badge_style) colState.sponsorBadgeStyle = data.sponsor_badge_style;
   }
 
   async function loadSignatures() {
@@ -339,7 +495,14 @@
 
   function _getFilteredSortedPersons() {
     let list = colState.persons.slice();
-    if (colState.personQuick === "signed") {
+    if (colState.personQuick === "favorite") {
+      list = list.filter(p => Boolean(p.is_favorite));
+      if (colState.personFavGroup && colState.personFavGroup !== "all") {
+        list = list.filter(p => String(p.favorite_group || "") === colState.personFavGroup);
+      }
+    } else if (colState.personQuick === "supporting") {
+      list = list.filter(p => Boolean(p.is_supporting));
+    } else if (colState.personQuick === "signed") {
       list = list.filter(p => (p.signature_count || 0) > 0);
     } else if (colState.personQuick === "doujin") {
       list = list.filter(p => (p.doujin_count || 0) > 0 || (p.circle_count || 0) > 0);
@@ -350,10 +513,60 @@
       list.sort((a, b) => (b.signature_count || 0) - (a.signature_count || 0) || (b.total_works || 0) - (a.total_works || 0));
     } else if (colState.personSort === "name_asc") {
       list.sort((a, b) => String(a.display_name || "").localeCompare(String(b.display_name || ""), "zh-Hant-TW"));
-    } else {
+    } else if (colState.personSort === "works_desc") {
       list.sort((a, b) => (b.total_works || 0) - (a.total_works || 0) || (b.signature_count || 0) - (a.signature_count || 0));
+    } else {
+      // 預設：❤️ 最愛與 ✦ 贊助中置頂，再依作品總數排序
+      list.sort((a, b) => {
+        const wa = (a.is_favorite ? 2 : 0) + (a.is_supporting ? 1 : 0);
+        const wb = (b.is_favorite ? 2 : 0) + (b.is_supporting ? 1 : 0);
+        return (wb - wa) || ((b.total_works || 0) - (a.total_works || 0)) || ((b.signature_count || 0) - (a.signature_count || 0));
+      });
     }
     return list;
+  }
+
+  function _renderPlatformBadgesHtml(linksObj, maxCount) {
+    const plats = getPlatformList();
+    const links = linksObj || {};
+    const active = [];
+    plats.forEach((pl) => {
+      const url = pl.key === "x" ? (links.x || links.twitter || "") : (links[pl.key] || "");
+      if (url && String(url).trim()) active.push({ pl, url: String(url).trim() });
+    });
+    const shown = active.slice(0, maxCount || 4);
+    const html = shown.map(({ pl, url }) => {
+      const bd = pl.border ? `border:1px solid ${pl.border};` : "";
+      return `<a class="btc-plat-pill" href="${esc(url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation();" style="background:${pl.color};${bd}" title="開啟 ${esc(pl.label)} 頁面 ↗">${PLAT_ICONS[pl.key] || ""}<span>${esc(pl.label)}</span></a>`;
+    }).join("");
+    const extra = active.length > shown.length
+      ? `<span class="btc-plat-pill" style="background:rgba(15,23,42,0.72);border:1px solid rgba(255,255,255,0.22);">+${active.length - shown.length}</span>`
+      : "";
+    return html + extra;
+  }
+
+  function _renderSponsorBadgeHtml(p) {
+    if (!p.is_supporting) return "";
+    const meta = SUP_BADGE_META[colState.sponsorBadgeStyle] || SUP_BADGE_META.royal;
+    const pmap = getPlatformMap();
+    const links = p.links || {};
+    const splats = Array.isArray(p.support_platforms) ? p.support_platforms : [];
+    const dotsHtml = splats.map((pk) => {
+      const pl = pmap[pk];
+      if (!pl) return "";
+      const url = pk === "x" ? (links.x || links.twitter || "") : (links[pk] || "");
+      const icon = PLAT_ICONS[pk] || "";
+      if (url) {
+        return `<a class="btc-sup-dot" href="${esc(url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation();" style="background:${pl.color};" title="前往贊助平台：${esc(pl.label)} ↗">${icon}</a>`;
+      }
+      return `<span class="btc-sup-dot" onclick="event.stopPropagation();window.showToast && window.showToast('尚未填寫 ${esc(pl.label)} 網址，請點 ✏️ 編輯補上連結');" style="background:${pl.color};" title="贊助平台：${esc(pl.label)}（尚未填網址）">${icon}</span>`;
+    }).join("");
+    const tipNames = splats.map((k) => (pmap[k] ? pmap[k].label : k)).join(" / ");
+    return `<span class="${meta.cls}" onclick="event.stopPropagation();" title="贊助中${tipNames ? "：" + esc(tipNames) : ""}">${meta.icon}<span>贊助中</span>${dotsHtml}</span>`;
+  }
+
+  function _isSafeBlurOn() {
+    return colState.publicMode || document.body.classList.contains("bt-safe-blur");
   }
 
   function renderPersonsView(container) {
@@ -364,60 +577,122 @@
     const filtered = _getFilteredSortedPersons();
     const visible = filtered.slice(0, colState.personShowLimit);
     const hasMore = filtered.length > visible.length;
+    const favCnt = colState.persons.filter(p => p.is_favorite).length;
+    const supCnt = colState.persons.filter(p => p.is_supporting).length;
+    const safeBlur = _isSafeBlurOn();
 
     const cardsHtml = visible.length
       ? visible.map(p => {
-          const roles = (p.roles || []).map(r => `<span class="btc-chip btc-chip-role">${esc(r)}</span>`).join("");
-          const aliases = (p.alias_names || []).length
-            ? `<div class="btc-meta">🏷️ 別名／筆名：${esc((p.alias_names || []).join("、"))}</div>`
-            : "";
-          const aff = p.affiliation ? `<div class="btc-meta">🏢 所屬／社團：${esc(p.affiliation)}</div>` : "";
-          const extBadges = (p.external_ids || []).length
-            ? `<div class="btc-chips">${(p.external_ids || []).map(ex => {
-                const pl = ex.platform === "melonbooks" ? "🍈 哈密瓜" : (ex.platform === "toranoana" ? "🐯 虎之穴" : esc(ex.platform));
-                return ex.profile_url
-                  ? `<a class="btc-chip" href="${esc(ex.profile_url)}" target="_blank" rel="noopener">${pl} ID ↗</a>`
-                  : `<span class="btc-chip">${pl}:${esc(ex.external_id)}</span>`;
-              }).join("")}</div>`
-            : "";
           const splitBtn = (p.alias_names || []).length
-            ? `<button type="button" class="btn btn-sm" data-act="split" data-id="${esc(p.person_id)}" title="將誤合併的別名拆分為另一位獨立創作人">✂️ 拆分同名</button>`
+            ? `<button type="button" class="btn btn-sm" data-act="split" data-id="${esc(p.person_id)}" title="將誤合併的別名拆分為另一位獨立創作人">✂️ 拆分</button>`
             : "";
+          if (colState.personView === "compact") {
+            const roles = (p.roles || []).map(r => `<span class="btc-chip btc-chip-role">${esc(r)}</span>`).join("");
+            const favChip = p.is_favorite ? `<span class="btc-fav-pill">❤️ ${esc(p.favorite_group || "最愛")}</span>` : "";
+            const supChip = _renderSponsorBadgeHtml(p);
+            const platHtml = _renderPlatformBadgesHtml(p.links, 4);
+            const aliases = (p.alias_names || []).length ? `<div class="btc-meta">🏷️ 別名：${esc((p.alias_names || []).join("、"))}</div>` : "";
+            const aff = p.affiliation ? `<div class="btc-meta">🏢 所屬／社團：${esc(p.affiliation)}</div>` : "";
+            return `
+              <div class="btc-card" data-row-anchor="person:${esc(p.person_id)}" style="${p.is_favorite ? "border-color:rgba(251,191,36,0.75);" : ""}">
+                <div class="btc-card-head">
+                  <div class="btc-title">👤 ${esc(p.display_name)}</div>
+                  <div style="display:flex;gap:4px;align-items:center;">
+                    <button type="button" class="btn btn-sm" data-act="toggle_fav" data-id="${esc(p.person_id)}" title="加入／取消最愛">${p.is_favorite ? "❤️" : "🤍"}</button>
+                    <span class="btc-chip">總計 ${p.total_works || 0}</span>
+                  </div>
+                </div>
+                <div class="btc-chips">${favChip}${supChip}${platHtml}${roles || '<span class="btc-chip">未指定身分</span>'}</div>
+                <div class="btc-stat-bar">
+                  <span>📚 商業 ${p.commercial_count || 0} 本</span>
+                  <span>｜🎨 同人 ${p.doujin_count || 0} 本</span>
+                  <span>｜✍️ 簽名 ${p.signature_count || 0} 件</span>
+                </div>
+                ${aliases}${aff}
+                ${p.note ? `<div class="btc-meta">📝 ${esc(p.note)}</div>` : ""}
+                <div class="btc-actions">
+                  <button type="button" class="btn btn-sm btn-primary" data-act="wall" data-id="${esc(p.person_id)}">🖼️ 作品牆</button>
+                  <button type="button" class="btn btn-sm" data-act="edit" data-id="${esc(p.person_id)}">✏️ 編輯</button>
+                  ${splitBtn}
+                  <button type="button" class="btn btn-sm btn-warn" data-act="remove_ignore" data-id="${esc(p.person_id)}">🚫 排除</button>
+                  <button type="button" class="btn btn-sm btn-danger" data-act="del" data-id="${esc(p.person_id)}">🗑️</button>
+                </div>
+              </div>
+            `;
+          }
+
+          // 預設：海報圖卡牆（比照寬版漸層橫幅＋圓角頭像＋平台彩標＋最愛暖金框＋獨立贊助徽章）
+          const customAv = creatorMediaUrl(p.avatar_media);
+          const customBn = creatorMediaUrl(p.banner_media);
+          const repUrl = p.rep_cover_url || "";
+          const avUrl = customAv || repUrl;
+          const bnUrl = customBn || repUrl;
+          const blurImg = safeBlur && !customBn && p.rep_cover_is_doujin;
+          const blurAv = safeBlur && !customAv && p.rep_cover_is_doujin;
+          const fallbackGrad = "linear-gradient(135deg, #312e81 0%, #1e293b 55%, #0f172a 100%)";
+          const bgStyle = bnUrl ? `background-image:url('${esc(bnUrl)}');` : `background:${fallbackGrad};`;
+          const initials = String(p.display_name || "？").trim().slice(0, 1);
+          const favPill = p.is_favorite ? `<span class="btc-fav-pill">❤️ ${esc(p.favorite_group || "我的最愛")}</span>` : "";
+          const supPill = _renderSponsorBadgeHtml(p);
+          const platPills = _renderPlatformBadgesHtml(p.links, 3);
+          const roleTxt = (p.roles || []).slice(0, 2).join("・");
+          const dtTxt = p.latest_date || String(p.updated_at || "").slice(0, 10);
           return `
-            <div class="btc-card" data-row-anchor="person:${esc(p.person_id)}">
-              <div class="btc-card-head">
-                <div class="btc-title">👤 ${esc(p.display_name)}</div>
-                <span class="btc-chip">總計 ${p.total_works || 0}</span>
+            <div class="btc-poster-card ${p.is_favorite ? "is-fav" : ""}" data-row-anchor="person:${esc(p.person_id)}" data-card-wall="${esc(p.person_id)}">
+              <div class="btc-poster-bg ${blurImg ? "btc-safe-blur" : ""}" style="${bgStyle}"></div>
+              <div class="btc-poster-scrim"></div>
+              <button type="button" class="btc-heart-btn ${p.is_favorite ? "active" : ""}" data-act="toggle_fav" data-id="${esc(p.person_id)}" title="${p.is_favorite ? "取消我的最愛" : "加入我的最愛"}">${p.is_favorite ? "❤️" : "🤍"}</button>
+              <div class="btc-poster-inner">
+                <div class="btc-poster-avatar">
+                  ${avUrl ? `<img src="${esc(avUrl)}" alt="" loading="lazy" class="${blurAv ? "btc-safe-blur" : ""}" onerror="this.style.display='none'" />` : esc(initials)}
+                </div>
+                <div class="btc-poster-body">
+                  <div class="btc-poster-badges">
+                    ${favPill}${supPill}${platPills}
+                  </div>
+                  <div class="btc-poster-name">${esc(p.display_name)}${roleTxt ? `<span class="btc-poster-role">${esc(roleTxt)}</span>` : ""}</div>
+                  <div class="btc-poster-sub">
+                    ${dtTxt ? `<span style="opacity:0.8;">${esc(dtTxt)}</span> · ` : ""}📚 商業 ${p.commercial_count || 0} ｜ 🎨 同人 ${p.doujin_count || 0}${p.signature_count ? ` ｜ ✍️ 簽名 ${p.signature_count}` : ""}
+                  </div>
+                </div>
               </div>
-              <div class="btc-chips">${roles || '<span class="btc-chip">未指定身分</span>'}</div>
-              <div class="btc-stat-bar">
-                <span>📚 商業 ${p.commercial_count || 0} 本</span>
-                <span>｜🎨 同人 ${p.doujin_count || 0} 本</span>
-                <span>｜✍️ 簽名 ${p.signature_count || 0} 件</span>
-              </div>
-              ${aliases}
-              ${aff}
-              ${extBadges}
-              ${p.note ? `<div class="btc-meta">📝 ${esc(p.note)}</div>` : ""}
-              <div class="btc-actions">
-                <button type="button" class="btn btn-sm btn-primary" data-act="wall" data-id="${esc(p.person_id)}">🖼️ 一站式作品牆</button>
-                <button type="button" class="btn btn-sm" data-act="edit" data-id="${esc(p.person_id)}">✏️ 編輯</button>
-                ${splitBtn}
-                <button type="button" class="btn btn-sm btn-warn" data-act="remove_ignore" data-id="${esc(p.person_id)}" title="移除此項目並加入排除名單（非創作者／雜訊詞，日後同步不再自動匯入）">🚫 排除</button>
-                <button type="button" class="btn btn-sm btn-danger" data-act="del" data-id="${esc(p.person_id)}" title="僅刪除主檔（未加入排除名單）">🗑️</button>
+              <div class="btc-poster-foot" onclick="event.stopPropagation();">
+                <span style="font-size:0.73rem;color:rgba(226,232,240,0.82);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:52%;">
+                  ${p.affiliation ? `🏢 ${esc(p.affiliation)}` : ((p.alias_names || []).length ? `🏷️ ${esc((p.alias_names || []).slice(0, 2).join("、"))}` : `總計 ${p.total_works || 0} 件`)}
+                </span>
+                <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-sm" data-act="edit" data-id="${esc(p.person_id)}" title="編輯平台連結、最愛分群、贊助平台與頭像橫幅">✏️ 編輯</button>
+                  ${splitBtn}
+                  <button type="button" class="btn btn-sm btn-warn" data-act="remove_ignore" data-id="${esc(p.person_id)}" title="加入排除名單">🚫</button>
+                  <button type="button" class="btn btn-sm btn-danger" data-act="del" data-id="${esc(p.person_id)}" title="刪除主檔">🗑️</button>
+                </div>
               </div>
             </div>
           `;
         }).join("")
       : `<div class="btc-empty">尚未建立符合條件的創作人主檔。可點擊上方「📥 同步／匯入全書庫作者與繪師」一鍵依名稱整合匯入！</div>`;
 
+    const favGroupList = [...new Set(colState.persons.filter(p => p.is_favorite && p.favorite_group).map(p => p.favorite_group))];
+    const favSubBar = colState.personQuick === "favorite"
+      ? `<div class="toolbar-sub" style="border-top:1px dashed var(--border);padding-top:8px;margin-top:6px;">
+          <span style="font-size:0.79rem;color:var(--muted);font-weight:700;">❤️ 最愛分群：</span>
+          <button type="button" class="quick-jump-pill ${colState.personFavGroup === "all" ? "active" : ""}" data-fgrp="all">全部最愛 (${favCnt})</button>
+          ${favGroupList.map(g => {
+            const c = colState.persons.filter(p => p.is_favorite && p.favorite_group === g).length;
+            return `<button type="button" class="quick-jump-pill ${colState.personFavGroup === g ? "active" : ""}" data-fgrp="${esc(g)}">${esc(g)} (${c})</button>`;
+          }).join("")}
+          <button type="button" class="btn btn-sm btn-accent" id="btc-per-sync-vip" style="margin-left:auto;" title="一鍵把目前所有最愛創作者加入每日新書 VIP 特別關注名單">⭐ 一鍵同步最愛至 VIP 關注</button>
+        </div>`
+      : "";
+
     container.innerHTML = `
       <div class="card">
         <div class="toolbar" style="justify-content:space-between;">
           <div class="toolbar">
-            <input type="text" id="btc-per-q" placeholder="搜尋創作人姓名、別名或所屬..." value="${esc(colState.personQuery)}" style="min-width:210px;" />
+            <input type="text" id="btc-per-q" placeholder="搜尋創作人姓名、別名或所屬..." value="${esc(colState.personQuery)}" style="min-width:200px;" />
             <select id="btc-per-role">${roleOpts}</select>
             <select id="btc-per-sort">
+              <option value="fav_works_desc" ${colState.personSort === "fav_works_desc" ? "selected" : ""}>排序：❤️ 最愛／贊助置頂</option>
               <option value="works_desc" ${colState.personSort === "works_desc" ? "selected" : ""}>排序：作品總數高 → 低</option>
               <option value="sig_desc" ${colState.personSort === "sig_desc" ? "selected" : ""}>排序：簽名收藏高 → 低</option>
               <option value="name_asc" ${colState.personSort === "name_asc" ? "selected" : ""}>排序：姓名 A → Z</option>
@@ -425,23 +700,33 @@
             <button type="button" class="btn btn-sm btn-primary" id="btc-per-search">🔍 搜尋</button>
           </div>
           <div class="toolbar">
-            <button type="button" class="btn btn-sm btn-success" id="btc-per-sync-all" title="依正規化名字一次整併匯入書庫全部作者、繪師與同人社團（自動略過排除名單，同步試算表時也會自動執行）">📥 同步／匯入全書庫</button>
-            <button type="button" class="btn btn-sm btn-accent" id="btc-per-drafts">✨ 檢視未匯入初稿</button>
-            <button type="button" class="btn btn-sm" id="btc-per-add">➕ 新增創作人</button>
-            <button type="button" class="btn btn-sm" id="btc-per-merge">🔗 合併人物</button>
-            <button type="button" class="btn btn-sm" id="btc-per-ignored">🚫 排除名單 (${colState.ignoredCount})</button>
+            <select id="btc-sup-style-sel" title="切換「贊助中」專屬徽章風格（自動同步至手機端）" style="font-size:0.8rem;">
+              <option value="royal" ${colState.sponsorBadgeStyle === "royal" ? "selected" : ""}>贊助徽章：✦ 冰藍星鑽</option>
+              <option value="violet" ${colState.sponsorBadgeStyle === "violet" ? "selected" : ""}>贊助徽章：👑 皇冠紫粉</option>
+              <option value="emerald" ${colState.sponsorBadgeStyle === "emerald" ? "selected" : ""}>贊助徽章：🛡️ 翠綠徽盾</option>
+            </select>
+            <button type="button" class="btn btn-sm ${colState.personView === "poster" ? "btn-primary" : ""}" id="btc-view-poster" title="橫向海報圖卡牆（預設）">🃏 圖卡</button>
+            <button type="button" class="btn btn-sm ${colState.personView === "compact" ? "btn-primary" : ""}" id="btc-view-compact" title="精簡資訊卡片">📋 精簡</button>
+            <button type="button" class="btn btn-sm btn-success" id="btc-per-sync-all">📥 同步／匯入全書庫</button>
+            <button type="button" class="btn btn-sm btn-accent" id="btc-per-drafts">✨ 初稿</button>
+            <button type="button" class="btn btn-sm" id="btc-per-add">➕ 新增</button>
+            <button type="button" class="btn btn-sm" id="btc-per-merge">🔗 合併</button>
+            <button type="button" class="btn btn-sm" id="btc-per-ignored">🚫 排除 (${colState.ignoredCount})</button>
           </div>
         </div>
         <div class="toolbar-sub">
           <span style="font-size:0.8rem;color:var(--muted);font-weight:700;">快速篩選：</span>
           <button type="button" class="quick-jump-pill ${colState.personQuick === "all" ? "active" : ""}" data-pquick="all">全部 (${colState.persons.length})</button>
+          <button type="button" class="quick-jump-pill ${colState.personQuick === "favorite" ? "active" : ""}" data-pquick="favorite">❤️ 我的最愛 (${favCnt})</button>
+          <button type="button" class="quick-jump-pill ${colState.personQuick === "supporting" ? "active" : ""}" data-pquick="supporting">✦ 贊助中 (${supCnt})</button>
           <button type="button" class="quick-jump-pill ${colState.personQuick === "signed" ? "active" : ""}" data-pquick="signed">✍️ 有簽名</button>
-          <button type="button" class="quick-jump-pill ${colState.personQuick === "doujin" ? "active" : ""}" data-pquick="doujin">🎨 有同人社團／作品</button>
-          <button type="button" class="quick-jump-pill ${colState.personQuick === "crossover" ? "active" : ""}" data-pquick="crossover">⭐ 商業＋同人跨界</button>
+          <button type="button" class="quick-jump-pill ${colState.personQuick === "doujin" ? "active" : ""}" data-pquick="doujin">🎨 同人</button>
+          <button type="button" class="quick-jump-pill ${colState.personQuick === "crossover" ? "active" : ""}" data-pquick="crossover">⭐ 商業＋同人</button>
           <span class="btc-meta" style="margin-left:auto;">
-            顯示 <strong>${visible.length}</strong> / 符合 <strong>${filtered.length}</strong> 位（同步試算表會自動增量匯入新作者／繪師；全站點擊創作者名皆可直達此處）
+            顯示 <strong>${visible.length}</strong> / 符合 <strong>${filtered.length}</strong> 位（點擊徽章直開平台・點擊圖卡進作品牆）
           </span>
         </div>
+        ${favSubBar}
       </div>
       <div class="btc-grid" id="btc-persons-grid">${cardsHtml}</div>
       ${hasMore ? `<div style="text-align:center;margin-top:12px;"><button type="button" class="btn btn-sm" id="btc-per-more">➕ 載入更多創作人（尚餘 ${filtered.length - visible.length} 位・往下滾自動展開）</button></div>` : ""}
@@ -464,13 +749,58 @@
       colState.personSort = e.target.value;
       renderCurrentBody();
     });
+    document.getElementById("btc-view-poster").addEventListener("click", () => {
+      colState.personView = "poster";
+      renderCurrentBody();
+    });
+    document.getElementById("btc-view-compact").addEventListener("click", () => {
+      colState.personView = "compact";
+      renderCurrentBody();
+    });
+    document.getElementById("btc-sup-style-sel").addEventListener("change", async (e) => {
+      const style = e.target.value || "royal";
+      colState.sponsorBadgeStyle = style;
+      renderCurrentBody();
+      try {
+        await reqJson("/api/persons/sponsor_badge_style", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ style }),
+        });
+        toast("✅ 已切換贊助中徽章風格（已排程同步至雲端與手機端）");
+      } catch (err) {
+        toast("儲存徽章風格失敗：" + err.message, true);
+      }
+    });
     container.querySelectorAll("button[data-pquick]").forEach(b => {
       b.addEventListener("click", () => {
         colState.personQuick = b.dataset.pquick;
+        colState.personFavGroup = "all";
         colState.personShowLimit = 120;
         renderCurrentBody();
       });
     });
+    container.querySelectorAll("button[data-fgrp]").forEach(b => {
+      b.addEventListener("click", () => {
+        colState.personFavGroup = b.dataset.fgrp;
+        colState.personShowLimit = 120;
+        renderCurrentBody();
+      });
+    });
+    const syncVipBtn = document.getElementById("btc-per-sync-vip");
+    if (syncVipBtn) {
+      syncVipBtn.addEventListener("click", async () => {
+        syncVipBtn.disabled = true;
+        try {
+          const res = await reqJson("/api/persons/sync_favorites_vip", { method: "POST" });
+          toast(`⭐ 已將 ${res.favorite_count} 位最愛創作者同步至每日新書 VIP 關注（新增作者 +${res.added_authors}、繪師 +${res.added_illustrators}）！`);
+        } catch (err) {
+          toast("同步 VIP 關注失敗：" + err.message, true);
+        } finally {
+          syncVipBtn.disabled = false;
+        }
+      });
+    }
     const moreBtn = document.getElementById("btc-per-more");
     if (moreBtn) {
       const loadMorePersons = () => {
@@ -505,11 +835,37 @@
 
     const grid = document.getElementById("btc-persons-grid");
     grid.addEventListener("click", async (e) => {
+      if (e.target.closest("a[href]")) return;
       const btn = e.target.closest("button[data-act]");
-      if (!btn) return;
+      if (!btn) {
+        const card = e.target.closest("[data-card-wall]");
+        if (card) await openPersonWall(card.dataset.cardWall);
+        return;
+      }
+      e.stopPropagation();
       const act = btn.dataset.act;
       const pid = btn.dataset.id;
       const person = colState.persons.find(x => x.person_id === pid);
+      if (act === "toggle_fav" && person) {
+        const anchor = _captureAnchor("person:" + pid);
+        const nextFav = !person.is_favorite;
+        const nextGrp = nextFav ? (person.favorite_group || getDefaultFavGroups()[0] || "🌟 本命必收") : "";
+        try {
+          const res = await reqJson(`/api/persons/${encodeURIComponent(pid)}/flags`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ is_favorite: nextFav, favorite_group: nextGrp }),
+          });
+          Object.assign(person, res.person || { is_favorite: nextFav, favorite_group: nextGrp });
+          if (Array.isArray(res.favorite_groups)) colState.favoriteGroups = res.favorite_groups;
+          toast(nextFav ? `❤️ 已將「${person.display_name}」加入最愛（${nextGrp}）` : `已取消「${person.display_name}」最愛標記`);
+          renderCurrentBody();
+          _restoreAnchor(anchor);
+        } catch (err) {
+          toast("更新最愛狀態失敗：" + err.message, true);
+        }
+        return;
+      }
       if (act === "wall") {
         await openPersonWall(pid);
       } else if (act === "edit" && person) {
@@ -547,10 +903,15 @@
     const roles = (p.roles || []).map(r => `<span class="btc-chip btc-chip-role">${esc(r)}</span>`).join("");
     const linksObj = p.links || {};
     const linkBtns = [];
-    if (linksObj.pixiv) linkBtns.push(`<a class="btc-chip" href="${esc(linksObj.pixiv)}" target="_blank" rel="noopener">🎨 Pixiv ↗</a>`);
-    if (linksObj.x || linksObj.twitter) linkBtns.push(`<a class="btc-chip" href="${esc(linksObj.x || linksObj.twitter)}" target="_blank" rel="noopener">𝕏 Twitter ↗</a>`);
-    if (linksObj.youtube) linkBtns.push(`<a class="btc-chip" href="${esc(linksObj.youtube)}" target="_blank" rel="noopener">▶ YouTube ↗</a>`);
-    if (linksObj.site) linkBtns.push(`<a class="btc-chip" href="${esc(linksObj.site)}" target="_blank" rel="noopener">🌐 官網 ↗</a>`);
+    if (p.is_favorite) linkBtns.push(`<span class="btc-fav-pill">❤️ ${esc(p.favorite_group || "我的最愛")}</span>`);
+    if (p.is_supporting) linkBtns.push(_renderSponsorBadgeHtml(p));
+    getPlatformList().forEach((pl) => {
+      const u = pl.key === "x" ? (linksObj.x || linksObj.twitter || "") : (linksObj[pl.key] || "");
+      if (u) {
+        const bd = pl.border ? `border:1px solid ${pl.border};` : "";
+        linkBtns.push(`<a class="btc-plat-pill" href="${esc(u)}" target="_blank" rel="noopener noreferrer" style="background:${pl.color};${bd}">${PLAT_ICONS[pl.key] || ""}<span>${esc(pl.label)} ↗</span></a>`);
+      }
+    });
     (p.external_ids || []).forEach(ex => {
       const pl = ex.platform === "melonbooks" ? "🍈 哈密瓜繪師頁" : (ex.platform === "toranoana" ? "🐯 虎之穴繪師頁" : esc(ex.platform));
       if (ex.profile_url) linkBtns.push(`<a class="btc-chip" href="${esc(ex.profile_url)}" target="_blank" rel="noopener">${pl} ↗</a>`);
@@ -709,6 +1070,12 @@
     const existingRoles = new Set(person ? (person.roles || []) : []);
     const customRoles = Array.from(existingRoles).filter(r => !BUILTIN_ROLES.includes(r));
     const links = (person && person.links) || {};
+    const plats = getPlatformList();
+    const primaryPlats = plats.filter(pl => pl.primary);
+    const morePlats = plats.filter(pl => !pl.primary);
+    const supEligible = plats.filter(pl => pl.support_eligible);
+    const curSupPlats = new Set((person && person.support_platforms) || []);
+    const favGroupOpts = [...new Set([...getDefaultFavGroups(), ...(colState.favoriteGroups || [])])];
 
     const roleChecks = BUILTIN_ROLES.map(r => `
       <label style="display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:8px;border:1px solid var(--border-strong);background:var(--surface-inset);cursor:pointer;font-size:0.82rem;">
@@ -717,10 +1084,24 @@
       </label>
     `).join("");
 
+    const supChecks = supEligible.map(pl => `
+      <label style="display:inline-flex;align-items:center;gap:5px;padding:4px 8px;border-radius:8px;border:1px solid var(--border-strong);background:var(--surface-inset);cursor:pointer;font-size:0.78rem;">
+        <input type="checkbox" class="btc-sup-plat-chk" value="${esc(pl.key)}" ${curSupPlats.has(pl.key) ? "checked" : ""} />
+        <span style="display:inline-flex;align-items:center;gap:3px;padding:1px 6px;border-radius:5px;background:${pl.color};color:#fff;font-weight:700;">${PLAT_ICONS[pl.key] || ""}${esc(pl.label)}</span>
+      </label>
+    `).join("");
+
+    const renderLinkInputs = (arr) => arr.map(pl => {
+      const val = pl.key === "x" ? (links.x || links.twitter || "") : (links[pl.key] || "");
+      return `<div class="btc-field"><label>${esc(pl.label)} 連結</label><input type="text" class="btc-pf-link" data-plat="${esc(pl.key)}" value="${esc(val)}" placeholder="https://..." /></div>`;
+    }).join("");
+
+    const hasMoreLinkVal = morePlats.some(pl => Boolean(links[pl.key]));
+
     showModal(`
-      <div class="btc-modal">
+      <div class="btc-modal" style="max-width:740px;">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-          <h3 style="margin:0;">${isEdit ? "✏️ 編輯創作人主檔" : "➕ 新增創作人主檔"}</h3>
+          <h3 style="margin:0;">${isEdit ? "✏️ 編輯創作人主檔（海報圖卡・最愛分群・贊助與 12 平台）" : "➕ 新增創作人主檔"}</h3>
           <button type="button" class="btn btn-sm" id="btc-m-close">關閉</button>
         </div>
         <div class="btc-form-grid">
@@ -733,6 +1114,47 @@
             <input type="text" id="btc-pf-aff" value="${esc(person ? person.affiliation : "")}" placeholder="例：社團名或經紀事務所" />
           </div>
         </div>
+
+        <!-- ❤️ 我的最愛分群 ＋ 獨立 ✦ 贊助中多平台標記 -->
+        <div style="margin-top:10px;padding:10px 12px;border-radius:10px;border:1px solid var(--border-strong);background:var(--surface-inset);display:flex;flex-direction:column;gap:8px;">
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:12px;">
+            <label style="display:inline-flex;align-items:center;gap:6px;font-weight:700;cursor:pointer;">
+              <input type="checkbox" id="btc-pf-fav" ${person && person.is_favorite ? "checked" : ""} />
+              ❤️ 加入「我的最愛」（海報圖卡亮暖金框＋置頂）
+            </label>
+            <input type="text" id="btc-pf-fav-grp" list="btc-fav-grp-list" value="${esc(person ? (person.favorite_group || "") : "")}" placeholder="最愛分群（例：🌟 本命必收）" style="min-width:190px;flex:1;" />
+            <datalist id="btc-fav-grp-list">${favGroupOpts.map(g => `<option value="${esc(g)}"></option>`).join("")}</datalist>
+          </div>
+          <div style="border-top:1px dashed var(--border);padding-top:8px;">
+            <label style="display:inline-flex;align-items:center;gap:6px;font-weight:700;cursor:pointer;margin-bottom:6px;">
+              <input type="checkbox" id="btc-pf-sup" ${person && person.is_supporting ? "checked" : ""} />
+              ✦ 標記為「贊助中」（可複選多個贊助平台，圖卡自動以小圖標顯示並可點擊直達）
+            </label>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;">${supChecks}</div>
+          </div>
+        </div>
+
+        <!-- 🖼️ 自訂頭像與背景橫幅（存於統一素材區 data/media/creators/；留空自動抓代表作書封） -->
+        <div style="margin-top:10px;padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--surface-inset);">
+          <div style="font-size:0.82rem;font-weight:700;margin-bottom:6px;">🖼️ 海報圖卡自訂圖片（留空則自動取該老師代表作書封；上傳檔案統一存於 <code>data/media/creators/</code>）</div>
+          <div class="btc-form-grid">
+            <div class="btc-field">
+              <label>頭像圖（Avatar 網址或已上傳鍵）</label>
+              <div style="display:flex;gap:6px;">
+                <input type="text" id="btc-pf-avatar" value="${esc(person ? (person.avatar_media || "") : "")}" placeholder="留空＝自動代表書封" style="flex:1;" />
+                ${isEdit ? `<label class="btn btn-sm" style="cursor:pointer;white-space:nowrap;">📤 上傳<input type="file" id="btc-up-avatar" accept="image/*" style="display:none;" /></label>` : ""}
+              </div>
+            </div>
+            <div class="btc-field">
+              <label>背景橫幅（Banner 網址或已上傳鍵）</label>
+              <div style="display:flex;gap:6px;">
+                <input type="text" id="btc-pf-banner" value="${esc(person ? (person.banner_media || "") : "")}" placeholder="留空＝自動代表書封" style="flex:1;" />
+                ${isEdit ? `<label class="btn btn-sm" style="cursor:pointer;white-space:nowrap;">📤 上傳<input type="file" id="btc-up-banner" accept="image/*" style="display:none;" /></label>` : ""}
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div class="btc-field" style="margin-top:10px;">
           <label>多重身分（可複選 10 大內建身分）</label>
           <div style="display:flex;flex-wrap:wrap;gap:6px;">${roleChecks}</div>
@@ -747,12 +1169,17 @@
             <input type="text" id="btc-pf-aliases" value="${esc(person ? (person.alias_names || []).join(", ") : "")}" placeholder="例：舊筆名, 外文拼寫" />
           </div>
         </div>
-        <div class="btc-form-grid" style="margin-top:10px;">
-          <div class="btc-field"><label>Pixiv 連結</label><input type="text" id="btc-pf-pixiv" value="${esc(links.pixiv || "")}" /></div>
-          <div class="btc-field"><label>X (Twitter) 連結</label><input type="text" id="btc-pf-x" value="${esc(links.x || links.twitter || "")}" /></div>
-          <div class="btc-field"><label>YouTube 連結</label><input type="text" id="btc-pf-yt" value="${esc(links.youtube || "")}" /></div>
-          <div class="btc-field"><label>官方網站</label><input type="text" id="btc-pf-site" value="${esc(links.site || "")}" /></div>
+
+        <!-- 🏷️ 12 大創作者平台連結（統一存於既有 links_json） -->
+        <div style="margin-top:10px;">
+          <div style="font-size:0.82rem;font-weight:700;margin-bottom:6px;">🏷️ 常用平台連結（填寫後海報圖卡自動顯示對應品牌色徽章，點擊開新分頁）</div>
+          <div class="btc-form-grid">${renderLinkInputs(primaryPlats)}</div>
+          <details ${hasMoreLinkVal ? "open" : ""} style="margin-top:8px;">
+            <summary style="cursor:pointer;font-size:0.8rem;font-weight:700;color:var(--link);">➕ 展開更多平台（DLsite・BOOTH・Skeb・Discord・YouTube・官網）</summary>
+            <div class="btc-form-grid" style="margin-top:8px;">${renderLinkInputs(morePlats)}</div>
+          </details>
         </div>
+
         <div class="btc-field" style="margin-top:10px;">
           <label>備註</label>
           <textarea id="btc-pf-note" rows="2">${esc(person ? person.note : "")}</textarea>
@@ -764,6 +1191,31 @@
       </div>
     `);
 
+    if (isEdit) {
+      const bindUpload = (inputId, slot, targetFieldId) => {
+        const inp = document.getElementById(inputId);
+        if (!inp) return;
+        inp.addEventListener("change", async () => {
+          const f = inp.files && inp.files[0];
+          if (!f) return;
+          const fd = new FormData();
+          fd.append("file", f);
+          fd.append("slot", slot);
+          try {
+            const res = await fetch(`/api/persons/${encodeURIComponent(person.person_id)}/media`, { method: "POST", body: fd });
+            const d = await res.json();
+            if (!res.ok || d.ok === false) throw new Error(d.error || "上傳失敗");
+            document.getElementById(targetFieldId).value = d.media_key || "";
+            toast(`✅ 已上傳${slot === "avatar" ? "頭像" : "背景橫幅"}至統一素材庫！`);
+          } catch (err) {
+            toast("上傳圖片失敗：" + err.message, true);
+          }
+        });
+      };
+      bindUpload("btc-up-avatar", "avatar", "btc-pf-avatar");
+      bindUpload("btc-up-banner", "banner", "btc-pf-banner");
+    }
+
     document.getElementById("btc-m-cancel").addEventListener("click", closeModal);
     document.getElementById("btc-pf-save").addEventListener("click", async () => {
       const display_name = document.getElementById("btc-pf-name").value.trim();
@@ -773,18 +1225,29 @@
       customRaw.split(/[,，、\n]/).map(s => s.trim()).filter(Boolean).forEach(r => { if (!roles.includes(r)) roles.push(r); });
       const aliases = document.getElementById("btc-pf-aliases").value
         .split(/[,，、\n]/).map(s => s.trim()).filter(Boolean);
+      const nextLinks = {};
+      document.querySelectorAll(".btc-pf-link").forEach(inp => {
+        const k = inp.dataset.plat;
+        const v = inp.value.trim();
+        if (k && v) nextLinks[k] = v;
+      });
+      const is_favorite = Boolean(document.getElementById("btc-pf-fav")?.checked);
+      const favorite_group = is_favorite ? (document.getElementById("btc-pf-fav-grp")?.value || "").trim() : "";
+      const supPlatsChecked = Array.from(document.querySelectorAll(".btc-sup-plat-chk:checked")).map(el => el.value);
+      const is_supporting = Boolean(document.getElementById("btc-pf-sup")?.checked) || supPlatsChecked.length > 0;
       const payload = {
         person_id: isEdit ? person.person_id : "",
         display_name,
         roles,
         aliases,
         affiliation: document.getElementById("btc-pf-aff").value.trim(),
-        links: {
-          pixiv: document.getElementById("btc-pf-pixiv").value.trim(),
-          x: document.getElementById("btc-pf-x").value.trim(),
-          youtube: document.getElementById("btc-pf-yt").value.trim(),
-          site: document.getElementById("btc-pf-site").value.trim(),
-        },
+        links: nextLinks,
+        is_favorite,
+        favorite_group,
+        is_supporting,
+        support_platforms: is_supporting ? supPlatsChecked : [],
+        avatar_media: (document.getElementById("btc-pf-avatar")?.value || "").trim(),
+        banner_media: (document.getElementById("btc-pf-banner")?.value || "").trim(),
         note: document.getElementById("btc-pf-note").value.trim(),
       };
       try {

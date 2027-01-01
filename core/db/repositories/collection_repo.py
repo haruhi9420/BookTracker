@@ -109,6 +109,8 @@ class CollectionRepository:
     # ==================== 👤 創作人主檔（persons / person_aliases） ====================
 
     def upsert_person(self, person: Dict[str, Any]) -> Dict[str, Any]:
+        from core.rules.creators import normalize_support_platforms
+
         db_key = self._resolved()
         now = datetime.now().isoformat(timespec="seconds")
         pid = str(person.get("person_id") or "").strip() or f"per_{uuid.uuid4().hex[:10]}"
@@ -121,17 +123,65 @@ class CollectionRepository:
         note = str(person.get("note") or "").strip()
         raw_aliases = person.get("aliases")
 
+        # 保留既有 6 個擴充欄位（避免批次匯入或局部更新時意外清空最愛／贊助／頭像／橫幅）
+        existing = self.get_person(pid)
+        is_fav = (
+            1 if person.get("is_favorite") else 0
+            if "is_favorite" in person
+            else (1 if (existing and existing.get("is_favorite")) else 0)
+        )
+        fav_group = (
+            str(person.get("favorite_group") or "").strip()
+            if "favorite_group" in person
+            else str((existing or {}).get("favorite_group") or "")
+        )
+        if not is_fav:
+            fav_group = ""
+        is_sup = (
+            1 if person.get("is_supporting") else 0
+            if "is_supporting" in person
+            else (1 if (existing and existing.get("is_supporting")) else 0)
+        )
+        if "support_platforms" in person:
+            sup_plats = normalize_support_platforms(person.get("support_platforms"))
+        elif "support_platforms_json" in person:
+            sup_plats = normalize_support_platforms(person.get("support_platforms_json"))
+        else:
+            sup_plats = list((existing or {}).get("support_platforms") or [])
+        if not is_sup:
+            sup_plats = []
+        avatar_media = (
+            str(person.get("avatar_media") or "").strip()
+            if "avatar_media" in person
+            else str((existing or {}).get("avatar_media") or "")
+        )
+        banner_media = (
+            str(person.get("banner_media") or "").strip()
+            if "banner_media" in person
+            else str((existing or {}).get("banner_media") or "")
+        )
+
         with db_transaction(db_key) as conn:
             conn.execute(
                 """
-                INSERT INTO persons (person_id, display_name, roles_json, affiliation, links_json, note, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO persons (
+                    person_id, display_name, roles_json, affiliation, links_json, note,
+                    is_favorite, favorite_group, is_supporting, support_platforms_json,
+                    avatar_media, banner_media, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(person_id) DO UPDATE SET
                     display_name = excluded.display_name,
                     roles_json = excluded.roles_json,
                     affiliation = excluded.affiliation,
                     links_json = excluded.links_json,
                     note = excluded.note,
+                    is_favorite = excluded.is_favorite,
+                    favorite_group = excluded.favorite_group,
+                    is_supporting = excluded.is_supporting,
+                    support_platforms_json = excluded.support_platforms_json,
+                    avatar_media = excluded.avatar_media,
+                    banner_media = excluded.banner_media,
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -141,6 +191,12 @@ class CollectionRepository:
                     affiliation,
                     json.dumps(links, ensure_ascii=False),
                     note,
+                    is_fav,
+                    fav_group,
+                    is_sup,
+                    json.dumps(sup_plats, ensure_ascii=False),
+                    avatar_media,
+                    banner_media,
                     now,
                 ),
             )
@@ -171,14 +227,28 @@ class CollectionRepository:
             "affiliation": affiliation,
             "links": links,
             "note": note,
+            "is_favorite": bool(is_fav),
+            "favorite_group": fav_group,
+            "is_supporting": bool(is_sup),
+            "support_platforms": sup_plats,
+            "avatar_media": avatar_media,
+            "banner_media": banner_media,
             "aliases": [],
             "updated_at": now,
         }
 
     def _hydrate_person_row(self, conn: Any, row: Any) -> Dict[str, Any]:
+        from core.rules.creators import normalize_support_platforms
+
         d = dict(row)
         d["roles"] = json.loads(d.pop("roles_json", "[]") or "[]")
         d["links"] = json.loads(d.pop("links_json", "{}") or "{}")
+        d["is_favorite"] = bool(d.get("is_favorite") or 0)
+        d["favorite_group"] = str(d.get("favorite_group") or "").strip()
+        d["is_supporting"] = bool(d.get("is_supporting") or 0)
+        d["support_platforms"] = normalize_support_platforms(d.pop("support_platforms_json", "[]"))
+        d["avatar_media"] = str(d.get("avatar_media") or "").strip()
+        d["banner_media"] = str(d.get("banner_media") or "").strip()
         al_rows = conn.execute(
             "SELECT id, alias_name, alias_key, alias_kind FROM person_aliases WHERE person_id = ? ORDER BY id ASC",
             (d["person_id"],),
@@ -297,6 +367,9 @@ class CollectionRepository:
             conn.execute("DELETE FROM person_aliases WHERE person_id = ?", (aid,))
             conn.execute("DELETE FROM persons WHERE person_id = ?", (aid,))
 
+        merged_sup_plats = list(dict.fromkeys(
+            list(keep.get("support_platforms") or []) + list(absorb.get("support_platforms") or [])
+        ))
         updated = self.upsert_person({
             "person_id": kid,
             "display_name": keep["display_name"],
@@ -304,9 +377,47 @@ class CollectionRepository:
             "affiliation": merged_aff,
             "links": merged_links,
             "note": merged_note,
+            "is_favorite": bool(keep.get("is_favorite") or absorb.get("is_favorite")),
+            "favorite_group": keep.get("favorite_group") or absorb.get("favorite_group") or "",
+            "is_supporting": bool(keep.get("is_supporting") or absorb.get("is_supporting")),
+            "support_platforms": merged_sup_plats,
+            "avatar_media": keep.get("avatar_media") or absorb.get("avatar_media") or "",
+            "banner_media": keep.get("banner_media") or absorb.get("banner_media") or "",
             "aliases": aliases,
         })
         return {"ok": True, "merged_person": updated, "absorbed_person_id": aid}
+
+    def set_person_flags(
+        self,
+        person_id: str,
+        *,
+        is_favorite: Optional[bool] = None,
+        favorite_group: Optional[str] = None,
+        is_supporting: Optional[bool] = None,
+        support_platforms: Optional[Any] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """快速切換創作人的最愛／最愛分群／贊助中與多平台標記，不影響其餘資料。"""
+        p = self.get_person(person_id)
+        if not p:
+            return None
+        upd = dict(p)
+        if is_favorite is not None:
+            upd["is_favorite"] = bool(is_favorite)
+        if favorite_group is not None:
+            upd["favorite_group"] = str(favorite_group or "").strip()
+        if is_supporting is not None:
+            upd["is_supporting"] = bool(is_supporting)
+        if support_platforms is not None:
+            upd["support_platforms"] = support_platforms
+        return self.upsert_person(upd)
+
+    def list_favorite_groups(self) -> List[str]:
+        db_key = self._resolved()
+        with db_transaction(db_key) as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT favorite_group FROM persons WHERE is_favorite = 1 AND favorite_group != '' ORDER BY favorite_group COLLATE NOCASE"
+            ).fetchall()
+            return [str(r["favorite_group"]) for r in rows]
 
     def split_alias_to_new_person(
         self,
@@ -727,10 +838,18 @@ class CollectionRepository:
         sheet_state: Optional[Dict[str, Any]],
         circles: Optional[List[Dict[str, Any]]],
         signatures: Optional[List[Dict[str, Any]]],
+        *,
+        public_mode: bool = False,
     ) -> List[Dict[str, Any]]:
-        """批次計算每位創作人的商業書數、同人書數、社團數與簽名數，供樞紐卡片呈現與排序。"""
+        """批次計算每位創作人的商業書數、同人書數、社團數、簽名數與代表作書封，供海報圖卡呈現與排序。"""
+        from core.cover_vault import build_local_cover_index, get_local_cover_url_from_index
+        from core.normalizer import normalize_isbn
+
         st = sheet_state or {}
-        # 建立 key -> circle_keys 映射與 key -> book counters
+        cloud_covs = st.get("cover_urls") if isinstance(st.get("cover_urls"), dict) else {}
+        cover_idx = build_local_cover_index()
+
+        # 建立 key -> circle_keys 映射與 key -> book counters + 代表書封／最新日期
         circle_by_author_k: Dict[str, set[str]] = defaultdict(set)
         for c in (circles or []):
             if not isinstance(c, dict):
@@ -745,21 +864,55 @@ class CollectionRepository:
         com_by_k: Dict[str, set[str]] = defaultdict(set)
         dj_by_k: Dict[str, set[str]] = defaultdict(set)
         dj_by_ck: Dict[str, set[str]] = defaultdict(set)
+        com_cov_by_k: Dict[str, Tuple[str, str]] = {}
+        dj_cov_by_k: Dict[str, Tuple[str, str]] = {}
+        dj_cov_by_ck: Dict[str, Tuple[str, str]] = {}
+        latest_date_by_k: Dict[str, str] = {}
+
+        def _upd_cov(bucket: Dict[str, Tuple[str, str]], k: str, dt: str, url: str) -> None:
+            if not k or not url:
+                return
+            cur = bucket.get(k)
+            if cur is None or dt > cur[0]:
+                bucket[k] = (dt, url)
+
         for sec in ("purchased", "wishlist", "ebook_wishlist"):
             for idx_i, r in enumerate(st.get(sec) or []):
                 if not isinstance(r, dict):
                     continue
-                bid = str(r.get("系統ID") or f"{sec}_{idx_i}_{r.get('書名', '')}")
+                rid = str(r.get("系統ID") or "").strip()
+                bid = rid or f"{sec}_{idx_i}_{r.get('書名', '')}"
                 cir = str(r.get("社團") or "").strip()
                 ck = normalize_person_key(cir)
+                dt = str(r.get("購買日期") or r.get("出版日") or "").strip()[:10]
+                bk = str(r.get("辨識鍵") or "").strip()
+                isbn = normalize_isbn(str(r.get("ISBN") or ""))
+                title = str(r.get("書名") or "").strip()
+                cov_u = (
+                    get_local_cover_url_from_index(cover_idx, isbn=isbn, book_key=bk, record_id=rid, title=title)
+                    or str(cloud_covs.get(rid) or cloud_covs.get(isbn) or cloud_covs.get(bk) or "").strip()
+                    or str(r.get("_cover_url") or "").strip()
+                )
                 names = extract_clean_creator_names(r.get("作者") or "") + extract_clean_creator_names(r.get("繪師") or "")
                 if ck:
                     dj_by_ck[ck].add(bid)
+                    if cov_u:
+                        _upd_cov(dj_cov_by_ck, ck, dt, cov_u)
                     for nm in names:
-                        dj_by_k[normalize_person_key(nm)].add(bid)
+                        nk = normalize_person_key(nm)
+                        dj_by_k[nk].add(bid)
+                        if dt > latest_date_by_k.get(nk, ""):
+                            latest_date_by_k[nk] = dt
+                        if cov_u:
+                            _upd_cov(dj_cov_by_k, nk, dt, cov_u)
                 else:
                     for nm in names:
-                        com_by_k[normalize_person_key(nm)].add(bid)
+                        nk = normalize_person_key(nm)
+                        com_by_k[nk].add(bid)
+                        if dt > latest_date_by_k.get(nk, ""):
+                            latest_date_by_k[nk] = dt
+                        if cov_u:
+                            _upd_cov(com_cov_by_k, nk, dt, cov_u)
 
         sig_by_pid: Dict[str, set[str]] = defaultdict(set)
         sig_by_k: Dict[str, set[str]] = defaultdict(set)
@@ -785,18 +938,45 @@ class CollectionRepository:
             d_books: set[str] = set()
             c_circles: set[str] = set()
             sigs: set[str] = set(sig_by_pid.get(pid) or set())
+            best_com: Optional[Tuple[str, str]] = None
+            best_dj: Optional[Tuple[str, str]] = None
+            best_dt = str(p.get("updated_at") or "")[:10]
             for k in keys:
                 c_books |= com_by_k.get(k, set())
                 d_books |= dj_by_k.get(k, set())
                 c_circles |= circle_by_author_k.get(k, set())
                 sigs |= sig_by_k.get(k, set())
+                if latest_date_by_k.get(k, "") > best_dt:
+                    best_dt = latest_date_by_k[k]
+                cc = com_cov_by_k.get(k)
+                if cc and (best_com is None or cc[0] > best_com[0]):
+                    best_com = cc
+                dc = dj_cov_by_k.get(k)
+                if dc and (best_dj is None or dc[0] > best_dj[0]):
+                    best_dj = dc
             for ck in c_circles:
                 d_books |= dj_by_ck.get(ck, set())
+                dc2 = dj_cov_by_ck.get(ck)
+                if dc2 and (best_dj is None or dc2[0] > best_dj[0]):
+                    best_dj = dc2
+
+            rep_url = ""
+            rep_is_dj = False
+            if best_com:
+                rep_url = best_com[1]
+                rep_is_dj = False
+            elif best_dj and not public_mode:
+                rep_url = best_dj[1]
+                rep_is_dj = True
+
             p["commercial_count"] = len(c_books)
             p["doujin_count"] = len(d_books)
             p["circle_count"] = len(c_circles)
             p["signature_count"] = len(sigs)
             p["total_works"] = len(c_books) + len(d_books) + len(sigs)
+            p["rep_cover_url"] = rep_url
+            p["rep_cover_is_doujin"] = rep_is_dj
+            p["latest_date"] = best_dt
         return persons
 
     # ==================== ✍️ 簽名收藏（signatures / signature_signers） ====================

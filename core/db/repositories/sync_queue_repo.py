@@ -139,17 +139,37 @@ class UndoSnapshotsRepository:
         label: str,
         summary: str,
         payload: Dict[str, Any],
-        max_keep: int = 40,
+        module: str = "BOOKS",
+        trace_id: str = "",
+        created_at: str = "",
+        restored: bool = False,
+        restored_at: str = "",
+        max_keep: int = 100,
     ) -> Dict[str, Any]:
         db_key = self._resolved()
-        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now = str(created_at or "").strip() or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        mod = str(module or "BOOKS").strip().upper() or "BOOKS"
+        tid = str(trace_id or "").strip()
         with db_transaction(db_key) as conn:
             conn.execute(
                 """
-                INSERT OR REPLACE INTO undo_snapshots (undo_id, op_type, label, summary, payload_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT OR REPLACE INTO undo_snapshots (
+                    undo_id, op_type, label, summary, payload_json, created_at,
+                    module, trace_id, restored, restored_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (undo_id, op_type, label, summary, json.dumps(payload, ensure_ascii=False), now),
+                (
+                    undo_id,
+                    op_type,
+                    label,
+                    summary,
+                    json.dumps(payload, ensure_ascii=False),
+                    now,
+                    mod,
+                    tid,
+                    1 if restored else 0,
+                    str(restored_at or ""),
+                ),
             )
             conn.execute(
                 """
@@ -159,21 +179,72 @@ class UndoSnapshotsRepository:
                 """,
                 (int(max_keep),),
             )
-        return {"id": undo_id, "op_type": op_type, "label": label, "summary": summary, "created_at": now}
+        return {
+            "id": undo_id,
+            "undo_id": undo_id,
+            "module": mod,
+            "op_type": op_type,
+            "label": label,
+            "summary": summary,
+            "trace_id": tid,
+            "created_at": now,
+            "restored": bool(restored),
+            "restored_at": str(restored_at or ""),
+        }
 
-    def list_recent(self, limit: int = 30) -> List[Dict[str, Any]]:
+    def get(self, undo_id: str) -> Optional[Dict[str, Any]]:
+        uid = str(undo_id or "").strip()
+        if not uid:
+            return None
         db_key = self._resolved()
         with db_transaction(db_key) as conn:
+            row = conn.execute("SELECT * FROM undo_snapshots WHERE undo_id = ?", (uid,)).fetchone()
+            if not row:
+                return None
+            return self._hydrate(row)
+
+    def mark_restored(self, undo_id: str) -> Optional[Dict[str, Any]]:
+        uid = str(undo_id or "").strip()
+        if not uid:
+            return None
+        db_key = self._resolved()
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with db_transaction(db_key) as conn:
+            conn.execute(
+                "UPDATE undo_snapshots SET restored = 1, restored_at = ? WHERE undo_id = ?",
+                (now, uid),
+            )
+            row = conn.execute("SELECT * FROM undo_snapshots WHERE undo_id = ?", (uid,)).fetchone()
+            return self._hydrate(row) if row else None
+
+    def _hydrate(self, row: Any) -> Dict[str, Any]:
+        d = dict(row)
+        d["id"] = str(d.get("undo_id") or "")
+        d["module"] = str(d.get("module") or "BOOKS").upper()
+        d["trace_id"] = str(d.get("trace_id") or "")
+        d["restored"] = bool(d.get("restored") or 0)
+        d["restored_at"] = str(d.get("restored_at") or "")
+        try:
+            d["payload"] = json.loads(d.get("payload_json") or "{}")
+        except Exception:
+            d["payload"] = {}
+        return d
+
+    def list_recent(self, limit: int = 100, *, module: str = "", include_restored: bool = True) -> List[Dict[str, Any]]:
+        db_key = self._resolved()
+        mod = str(module or "").strip().upper()
+        clauses: List[str] = []
+        params: List[Any] = []
+        if mod and mod != "ALL":
+            clauses.append("module = ?")
+            params.append(mod)
+        if not include_restored:
+            clauses.append("COALESCE(restored, 0) = 0")
+        where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        params.append(int(limit))
+        with db_transaction(db_key) as conn:
             rows = conn.execute(
-                "SELECT * FROM undo_snapshots ORDER BY created_at DESC LIMIT ?",
-                (int(limit),),
+                f"SELECT * FROM undo_snapshots {where_sql} ORDER BY created_at DESC LIMIT ?",
+                params,
             ).fetchall()
-            out = []
-            for r in rows:
-                d = dict(r)
-                try:
-                    d["payload"] = json.loads(d.get("payload_json") or "{}")
-                except Exception:
-                    d["payload"] = {}
-                out.append(d)
-            return out
+            return [self._hydrate(r) for r in rows]

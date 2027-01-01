@@ -105,27 +105,116 @@ class SeriesRepository:
         get_memory_index().invalidate_data_slot(db_key, "series:reviewed")
         return len(clean)
 
-    # ---- v4.15 作品群組（Franchise）API 介面 ----
-    def upsert_group(self, group_name: str, note: str = "") -> Dict[str, Any]:
+    # ---- v4.15 / v5.1.12 作品群組（Franchise）API 介面 ----
+    def upsert_group(self, group_name: str, note: str = "", group_id: str = "") -> Dict[str, Any]:
         db_key = self._resolved()
         gname = str(group_name or "").strip()
         gkey = gname.lower()
+        req_gid = str(group_id or "").strip()
         now = datetime.now().isoformat(timespec="seconds")
         with db_transaction(db_key) as conn:
-            row = conn.execute("SELECT group_id FROM series_groups WHERE group_key = ?", (gkey,)).fetchone()
-            gid = str(row["group_id"]) if row else f"grp_{uuid.uuid4().hex[:10]}"
+            old_name = ""
+            if req_gid:
+                ex = conn.execute("SELECT group_id, group_name FROM series_groups WHERE group_id = ?", (req_gid,)).fetchone()
+                if ex:
+                    gid = str(ex["group_id"])
+                    old_name = str(ex["group_name"] or "")
+                else:
+                    gid = req_gid
+            else:
+                row = conn.execute("SELECT group_id, group_name FROM series_groups WHERE group_key = ?", (gkey,)).fetchone()
+                gid = str(row["group_id"]) if row else f"grp_{uuid.uuid4().hex[:10]}"
+                old_name = str(row["group_name"] or "") if row else ""
             conn.execute(
                 """
                 INSERT INTO series_groups (group_id, group_name, group_key, note, updated_at)
                 VALUES (?, ?, ?, ?, ?)
                 ON CONFLICT(group_id) DO UPDATE SET
                     group_name = excluded.group_name,
+                    group_key = excluded.group_key,
                     note = excluded.note,
                     updated_at = excluded.updated_at
                 """,
                 (gid, gname, gkey, str(note or ""), now),
             )
-        return {"group_id": gid, "group_name": gname, "group_key": gkey, "note": note}
+        return {"group_id": gid, "group_name": gname, "group_key": gkey, "note": note, "old_group_name": old_name}
+
+    def get_group_with_members(self, group_id: str) -> Optional[Dict[str, Any]]:
+        gid = str(group_id or "").strip()
+        if not gid:
+            return None
+        db_key = self._resolved()
+        with db_transaction(db_key) as conn:
+            row = conn.execute("SELECT * FROM series_groups WHERE group_id = ?", (gid,)).fetchone()
+            if not row:
+                return None
+            item = dict(row)
+            rels = conn.execute(
+                "SELECT * FROM series_relations WHERE group_id = ? ORDER BY sort_order ASC, series_name COLLATE NOCASE",
+                (gid,),
+            ).fetchall()
+            item["members"] = [dict(r) for r in rels]
+            return item
+
+    def replace_group_members(self, group_id: str, members: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """以最新成員清單覆寫指定作品群組，並回傳已儲存成員與被移出之原成員系列名。"""
+        gid = str(group_id or "").strip()
+        if not gid:
+            raise ValueError("group_id 不可為空")
+        from core.rules.series import RELATION_TYPE_LABELS
+        valid_rel = tuple(RELATION_TYPE_LABELS.keys())
+        db_key = self._resolved()
+        now = datetime.now().isoformat(timespec="seconds")
+        keep_keys: set[str] = set()
+        saved: List[Dict[str, Any]] = []
+        removed_names: List[str] = []
+
+        with db_transaction(db_key) as conn:
+            prev_rows = conn.execute(
+                "SELECT series_key, series_name FROM series_relations WHERE group_id = ?", (gid,)
+            ).fetchall()
+            prev_map = {str(r["series_key"]).lower(): str(r["series_name"]) for r in prev_rows}
+
+            for idx, m in enumerate(members or []):
+                sname = str(m.get("series_name") or "").strip()
+                sk = sname.lower()
+                if not sk or sk in keep_keys:
+                    continue
+                keep_keys.add(sk)
+                rel = str(m.get("relation_type") or "main").strip().lower()
+                if rel not in valid_rel:
+                    rel = "other"
+                s_order = int(m.get("sort_order") if m.get("sort_order") is not None else (0 if rel == "main" else idx + 1))
+                conn.execute(
+                    """
+                    INSERT INTO series_relations (series_key, series_name, group_id, relation_type, sort_order, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(series_key) DO UPDATE SET
+                        series_name = excluded.series_name,
+                        group_id = excluded.group_id,
+                        relation_type = excluded.relation_type,
+                        sort_order = excluded.sort_order,
+                        updated_at = excluded.updated_at
+                    """,
+                    (sk, sname, gid, rel, s_order, now),
+                )
+                saved.append({
+                    "series_key": sk,
+                    "series_name": sname,
+                    "group_id": gid,
+                    "relation_type": rel,
+                    "sort_order": s_order,
+                })
+
+            for old_sk, old_sn in prev_map.items():
+                if old_sk not in keep_keys:
+                    conn.execute(
+                        "UPDATE series_relations SET group_id = '', relation_type = 'main', sort_order = 0, updated_at = ? WHERE series_key = ?",
+                        (now, old_sk),
+                    )
+                    removed_names.append(old_sn)
+
+        return {"saved": saved, "removed_series": removed_names}
 
     def list_groups(self) -> List[Dict[str, Any]]:
         db_key = self._resolved()

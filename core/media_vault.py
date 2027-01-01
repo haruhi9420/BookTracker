@@ -1,9 +1,10 @@
 """
-多區永久圖庫管理中心（core/media_vault.py，v4.14.0）：
-- 分離三大實體目錄，落實隱私實體隔離（架構紅線 #7）：
+多區永久圖庫管理中心（core/media_vault.py，v5.1.12 統一收容架構）：
+- 分離四大實體目錄，落實素材依功能分群與隱私實體隔離（架構紅線 #7）：
   1. covers             → data/covers/                     （書籍封面永久 WebP，向下相容 cover_vault.py）
-  2. collection_public  → data/media/collection_public/    （🌐 可公開簽名／收藏實拍圖）
-  3. collection_private → data/media/collection_private/   （🔒 不可公開私密簽名實拍圖，公開展示與分享包物理隔離）
+  2. creators           → data/media/creators/             （🎨 創作者自訂頭像與背景橫幅 WebP）
+  3. collection_public  → data/media/collection_public/    （🌐 可公開簽名／收藏實拍圖）
+  4. collection_private → data/media/collection_private/   （🔒 不可公開私密簽名實拍圖，公開展示與分享包物理隔離）
 """
 
 from __future__ import annotations
@@ -37,7 +38,7 @@ def _convert_image_bytes_to_webp(image_bytes: bytes, *, max_width: int = 1280, q
     except Exception:
         return b""
 
-VALID_ZONES = ("covers", "collection_public", "collection_private")
+VALID_ZONES = ("covers", "creators", "collection_public", "collection_private")
 _SAFE_KEY_RE = re.compile(r"^[A-Za-z0-9._\-]{1,120}$")
 
 

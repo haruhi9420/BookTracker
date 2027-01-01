@@ -142,7 +142,8 @@ from core.organizer import (
     prepare_legacy_purchased_migration,
     reannotate_book_dicts,
 )
-from core.paths import get_app_root, get_bundle_root, get_data_dir, get_logs_dir
+from core.paths import get_app_root, get_backups_dir, get_bundle_root, get_data_dir, get_logs_dir
+from core.rollback_manager import get_rollback_manager
 from core.scheduler import AutoRefreshManager
 from core.job_manager import get_job_manager
 from core.rules import RuleEngine
@@ -161,9 +162,9 @@ from core.tray import start_system_tray
 from routes import register_blueprints
 from routes.lookup import get_books_ext_search_relay
 
-APP_VERSION = "5.1.11"
-# 嚴格所需最新雲端 GAS 版號（v5.0.14：全系統電腦端＋手機端 100% 無斷層滾動自動展開、內層滾動 sentinel 零回拉與編輯原位不收縮）
-REQUIRED_GAS_VERSION = "5.0.14"
+APP_VERSION = "5.1.12"
+# 嚴格所需最新雲端 GAS 版號（v5.0.15：創作者主檔擴充最愛／分群／多平台贊助／海報圖卡並同步手機端）
+REQUIRED_GAS_VERSION = "5.0.15"
 
 
 def _parse_semver_tuple(ver_str: str) -> tuple:
@@ -464,6 +465,7 @@ def create_app() -> Flask:
             "get_logs_dir": lambda: get_logs_dir(),
             "schedule_collection_sync": _schedule_collection_cloud_sync,
             "save_sheet_state": lambda state_obj: _save_sheet_state_with_meta(state_obj),
+            "execute_sheet_undo_entry": lambda entry, local_first=False: _execute_sheet_undo_entry(entry, local_first=local_first),
         },
     )
 
@@ -493,6 +495,7 @@ def create_app() -> Flask:
         "/api/sheet/delete_book",
         "/api/sheet/normalize_books",
         "/api/sheet/undo_restore",
+        "/api/rollback/restore",
         "/api/sheet/cloud_rollback/restore",
         "/api/sheet/protection",
         "/api/sheet/lend_book",
@@ -515,6 +518,8 @@ def create_app() -> Flask:
         "/api/series/decide/revoke",
         "/api/persons",
         "/api/persons/sync_from_library",
+        "/api/persons/sync_favorites_vip",
+        "/api/persons/sponsor_badge_style",
         "/api/persons/external_ids",
         "/api/persons/ignored",
         "/api/persons/merge",
@@ -1646,37 +1651,26 @@ def create_app() -> Flask:
         restore_rows: List[Dict[str, Any]] | None = None,
         revert_updates: List[Dict[str, Any]] | None = None,
         revert_moves: List[Dict[str, Any]] | None = None,
+        module: str = "BOOKS",
     ) -> Dict[str, Any]:
-        """v3.0.5：將受影響書籍的完整原始資料寫入本機 SQLite 還原點（保留最近 15 筆操作）。"""
-        r_rows = list(restore_rows or [])
-        r_upds = list(revert_updates or [])
-        r_mvs = list(revert_moves or [])
-        entry = {
-            "id": str(uuid.uuid4())[:8],
-            "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "op_type": op_type,
-            "label": label,
-            "summary": summary[:220],
-            "count": len(r_rows) + len(r_upds) + sum(len(m.get("items") or []) for m in r_mvs),
-            "restored": False,
-            "restored_at": "",
-            "restore_rows": r_rows,
-            "revert_updates": r_upds,
-            "revert_moves": r_mvs,
-        }
-        hist = list(storage.get_kv("sheet_undo_history") or [])
-        hist.insert(0, entry)
-        storage.set_kv("sheet_undo_history", hist[:15])
-        return entry
+        """v5.1.12：統一收斂至 RollbackManager（SQLite undo_snapshots 單一真相源，保留最近 100 筆）。"""
+        return get_rollback_manager().record_sheet_undo(
+            op_type=op_type,
+            label=label,
+            summary=summary,
+            restore_rows=restore_rows,
+            revert_updates=revert_updates,
+            revert_moves=revert_moves,
+            module=module,
+        )
 
     def _backup_sheet_state_json(tag: str) -> str:
-        """v3.0.5：執行全表重寫型操作（如刷新修正）前，於 data/sheet_backups/ 自動保留本機 JSON 快照（最多留 5 份）。"""
+        """v5.1.12：執行全表重寫型操作（如刷新修正）前，統一保存於 data/backups/sheets/（最多留 5 份）。"""
         try:
             cur = storage.get_kv("sheet_state") or {}
             if not cur:
                 return ""
-            bdir = get_app_root() / "data" / "sheet_backups"
-            bdir.mkdir(parents=True, exist_ok=True)
+            bdir = get_backups_dir("sheets")
             fname = f"sheet_backup_{tag}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
             fpath = bdir / fname
             fpath.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -7363,6 +7357,16 @@ def create_app() -> Flask:
             "ignored_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
         })
         saved = save_config({"normalized_ignored_groups": nxt})
+        try:
+            get_rollback_manager().record(
+                op_type="normalize_ignore",
+                module="SERIES",
+                label=f"✅ 標記已整理（隱藏群組）：{label}",
+                summary=f"key={key}・涵蓋 {book_count} 本書（可隨時一鍵還原）",
+                payload={"key": key, "label": label, "book_count": book_count, "count": 1},
+            )
+        except Exception:
+            pass
         logger.success("BOOKS", "normalize.ignore.add", f"已標記群組「{label}」為書名一致化已整理完成（日後不再重複顯示）")
         return jsonify({"ok": True, "ignored_groups": saved.get("normalized_ignored_groups") or []})
 
@@ -7481,6 +7485,12 @@ def create_app() -> Flask:
                 "book_key": new_book_key,
                 "series_name": new_series,
             }
+            # v5.1.12：支援在一致化整理精靈直接修正或清空誤植 ISBN（走標準 27 鍵 updates["isbn"]）
+            if "new_isbn" in it and it.get("new_isbn") is not None:
+                raw_new_isbn = str(it.get("new_isbn") or "").strip()
+                cleaned_new_isbn = normalize_isbn(raw_new_isbn) if raw_new_isbn else ""
+                if cleaned_new_isbn != orig_isbn:
+                    updates["isbn"] = cleaned_new_isbn
             # v5.0.15：透過統一旗標註冊表（BOOK_FLAG_FIELDS）同時處理 signed_book（Y 簽名書）與 completed_book（Z 完結）：
             # 若前端整理精靈明確送出該鍵則嚴格尊重使用者勾選／取消；否則自動偵測原／新書名鎖存。
             flag_upd_init, _ = resolve_book_flag_updates(
@@ -7626,6 +7636,8 @@ def create_app() -> Flask:
                     "book_key": str(r_orig.get("辨識鍵") or pspec.get("book_key") or ""),
                     "series_name": str(r_orig.get("系列名") or ""),
                 }
+                if "isbn" in upd:
+                    rev_u_norm["isbn"] = normalize_isbn(str(r_orig.get("ISBN") or pspec.get("orig_isbn") or ""))
                 rev_u_norm.update(flag_rev_row)
                 # v5.1.0：若清除複合簽名括號（如【活動名+サイン本】），將活動名無破壞附加至 M 備註，若原 J 書店來源為空則順帶補入
                 raw_it_norm = pspec.get("_raw_item") or {}
@@ -7708,6 +7720,8 @@ def create_app() -> Flask:
                         rows[hit_i]["辨識鍵"] = upd["book_key"]
                         if upd.get("series_name"):
                             rows[hit_i]["系列名"] = upd["series_name"]
+                        if "isbn" in upd:
+                            rows[hit_i]["ISBN"] = upd["isbn"]
                         if "note" in upd:
                             rows[hit_i]["備註"] = upd["note"]
                         if "store" in upd:
@@ -7893,56 +7907,18 @@ def create_app() -> Flask:
             logger.error("BOOKS", "sheet.normalize_books.error", f"書名／集數整理寫入失敗：{exc}", reconcile.get("message", ""))
             return jsonify({"ok": False, "error": str(exc), "reconcile": reconcile}), 400
 
-    @app.route("/api/sheet/undo_history", methods=["GET"])
-    def api_sheet_undo_history():
-        """v3.0.5：列出本機最近 15 筆表單更動還原點（Undo 回收筒）。"""
-        hist = list(storage.get_kv("sheet_undo_history") or [])
-        items_out = []
-        for h in hist:
-            items_out.append({
-                "id": h.get("id", ""),
-                "created_at": h.get("created_at", ""),
-                "op_type": h.get("op_type", ""),
-                "label": h.get("label", ""),
-                "summary": h.get("summary", ""),
-                "count": int(h.get("count") or 0),
-                "restored": bool(h.get("restored", False)),
-                "restored_at": h.get("restored_at", ""),
-                "restore_rows_count": len(h.get("restore_rows") or []),
-                "revert_updates_count": len(h.get("revert_updates") or []),
-                "revert_moves_count": sum(len(m.get("items") or []) for m in (h.get("revert_moves") or [])),
-                "deleted_titles": [
-                    str((x.get("row") or {}).get("書名") or "")
-                    for x in (h.get("restore_rows") or [])[:8]
-                ],
-                "updated_titles": [
-                    f"{x.get('orig_title', '')} ↩️ {(x.get('updates') or {}).get('title', '')}"
-                    for x in (h.get("revert_updates") or [])[:8]
-                    if (x.get("updates") or {}).get("title")
-                ],
-            })
-        return jsonify({"ok": True, "history": items_out})
-
-    @app.route("/api/sheet/undo_restore", methods=["POST"])
-    def api_sheet_undo_restore():
-        """v3.0.5：從本機還原點一鍵救回誤刪書籍（補回完整 15 欄）或還原修改前的書名／欄位／分頁。"""
-        data = request.get_json(force=True) or {}
-        snap_id = str(data.get("id") or "").strip()
-        hist = list(storage.get_kv("sheet_undo_history") or [])
-        target = next((h for h in hist if h.get("id") == snap_id), None)
-        if not target:
-            return jsonify({"ok": False, "error": "找不到該筆還原紀錄（可能已被較新操作取代）"}), 404
-        if target.get("restored"):
-            return jsonify({"ok": False, "error": "這筆紀錄已經還原過囉，避免重複補回！"}), 400
-
-        restore_rows = list(target.get("restore_rows") or [])
-        revert_updates = list(target.get("revert_updates") or [])
-        revert_moves = list(target.get("revert_moves") or [])
+    def _execute_sheet_undo_entry(entry: Dict[str, Any], *, local_first: bool = False):
+        """v5.1.12：統一執行書籍試算表型回滾還原（由 /api/rollback/restore 與向下相容 /api/sheet/undo_restore 共用）。"""
+        mgr = get_rollback_manager()
+        snap_id = str(entry.get("id") or entry.get("undo_id") or "").strip()
+        payload = entry.get("payload") if isinstance(entry.get("payload"), dict) else entry
+        restore_rows = list(payload.get("restore_rows") or [])
+        revert_updates = list(payload.get("revert_updates") or [])
+        revert_moves = list(payload.get("revert_moves") or [])
         if not (restore_rows or revert_updates or revert_moves):
             return jsonify({"ok": False, "error": "此紀錄沒有可還原的項目"}), 400
         state = storage.get_kv("sheet_state") or {}
-        # v5.0.12：純欄位／搬移還原（無列補回）改走 Local-First 毫秒還原 ＋ CloudWriteGateway；含列補回保留同步確保順序安全
-        if (not restore_rows) and _can_use_local_first(state, explicit=bool(data.get("local_first"))):
+        if (not restore_rows) and _can_use_local_first(state, explicit=bool(local_first)):
             fmap_u = {"purchased": "purchased", "physical": "wishlist", "ebook": "ebook_wishlist"}
             col_map_u = {
                 "purchased_date": "購買日期", "title": "書名", "volume_label": "集數", "edition": "版本",
@@ -8009,14 +7985,12 @@ def create_app() -> Flask:
                     "to_sheet": ts,
                     "items": mv_items,
                 })
-            target["restored"] = True
-            target["restored_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            storage.set_kv("sheet_undo_history", hist)
+            mgr.mark_restored(snap_id)
             _save_sheet_state_with_meta(state)
             logger.success(
                 "BOOKS",
                 "sheet.undo_restore.local",
-                f"⚡ 本機秒還原「{target.get('label', '')}」：還原欄位 {reverted_upd_cnt} 本、搬回分頁 {reverted_mv_cnt} 本（排隊同步雲端）",
+                f"⚡ 本機秒還原「{entry.get('label', '')}」：還原欄位 {reverted_upd_cnt} 本、搬回分頁 {reverted_mv_cnt} 本（排隊同步雲端）",
             )
             return jsonify({
                 "ok": True,
@@ -8024,7 +7998,7 @@ def create_app() -> Flask:
                 "restored": 0,
                 "reverted_updates": reverted_upd_cnt,
                 "reverted_moves": reverted_mv_cnt,
-                "label": target.get("label", ""),
+                "label": entry.get("label", ""),
                 "sync_status": sync_engine.get_status(),
             })
 
@@ -8055,17 +8029,13 @@ def create_app() -> Flask:
                     reverted_mv_cnt += int(r3.get("moved", len(mv["items"])))
                     latest_rev = max(latest_rev, int(r3.get("revision") or 0))
 
-            target["restored"] = True
-            target["restored_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            storage.set_kv("sheet_undo_history", hist)
+            mgr.mark_restored(snap_id)
 
-            # 嘗試向雲端重抓最新完整表單狀態（確保列號 _row 與備註 100% 同步）
             try:
                 fresh = _pull_cloud_state(gas, save=True, reason="undo_restore")
                 if isinstance(fresh, dict) and fresh:
                     state = fresh
             except Exception:
-                # 離線或 mock 測試時就地補回快取
                 fmap = {"purchased": "purchased", "physical": "wishlist", "ebook": "ebook_wishlist"}
                 for rr in restore_rows:
                     lf = fmap.get(rr.get("sheet_type", "purchased"), "purchased")
@@ -8077,19 +8047,56 @@ def create_app() -> Flask:
             logger.success(
                 "BOOKS",
                 "sheet.undo_restore.done",
-                f"♻️ 已完成一鍵還原「{target.get('label', '')}」：救回刪除 {restored_cnt} 本、還原欄位 {reverted_upd_cnt} 本、搬回分頁 {reverted_mv_cnt} 本",
+                f"♻️ 已完成一鍵還原「{entry.get('label', '')}」：救回刪除 {restored_cnt} 本、還原欄位 {reverted_upd_cnt} 本、搬回分頁 {reverted_mv_cnt} 本",
             )
             return jsonify({
                 "ok": True,
                 "restored": restored_cnt,
                 "reverted_updates": reverted_upd_cnt,
                 "reverted_moves": reverted_mv_cnt,
-                "label": target.get("label", ""),
+                "label": entry.get("label", ""),
             })
         except GasClientError as exc:
-            reconcile = _reconcile_after_write_error(get_gas(), pre_rev, f"還原「{target.get('label', '')}」")
+            reconcile = _reconcile_after_write_error(get_gas(), pre_rev, f"還原「{entry.get('label', '')}」")
             logger.error("BOOKS", "sheet.undo_restore.error", f"還原失敗：{exc}", reconcile.get("message", ""))
             return jsonify({"ok": False, "error": str(exc), "reconcile": reconcile}), 400
+
+    @app.route("/api/sheet/undo_history", methods=["GET"])
+    def api_sheet_undo_history():
+        """v5.1.12：向下相容端點，統一委派 RollbackManager（SQLite undo_snapshots 單一真相源）。"""
+        mgr = get_rollback_manager()
+        entries = mgr.list_entries(storage=storage, module="", limit=100, include_restored=True)
+        items_out = []
+        for e in entries:
+            full_e = mgr.get_entry(e["id"]) or {}
+            p = full_e.get("payload") if isinstance(full_e.get("payload"), dict) else {}
+            items_out.append({
+                **e,
+                "deleted_titles": [
+                    str((x.get("row") or {}).get("書名") or "")
+                    for x in (p.get("restore_rows") or [])[:8]
+                ],
+                "updated_titles": [
+                    f"{x.get('orig_title', '')} ↩️ {(x.get('updates') or {}).get('title', '')}"
+                    for x in (p.get("revert_updates") or [])[:8]
+                    if (x.get("updates") or {}).get("title")
+                ],
+            })
+        return jsonify({"ok": True, "history": items_out})
+
+    @app.route("/api/sheet/undo_restore", methods=["POST"])
+    def api_sheet_undo_restore():
+        """v5.1.12：向下相容端點，統一委派 RollbackManager 與 _execute_sheet_undo_entry。"""
+        data = request.get_json(force=True) or {}
+        snap_id = str(data.get("id") or "").strip()
+        mgr = get_rollback_manager()
+        mgr.migrate_legacy_kv_if_needed(storage)
+        target = mgr.get_entry(snap_id)
+        if not target:
+            return jsonify({"ok": False, "error": "找不到該筆還原紀錄（可能已被較新操作取代）"}), 404
+        if target.get("restored"):
+            return jsonify({"ok": False, "error": "這筆紀錄已經還原過囉，避免重複補回！"}), 400
+        return _execute_sheet_undo_entry(target, local_first=bool(data.get("local_first")))
 
     @app.route("/api/search/global", methods=["GET"])
     def api_search_global():
