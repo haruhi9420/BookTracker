@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
 from typing import Any, Callable, Dict, Mapping, Optional, Tuple
@@ -54,6 +55,11 @@ SIGNED_TITLE_BARE_BEFORE_VOL_PATTERN = (
     r"\s*(?:直筆\s*サイン(?:入り?)?|サイン本)\s*(?=\d+[巻卷])"
 )
 
+# v5.1.17：簽名書顯示／篩選／計數／收容嚴格顯示策略（唯一真相源）
+# - 徽章、篩選、統計與簽名館收容 100% 嚴格只認 Y 欄（簽名書 == "是"），未確認不亮徽章也不計入；
+# - 書名親簽偵測（is_signed_book_title）僅供「書名／簽名一致化整理」與「單書編輯視窗預勾輔助」使用。
+BOOK_FLAG_DISPLAY_POLICY = "explicit_column_only"
+
 SIGNED_TITLE_EXCLUDE_RE = re.compile(SIGNED_TITLE_EXCLUDE_PATTERN, re.IGNORECASE)
 SIGNED_TITLE_DETECT_RE = re.compile(SIGNED_TITLE_DETECT_PATTERN, re.IGNORECASE)
 SIGNED_TITLE_STRIP_RE = re.compile(SIGNED_TITLE_STRIP_PATTERN, re.IGNORECASE)
@@ -92,6 +98,82 @@ def normalize_signed_flag(val: Any) -> str:
     if s in ("是", "true", "1", "yes", "y", "signed", "簽名", "簽名書", "簽名本", "已簽名", "直筆簽名"):
         return "是"
     return ""
+
+
+def is_confirmed_signed_book(row: Optional[Mapping[str, Any]]) -> bool:
+    """
+    v5.1.17 統一嚴格簽名書判定（單一真相源）：
+    全系統所有顯示徽章、篩選、計數與簽名收藏館收容一律嚴格只認已確認寫入之 Y 欄（簽名書 == '是'），
+    絕不對尚未確認標記的書名直接上徽章或計入統計。
+    """
+    if not isinstance(row, Mapping):
+        return False
+    val = row.get("簽名書")
+    if val in (None, ""):
+        val = row.get("signed_book")
+    return normalize_signed_flag(val) == "是"
+
+
+def is_confirmed_completed_book(row: Optional[Mapping[str, Any]]) -> bool:
+    """v5.1.17 統一完結卷判定：認 Z 欄（完結 == '是'）或明確完結標記書名。"""
+    if not isinstance(row, Mapping):
+        return False
+    val = row.get("完結")
+    if val in (None, ""):
+        val = row.get("completed_book")
+    if normalize_completed_flag(val) == "是":
+        return True
+    title = str(row.get("書名") or row.get("title") or "").strip()
+    return is_final_volume_title(title)
+
+
+def pad_volume_label(vol_raw: Any, pad_zero: bool = True) -> str:
+    """統一集數補零格式化（例如 1 -> 01、2.5 -> 02.5、4上 -> 04上；全／上／前編等非數字保持原樣）。"""
+    s = str(vol_raw or "").strip()
+    if not s or s == "全" or not pad_zero:
+        return s
+    m = re.match(r"^(\d+)(\.\d+)?(.*)$", s)
+    if m:
+        num = int(m.group(1))
+        pfx = f"0{num}" if 1 <= num <= 9 else str(num)
+        return pfx + (m.group(2) or "") + (m.group(3) or "")
+    return s
+
+
+def build_normalized_title(
+    series_name: str,
+    vol_raw: Any = "",
+    edition: str = "",
+    orig_title: str = "",
+    fmt: str = "space_paren_pad",
+    keep_suffix: bool = True,
+) -> str:
+    """統一商業書與同人書的規格化書名組裝規則（單一真相源，桌面端 BTBookRules 同源產出）。"""
+    series = str(series_name or "").strip()
+    if not series:
+        return str(orig_title or "").strip()
+    v_clean = str(vol_raw or "").strip()
+    core = series
+    if v_clean:
+        if fmt == "space_paren_pad":
+            core = f"{series} ({pad_volume_label(v_clean, True)})"
+        elif fmt == "tight_paren_pad":
+            core = f"{series}({pad_volume_label(v_clean, True)})"
+        elif fmt == "space_pad":
+            core = f"{series} {pad_volume_label(v_clean, True)}"
+        else:
+            core = f"{series} {pad_volume_label(v_clean, False)}"
+    if keep_suffix:
+        parts = []
+        ed = str(edition or "").strip()
+        if ed and ed != "普通版":
+            parts.append(ed)
+        if re.search(r"[（(\[]\s*完\s*[）)\]]|\s完\s*$", str(orig_title or "")):
+            if "完" not in parts:
+                parts.append("完")
+        if parts:
+            core = f"{core} {' '.join(parts)}"
+    return core.strip()
 
 
 def is_signed_book_title(title: str) -> bool:
@@ -277,6 +359,7 @@ def export_note_tag_rules() -> Dict[str, Any]:
 def export_book_flag_rules() -> Dict[str, Any]:
     """輸出供 RuleEngine.export_manifest() 使用的統一書籍狀態旗標註冊表與正則規則。"""
     return {
+        "display_policy": BOOK_FLAG_DISPLAY_POLICY,
         "fields": [
             {
                 "key": f["key"],
@@ -298,6 +381,191 @@ def export_book_flag_rules() -> Dict[str, Any]:
         "signed_bare_end_regex": SIGNED_TITLE_BARE_END_PATTERN,
         "signed_bare_before_vol_regex": SIGNED_TITLE_BARE_BEFORE_VOL_PATTERN,
     }
+
+
+def render_book_rules_js(*, target: str = "desktop") -> str:
+    """
+    v5.1.17：由唯一真相源 core/rules/title.py 自動產出跨端共用規則模組 JS：
+    - target="desktop": 產出獨立檔 web/js/book_rules.js（掛載 window.BTBookRules）
+    - target="mobile":  產出注入 mobile_src/state.js 的 BOOK_RULES 同步區塊（再編譯進 gas/Code.gs）
+    確保桌面端、手機端與後端 Python 在「簽名書嚴格只認 Y 欄」、「書名親簽偵測與清理」、
+    「完結判定」與「集數格式化組裝」100% 單一真相源零重複手寫。
+    """
+    cfg_json = json.dumps(
+        {
+            "display_policy": BOOK_FLAG_DISPLAY_POLICY,
+            "signed_detect_regex": SIGNED_TITLE_DETECT_PATTERN,
+            "signed_exclude_regex": SIGNED_TITLE_EXCLUDE_PATTERN,
+            "signed_strip_regex": SIGNED_TITLE_STRIP_PATTERN,
+            "signed_compound_strip_regex": SIGNED_TITLE_COMPOUND_BRACKET_PATTERN,
+            "signed_bare_start_regex": SIGNED_TITLE_BARE_START_PATTERN,
+            "signed_bare_end_regex": SIGNED_TITLE_BARE_END_PATTERN,
+            "signed_bare_before_vol_regex": SIGNED_TITLE_BARE_BEFORE_VOL_PATTERN,
+            "final_volume_regex": (
+                r"(?:\(\s*\d+\s*\)\s*完|\(\s*\d+\s*完\s*\)|\d+\s*完(?:\s|$|【|\[|\()"
+                r"|\(\s*完\s*\)|【\s*完\s*】|\[\s*完\s*\]|\(\s*全\s*\)|【\s*全\s*】|\[\s*全\s*\]"
+                r"|全[一1][冊册卷]|\bEND\b|完結|最終卷|最終回)"
+            ),
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
+    body = f"""const BT_BOOK_RULES_CFG = {cfg_json};
+
+const _BT_SIGNED_EX_RE = new RegExp(BT_BOOK_RULES_CFG.signed_exclude_regex, "gi");
+const _BT_SIGNED_DET_RE = new RegExp(BT_BOOK_RULES_CFG.signed_detect_regex, "i");
+const _BT_SIGNED_STRIP_RE = new RegExp(BT_BOOK_RULES_CFG.signed_strip_regex, "gi");
+const _BT_SIGNED_COMP_RE = new RegExp(BT_BOOK_RULES_CFG.signed_compound_strip_regex, "gi");
+const _BT_SIGNED_START_RE = new RegExp(BT_BOOK_RULES_CFG.signed_bare_start_regex, "i");
+const _BT_SIGNED_END_RE = new RegExp(BT_BOOK_RULES_CFG.signed_bare_end_regex, "i");
+const _BT_SIGNED_BVOL_RE = new RegExp(BT_BOOK_RULES_CFG.signed_bare_before_vol_regex, "gi");
+const _BT_FINAL_VOL_RE = new RegExp(BT_BOOK_RULES_CFG.final_volume_regex, "i");
+
+function _btNormalizeSignedVal(v) {{
+  if (v === true) return "是";
+  const s = String(v == null ? "" : v).normalize("NFKC").trim().toLowerCase();
+  if (s === "是" || s === "true" || s === "1" || s === "yes" || s === "y" || s === "signed" || s === "簽名" || s === "簽名書" || s === "簽名本" || s === "已簽名" || s === "直筆簽名") {{
+    return "是";
+  }}
+  return "";
+}}
+
+function _btNormalizeCompletedVal(v) {{
+  if (v === true) return "是";
+  const s = String(v == null ? "" : v).normalize("NFKC").trim().toLowerCase();
+  if (s === "是" || s === "true" || s === "1" || s === "yes" || s === "y" || s === "完結" || s === "完" || s === "全" || s === "completed") {{
+    return "是";
+  }}
+  return "";
+}}
+
+function btIsConfirmedSigned(row) {{
+  if (!row || typeof row !== "object") return false;
+  const colV = row["簽名書"] !== undefined ? row["簽名書"] : row.signed_book;
+  if (_btNormalizeSignedVal(colV) === "是") return true;
+  if (row._tags && row._tags.is_signed === true) return true;
+  return false;
+}}
+
+function btIsConfirmedCompleted(rowOrTitle) {{
+  let raw = "";
+  if (rowOrTitle && typeof rowOrTitle === "object") {{
+    const colV = rowOrTitle["完結"] !== undefined ? rowOrTitle["完結"] : rowOrTitle.completed_book;
+    if (_btNormalizeCompletedVal(colV) === "是") return true;
+    if (rowOrTitle._tags && rowOrTitle._tags.is_completed === true) return true;
+    raw = String(rowOrTitle["書名"] || rowOrTitle.title || "").trim();
+  }} else {{
+    raw = String(rowOrTitle || "").trim();
+  }}
+  if (!raw) return false;
+  return _BT_FINAL_VOL_RE.test(raw.normalize("NFKC"));
+}}
+
+function btDetectSignedTitle(rawTitle) {{
+  const raw = String(rawTitle || "").normalize("NFKC").trim();
+  if (!raw) return false;
+  return _BT_SIGNED_DET_RE.test(raw.replace(_BT_SIGNED_EX_RE, " "));
+}}
+
+function btExtractSignedCleanup(rawTitle) {{
+  const raw = String(rawTitle || "").trim();
+  if (!raw || !btDetectSignedTitle(raw)) {{
+    return {{ is_signed: false, clean_title: raw, event_note: "" }};
+  }}
+  let cleaned = raw.replace(_BT_SIGNED_STRIP_RE, " ");
+  const eventParts = [];
+  cleaned = cleaned.replace(_BT_SIGNED_COMP_RE, function (whole, pre, post) {{
+    if (new RegExp(BT_BOOK_RULES_CFG.signed_exclude_regex, "i").test(whole)) return whole;
+    const trimRe = /^[\\s+＋・･/／\\-－\\u3000]+|[\\s+＋・･/／\\-－\\u3000]+$/g;
+    const p1 = String(pre || "").replace(trimRe, "");
+    const p2 = String(post || "").replace(trimRe, "");
+    const joined = [p1, p2].filter(Boolean).join(" ").trim();
+    if (joined && eventParts.indexOf(joined) < 0) eventParts.push(joined);
+    return " ";
+  }});
+  if (btDetectSignedTitle(cleaned)) {{
+    cleaned = cleaned.replace(_BT_SIGNED_START_RE, "");
+    cleaned = cleaned.replace(_BT_SIGNED_END_RE, "");
+    cleaned = cleaned.replace(_BT_SIGNED_BVOL_RE, " ");
+  }}
+  cleaned = cleaned.replace(/([】』」])\\s+/g, "$1").replace(/\\s{{2,}}/g, " ").trim();
+  return {{
+    is_signed: true,
+    clean_title: cleaned || raw,
+    event_note: eventParts.join(" / "),
+  }};
+}}
+
+function btStripSignedMarkers(rawTitle) {{
+  return btExtractSignedCleanup(rawTitle).clean_title;
+}}
+
+function btPadVolumeLabel(volRaw, padZero) {{
+  const s = String(volRaw || "").trim();
+  if (!s || s === "全" || !padZero) return s;
+  const m = s.match(/^(\\d+)(\\.\\d+)?(.*)$/);
+  if (m) {{
+    const num = parseInt(m[1], 10);
+    const pfx = (num >= 1 && num <= 9) ? ("0" + num) : String(num);
+    return pfx + (m[2] || "") + (m[3] || "");
+  }}
+  return s;
+}}
+
+function btBuildNormalizedTitle(seriesName, volRaw, edition, origTitle, fmt, keepSuffix) {{
+  const series = String(seriesName || "").trim();
+  if (!series) return String(origTitle || "").trim();
+  const vClean = String(volRaw || "").trim();
+  let core = series;
+  if (vClean) {{
+    if (fmt === "space_paren_pad") {{
+      core = series + " (" + btPadVolumeLabel(vClean, true) + ")";
+    }} else if (fmt === "tight_paren_pad") {{
+      core = series + "(" + btPadVolumeLabel(vClean, true) + ")";
+    }} else if (fmt === "space_pad") {{
+      core = series + " " + btPadVolumeLabel(vClean, true);
+    }} else {{
+      core = series + " " + btPadVolumeLabel(vClean, false);
+    }}
+  }}
+  if (keepSuffix) {{
+    const parts = [];
+    const ed = String(edition || "").trim();
+    if (ed && ed !== "普通版") parts.push(ed);
+    if (/[（(\\[]\\s*完\\s*[）)\\]]|\\s完\\s*$/.test(String(origTitle || ""))) {{
+      if (parts.indexOf("完") < 0) parts.push("完");
+    }}
+    if (parts.length) core = core + " " + parts.join(" ");
+  }}
+  return core.trim();
+}}
+"""
+    if target == "mobile":
+        return (
+            "// AUTO-GENERATED FROM core/rules/title.py — 請勿手改，修改規則請改 core/rules/title.py 後執行 python scripts/build_gas.py\n"
+            + body.strip()
+        )
+    return (
+        "/* AUTO-GENERATED FROM core/rules/title.py — 請勿手改，修改規則請改 core/rules/title.py 後執行 python scripts/build_gas.py */\n"
+        "(function (global) {\n"
+        "  \"use strict\";\n"
+        + "\n".join("  " + ln if ln else "" for ln in body.strip().splitlines())
+        + "\n\n"
+        "  global.BTBookRules = {\n"
+        "    CONFIG: BT_BOOK_RULES_CFG,\n"
+        "    displayPolicy: BT_BOOK_RULES_CFG.display_policy,\n"
+        "    normalizeSignedVal: _btNormalizeSignedVal,\n"
+        "    normalizeCompletedVal: _btNormalizeCompletedVal,\n"
+        "    isConfirmedSigned: btIsConfirmedSigned,\n"
+        "    isConfirmedCompleted: btIsConfirmedCompleted,\n"
+        "    detectSignedTitle: btDetectSignedTitle,\n"
+        "    extractSignedCleanup: btExtractSignedCleanup,\n"
+        "    stripSignedMarkers: btStripSignedMarkers,\n"
+        "    padVolumeLabel: btPadVolumeLabel,\n"
+        "    buildNormalizedTitle: btBuildNormalizedTitle,\n"
+        "  };\n"
+        "})(typeof window !== \"undefined\" ? window : globalThis);\n"
+    )
 
 
 def validate_isbn_check_digit(raw_isbn: Any) -> Dict[str, Any]:
@@ -388,6 +656,7 @@ def evaluate_title(title: str, publisher: str = "") -> Dict[str, Any]:
 
 
 __all__ = [
+    "BOOK_FLAG_DISPLAY_POLICY",
     "BOOK_FLAG_FIELDS",
     "SIGNED_TITLE_BARE_BEFORE_VOL_PATTERN",
     "SIGNED_TITLE_BARE_END_PATTERN",
@@ -399,9 +668,12 @@ __all__ = [
     "SIGNED_TITLE_EXCLUDE_RE",
     "SIGNED_TITLE_STRIP_PATTERN",
     "SIGNED_TITLE_STRIP_RE",
+    "build_normalized_title",
     "evaluate_title",
     "export_book_flag_rules",
     "extract_signed_title_cleanup",
+    "is_confirmed_completed_book",
+    "is_confirmed_signed_book",
     "is_final_volume_title",
     "is_signed_book_title",
     "normalize_completed_flag",
@@ -409,7 +681,9 @@ __all__ = [
     "normalize_rating",
     "normalize_search_text",
     "normalize_signed_flag",
+    "pad_volume_label",
     "parse_book_title",
+    "render_book_rules_js",
     "resolve_book_flag_updates",
     "strip_signed_title_markers",
     "validate_isbn_check_digit",

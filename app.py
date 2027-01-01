@@ -170,9 +170,9 @@ from core.tray import start_system_tray
 from routes import register_blueprints
 from routes.lookup import get_books_ext_search_relay
 
-APP_VERSION = "5.1.16"
-# 嚴格所需最新雲端 GAS 版號（v5.0.16：桌機與手機創作者海報圖卡全面跟隨 11 套主題深淺配色）
-REQUIRED_GAS_VERSION = "5.0.16"
+APP_VERSION = "5.1.17"
+# 嚴格所需最新雲端 GAS 版號（v5.0.17：書名／集數／簽名旗標唯一真相源同步＋嚴格只認 Y 欄顯示簽名徽章）
+REQUIRED_GAS_VERSION = "5.0.17"
 
 
 def _parse_semver_tuple(ver_str: str) -> tuple:

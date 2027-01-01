@@ -30,6 +30,7 @@ from core.media_vault import move_media_between_privacy_zones, save_media_image
 from core.normalizer import normalize_isbn
 from core.rollback_manager import get_rollback_manager
 from core.rules.creators import DEFAULT_SPONSOR_BADGE_STYLE, SPONSOR_BADGE_STYLES
+from core.rules.title import is_confirmed_signed_book
 
 bp = Blueprint("bt_collection", __name__)
 
@@ -152,7 +153,7 @@ def _build_creator_works_wall(
                 "author": str(r.get("作者") or ""),
                 "illustrator": str(r.get("繪師") or ""),
                 "media_type": str(r.get("載體類型") or ""),
-                "signed_book": str(r.get("簽名書") or "") == "是",
+                "signed_book": is_confirmed_signed_book(r),
                 "matched_as": "繪師" if hit_ill else ("社團" if hit_cir else "作者"),
             }
             if str(r.get("社團") or "").strip():

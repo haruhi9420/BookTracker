@@ -862,9 +862,8 @@ def _collect_sheet_doujin_index(sheet_state: Optional[Dict[str, Any]]) -> Dict[s
             url = str(r.get("連結") or "").strip()
             store = str(r.get("書店來源") or "").strip()
             is_dj = is_row_doujin_book(r)
-            is_signed = (str(r.get("簽名書") or "").strip() == "是") or any(
-                k in title for k in ("サイン", "簽名", "直筆")
-            )
+            from core.rules.title import is_confirmed_signed_book
+            is_signed = is_confirmed_signed_book(r)
             entry = {
                 "record_id": str(r.get("系統ID") or "").strip(),
                 "title": title,

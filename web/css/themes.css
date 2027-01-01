@@ -6,6 +6,32 @@
   --sup-royal: linear-gradient(135deg, #1d4ed8, #06b6d4);
   --sup-violet: linear-gradient(135deg, #7c3aed, #db2777);
   --sup-emerald: linear-gradient(135deg, #0d9488, #10b981);
+  --surface-ok-bg: #11281d;
+  --surface-ok-fg: #86efac;
+  --surface-ok-border: rgba(74, 222, 128, 0.52);
+  --surface-warn-bg: #2b1d0c;
+  --surface-warn-fg: #fde68a;
+  --surface-warn-border: rgba(245, 158, 11, 0.55);
+  --surface-danger-bg: #331217;
+  --surface-danger-fg: #fecaca;
+  --surface-danger-border: rgba(248, 113, 113, 0.58);
+  --surface-info-bg: #13203d;
+  --surface-info-fg: #bfdbfe;
+  --surface-info-border: rgba(96, 165, 250, 0.48);
+}
+html[data-theme="light"] {
+  --surface-ok-bg: #ecfdf5;
+  --surface-ok-fg: #14532d;
+  --surface-ok-border: #16a34a;
+  --surface-warn-bg: #fffbeb;
+  --surface-warn-fg: #92400e;
+  --surface-warn-border: #d97706;
+  --surface-danger-bg: #fef2f2;
+  --surface-danger-fg: #991b1b;
+  --surface-danger-border: #dc2626;
+  --surface-info-bg: #eff6ff;
+  --surface-info-fg: #1e3a8a;
+  --surface-info-border: #3b82f6;
 }
 
 /* ── 誠品・Apple Books 精品人文書店風（eslite）── */

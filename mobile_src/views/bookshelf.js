@@ -1,5 +1,5 @@
 // =========================================================================
-// BookTracker Mobile v5.0.16 — views/bookshelf.js
+// BookTracker Mobile v5.0.17 — views/bookshelf.js
 // 行動書架（套書／單冊／書櫃 3 視圖、安全模式模糊、封面快取列、
 // 系列集數 Bottom Sheet、自訂系列封面、單筆編輯與刪除）
 // =========================================================================
@@ -432,8 +432,12 @@ function openEditBookSheet(sheetType, bookKey) {
     "</div>" +
     "<label class='flbl'>📝 閱讀心得（獨立欄位 AC）</label><textarea id='ed-rnote' rows='2' placeholder='記錄一句話心得或書摘...'>" + esc(it.reading_note || "") + "</textarea>" +
     "<label class='flbl'>備註</label><input id='ed-note' value='" + escAttr(it.note || "") + "' />" +
-    "<div class='row' style='gap:14px;margin:4px 0 8px;'>" +
-    "<label style='font-size:.82rem;font-weight:700;display:flex;align-items:center;gap:4px;'><input type='checkbox' id='ed-signed'" + (isMobileSignedBook(it) ? " checked" : "") + " style='width:16px;height:16px;margin:0;' /> ✍️ 簽名本</label>" +
+    "<div class='row' style='gap:14px;margin:4px 0 8px;flex-wrap:wrap;'>" +
+    (function () {
+      const confirmed = isMobileSignedBook(it);
+      const autoHint = !confirmed && btDetectSignedTitle(it.title || "");
+      return "<label style='font-size:.82rem;font-weight:700;display:flex;align-items:center;gap:4px;'><input type='checkbox' id='ed-signed'" + ((confirmed || autoHint) ? " checked" : "") + " style='width:16px;height:16px;margin:0;' /> ✍️ 簽名本" + (autoHint ? " <span style='font-size:.7rem;color:var(--m-pri);font-weight:700;'>（依書名預勾，存檔後生效）</span>" : "") + "</label>";
+    })() +
     "<label style='font-size:.82rem;font-weight:700;display:flex;align-items:center;gap:4px;'><input type='checkbox' id='ed-completed'" + (isMobileCompletedBook(it) ? " checked" : "") + " style='width:16px;height:16px;margin:0;' /> 🏁 完結卷</label>" +
     "</div>" +
     "<div class='row' style='margin-top:8px;'>" +

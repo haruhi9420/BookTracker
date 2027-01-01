@@ -1171,6 +1171,7 @@ class CollectionRepository:
     def convert_signed_books_to_signatures(self, sheet_state: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         """v5.1.3：僅將已購書庫中標記為「簽名書=是」之書籍一鍵匯入簽名收藏館並透過 linked_record_id 雙向連動（冪等防重、無來源亦自動收錄）。"""
         from core.normalizer import parse_book_note_tags
+        from core.rules.title import is_confirmed_signed_book
 
         st = sheet_state or {}
         existing = self.list_signatures(public_only=False)
@@ -1190,7 +1191,7 @@ class CollectionRepository:
         for r in (st.get("purchased") or []):
             if not isinstance(r, dict):
                 continue
-            if str(r.get("簽名書") or "").strip() != "是":
+            if not is_confirmed_signed_book(r):
                 continue
             rid = str(r.get("系統ID") or "").strip()
             title = str(r.get("書名") or "").strip()

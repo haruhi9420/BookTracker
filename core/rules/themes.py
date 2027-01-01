@@ -21,6 +21,38 @@ SHARED_SEMANTIC_TOKENS: Dict[str, str] = {
     "--sup-emerald": "linear-gradient(135deg, #0d9488, #10b981)",
 }
 
+# v5.1.17：全站語意表面色槽（深／淺雙模式統一由 themes.py 自動產出，皆通過 WCAG >= 4.5:1 對比驗證，禁止行內寫死 rgba 深色底）
+SURFACE_SEMANTIC_PALETTES: Dict[str, Dict[str, str]] = {
+    "dark": {
+        "--surface-ok-bg": "#11281d",
+        "--surface-ok-fg": "#86efac",
+        "--surface-ok-border": "rgba(74, 222, 128, 0.52)",
+        "--surface-warn-bg": "#2b1d0c",
+        "--surface-warn-fg": "#fde68a",
+        "--surface-warn-border": "rgba(245, 158, 11, 0.55)",
+        "--surface-danger-bg": "#331217",
+        "--surface-danger-fg": "#fecaca",
+        "--surface-danger-border": "rgba(248, 113, 113, 0.58)",
+        "--surface-info-bg": "#13203d",
+        "--surface-info-fg": "#bfdbfe",
+        "--surface-info-border": "rgba(96, 165, 250, 0.48)",
+    },
+    "light": {
+        "--surface-ok-bg": "#ecfdf5",
+        "--surface-ok-fg": "#14532d",
+        "--surface-ok-border": "#16a34a",
+        "--surface-warn-bg": "#fffbeb",
+        "--surface-warn-fg": "#92400e",
+        "--surface-warn-border": "#d97706",
+        "--surface-danger-bg": "#fef2f2",
+        "--surface-danger-fg": "#991b1b",
+        "--surface-danger-border": "#dc2626",
+        "--surface-info-bg": "#eff6ff",
+        "--surface-info-fg": "#1e3a8a",
+        "--surface-info-border": "#3b82f6",
+    },
+}
+
 # 11 套旗艦主題 × 深／淺雙色唯一真相源（順序即介面展示順序）
 THEMES: Tuple[Dict[str, Any], ...] = (
     {
@@ -728,6 +760,12 @@ def render_desktop_themes_css() -> str:
         ":root {",
     ]
     for k, v in SHARED_SEMANTIC_TOKENS.items():
+        lines.append(f"  {k}: {v};")
+    for k, v in SURFACE_SEMANTIC_PALETTES["dark"].items():
+        lines.append(f"  {k}: {v};")
+    lines.append("}")
+    lines.append('html[data-theme="light"] {')
+    for k, v in SURFACE_SEMANTIC_PALETTES["light"].items():
         lines.append(f"  {k}: {v};")
     lines.append("}")
     lines.append("")

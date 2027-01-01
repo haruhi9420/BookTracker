@@ -65,15 +65,31 @@ SPECIAL_EDITION_RE = re.compile(
     re.IGNORECASE,
 )
 
-# 輔助子卷：上／中／下／完／番外
+# 輔助子卷：上／中／下／前／後／前編／後編／前篇／後篇／上下卷／完
 SUB_PART_MAP = {
     "上": 0.1,
     "前": 0.1,
+    "上卷": 0.1,
+    "上巻": 0.1,
+    "前篇": 0.1,
+    "前編": 0.1,
     "中": 0.2,
+    "中卷": 0.2,
+    "中巻": 0.2,
+    "中篇": 0.2,
+    "中編": 0.2,
     "下": 0.3,
     "後": 0.3,
+    "下卷": 0.3,
+    "下巻": 0.3,
+    "後篇": 0.3,
+    "後編": 0.3,
     "完": 0.0,
 }
+
+# 圈號數字 ①～⑳（保留原始字元對照，避免 NFKC 轉數字後若後方接【會場】標籤而漏判）
+CIRCLED_NUM_MAP = {chr(0x2460 + i): i + 1 for i in range(20)}
+_CIRCLED_NUM_RE = re.compile("([" + "".join(CIRCLED_NUM_MAP.keys()) + "])")
 
 # 羅馬數字集數對照表（NFKC 正規化會自動將全形 Ⅰ~Ⅹ 轉為半形 I~X）
 ROMAN_TO_INT = {
@@ -682,9 +698,22 @@ def _format_volume_label(vol_num: Optional[float], sub_part: str = "", is_comple
 
 
 def parse_book_title(raw_title: str) -> ParsedBookTitle:
-    """解析一本漫畫／輕小說書名，抽出系列名、集數、版本與標準化比對鍵。"""
+    """解析一本漫畫／輕小說／同人誌書名，抽出系列名、集數、版本與標準化比對鍵。"""
+    # 0. 在 NFKC 正規化前先偵測圈號數字 ①～⑳（例如「書名②【C107】」），轉為明確括號集數避免與尾端標籤混淆
+    pre_raw = str(raw_title or "")
+    circled_hit_num: Optional[float] = None
+    if _CIRCLED_NUM_RE.search(pre_raw):
+        def _circled_repl(cm: re.Match) -> str:
+            nonlocal circled_hit_num
+            v = CIRCLED_NUM_MAP.get(cm.group(1))
+            if v is not None:
+                circled_hit_num = float(v)
+                return f" ({v}) "
+            return cm.group(0)
+        pre_raw = _CIRCLED_NUM_RE.sub(_circled_repl, pre_raw, count=1)
+
     clean = normalize_text(raw_title)
-    working = clean
+    working = normalize_text(pre_raw) if circled_hit_num is not None else clean
 
     # 1. 偵測是否為電子書
     is_ebook = bool(re.search(r"(?:\(|\[|【|\s)?電子書(?:\)|\]|】)?", working))
@@ -717,9 +746,12 @@ def parse_book_title(raw_title: str) -> ParsedBookTitle:
     working = re.sub(r"[\(\[〈]\s*完\s*[\)\]〉]", " ", working)
     working = re.sub(r"\s*[/／]\s*$", "", working).strip()
 
-    # 偵測獨立的 〈上〉/(上)/(中)/(下) 或緊跟在集數括號後的裸字 (10)上 / (03)下
+    # 偵測獨立的 〈上〉/(上)/(前編)/(後篇)/(上巻) 或緊跟在集數括號後的裸字 (10)上 / (03)下
     sub_part = ""
-    sub_match = re.search(r"[\(\[〈]\s*([上中下前後])\s*[\)\]〉]", working)
+    sub_match = re.search(
+        r"[\(\[〈【]\s*(前編|中編|後編|前篇|中篇|後篇|上巻|中巻|下巻|上卷|中卷|下卷|[上中下前後])\s*[\)\]〉】]",
+        working,
+    )
     if sub_match:
         sub_part = sub_match.group(1)
         working = working[:sub_match.start()] + " " + working[sub_match.end():]
@@ -728,6 +760,18 @@ def parse_book_title(raw_title: str) -> ParsedBookTitle:
         if bare_sub:
             sub_part = bare_sub.group(1)
             working = working[:bare_sub.start()] + " " + working[bare_sub.end():]
+        else:
+            # 尾端雙字篇幅（前編／中編／後編／前篇／中篇／後篇／上巻／中巻／下巻／上卷／中卷／下卷）
+            tail_sub2 = re.search(r"(?:\s+|(?<=[\u4e00-\u9fff\u3040-\u30ffA-Za-z0-9\)\]】」』]))(前編|中編|後編|前篇|中篇|後篇|上巻|中巻|下巻|上卷|中卷|下卷)\s*$", working)
+            if tail_sub2 and tail_sub2.start() >= 2:
+                sub_part = tail_sub2.group(1)
+                working = working[:tail_sub2.start()].strip()
+            else:
+                # 尾端獨立單字「上／中／下」（嚴格要求前方有空白或標點／右括號，避免誤拆「地上／以下／天下」）
+                tail_sub1 = re.search(r"(?:[\s\-–—・･/／:：]|(?<=[\)\]】」』]))([上中下])\s*$", working)
+                if tail_sub1 and tail_sub1.start() >= 2:
+                    sub_part = tail_sub1.group(1)
+                    working = working[:tail_sub1.start()].strip()
 
     # 3. 集數辨識（依精準度高到低嘗試）
     volume_num: Optional[float] = None
@@ -753,16 +797,25 @@ def parse_book_title(raw_title: str) -> ParsedBookTitle:
             volume_num = float(m.group(1))
             vol_span = m.span()
 
-    # Pattern B: 第13集 / 第01卷 / 第5冊
+    # Pattern B: 第13集 / 第01卷 / 第5冊 / 第2巻 / 其の2 / その3
     if volume_num is None:
-        m = re.search(r"第\s*(\d{1,3}(?:\.\d)?)\s*[集卷冊話]", working)
-        if m and float(m.group(1)) <= 250:
+        m = re.search(r"(?:第\s*(\d{1,3}(?:\.\d)?)\s*[集卷巻冊話]|(?:其の|その|其ノ)\s*(\d{1,3}(?:\.\d)?))", working)
+        if m:
+            raw_n = m.group(1) or m.group(2)
+            if raw_n and float(raw_n) <= 250:
+                volume_num = float(raw_n)
+                vol_span = m.span()
+
+    # Pattern B2: 日文／同人單卷尾綴 3巻 / 12巻（排除「全1巻」與多卷合售「1巻&2巻」）
+    if volume_num is None and not re.search(r"\d+\s*[巻卷]\s*[&＆+＋・･/／~～\-]\s*\d+\s*[巻卷]", working):
+        m = re.search(r"(?<![全第\d])(\d{1,3}(?:\.\d)?)\s*[巻卷](?=\s|$|[\(\[【「『])", working)
+        if m and m.start() >= 2 and float(m.group(1)) <= 250:
             volume_num = float(m.group(1))
             vol_span = m.span()
 
-    # Pattern C: Vol.13 / Vol 13 / #13
+    # Pattern C: Vol.13 / Vol 13 / #13 / Part 2 / Pt.2
     if volume_num is None:
-        m = re.search(r"(?:vol\.?\s*|#)(\d{1,3}(?:\.\d)?)\b", working, re.IGNORECASE)
+        m = re.search(r"(?:vol\.?\s*|part\.?\s*|pt\.?\s*|#)(\d{1,3}(?:\.\d)?)\b", working, re.IGNORECASE)
         if m and float(m.group(1)) <= 250:
             volume_num = float(m.group(1))
             vol_span = m.span()

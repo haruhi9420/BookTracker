@@ -1217,7 +1217,9 @@ def find_similar_book_groups(
             title = str(r.get("書名") or "").strip()
             if not title:
                 continue
-            p = parse_book_title(title)
+            sig_clean = extract_signed_title_cleanup(title)
+            clean_signed_title = str(sig_clean.get("clean_title") or title).strip() or title
+            p = parse_book_title(clean_signed_title)
             orig_vol = str(r.get("集數") or "").strip()
             vol_guess = orig_vol or p.volume_label or ""
             orig_ed = str(r.get("版本") or "").strip() or p.edition or "普通版"
@@ -1234,6 +1236,8 @@ def find_similar_book_groups(
             if price_val in (None, ""):
                 price_val = r.get("定價")
             price_str = "" if price_val in (None, "") else str(price_val).strip()
+            orig_signed_val = normalize_signed_flag(r.get("簽名書"))
+            row_series_clean = str(p.series_name or clean_signed_title).strip()
             all_books.append({
                 "uid": f"{stype}::{idx_counter}",
                 "row_num": row_num,
@@ -1255,18 +1259,19 @@ def find_similar_book_groups(
                 "store": str(r.get("書店來源") or "").strip(),
                 "note": str(r.get("備註") or "").strip(),
                 "orig_series": str(r.get("系列名") or "").strip(),
-                "orig_signed": normalize_signed_flag(r.get("簽名書")),
-                "is_signed": normalize_signed_flag(r.get("簽名書")) == "是" or is_signed_book_title(title),
-                "clean_signed_title": extract_signed_title_cleanup(title)["clean_title"],
-                "signed_event_note": extract_signed_title_cleanup(title)["event_note"],
+                "row_series": row_series_clean,
+                "orig_signed": orig_signed_val,
+                "is_signed": orig_signed_val == "是" or bool(sig_clean.get("is_signed")),
+                "clean_signed_title": clean_signed_title,
+                "signed_event_note": str(sig_clean.get("event_note") or ""),
                 "needs_signed_cleanup": bool(
-                    extract_signed_title_cleanup(title)["is_signed"]
-                    and extract_signed_title_cleanup(title)["clean_title"] != title
+                    sig_clean.get("is_signed")
+                    and (clean_signed_title != title or orig_signed_val != "是")
                 ),
                 "orig_completed": normalize_completed_flag(r.get("完結")),
                 "is_completed": normalize_completed_flag(r.get("完結")) == "是" or is_final_volume_title(title),
-                "parsed_series": str(r.get("系列名") or "").strip() or p.series_name or title,
-                "parsed_series_key": make_series_key(str(r.get("系列名") or "").strip()) if str(r.get("系列名") or "").strip() else (p.series_key or re.sub(r"\s+", "", title).lower()),
+                "parsed_series": str(r.get("系列名") or "").strip() or row_series_clean or title,
+                "parsed_series_key": make_series_key(str(r.get("系列名") or "").strip()) if str(r.get("系列名") or "").strip() else (p.series_key or re.sub(r"\s+", "", clean_signed_title).lower()),
                 "volume_num": p.volume_num if p.volume_num is not None else 9999.0,
                 "is_dup": False,
                 "dup_reason": "",

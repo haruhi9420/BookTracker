@@ -180,8 +180,8 @@ def test_guard_heavy_write_actions_and_gas_single_sheet_protection():
 
 
 def test_guard_all_component_versions_aligned():
-    assert app_mod.APP_VERSION == "5.1.16"
-    assert app_mod.REQUIRED_GAS_VERSION == "5.0.16"
+    assert app_mod.APP_VERSION == "5.1.17"
+    assert app_mod.REQUIRED_GAS_VERSION == "5.0.17"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     assert f"v{app_mod.APP_VERSION}" in html
@@ -215,7 +215,7 @@ def test_guard_all_component_versions_aligned():
 
 
 def test_guard_mobile_src_synced_with_gas_code_gs():
-    """守門（v5.0.5+ / v5.1.16 主題唯一真相源）：確保 core/rules/themes.py、web/css/themes.css、mobile_src/ 與 gas/Code.gs 100% 同步。"""
+    """守門（v5.0.5+ / v5.1.17 雙真相源）：確保 core/rules/themes.py、core/rules/title.py、web/css/themes.css、web/js/book_rules.js、mobile_src/ 與 gas/Code.gs 100% 同步。"""
     import importlib.util
 
     build_script = ROOT / "scripts" / "build_gas.py"
@@ -228,8 +228,14 @@ def test_guard_mobile_src_synced_with_gas_code_gs():
     desktop_css = (ROOT / "web" / "css" / "themes.css").read_text(encoding="utf-8")
     assert desktop_css == mod.render_desktop_themes_css(), "web/css/themes.css 與 core/rules/themes.py 不同步，請執行 python scripts/build_gas.py"
 
+    desktop_rules_js = (ROOT / "web" / "js" / "book_rules.js").read_text(encoding="utf-8")
+    assert desktop_rules_js == mod.render_book_rules_js(target="desktop"), "web/js/book_rules.js 與 core/rules/title.py 不同步，請執行 python scripts/build_gas.py"
+
     mob_css = (ROOT / "mobile_src" / "styles.css").read_text(encoding="utf-8")
     assert mob_css == mod.render_updated_mobile_css(mob_css), "mobile_src/styles.css 與 core/rules/themes.py 不同步，請執行 python scripts/build_gas.py"
+
+    mob_state = (ROOT / "mobile_src" / "state.js").read_text(encoding="utf-8")
+    assert mob_state == mod.render_updated_mobile_state_js(mob_state), "mobile_src/state.js 與 core/rules/title.py 不同步，請執行 python scripts/build_gas.py"
 
     gas_text = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     rebuilt = mod.render_updated_gas(gas_text)
@@ -1312,6 +1318,72 @@ def test_guard_v5112_unified_rollback_isbn_creator_cards_and_storage():
     assert "background:#141926" not in m_css_src and "background:var(--m-card)" in m_css_src
     assert "html[data-theme='light'] .mposter-scrim" in m_css_src
     assert "#312e81" not in m_col, "mobile_src/views/collection.js 創作者圖卡必須使用主題適配 fallback 類別！"
+
+
+def test_guard_v5117_rules_ssot_semantic_surfaces_and_toast_zindex():
+    """
+    v5.1.17 永久架構守門：
+    1. 書名／集數／旗標規則統一由 core/rules/title.py 輸出至桌面 web/js/book_rules.js 與手機 mobile_src/state.js；
+       簽名書顯示／篩選／計數／收容嚴格只認 Y 欄（explicit_column_only），禁止繞道偷用書名關鍵字亮徽章。
+    2. core/rules/themes.py 之深／淺 4 組語意表面色槽（SURFACE_SEMANTIC_PALETTES）全部通過 WCAG >= 4.5:1 對比檢查。
+    3. 永久禁止 web/index.html（HTML/JS 區）與 web/js/*.js 殘留行內寫死深色半透明底色（避免淺色主題灰底藍字）。
+    4. 永久守門 #toast z-index >= 9000（確保系統提示永遠浮於一／二級彈窗霧化層之上）。
+    """
+    from core.rules.themes import SURFACE_SEMANTIC_PALETTES
+    from core.rules.title import BOOK_FLAG_DISPLAY_POLICY
+
+    assert BOOK_FLAG_DISPLAY_POLICY == "explicit_column_only"
+
+    # 1. WCAG >= 4.5:1 for all 8 dark/light surface semantic slots
+    def _hex_lum(h: str) -> float:
+        h = h.lstrip("#")
+        rgb = [int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4)]
+        lin = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+        return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+    def _ratio(a: str, b: str) -> float:
+        la, lb = _hex_lum(a), _hex_lum(b)
+        hi, lo = max(la, lb), min(la, lb)
+        return (hi + 0.05) / (lo + 0.05)
+
+    for mode in ("dark", "light"):
+        pal = SURFACE_SEMANTIC_PALETTES[mode]
+        for kind in ("ok", "warn", "danger", "info"):
+            bg = pal[f"--surface-{kind}-bg"]
+            fg = pal[f"--surface-{kind}-fg"]
+            cr = _ratio(bg, fg)
+            assert cr >= 4.5, f"SURFACE_SEMANTIC_PALETTES[{mode}][{kind}] 對比度不足（{cr:.2f} < 4.5）：{fg} on {bg}"
+
+    # 2. 禁止前端 HTML/JS 行內寫死深色半透明底色
+    dark_inline_re = re.compile(
+        r"rgba\(\s*(?:15\s*,\s*23\s*,\s*42|2\s*,\s*6\s*,\s*23|30\s*,\s*41\s*,\s*59|"
+        r"20\s*,\s*83\s*,\s*45|127\s*,\s*29\s*,\s*29|153\s*,\s*27\s*,\s*27|"
+        r"180\s*,\s*83\s*,\s*9|120\s*,\s*53\s*,\s*15|30\s*,\s*58\s*,\s*138)\s*,[^)]+\)"
+    )
+    html_full = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    style_end = html_full.index("</style>")
+    html_body = html_full[style_end:]
+    bad_html = dark_inline_re.findall(html_body)
+    assert not bad_html, f"web/index.html HTML/JS 區域殘留行內寫死深色底色（請改用 themes.css 語意變數）：{bad_html[:5]}"
+    for js_fp in sorted((ROOT / "web" / "js").glob("*.js")):
+        bad_js = dark_inline_re.findall(js_fp.read_text(encoding="utf-8"))
+        assert not bad_js, f"web/js/{js_fp.name} 殘留行內寫死深色底色：{bad_js[:5]}"
+
+    # 3. #toast z-index 必 >= 9000（高於所有一／二級 modal-backdrop）
+    m_toast = re.search(r"#toast\s*\{([^}]*)\}", html_full[:style_end])
+    assert m_toast, "找不到 #toast 樣式定義"
+    m_z = re.search(r"z-index\s*:\s*(\d+)", m_toast.group(1))
+    assert m_z and int(m_z.group(1)) >= 9000, f"#toast z-index 過低（{m_z.group(1) if m_z else 'none'}），會被彈窗霧化遮擋！"
+
+    # 4. 全端嚴格簽名判定與規則單一真相源
+    assert '/static/js/book_rules.js?v=5.1.17' in html_full
+    assert "window.BTBookRules.isConfirmedSigned" in html_full
+    doujin_py = (ROOT / "core" / "doujin.py").read_text(encoding="utf-8")
+    assert "is_confirmed_signed_book" in doujin_py
+    assert 'any(\n                k in title for k in ("サイン"' not in doujin_py
+    m_state = (ROOT / "mobile_src" / "state.js").read_text(encoding="utf-8")
+    assert "// === BOOK_RULES_START ===" in m_state and "return btIsConfirmedSigned(b);" in m_state
+
 
 
 
