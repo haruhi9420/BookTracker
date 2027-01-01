@@ -335,8 +335,8 @@ def test_v5113_dual_track_config_backup_and_tidy_legacy_data_files(tmp_path):
         encoding="utf-8",
     )
 
-    # 1. 勾選完整 config.json 但未給密碼 → 必被拒絕（防密鑰明文外洩）
-    deny = exp_mod.create_slim_sqlite_backup(
+    # 1. v5.1.14 獨立開關：勾選完整系統設定 config.json 但不加密（本機恢復免密碼）→ 合法產出 .zip 且無需密碼即可還原
+    plain_full = exp_mod.create_slim_sqlite_backup(
         db_path=src_db,
         data_dir=src_data,
         config_path=src_cfg,
@@ -345,9 +345,12 @@ def test_v5113_dual_track_config_backup_and_tidy_legacy_data_files(tmp_path):
         include_portable_config=False,
         include_full_config=True,
         encrypt_password="",
+        date_tag="2026-05-02_000000",
+        filename_prefix="BookTracker_Backup_",
         prune_old=False,
     )
-    assert deny["ok"] is False
+    assert plain_full["ok"] is True and plain_full["encrypted"] is False
+    assert plain_full["manifest"]["contents"]["full_config"] is True
 
     # 2. 預設去密鑰純設定檔（config_portable.json）絕不含密鑰，還原時保留目標本機密鑰並先備份原設定至 data/backups/config/
     port_res = exp_mod.create_slim_sqlite_backup(
@@ -442,3 +445,100 @@ def test_v5113_dual_track_config_backup_and_tidy_legacy_data_files(tmp_path):
     assert moved["db_backups"] == ["booktracker.db.pre_v2.bak"]
     assert (legacy_dir / "cache" / "scrapers" / "cover_cache.json").exists()
     assert (legacy_dir / "backups" / "db" / "booktracker.db.pre_v2.bak").exists()
+
+
+def test_v5114_dual_track_cloud_light_and_local_full_backup_pipeline(tmp_path):
+    """v5.1.14 雙軌自動備份測試：雲端輕量包 0 圖片（獨立密鑰／加密開關）＋ 本地完整路徑含全部 4 區圖片實體（預設不加密免密碼恢復）。"""
+    import json
+    import core.export_service as exp_mod
+
+    root = tmp_path / "env"
+    data_dir = root / "data"
+    db_file = data_dir / "booktracker.db"
+    cfg_file = root / "config.json"
+    ext_full_dir = tmp_path / "my_synced_drive_folder"
+    reset_migration_cache()
+    ensure_db_migrated(str(db_file))
+
+    cfg_obj = {
+        "gas_url": "https://script.google.com/macros/s/DEMO_URL/exec",
+        "gas_token": "tok_demo_999",
+        "monthly_budget_limit": 6600,
+        "drive_backup_password": "shared-pwd-123",
+        "drive_backup": {
+            "enabled": True,
+            "local_keep_count": 7,
+            "drive_keep_count": 30,
+            "encrypt_enabled": True,
+            "include_full_config": True,
+            "local_full_backup_dir": str(ext_full_dir),
+            "local_full_keep_count": 2,
+            "local_full_include_full_config": True,
+            "local_full_encrypt": False,
+        },
+    }
+    cfg_file.write_text(json.dumps(cfg_obj, ensure_ascii=False), encoding="utf-8")
+
+    # 準備 4 區實體圖片
+    (data_dir / "covers").mkdir(parents=True)
+    (data_dir / "media" / "creators").mkdir(parents=True)
+    (data_dir / "media" / "collection_public").mkdir(parents=True)
+    (data_dir / "media" / "collection_private").mkdir(parents=True)
+    (data_dir / "covers" / "c1.webp").write_bytes(b"COV1")
+    (data_dir / "covers" / "c2.webp").write_bytes(b"COV2")
+    (data_dir / "media" / "creators" / "av.webp").write_bytes(b"AV1")
+    (data_dir / "media" / "collection_public" / "pub.webp").write_bytes(b"PUB1")
+    (data_dir / "media" / "collection_private" / "priv.webp").write_bytes(b"PRIV1")
+
+    # 1. 容量即時統計
+    summary = exp_mod.get_backup_storage_summary(db_path=db_file, data_dir=data_dir)
+    assert summary["covers"]["count"] == 2
+    assert summary["creators"]["count"] == 1
+    assert summary["collection_public"]["count"] == 1
+    assert summary["collection_private"]["count"] == 1
+
+    # 2. 執行雙軌自動備份管線
+    res = exp_mod.run_daily_backup_pipeline(
+        gas_client=None,
+        cfg=cfg_obj,
+        db_path=db_file,
+        config_path=cfg_file,
+        upload_to_drive=False,
+    )
+    assert res["ok"] is True
+
+    # 驗證軌 1（雲端輕量核心包）：0 圖片、已依開關加密並含完整系統設定
+    assert res["encrypted"] is True
+    assert res["manifest"]["total_media_files"] == 0
+    assert res["manifest"]["contents"]["full_config"] is True
+
+    # 驗證軌 2（本地完整備份路徑）：不加密 .zip、含全部 4 區共 5 檔圖片實體＋完整 config.json
+    lf = res["local_full"]
+    assert lf["enabled"] is True and lf["ok"] is True and lf["encrypted"] is False
+    assert lf["filename"].startswith("BookTracker_Full_") and lf["filename"].endswith(".zip")
+    assert lf["manifest"]["total_media_files"] == 5
+    assert lf["manifest"]["counts"]["all_covers"] == 2
+    assert lf["manifest"]["counts"]["creators_media"] == 1
+    assert lf["manifest"]["counts"]["collection_public"] == 1
+    assert lf["manifest"]["counts"]["collection_private"] == 1
+    assert lf["manifest"]["contents"]["full_config"] is True
+
+    # 3. 驗證本地完整包「不填密碼一鍵恢復」至全新資料夾
+    fresh_root = tmp_path / "fresh_pc"
+    fresh_data = fresh_root / "data"
+    fresh_db = fresh_data / "booktracker.db"
+    fresh_cfg = fresh_root / "config.json"
+    restored = exp_mod.restore_backup_to_path(
+        Path(lf["file_path"]),
+        fresh_db,
+        password="",
+        data_dir=fresh_data,
+        config_path=fresh_cfg,
+    )
+    assert restored["ok"] is True and restored["restored_db"] is True
+    assert restored["restored_config_mode"] == "full"
+    assert restored["restored_media_total"] == 5
+    assert (fresh_data / "covers" / "c2.webp").read_bytes() == b"COV2"
+    assert (fresh_data / "media" / "creators" / "av.webp").read_bytes() == b"AV1"
+    assert (fresh_data / "media" / "collection_private" / "priv.webp").read_bytes() == b"PRIV1"
+    assert json.loads(fresh_cfg.read_text(encoding="utf-8"))["gas_token"] == "tok_demo_999"

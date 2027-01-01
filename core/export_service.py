@@ -1,8 +1,9 @@
 """
-資料匯出、每日 SQLite＋個人圖片＋純設定快照、選擇性備份匯出與一鍵智慧恢復服務（core/export_service.py，v5.1.13）：
+資料匯出、雙軌自動備份（雲端輕量核心包 ＋ 本地指定路徑完整含圖實體包）、選擇性備份與一鍵智慧恢復服務（core/export_service.py，v5.1.14）：
 - 每次打包自動內嵌 `backup_manifest.json` 資料結構描述檔（含 Schema 版本、內容結構與分區對照表），完全向下相容舊版純 DB 備份
-- 每日自動備份預設含核心資料庫（排除暫存快取）＋ 個人珍貴上傳圖片（創作者頭像／橫幅、簽名實拍圖、手動自訂書封）＋ 去密鑰純設定檔（`config_portable.json`）
-- 支援自訂勾選匯出（資料庫／個人圖片／私密簽名照／全部書封快取／純設定檔／強制加密完整 `config.json`）與一鍵智慧恢復（覆寫前自動備份現有 DB 至 `data/backups/db/`、舊設定至 `data/backups/config/`）
+- ☁️ 雲端 GAS 每日自動快照：永遠為輕量核心包（精簡 `booktracker.db` ＋ 系統設定檔 ＋ `backup_manifest.json`，**不含圖片檔案**，根絕 GAS 上傳超時；是否含完整密鑰與是否 `.btenc` 加密各自獨立開關）
+- 📂 本地完整備份路徑（`local_full_backup_dir`）：有設定時同步打包一份單檔完整包（含精簡 DB ＋ 系統設定檔 ＋ **全部 4 區圖片實體** `covers/`・`media/creators/`・`collection_public/`・`collection_private/` ＋ `backup_manifest.json`），供 Google Drive 電腦版／OneDrive／NAS 正規同步；獨立留存份數（預設 3 份）與獨立加密開關（預設不加密，一鍵本地恢復免密碼）
+- 支援一鍵智慧恢復（覆寫前自動備份現有 DB 至 `data/backups/db/`、舊設定至 `data/backups/config/`）
 - 支援認證加密（PBKDF2-HMAC-SHA256 + SHA256-CTR + Encrypt-then-MAC）與 Google Drive 自動分塊上傳
 - 備份路徑統一委派給 `core/paths.py` 的 `get_backups_dir()`（單一真相源）
 """
@@ -119,7 +120,7 @@ def decrypt_backup_bytes(blob: bytes, password: str) -> bytes:
 
 
 def _strip_secrets_from_config_dict(raw_cfg: Dict[str, Any]) -> Dict[str, Any]:
-    """回傳剔除所有本機密鑰、連線網址、Token 與 Webhook 後的可攜純設定字典（絕不含佔位符）。"""
+    """回傳剔除所有本機密鑰、連線網址、Token 與 Webhook 後的可攜系統設定字典（絕不含佔位符）。"""
     clean = json.loads(json.dumps(raw_cfg if isinstance(raw_cfg, dict) else {}))
     for k in _TOP_SECRET_CONFIG_KEYS:
         clean.pop(k, None)
@@ -132,7 +133,7 @@ def _strip_secrets_from_config_dict(raw_cfg: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _deep_merge_portable_config(existing: Dict[str, Any], portable: Dict[str, Any]) -> Dict[str, Any]:
-    """將去密鑰純設定安全合併至現有設定（保留本機所有密鑰、Token、GAS 網址與 Webhook 不被覆蓋）。"""
+    """將去密鑰純系統設定安全合併至現有設定（保留本機所有密鑰、Token、GAS 網址與 Webhook 不被覆蓋）。"""
     base = json.loads(json.dumps(existing if isinstance(existing, dict) else {}))
     safe_in = _strip_secrets_from_config_dict(portable)
     for k, v in safe_in.items():
@@ -166,9 +167,58 @@ def _read_custom_cover_keys(db_file: Path) -> set[str]:
 
 def _is_backup_filename(name: str) -> bool:
     return (
-        (name.startswith("BookTracker_DB_") or name.startswith("BookTracker_Backup_"))
+        (
+            name.startswith("BookTracker_DB_")
+            or name.startswith("BookTracker_Backup_")
+            or name.startswith("BookTracker_Full_")
+        )
         and (name.endswith(".db.zip") or name.endswith(".db.zip.btenc") or name.endswith(".zip") or name.endswith(".btenc"))
     )
+
+
+def get_backup_storage_summary(
+    *,
+    db_path: Optional[Path] = None,
+    data_dir: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """即時盤點資料庫與各分區圖片實際檔案數與容量（MB），供備份設定頁直觀顯示。"""
+    src_db = Path(db_path) if db_path is not None else get_db_path()
+    eff_data_dir = Path(data_dir) if data_dir is not None else src_db.parent
+
+    def _dir_stat(p: Path) -> Dict[str, Any]:
+        if not p.exists() or not p.is_dir():
+            return {"count": 0, "size_bytes": 0, "size_mb": 0.0}
+        files = [f for f in p.iterdir() if f.is_file() and not f.name.startswith(".")]
+        sz = sum(f.stat().st_size for f in files)
+        return {"count": len(files), "size_bytes": sz, "size_mb": round(sz / (1024.0 * 1024.0), 2)}
+
+    db_bytes = src_db.stat().st_size if src_db.exists() else 0
+    covers = _dir_stat(eff_data_dir / "covers")
+    creators = _dir_stat(eff_data_dir / "media" / "creators")
+    pub = _dir_stat(eff_data_dir / "media" / "collection_public")
+    priv = _dir_stat(eff_data_dir / "media" / "collection_private")
+
+    custom_keys = _read_custom_cover_keys(src_db)
+    cov_dir = eff_data_dir / "covers"
+    custom_cnt = 0
+    custom_bytes = 0
+    if custom_keys and cov_dir.exists() and cov_dir.is_dir():
+        for fp in cov_dir.iterdir():
+            if fp.is_file() and (fp.stem in custom_keys or fp.name in custom_keys):
+                custom_cnt += 1
+                custom_bytes += fp.stat().st_size
+
+    personal_cnt = creators["count"] + pub["count"] + custom_cnt
+    personal_bytes = creators["size_bytes"] + pub["size_bytes"] + custom_bytes
+    return {
+        "db": {"size_bytes": db_bytes, "size_mb": round(db_bytes / (1024.0 * 1024.0), 2)},
+        "covers": covers,
+        "custom_covers": {"count": custom_cnt, "size_bytes": custom_bytes, "size_mb": round(custom_bytes / (1024.0 * 1024.0), 2)},
+        "creators": creators,
+        "collection_public": pub,
+        "collection_private": priv,
+        "personal_non_private": {"count": personal_cnt, "size_bytes": personal_bytes, "size_mb": round(personal_bytes / (1024.0 * 1024.0), 2)},
+    }
 
 
 def create_slim_sqlite_backup(
@@ -181,7 +231,7 @@ def create_slim_sqlite_backup(
     encrypt_password: str = "",
     date_tag: str = "",
     include_db: bool = True,
-    include_personal_media: bool = True,
+    include_personal_media: bool = False,
     include_private_media: bool = True,
     include_all_covers: bool = False,
     include_portable_config: bool = True,
@@ -193,17 +243,14 @@ def create_slim_sqlite_backup(
     安全產出結構化備份包（每次打包強制內嵌 `backup_manifest.json` 資料結構描述檔）：
     - include_db: 精簡 SQLite 副本（排除暫存快取並 VACUUM）
     - include_personal_media: 納入 `data/media/creators/`、`collection_public/`、選配 `collection_private/` 與自訂書封
-    - include_all_covers: 納入全部 `data/covers/` 書封快取（換電腦搬家免重抓）
-    - include_portable_config: 納入去密鑰純設定檔 `config_portable.json`（主題／書架風格／分流／VIP／黑名單／排程，絕不含密鑰）
-    - include_full_config: 納入完整 `config.json`（含連線網址與密鑰），**強制要求提供 `encrypt_password` 認證加密輸出 `.btenc`**
+    - include_all_covers: 納入全部 `data/covers/` 已下載書籍封面圖（換電腦搬家免重抓）
+    - include_portable_config: 納入去密鑰完整系統設定檔 `config_portable.json`
+    - include_full_config: 納入完整系統設定檔 `config.json`（含連線與密鑰；是否加密由呼叫端獨立控制）
     """
     if not (include_db or include_personal_media or include_all_covers or include_portable_config or include_full_config):
-        return {"ok": False, "error": "請至少勾選一項要備份的項目（資料庫、圖片檔案或設定檔）"}
+        return {"ok": False, "error": "請至少勾選一項要備份的項目（資料庫、圖片檔案或系統設定檔）"}
 
     pwd_clean = str(encrypt_password or "").strip()
-    if include_full_config and not pwd_clean:
-        return {"ok": False, "error": "勾選「完整設定檔（含連線與密鑰 config.json）」時，強制要求設定加密密碼（.btenc）！"}
-
     src_db = Path(db_path) if db_path is not None else get_db_path()
     eff_data_dir = Path(data_dir) if data_dir is not None else src_db.parent
     eff_cfg_path = Path(config_path) if config_path is not None else get_config_path()
@@ -291,7 +338,7 @@ def create_slim_sqlite_backup(
                                 zf.write(fp, arcname=f"{arc_dir}/{fp.name}")
                                 counts[cnt_k] += 1
 
-                # 若未選「全部書封」，仍自動備份使用者手動上傳替換的 custom_cover_keys
+                # 若未選「全部已下載書籍封面圖」，仍自動備份使用者手動上傳替換的 custom_cover_keys
                 if not include_all_covers:
                     custom_keys = _read_custom_cover_keys(src_db)
                     cov_dir = eff_data_dir / "covers"
@@ -351,7 +398,11 @@ def create_slim_sqlite_backup(
     tmp_out.write_bytes(final_bytes)
     tmp_out.replace(dest_path)
 
-    pruned = prune_local_backups(bdir, keep_count=max(1, int(local_keep_count or 7))) if prune_old else []
+    pruned = (
+        prune_local_backups(bdir, keep_count=max(1, int(local_keep_count or 7)), prefix=filename_prefix)
+        if prune_old
+        else []
+    )
     return {
         "ok": True,
         "filename": filename,
@@ -366,7 +417,7 @@ def create_slim_sqlite_backup(
     }
 
 
-def prune_local_backups(backups_dir: Path, keep_count: int = 7) -> List[str]:
+def prune_local_backups(backups_dir: Path, keep_count: int = 7, *, prefix: str = "BookTracker_DB_") -> List[str]:
     if not backups_dir.exists():
         return []
     files = sorted(
@@ -374,8 +425,8 @@ def prune_local_backups(backups_dir: Path, keep_count: int = 7) -> List[str]:
             p
             for p in backups_dir.iterdir()
             if p.is_file()
-            and p.name.startswith("BookTracker_DB_")
-            and (p.name.endswith(".db.zip") or p.name.endswith(".db.zip.btenc"))
+            and p.name.startswith(prefix)
+            and (p.name.endswith(".db.zip") or p.name.endswith(".db.zip.btenc") or p.name.endswith(".zip") or p.name.endswith(".btenc"))
         ],
         key=lambda p: (p.name, p.stat().st_mtime_ns),
     )
@@ -392,7 +443,7 @@ def prune_local_backups(backups_dir: Path, keep_count: int = 7) -> List[str]:
 
 def list_local_backups(backups_dir: Optional[Path] = None) -> List[Dict[str, Any]]:
     bdir = Path(backups_dir) if backups_dir is not None else get_backups_dir()
-    if not bdir.exists():
+    if not bdir.exists() or not bdir.is_dir():
         return []
     out: List[Dict[str, Any]] = []
     files = sorted(
@@ -479,10 +530,10 @@ def restore_backup_bytes(
     restore_config: bool = True,
 ) -> Dict[str, Any]:
     """
-    一鍵智慧恢復（依 `backup_manifest.json` 資料結構自動歸位資料庫、設定檔與所有分區圖片）：
+    一鍵智慧恢復（依 `backup_manifest.json` 資料結構自動歸位資料庫、系統設定檔與所有分區圖片）：
     - 覆寫資料庫前自動先備份現有 DB 至 `data/backups/db/booktracker.db.pre_restore_*.bak`
     - 覆寫設定檔前自動先備份現有 `config.json` 至 `data/backups/config/config.pre_restore_*.json`
-    - 若備份內為去密鑰純設定 `config_portable.json`，自動安全合併並完整保留本機原有密鑰／Token／Webhook
+    - 若備份內為去密鑰純系統設定 `config_portable.json`，自動安全合併並完整保留本機原有密鑰／Token／Webhook
     - 強制校驗 SQLite `PRAGMA integrity_check == ok` 並升級至最新 Schema 版本
     - 圖片按結構歸位至 `data/media/{creators, collection_public, collection_private}/` 與 `data/covers/`
     """
@@ -647,7 +698,7 @@ def restore_backup_to_path(
     restore_media: bool = True,
     restore_config: bool = True,
 ) -> Dict[str, Any]:
-    """從本機 .zip / .db.zip / .btenc 備份檔一鍵還原資料庫、設定檔與分區圖片（完整向下相容舊版）。"""
+    """從本機 .zip / .db.zip / .btenc 備份檔一鍵還原資料庫、系統設定檔與分區圖片（完整向下相容舊版）。"""
     src = Path(backup_file)
     if not src.exists():
         return {"ok": False, "error": f"找不到備份檔：{src}"}
@@ -673,26 +724,37 @@ def run_daily_backup_pipeline(
     config_path: Optional[Path] = None,
     upload_to_drive: bool = True,
 ) -> Dict[str, Any]:
-    """完整執行本機結構化快照（含 DB＋個人珍貴圖片＋去密鑰純設定與 manifest）＋ 選配加密 ＋ Google Drive 分塊備份。"""
+    """
+    v5.1.14 雙軌自動備份管線：
+    - 軌 1（☁️ 雲端輕量核心包）：精簡 DB ＋ 系統設定檔 ＋ backup_manifest.json（**0 圖片，絕不因圖大超時**）→ 本機 `data/backups/` ＋ Google Drive
+    - 軌 2（📂 本地完整備份路徑，若設定 `local_full_backup_dir`）：精簡 DB ＋ 系統設定檔 ＋ **全部 4 區圖片實體** ＋ backup_manifest.json → 寫入使用者指定資料夾供雲端桌面同步軟體正規上傳
+    兩邊之「是否含完整密鑰」與「是否 `.btenc` 加密」皆各自獨立控制。
+    """
     c = cfg or {}
     db_cfg = c.get("drive_backup") or {}
     local_keep = int(db_cfg.get("local_keep_count") or 7)
     drive_keep = int(db_cfg.get("drive_keep_count") or 30)
     folder_name = str(db_cfg.get("folder_name") or "BookTracker_Backups").strip() or "BookTracker_Backups"
-    encrypt_pwd = str(c.get("drive_backup_password") or "").strip() if db_cfg.get("encrypt_enabled") else ""
+    raw_pwd = str(c.get("drive_backup_password") or "").strip()
 
+    cloud_encrypt_pwd = raw_pwd if bool(db_cfg.get("encrypt_enabled", False)) else ""
+    cloud_full_cfg = bool(db_cfg.get("include_full_config", False))
+
+    # 軌 1：輕量核心包（不含任何圖片檔案）
     local_res = create_slim_sqlite_backup(
         db_path=db_path,
         backups_dir=backups_dir,
         config_path=config_path,
         local_keep_count=local_keep,
-        encrypt_password=encrypt_pwd,
+        encrypt_password=cloud_encrypt_pwd,
         include_db=True,
-        include_personal_media=True,
-        include_private_media=True,
+        include_personal_media=False,
+        include_private_media=False,
         include_all_covers=False,
-        include_portable_config=True,
-        include_full_config=False,
+        include_portable_config=not cloud_full_cfg,
+        include_full_config=cloud_full_cfg,
+        filename_prefix="BookTracker_DB_",
+        prune_old=True,
     )
     if not local_res.get("ok"):
         return local_res
@@ -709,10 +771,38 @@ def run_daily_backup_pipeline(
         except Exception as exc:
             drive_res = {"uploaded": False, "ok": False, "error": str(exc)}
 
+    # 軌 2：本地指定路徑完整實體備份包（含全部 4 區圖片實體：covers + creators + collection_public + collection_private）
+    local_full_dir_str = str(db_cfg.get("local_full_backup_dir") or "").strip()
+    local_full_res: Dict[str, Any] = {"enabled": False, "ok": False, "skipped": True}
+    if local_full_dir_str:
+        full_keep = max(1, min(30, int(db_cfg.get("local_full_keep_count") or 3)))
+        full_inc_cfg = bool(db_cfg.get("local_full_include_full_config", True))
+        full_encrypt_pwd = raw_pwd if bool(db_cfg.get("local_full_encrypt", False)) else ""
+        try:
+            fres = create_slim_sqlite_backup(
+                db_path=db_path,
+                backups_dir=Path(local_full_dir_str),
+                config_path=config_path,
+                local_keep_count=full_keep,
+                encrypt_password=full_encrypt_pwd,
+                include_db=True,
+                include_personal_media=True,
+                include_private_media=True,
+                include_all_covers=True,
+                include_portable_config=not full_inc_cfg,
+                include_full_config=full_inc_cfg,
+                filename_prefix="BookTracker_Full_",
+                prune_old=True,
+            )
+            local_full_res = {"enabled": True, "skipped": False, **fres}
+        except Exception as exc:
+            local_full_res = {"enabled": True, "ok": False, "skipped": False, "error": str(exc)}
+
     return {
         "ok": True,
         "local": local_res,
         "drive": drive_res,
+        "local_full": local_full_res,
         "filename": local_res["filename"],
         "size_bytes": local_res["size_bytes"],
         "encrypted": local_res["encrypted"],
