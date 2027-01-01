@@ -142,7 +142,15 @@ from core.organizer import (
     prepare_legacy_purchased_migration,
     reannotate_book_dicts,
 )
-from core.paths import get_app_root, get_backups_dir, get_bundle_root, get_data_dir, get_logs_dir
+from core.paths import (
+    get_app_root,
+    get_backups_dir,
+    get_bundle_root,
+    get_data_dir,
+    get_exports_dir,
+    get_logs_dir,
+    tidy_legacy_data_files,
+)
 from core.rollback_manager import get_rollback_manager
 from core.scheduler import AutoRefreshManager
 from core.job_manager import get_job_manager
@@ -179,6 +187,13 @@ def create_app() -> Flask:
     app = Flask(__name__, static_folder=str(web_dir), static_url_path="/static")
     storage = LocalStorage()
     logger = get_action_logger()
+    try:
+        tidied = tidy_legacy_data_files()
+        moved_n = len(tidied.get("cache") or []) + len(tidied.get("db_backups") or [])
+        if moved_n:
+            logger.info("SYSTEM", "system.storage.tidy_legacy", f"已將舊版遺留散檔安全歸位至統一資料目錄（共 {moved_n} 檔）", details=json.dumps(tidied, ensure_ascii=False))
+    except Exception:
+        pass
 
     def get_gas() -> GasClient:
         cfg = load_config()
@@ -8337,7 +8352,7 @@ def create_app() -> Flask:
             except Exception:
                 pass
         out_name = f"BookTracker_藏書備份_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
-        out_path = get_app_root() / "exports" / out_name
+        out_path = get_exports_dir() / out_name
         export_sheets_to_xlsx(state, out_path)
         logger.success("BOOKS", "export.excel", f"已匯出本機 Excel 離線備份：{out_name}")
         return send_file(str(out_path), as_attachment=True, download_name=out_name)
@@ -8345,7 +8360,7 @@ def create_app() -> Flask:
     @app.route("/api/export/share_zip", methods=["POST"])
     def api_export_share_zip():
         out_name = f"BookTracker_分享版_{datetime.now().strftime('%Y%m%d')}.zip"
-        out_path = get_app_root() / "exports" / out_name
+        out_path = get_exports_dir() / out_name
         try:
             res = build_clean_share_zip(get_app_root(), out_path)
             logger.success(
@@ -8361,7 +8376,7 @@ def create_app() -> Flask:
 
     @app.route("/api/export/share_zip/download", methods=["GET"])
     def api_download_share_zip():
-        exp_dir = get_app_root() / "exports"
+        exp_dir = get_exports_dir()
         zips = sorted(exp_dir.glob("BookTracker_分享版_*.zip"), key=lambda p: p.stat().st_mtime, reverse=True) if exp_dir.exists() else []
         if not zips:
             return jsonify({"ok": False, "error": "尚未產出分享包，請先按匯出"}), 404

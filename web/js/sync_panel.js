@@ -79,6 +79,12 @@
             <input type="checkbox" id="sp-exp-db" checked /> 🗄️ 核心資料庫（booktracker.db）
           </label>
           <label style="font-size:0.82rem;display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+            <input type="checkbox" id="sp-exp-portable-cfg" checked /> ⚙️ 純設定檔（主題／分流／VIP／黑名單・不含密鑰）
+          </label>
+          <label style="font-size:0.82rem;display:inline-flex;align-items:center;gap:5px;cursor:pointer;" title="換電腦全套搬家專用，強制搭配密碼認證加密（.btenc）防止密鑰明文外洩">
+            <input type="checkbox" id="sp-exp-full-cfg" /> 🔑 含完整連線與密鑰 config.json（強制加密）
+          </label>
+          <label style="font-size:0.82rem;display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
             <input type="checkbox" id="sp-exp-personal" checked /> 🖼️ 個人上傳圖片（創作者頭像／橫幅・公開簽名照・自訂書封）
           </label>
           <label style="font-size:0.82rem;display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
@@ -88,7 +94,7 @@
             <input type="checkbox" id="sp-exp-all-covers" /> 📚 含全部書店書封快取（換電腦搬家免重抓）
           </label>
           <label style="font-size:0.82rem;display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
-            <input type="checkbox" id="sp-exp-encrypt" /> 🔐 密碼加密匯出
+            <input type="checkbox" id="sp-exp-encrypt" /> 🔐 密碼加密匯出（.btenc）
           </label>
           <button type="button" id="btn-sp-export-bundle" class="btn btn-sm btn-primary">📥 打包並下載備份檔</button>
         </div>
@@ -118,6 +124,13 @@
     document.getElementById("btn-sp-backup-now").addEventListener("click", runBackupNow);
     document.getElementById("btn-sp-save-bak-cfg").addEventListener("click", saveBackupConfig);
     document.getElementById("btn-sp-export-bundle").addEventListener("click", exportCustomBackup);
+    const fullCfgChk = document.getElementById("sp-exp-full-cfg");
+    const encChk = document.getElementById("sp-exp-encrypt");
+    if (fullCfgChk && encChk) {
+      fullCfgChk.addEventListener("change", () => {
+        if (fullCfgChk.checked) encChk.checked = true;
+      });
+    }
     document.getElementById("sp-restore-file").addEventListener("change", () => {
       const inp = document.getElementById("sp-restore-file");
       _inspectedUploadFile = (inp && inp.files && inp.files[0]) ? inp.files[0] : null;
@@ -134,6 +147,8 @@
     const c = info.counts || {};
     const parts = [];
     if (info.has_database) parts.push(`🗄️ 資料庫（Schema v${info.db_schema_version || "?"}）`);
+    if (info.has_full_config) parts.push("🔑 完整設定檔（含連線與密鑰）");
+    else if (info.has_portable_config) parts.push("⚙️ 純設定檔（主題／分流／VIP・去密鑰）");
     if (c.creators_media) parts.push(`🎨 創作者圖 ${c.creators_media} 檔`);
     if (c.collection_public) parts.push(`✍️ 公開簽名照 ${c.collection_public} 檔`);
     if (c.collection_private) parts.push(`🔒 私密簽名照 ${c.collection_private} 檔`);
@@ -147,12 +162,14 @@
     const out = document.getElementById("sp-export-result");
     const payload = {
       include_db: Boolean(document.getElementById("sp-exp-db")?.checked),
+      include_portable_config: Boolean(document.getElementById("sp-exp-portable-cfg")?.checked),
+      include_full_config: Boolean(document.getElementById("sp-exp-full-cfg")?.checked),
       include_personal_media: Boolean(document.getElementById("sp-exp-personal")?.checked),
       include_private_media: Boolean(document.getElementById("sp-exp-private")?.checked),
       include_all_covers: Boolean(document.getElementById("sp-exp-all-covers")?.checked),
-      encrypt: Boolean(document.getElementById("sp-exp-encrypt")?.checked),
+      encrypt: Boolean(document.getElementById("sp-exp-encrypt")?.checked) || Boolean(document.getElementById("sp-exp-full-cfg")?.checked),
     };
-    if (!payload.include_db && !payload.include_personal_media && !payload.include_all_covers) {
+    if (!payload.include_db && !payload.include_personal_media && !payload.include_all_covers && !payload.include_portable_config && !payload.include_full_config) {
       return _toast("請至少勾選一項要匯出的項目", true);
     }
     btn.disabled = true;
@@ -218,7 +235,8 @@
       const pwd = document.getElementById("sp-restore-pwd")?.value || "";
       if (pwd) fd.append("password", pwd);
       const res = await _req("/api/backup/restore", { method: "POST", body: fd });
-      _toast(`♻️ 一鍵恢復完成（資料庫：${res.restored_db ? "已還原" : "未更動"}・圖片歸位 ${res.restored_media_total || 0} 檔），即將重新整理畫面！`);
+      const cfgMsg = res.restored_config_mode === "full" ? "・完整設定已還原" : (res.restored_config_mode === "portable" ? "・純設定已合併" : "");
+      _toast(`♻️ 一鍵恢復完成（資料庫：${res.restored_db ? "已還原" : "未更動"}・圖片歸位 ${res.restored_media_total || 0} 檔${cfgMsg}），即將重新整理畫面！`);
       setTimeout(() => window.location.reload(), 900);
     } catch (err) {
       _toast("一鍵恢復失敗：" + err.message, true);
@@ -240,9 +258,10 @@
       const res = await _req("/api/backup/restore", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ filename, password: pwd, restore_db: true, restore_media: true }),
+        body: JSON.stringify({ filename, password: pwd, restore_db: true, restore_media: true, restore_config: true }),
       });
-      _toast(`♻️ 一鍵恢復完成（資料庫：${res.restored_db ? "已還原" : "未更動"}・圖片歸位 ${res.restored_media_total || 0} 檔），即將重新整理畫面！`);
+      const cfgMsg = res.restored_config_mode === "full" ? "・完整設定已還原" : (res.restored_config_mode === "portable" ? "・純設定已合併" : "");
+      _toast(`♻️ 一鍵恢復完成（資料庫：${res.restored_db ? "已還原" : "未更動"}・圖片歸位 ${res.restored_media_total || 0} 檔${cfgMsg}），即將重新整理畫面！`);
       setTimeout(() => window.location.reload(), 900);
     } catch (err) {
       _toast("一鍵恢復失敗：" + err.message, true);

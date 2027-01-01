@@ -22,7 +22,7 @@ from core.config import get_config_path, load_config
 from core.db.repositories.decisions_repo import DecisionsRepository
 from core.db.repositories.series_repo import SeriesRepository
 from core.db.repositories.source_links_repo import SourceLinksRepository
-from core.export_service import get_backups_dir
+from core.paths import get_backups_dir
 from core.logger import get_action_logger
 from core.rules import RuleEngine
 
@@ -816,7 +816,7 @@ def api_series_cleanup_legacy_config():
     legacy_path = get_config_path().with_name("config.legacy.json")
     if not legacy_path.exists():
         return jsonify({"ok": True, "removed": False, "message": "目前不存在 config.legacy.json"})
-    bdir = get_backups_dir()
+    bdir = get_backups_dir("config")
     archived = bdir / f"config.legacy.{datetime.now().strftime('%Y%m%d-%H%M%S')}.json"
     archived.write_bytes(legacy_path.read_bytes())
     legacy_path.unlink(missing_ok=True)

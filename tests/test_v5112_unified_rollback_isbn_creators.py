@@ -302,3 +302,143 @@ def test_v5113_selective_structured_backup_export_inspect_and_one_click_restore(
     assert r_res.status_code == 200, r_res.get_json()
     assert r_res.get_json()["restored_media_total"] == 1
     assert (api_data / "covers" / "all_1.jpg").read_bytes() == b"ALL_COV_1"
+
+
+def test_v5113_dual_track_config_backup_and_tidy_legacy_data_files(tmp_path):
+    """v5.1.13 測試：雙軌設定檔備份（去密鑰 config_portable.json 合併保留本機密鑰 vs 強制加密完整 config.json）＋ 啟動舊散檔自動歸位。"""
+    import json
+    import zipfile
+    import core.export_service as exp_mod
+    from core.paths import tidy_legacy_data_files
+
+    src_root = tmp_path / "src"
+    src_data = src_root / "data"
+    src_db = src_data / "booktracker.db"
+    src_cfg = src_root / "config.json"
+    reset_migration_cache()
+    ensure_db_migrated(str(src_db))
+
+    src_cfg.write_text(
+        json.dumps(
+            {
+                "gas_url": "https://script.google.com/macros/s/SRC_SECRET/exec",
+                "gas_token": "tok_src_123",
+                "monthly_budget_limit": 4500,
+                "ui_prefs": {"theme_style": "kyoto_moss", "theme_mode": "light"},
+                "notifications": {
+                    "windows_toast_enabled": True,
+                    "discord_webhook_url": "https://discord.com/api/webhooks/src_wh",
+                },
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    # 1. 勾選完整 config.json 但未給密碼 → 必被拒絕（防密鑰明文外洩）
+    deny = exp_mod.create_slim_sqlite_backup(
+        db_path=src_db,
+        data_dir=src_data,
+        config_path=src_cfg,
+        include_db=False,
+        include_personal_media=False,
+        include_portable_config=False,
+        include_full_config=True,
+        encrypt_password="",
+        prune_old=False,
+    )
+    assert deny["ok"] is False
+
+    # 2. 預設去密鑰純設定檔（config_portable.json）絕不含密鑰，還原時保留目標本機密鑰並先備份原設定至 data/backups/config/
+    port_res = exp_mod.create_slim_sqlite_backup(
+        db_path=src_db,
+        data_dir=src_data,
+        config_path=src_cfg,
+        include_db=True,
+        include_personal_media=False,
+        include_portable_config=True,
+        include_full_config=False,
+        date_tag="2026-05-02_010000",
+        filename_prefix="BookTracker_Backup_",
+        prune_old=False,
+    )
+    assert port_res["ok"] is True and port_res["manifest"]["contents"]["portable_config"] is True
+    port_bytes = Path(port_res["file_path"]).read_bytes()
+    with zipfile.ZipFile(io.BytesIO(port_bytes), "r") as zf:
+        port_json = json.loads(zf.read("config_portable.json").decode("utf-8"))
+        assert "gas_url" not in port_json and "gas_token" not in port_json
+        assert "discord_webhook_url" not in (port_json.get("notifications") or {})
+        assert port_json["monthly_budget_limit"] == 4500
+
+    dst_root = tmp_path / "dst"
+    dst_data = dst_root / "data"
+    dst_db = dst_data / "booktracker.db"
+    dst_cfg = dst_root / "config.json"
+    dst_root.mkdir(parents=True)
+    dst_cfg.write_text(
+        json.dumps(
+            {
+                "gas_url": "https://script.google.com/macros/s/LOCAL_KEEP/exec",
+                "gas_token": "tok_local_keep",
+                "monthly_budget_limit": 1000,
+                "notifications": {"discord_webhook_url": "https://discord.com/api/webhooks/local_wh"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    r_port = exp_mod.restore_backup_bytes(
+        port_bytes,
+        dst_db,
+        filename=port_res["filename"],
+        data_dir=dst_data,
+        config_path=dst_cfg,
+    )
+    assert r_port["ok"] is True and r_port["restored_config_mode"] == "portable"
+    assert r_port["pre_restore_config_backup"] and Path(r_port["pre_restore_config_backup"]).exists()
+    merged = json.loads(dst_cfg.read_text(encoding="utf-8"))
+    assert merged["gas_url"] == "https://script.google.com/macros/s/LOCAL_KEEP/exec"
+    assert merged["gas_token"] == "tok_local_keep"
+    assert merged["notifications"]["discord_webhook_url"] == "https://discord.com/api/webhooks/local_wh"
+    assert merged["monthly_budget_limit"] == 4500
+    assert merged["ui_prefs"]["theme_style"] == "kyoto_moss"
+
+    # 3. 完整 config.json ＋ 強制加密 .btenc → 完整還原密鑰與設定
+    full_res = exp_mod.create_slim_sqlite_backup(
+        db_path=src_db,
+        data_dir=src_data,
+        config_path=src_cfg,
+        include_db=False,
+        include_personal_media=False,
+        include_full_config=True,
+        encrypt_password="strong-move-password",
+        date_tag="2026-05-02_020000",
+        filename_prefix="BookTracker_Backup_",
+        prune_old=False,
+    )
+    assert full_res["ok"] is True and full_res["encrypted"] is True and full_res["manifest"]["contents"]["full_config"] is True
+    full_bytes = Path(full_res["file_path"]).read_bytes()
+    insp_f = exp_mod.inspect_backup_bytes(full_bytes, filename=full_res["filename"], password="strong-move-password")
+    assert insp_f["ok"] is True and insp_f["has_full_config"] is True
+    r_full = exp_mod.restore_backup_bytes(
+        full_bytes,
+        dst_db,
+        filename=full_res["filename"],
+        password="strong-move-password",
+        data_dir=dst_data,
+        config_path=dst_cfg,
+    )
+    assert r_full["ok"] is True and r_full["restored_config_mode"] == "full"
+    restored_full = json.loads(dst_cfg.read_text(encoding="utf-8"))
+    assert restored_full["gas_url"] == "https://script.google.com/macros/s/SRC_SECRET/exec"
+
+    # 4. 啟動自動無痛歸位舊散檔（data/*_cache.json → data/cache/scrapers/；data/booktracker.db.pre_*.bak → data/backups/db/）
+    legacy_dir = tmp_path / "legacy_data"
+    legacy_dir.mkdir()
+    (legacy_dir / "cover_cache.json").write_text("{}", encoding="utf-8")
+    (legacy_dir / "kingstone_detail_cache.json").write_text("{}", encoding="utf-8")
+    (legacy_dir / "booktracker.db.pre_v2.bak").write_bytes(b"BAK2")
+    moved = tidy_legacy_data_files(legacy_dir)
+    assert sorted(moved["cache"]) == ["cover_cache.json", "kingstone_detail_cache.json"]
+    assert moved["db_backups"] == ["booktracker.db.pre_v2.bak"]
+    assert (legacy_dir / "cache" / "scrapers" / "cover_cache.json").exists()
+    assert (legacy_dir / "backups" / "db" / "booktracker.db.pre_v2.bak").exists()

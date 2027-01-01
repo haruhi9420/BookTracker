@@ -1,4 +1,4 @@
-"""每日精簡 SQLite＋個人圖片備份、選擇性匯出、一鍵智慧恢復、Google Drive 備份與 500 萬格配額監控路由（routes/backup.py，v5.1.13）。"""
+"""每日精簡 SQLite＋個人圖片＋設定檔備份、選擇性匯出、一鍵智慧恢復、Google Drive 備份與 500 萬格配額監控路由（routes/backup.py，v5.1.13）。"""
 
 from __future__ import annotations
 
@@ -6,12 +6,11 @@ from datetime import datetime
 from pathlib import Path
 from flask import Blueprint, current_app, jsonify, request, send_file
 
-from core.config import load_config, save_config
+from core.config import get_config_path, load_config, save_config
 from core.db.connection import get_db_path
 from core.export_service import (
     _is_backup_filename,
     create_slim_sqlite_backup,
-    get_backups_dir,
     inspect_backup_bytes,
     list_local_backups,
     restore_backup_bytes,
@@ -19,6 +18,7 @@ from core.export_service import (
     run_daily_backup_pipeline,
 )
 from core.logger import get_action_logger
+from core.paths import get_backups_dir
 
 bp = Blueprint("bt_backup", __name__)
 
@@ -93,7 +93,7 @@ def api_backup_config():
         save_payload["drive_backup_password"] = str(data.get("password") or "")
     if save_payload:
         save_config(save_payload)
-        _logger().success("SYNC", "sync.backup.config", "已更新每日精簡 SQLite 與 Google Drive 備份設定")
+        _logger().success("SYNC", "sync.backup.config", "已更新每日結構化快照與 Google Drive 備份設定")
     return api_backup_status()
 
 
@@ -106,6 +106,7 @@ def api_backup_db_now():
     res = run_daily_backup_pipeline(
         gas_client=gas,
         cfg=cfg,
+        config_path=get_config_path(),
         upload_to_drive=upload_to_drive,
     )
     if not res.get("ok"):
@@ -154,26 +155,31 @@ def api_backup_db_now():
 
 @bp.route("/api/backup/export", methods=["POST"])
 def api_backup_export():
-    """選擇性匯出結構化備份檔（可自由勾選資料庫、個人上傳圖片、私密簽名照、全部書封與加密；自動內嵌 backup_manifest.json）。"""
+    """選擇性匯出結構化備份檔（可自由勾選資料庫、個人圖片、私密簽名照、全部書封、去密鑰純設定檔或強制加密之完整 config.json；自動內嵌 backup_manifest.json）。"""
     data = request.get_json(silent=True) or {}
     include_db = _parse_bool(data.get("include_db"), True)
     include_personal = _parse_bool(data.get("include_personal_media"), True)
     include_private = _parse_bool(data.get("include_private_media"), True)
     include_all_covers = _parse_bool(data.get("include_all_covers"), False)
-    want_encrypt = _parse_bool(data.get("encrypt"), False)
+    include_portable_cfg = _parse_bool(data.get("include_portable_config"), True)
+    include_full_cfg = _parse_bool(data.get("include_full_config"), False)
+    want_encrypt = _parse_bool(data.get("encrypt"), False) or include_full_cfg
 
     pwd = ""
     if want_encrypt:
         pwd = str(data.get("password") or "").strip() or str(load_config().get("drive_backup_password") or "").strip()
         if not pwd:
-            return jsonify({"ok": False, "error": "已勾選加密匯出，請先設定或填入備份加密密碼"}), 400
+            return jsonify({"ok": False, "error": "已勾選加密匯出或完整設定檔，請先設定或填入備份加密密碼（.btenc）"}), 400
 
     res = create_slim_sqlite_backup(
         db_path=get_db_path(),
+        config_path=get_config_path(),
         include_db=include_db,
         include_personal_media=include_personal,
         include_private_media=include_private,
         include_all_covers=include_all_covers,
+        include_portable_config=include_portable_cfg,
+        include_full_config=include_full_cfg,
         encrypt_password=pwd,
         date_tag=datetime.now().strftime("%Y-%m-%d_%H%M%S"),
         filename_prefix="BookTracker_Backup_",
@@ -183,11 +189,15 @@ def api_backup_export():
         return jsonify(res), 400
 
     fname = res["filename"]
-    media_total = int(((res.get("manifest") or {}).get("total_media_files")) or 0)
+    m = res.get("manifest") or {}
+    media_total = int(m.get("total_media_files") or 0)
+    cfg_tag = "・含完整設定檔(加密)" if (m.get("contents") or {}).get("full_config") else (
+        "・含純設定檔" if (m.get("contents") or {}).get("portable_config") else ""
+    )
     _logger().success(
         "SYNC",
         "sync.backup.export",
-        f"已產出選擇性結構化備份檔：{fname}（{res['size_bytes'] / 1024:.1f} KB・圖片 {media_total} 檔）",
+        f"已產出選擇性結構化備份檔：{fname}（{res['size_bytes'] / 1024:.1f} KB・圖片 {media_total} 檔{cfg_tag}）",
     )
     return jsonify({
         **res,
@@ -240,7 +250,7 @@ def api_backup_inspect():
 
 @bp.route("/api/backup/restore", methods=["POST"])
 def api_backup_restore():
-    """一鍵智慧恢復（支援表單上傳任意 .zip/.btenc 或從本機備份清單還原資料庫與分區圖片；覆寫前自動備份現有 DB）。"""
+    """一鍵智慧恢復（支援表單上傳任意 .zip/.btenc 或從本機備份清單還原資料庫、設定檔與分區圖片；覆寫前自動備份現有 DB 與設定）。"""
     cfg = load_config()
     if "file" in request.files:
         f = request.files["file"]
@@ -251,14 +261,17 @@ def api_backup_restore():
             pwd = str(cfg.get("drive_backup_password") or "")
         restore_db = _parse_bool(request.form.get("restore_db"), True)
         restore_media = _parse_bool(request.form.get("restore_media"), True)
+        restore_config = _parse_bool(request.form.get("restore_config"), True)
         try:
             res = restore_backup_bytes(
                 raw,
                 get_db_path(),
                 filename=fname,
                 password=pwd,
+                config_path=get_config_path(),
                 restore_db=restore_db,
                 restore_media=restore_media,
+                restore_config=restore_config,
             )
         except ValueError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400
@@ -275,23 +288,28 @@ def api_backup_restore():
             pwd = str(cfg.get("drive_backup_password") or "")
         restore_db = _parse_bool(data.get("restore_db"), True)
         restore_media = _parse_bool(data.get("restore_media"), True)
+        restore_config = _parse_bool(data.get("restore_config"), True)
         try:
             res = restore_backup_to_path(
                 bpath,
                 get_db_path(),
                 password=pwd,
+                config_path=get_config_path(),
                 restore_db=restore_db,
                 restore_media=restore_media,
+                restore_config=restore_config,
             )
         except ValueError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400
 
     if res.get("ok"):
         media_total = int(res.get("restored_media_total") or 0)
+        cfg_mode = str(res.get("restored_config_mode") or "")
+        cfg_tag = "・完整設定已還原" if cfg_mode == "full" else ("・純設定已合併" if cfg_mode == "portable" else "")
         _logger().warn(
             "SYNC",
             "sync.backup.restore",
-            f"已一鍵智慧恢復備份檔：{fname}（資料庫：{'已還原' if res.get('restored_db') else '未更動'}・圖片歸位 {media_total} 檔）",
+            f"已一鍵智慧恢復備份檔：{fname}（資料庫：{'已還原' if res.get('restored_db') else '未更動'}・圖片歸位 {media_total} 檔{cfg_tag}）",
         )
         return jsonify(res)
     return jsonify(res), 400

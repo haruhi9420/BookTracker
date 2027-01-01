@@ -1,9 +1,10 @@
 """
-資料匯出、每日 SQLite＋個人圖片精簡快照、選擇性備份匯出與一鍵智慧恢復服務（core/export_service.py，v5.1.13）：
+資料匯出、每日 SQLite＋個人圖片＋純設定快照、選擇性備份匯出與一鍵智慧恢復服務（core/export_service.py，v5.1.13）：
 - 每次打包自動內嵌 `backup_manifest.json` 資料結構描述檔（含 Schema 版本、內容結構與分區對照表），完全向下相容舊版純 DB 備份
-- 每日自動備份預設含核心資料庫（排除暫存快取、絕不含 config.json 密鑰）＋ 個人珍貴上傳圖片（創作者頭像／橫幅、簽名實拍圖、手動自訂書封）
-- 支援自訂勾選匯出（資料庫／個人圖片／全部書封快取）與一鍵智慧恢復（還原前自動備份現有 DB 至 data/backups/db/）
+- 每日自動備份預設含核心資料庫（排除暫存快取）＋ 個人珍貴上傳圖片（創作者頭像／橫幅、簽名實拍圖、手動自訂書封）＋ 去密鑰純設定檔（`config_portable.json`）
+- 支援自訂勾選匯出（資料庫／個人圖片／私密簽名照／全部書封快取／純設定檔／強制加密完整 `config.json`）與一鍵智慧恢復（覆寫前自動備份現有 DB 至 `data/backups/db/`、舊設定至 `data/backups/config/`）
 - 支援認證加密（PBKDF2-HMAC-SHA256 + SHA256-CTR + Encrypt-then-MAC）與 Google Drive 自動分塊上傳
+- 備份路徑統一委派給 `core/paths.py` 的 `get_backups_dir()`（單一真相源）
 """
 
 from __future__ import annotations
@@ -22,10 +23,12 @@ from typing import Any, Dict, List, Optional
 from core.db.connection import backup_db_file, get_db_path
 from core.db.memory_index import get_memory_index
 from core.db.migrations import CURRENT_SCHEMA_VERSION, ensure_db_migrated, reset_migration_cache
-from core.paths import get_data_dir
+from core.paths import get_backups_dir, get_config_path, get_data_dir
 
 BACKUP_MANIFEST_NAME = "backup_manifest.json"
 BACKUP_BUNDLE_SCHEMA = "booktracker_backup_bundle_v2"
+PORTABLE_CONFIG_NAME = "config_portable.json"
+FULL_CONFIG_NAME = "config.json"
 
 EPHEMERAL_KV_KEYS = (
     "latest_fetch",
@@ -34,18 +37,27 @@ EPHEMERAL_KV_KEYS = (
     "scraper_last_raw",
 )
 
+_TOP_SECRET_CONFIG_KEYS = (
+    "gas_url",
+    "gas_token",
+    "discord_bot_token",
+    "discord_channel_ids",
+    "google_books_api_key",
+    "google_cse_api_key",
+    "google_cse_cx",
+    "drive_backup_password",
+)
+
+_NESTED_SECRET_CONFIG_KEYS: Dict[str, tuple[str, ...]] = {
+    "notifications": ("discord_webhook_url", "release_discord_webhook_url"),
+    "beta_photo": ("gemini_api_key", "access_token"),
+}
+
 _ENC_MAGIC = b"BTENC1\x00\x00"  # 8 bytes
 _SALT_LEN = 16
 _NONCE_LEN = 16
 _MAC_LEN = 32
 _PBKDF2_ITERS = 200_000
-
-
-def get_backups_dir(data_dir: Optional[Path] = None) -> Path:
-    base = Path(data_dir) if data_dir is not None else get_data_dir()
-    d = base / "backups"
-    d.mkdir(parents=True, exist_ok=True)
-    return d
 
 
 def _derive_keys(password: str, salt: bytes) -> tuple[bytes, bytes]:
@@ -106,6 +118,34 @@ def decrypt_backup_bytes(blob: bytes, password: str) -> bytes:
     return _xor_ctr_stream(ciphertext, enc_key, nonce)
 
 
+def _strip_secrets_from_config_dict(raw_cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """回傳剔除所有本機密鑰、連線網址、Token 與 Webhook 後的可攜純設定字典（絕不含佔位符）。"""
+    clean = json.loads(json.dumps(raw_cfg if isinstance(raw_cfg, dict) else {}))
+    for k in _TOP_SECRET_CONFIG_KEYS:
+        clean.pop(k, None)
+    for parent, child_keys in _NESTED_SECRET_CONFIG_KEYS.items():
+        sub = clean.get(parent)
+        if isinstance(sub, dict):
+            for ck in child_keys:
+                sub.pop(ck, None)
+    return clean
+
+
+def _deep_merge_portable_config(existing: Dict[str, Any], portable: Dict[str, Any]) -> Dict[str, Any]:
+    """將去密鑰純設定安全合併至現有設定（保留本機所有密鑰、Token、GAS 網址與 Webhook 不被覆蓋）。"""
+    base = json.loads(json.dumps(existing if isinstance(existing, dict) else {}))
+    safe_in = _strip_secrets_from_config_dict(portable)
+    for k, v in safe_in.items():
+        if isinstance(v, dict) and isinstance(base.get(k), dict):
+            merged_sub = dict(base[k])
+            for sk, sv in v.items():
+                merged_sub[sk] = sv
+            base[k] = merged_sub
+        else:
+            base[k] = v
+    return base
+
+
 def _read_custom_cover_keys(db_file: Path) -> set[str]:
     if not db_file.exists():
         return set()
@@ -136,6 +176,7 @@ def create_slim_sqlite_backup(
     db_path: Optional[Path] = None,
     backups_dir: Optional[Path] = None,
     data_dir: Optional[Path] = None,
+    config_path: Optional[Path] = None,
     local_keep_count: int = 7,
     encrypt_password: str = "",
     date_tag: str = "",
@@ -143,21 +184,29 @@ def create_slim_sqlite_backup(
     include_personal_media: bool = True,
     include_private_media: bool = True,
     include_all_covers: bool = False,
+    include_portable_config: bool = True,
+    include_full_config: bool = False,
     filename_prefix: str = "BookTracker_DB_",
     prune_old: bool = True,
 ) -> Dict[str, Any]:
     """
-    安全產出標準備份包（內嵌 `backup_manifest.json` 資料結構描述檔，絕不含 config.json 密鑰）：
+    安全產出結構化備份包（每次打包強制內嵌 `backup_manifest.json` 資料結構描述檔）：
     - include_db: 精簡 SQLite 副本（排除暫存快取並 VACUUM）
     - include_personal_media: 納入 `data/media/creators/`、`collection_public/`、選配 `collection_private/` 與自訂書封
-    - include_all_covers: 納入全部 `data/covers/` 書封快取（搬家完整備份）
-    - 若提供 encrypt_password，整包認證加密輸出為 `.btenc`
+    - include_all_covers: 納入全部 `data/covers/` 書封快取（換電腦搬家免重抓）
+    - include_portable_config: 納入去密鑰純設定檔 `config_portable.json`（主題／書架風格／分流／VIP／黑名單／排程，絕不含密鑰）
+    - include_full_config: 納入完整 `config.json`（含連線網址與密鑰），**強制要求提供 `encrypt_password` 認證加密輸出 `.btenc`**
     """
-    if not (include_db or include_personal_media or include_all_covers):
-        return {"ok": False, "error": "請至少勾選一項要備份的項目（資料庫或圖片檔案）"}
+    if not (include_db or include_personal_media or include_all_covers or include_portable_config or include_full_config):
+        return {"ok": False, "error": "請至少勾選一項要備份的項目（資料庫、圖片檔案或設定檔）"}
+
+    pwd_clean = str(encrypt_password or "").strip()
+    if include_full_config and not pwd_clean:
+        return {"ok": False, "error": "勾選「完整設定檔（含連線與密鑰 config.json）」時，強制要求設定加密密碼（.btenc）！"}
 
     src_db = Path(db_path) if db_path is not None else get_db_path()
     eff_data_dir = Path(data_dir) if data_dir is not None else src_db.parent
+    eff_cfg_path = Path(config_path) if config_path is not None else get_config_path()
     if include_db and not src_db.exists():
         return {"ok": False, "error": f"找不到資料庫檔案：{src_db}"}
 
@@ -175,6 +224,8 @@ def create_slim_sqlite_backup(
     }
     slim_db_bytes = 0
     src_db_bytes = src_db.stat().st_size if src_db.exists() else 0
+    wrote_portable_cfg = False
+    wrote_full_cfg = False
 
     with tempfile.TemporaryDirectory(prefix="bt_db_bak_") as td:
         tmp_db = Path(td) / "booktracker_slim.db"
@@ -210,6 +261,20 @@ def create_slim_sqlite_backup(
         with zipfile.ZipFile(tmp_zip, mode="w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
             if include_db:
                 zf.write(tmp_db, arcname="booktracker.db")
+
+            if (include_full_config or include_portable_config) and eff_cfg_path.exists() and eff_cfg_path.is_file():
+                try:
+                    raw_cfg = json.loads(eff_cfg_path.read_text(encoding="utf-8"))
+                except Exception:
+                    raw_cfg = None
+                if isinstance(raw_cfg, dict):
+                    if include_full_config:
+                        zf.writestr(FULL_CONFIG_NAME, json.dumps(raw_cfg, ensure_ascii=False, indent=2))
+                        wrote_full_cfg = True
+                    elif include_portable_config:
+                        portable_cfg = _strip_secrets_from_config_dict(raw_cfg)
+                        zf.writestr(PORTABLE_CONFIG_NAME, json.dumps(portable_cfg, ensure_ascii=False, indent=2))
+                        wrote_portable_cfg = True
 
             if include_personal_media:
                 media_zones = [
@@ -250,6 +315,8 @@ def create_slim_sqlite_backup(
                 "created_at": now_str,
                 "contents": {
                     "database": bool(include_db),
+                    "portable_config": bool(wrote_portable_cfg),
+                    "full_config": bool(wrote_full_cfg),
                     "personal_media": bool(include_personal_media),
                     "private_media": bool(include_personal_media and include_private_media),
                     "custom_covers": bool(include_personal_media and not include_all_covers and counts["custom_covers"] > 0),
@@ -257,6 +324,8 @@ def create_slim_sqlite_backup(
                 },
                 "layout": {
                     "database": "booktracker.db",
+                    "portable_config": PORTABLE_CONFIG_NAME,
+                    "full_config": FULL_CONFIG_NAME,
                     "creators_media": "media/creators/",
                     "collection_public": "media/collection_public/",
                     "collection_private": "media/collection_private/",
@@ -270,11 +339,11 @@ def create_slim_sqlite_backup(
 
         raw_zip_bytes = tmp_zip.read_bytes()
 
-    encrypted = bool(str(encrypt_password or "").strip())
+    encrypted = bool(pwd_clean)
     ext_suffix = ".db.zip.btenc" if encrypted else ".db.zip"
     if filename_prefix != "BookTracker_DB_":
         ext_suffix = ".btenc" if encrypted else ".zip"
-    final_bytes = encrypt_backup_bytes(raw_zip_bytes, encrypt_password) if encrypted else raw_zip_bytes
+    final_bytes = encrypt_backup_bytes(raw_zip_bytes, pwd_clean) if encrypted else raw_zip_bytes
     filename = f"{filename_prefix}{day_str}{ext_suffix}"
 
     dest_path = bdir / filename
@@ -368,6 +437,8 @@ def inspect_backup_bytes(raw: bytes, *, filename: str = "", password: str = "") 
                     except Exception:
                         manifest = {}
                 has_db = "booktracker.db" in names
+                has_portable_cfg = PORTABLE_CONFIG_NAME in names
+                has_full_cfg = FULL_CONFIG_NAME in names
                 counts = {
                     "creators_media": sum(1 for n in names if n.startswith("media/creators/") and not n.endswith("/")),
                     "collection_public": sum(1 for n in names if n.startswith("media/collection_public/") and not n.endswith("/")),
@@ -375,8 +446,8 @@ def inspect_backup_bytes(raw: bytes, *, filename: str = "", password: str = "") 
                     "custom_covers": sum(1 for n in names if n.startswith("covers_custom/") and not n.endswith("/")),
                     "all_covers": sum(1 for n in names if n.startswith("covers/") and not n.endswith("/")),
                 }
-                if not has_db and sum(counts.values()) == 0:
-                    return {"ok": False, "error": "此壓縮檔內未偵測到 BookTracker 資料庫或圖片素材"}
+                if not has_db and not has_portable_cfg and not has_full_cfg and sum(counts.values()) == 0:
+                    return {"ok": False, "error": "此壓縮檔內未偵測到 BookTracker 資料庫、設定檔或圖片素材"}
                 return {
                     "ok": True,
                     "filename": filename,
@@ -385,6 +456,8 @@ def inspect_backup_bytes(raw: bytes, *, filename: str = "", password: str = "") 
                     "db_schema_version": manifest.get("db_schema_version") or 0,
                     "created_at": manifest.get("created_at") or "",
                     "has_database": has_db,
+                    "has_portable_config": has_portable_cfg,
+                    "has_full_config": has_full_cfg,
                     "counts": counts,
                     "total_media_files": sum(counts.values()),
                     "manifest": manifest,
@@ -400,17 +473,22 @@ def restore_backup_bytes(
     filename: str = "",
     password: str = "",
     data_dir: Optional[Path] = None,
+    config_path: Optional[Path] = None,
     restore_db: bool = True,
     restore_media: bool = True,
+    restore_config: bool = True,
 ) -> Dict[str, Any]:
     """
-    一鍵智慧恢復（依 `backup_manifest.json` 資料結構自動歸位資料庫與所有分區圖片）：
+    一鍵智慧恢復（依 `backup_manifest.json` 資料結構自動歸位資料庫、設定檔與所有分區圖片）：
     - 覆寫資料庫前自動先備份現有 DB 至 `data/backups/db/booktracker.db.pre_restore_*.bak`
+    - 覆寫設定檔前自動先備份現有 `config.json` 至 `data/backups/config/config.pre_restore_*.json`
+    - 若備份內為去密鑰純設定 `config_portable.json`，自動安全合併並完整保留本機原有密鑰／Token／Webhook
     - 強制校驗 SQLite `PRAGMA integrity_check == ok` 並升級至最新 Schema 版本
     - 圖片按結構歸位至 `data/media/{creators, collection_public, collection_private}/` 與 `data/covers/`
     """
     zip_bytes, _is_enc = _open_backup_zip_bytes(raw, filename=filename, password=password)
     eff_data_dir = Path(data_dir) if data_dir is not None else target_db_path.parent
+    eff_cfg_path = Path(config_path) if config_path is not None else get_config_path()
     restored_counts: Dict[str, int] = {
         "creators_media": 0,
         "collection_public": 0,
@@ -419,8 +497,11 @@ def restore_backup_bytes(
         "all_covers": 0,
     }
     restored_db = False
+    restored_config_mode = ""
     pre_restore_bak = ""
+    pre_restore_cfg_bak = ""
     manifest: Dict[str, Any] = {}
+    ts_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
 
     with tempfile.TemporaryDirectory(prefix="bt_db_restore_") as td:
         zpath = Path(td) / "restore.zip"
@@ -439,12 +520,14 @@ def restore_backup_bytes(
                     manifest = {}
 
             has_db = "booktracker.db" in names
+            has_full_cfg = FULL_CONFIG_NAME in names
+            has_portable_cfg = PORTABLE_CONFIG_NAME in names
             has_any_media = any(
                 (n.startswith("media/") or n.startswith("covers/") or n.startswith("covers_custom/")) and not n.endswith("/")
                 for n in names
             )
-            if not has_db and not has_any_media:
-                return {"ok": False, "error": "備份壓縮檔內缺少 booktracker.db 與任何圖片素材"}
+            if not has_db and not has_full_cfg and not has_portable_cfg and not has_any_media:
+                return {"ok": False, "error": "備份壓縮檔內缺少 booktracker.db、設定檔與任何圖片素材"}
 
             if restore_db and has_db:
                 extracted = Path(td) / "booktracker.db"
@@ -459,9 +542,8 @@ def restore_backup_bytes(
 
                 target_db_path.parent.mkdir(parents=True, exist_ok=True)
                 if target_db_path.exists() and target_db_path.stat().st_size > 0:
-                    bak = backup_db_file(target_db_path, f"pre_restore_{datetime.now().strftime('%Y%m%d_%H%M%S')}")
+                    bak = backup_db_file(target_db_path, f"pre_restore_{ts_tag}")
                     pre_restore_bak = str(bak) if bak else ""
-                # 清除舊 WAL/SHM 旁掛檔避免與還原後的主 DB 頁碼衝突
                 for side in (target_db_path.with_name(target_db_path.name + "-wal"), target_db_path.with_name(target_db_path.name + "-shm")):
                     try:
                         side.unlink(missing_ok=True)
@@ -477,6 +559,47 @@ def restore_backup_bytes(
                 except Exception:
                     pass
                 restored_db = True
+
+            if restore_config and (has_full_cfg or has_portable_cfg):
+                cfg_bak_dir = get_backups_dir("config", data_dir=eff_data_dir)
+                existing_cfg: Dict[str, Any] = {}
+                if eff_cfg_path.exists() and eff_cfg_path.is_file() and eff_cfg_path.stat().st_size > 0:
+                    raw_old = eff_cfg_path.read_bytes()
+                    bak_cfg_file = cfg_bak_dir / f"config.pre_restore_{ts_tag}.json"
+                    bak_cfg_file.write_bytes(raw_old)
+                    pre_restore_cfg_bak = str(bak_cfg_file)
+                    try:
+                        parsed_old = json.loads(raw_old.decode("utf-8"))
+                        if isinstance(parsed_old, dict):
+                            existing_cfg = parsed_old
+                    except Exception:
+                        existing_cfg = {}
+
+                if has_full_cfg:
+                    try:
+                        incoming_full = json.loads(zf.read(FULL_CONFIG_NAME).decode("utf-8"))
+                    except Exception:
+                        return {"ok": False, "error": "備份內 config.json 格式損毀"}
+                    if not isinstance(incoming_full, dict):
+                        return {"ok": False, "error": "備份內 config.json 結構無效"}
+                    eff_cfg_path.parent.mkdir(parents=True, exist_ok=True)
+                    tmp_c = eff_cfg_path.with_name(f".{eff_cfg_path.name}.restoring")
+                    tmp_c.write_text(json.dumps(incoming_full, ensure_ascii=False, indent=2), encoding="utf-8")
+                    tmp_c.replace(eff_cfg_path)
+                    restored_config_mode = "full"
+                elif has_portable_cfg:
+                    try:
+                        incoming_port = json.loads(zf.read(PORTABLE_CONFIG_NAME).decode("utf-8"))
+                    except Exception:
+                        return {"ok": False, "error": "備份內 config_portable.json 格式損毀"}
+                    if not isinstance(incoming_port, dict):
+                        return {"ok": False, "error": "備份內 config_portable.json 結構無效"}
+                    merged_cfg = _deep_merge_portable_config(existing_cfg, incoming_port)
+                    eff_cfg_path.parent.mkdir(parents=True, exist_ok=True)
+                    tmp_c = eff_cfg_path.with_name(f".{eff_cfg_path.name}.restoring")
+                    tmp_c.write_text(json.dumps(merged_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+                    tmp_c.replace(eff_cfg_path)
+                    restored_config_mode = "portable"
 
             if restore_media and has_any_media:
                 prefix_map = (
@@ -505,6 +628,8 @@ def restore_backup_bytes(
         "restored_path": str(target_db_path) if restored_db else "",
         "size_bytes": target_db_path.stat().st_size if (restored_db and target_db_path.exists()) else 0,
         "pre_restore_backup": pre_restore_bak,
+        "restored_config_mode": restored_config_mode,
+        "pre_restore_config_backup": pre_restore_cfg_bak,
         "restored_counts": restored_counts,
         "restored_media_total": sum(restored_counts.values()),
         "manifest": manifest,
@@ -517,10 +642,12 @@ def restore_backup_to_path(
     *,
     password: str = "",
     data_dir: Optional[Path] = None,
+    config_path: Optional[Path] = None,
     restore_db: bool = True,
     restore_media: bool = True,
+    restore_config: bool = True,
 ) -> Dict[str, Any]:
-    """從本機 .zip / .db.zip / .btenc 備份檔一鍵還原資料庫與分區圖片（完整向下相容舊版）。"""
+    """從本機 .zip / .db.zip / .btenc 備份檔一鍵還原資料庫、設定檔與分區圖片（完整向下相容舊版）。"""
     src = Path(backup_file)
     if not src.exists():
         return {"ok": False, "error": f"找不到備份檔：{src}"}
@@ -530,8 +657,10 @@ def restore_backup_to_path(
         filename=src.name,
         password=password,
         data_dir=data_dir,
+        config_path=config_path,
         restore_db=restore_db,
         restore_media=restore_media,
+        restore_config=restore_config,
     )
 
 
@@ -541,9 +670,10 @@ def run_daily_backup_pipeline(
     cfg: Optional[Dict[str, Any]] = None,
     db_path: Optional[Path] = None,
     backups_dir: Optional[Path] = None,
+    config_path: Optional[Path] = None,
     upload_to_drive: bool = True,
 ) -> Dict[str, Any]:
-    """完整執行本機精簡快照（含個人珍貴圖片與 manifest 資料結構）＋ 選配加密 ＋ Google Drive 分塊備份。"""
+    """完整執行本機結構化快照（含 DB＋個人珍貴圖片＋去密鑰純設定與 manifest）＋ 選配加密 ＋ Google Drive 分塊備份。"""
     c = cfg or {}
     db_cfg = c.get("drive_backup") or {}
     local_keep = int(db_cfg.get("local_keep_count") or 7)
@@ -554,12 +684,15 @@ def run_daily_backup_pipeline(
     local_res = create_slim_sqlite_backup(
         db_path=db_path,
         backups_dir=backups_dir,
+        config_path=config_path,
         local_keep_count=local_keep,
         encrypt_password=encrypt_pwd,
         include_db=True,
         include_personal_media=True,
         include_private_media=True,
         include_all_covers=False,
+        include_portable_config=True,
+        include_full_config=False,
     )
     if not local_res.get("ok"):
         return local_res

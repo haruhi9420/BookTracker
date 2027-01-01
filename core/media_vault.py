@@ -156,7 +156,7 @@ def get_media_vault_stats(
     include_private: bool = True,
     data_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    zones_to_scan: Tuple[str, ...] = VALID_ZONES if include_private else ("covers", "collection_public")
+    zones_to_scan: Tuple[str, ...] = VALID_ZONES if include_private else ("covers", "creators", "collection_public")
     stats: Dict[str, Dict[str, Any]] = {}
     total_files = 0
     total_bytes = 0
@@ -182,9 +182,9 @@ def get_media_vault_stats(
 
 
 def list_exportable_public_media(data_dir: Optional[Path] = None) -> List[Path]:
-    """乾淨分享包專用：僅列出可公開分區圖片，物理排除 collection_private。"""
+    """乾淨分享包專用：僅列出可公開分區圖片（含 covers / creators / collection_public），物理排除 collection_private。"""
     out: List[Path] = []
-    for z in ("covers", "collection_public"):
+    for z in ("covers", "creators", "collection_public"):
         d = get_zone_dir(z, data_dir=data_dir)
         for p in sorted(d.iterdir()):
             if p.is_file() and not p.name.startswith("."):

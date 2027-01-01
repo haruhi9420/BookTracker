@@ -1257,12 +1257,22 @@ def test_guard_v5112_unified_rollback_isbn_creator_cards_and_storage():
         ".btc-poster-foot 嚴禁使用 inline event.stopPropagation()，否則事件委派會攔截不到 ✏️ 編輯等按鈕點擊！"
     )
 
-    # v5.1.13 結構化選擇性備份（DB＋圖片＋backup_manifest.json）與一鍵智慧恢復守門
+    # v5.1.13 結構化選擇性備份（DB＋圖片＋雙軌設定＋backup_manifest.json）、一鍵智慧恢復與全儲存路徑單一真相源守門
     sp_js = (ROOT / "web" / "js" / "sync_panel.js").read_text(encoding="utf-8")
-    for tok in ("/api/backup/export", "/api/backup/inspect", "/api/backup/restore", "/api/backup/download/", "backup_manifest.json"):
+    for tok in ("/api/backup/export", "/api/backup/inspect", "/api/backup/restore", "/api/backup/download/", "backup_manifest.json", "sp-exp-portable-cfg", "sp-exp-full-cfg"):
         assert tok in sp_js, f"web/js/sync_panel.js 缺少結構化備份／一鍵恢復介面標記：{tok}"
     exp_src = (ROOT / "core" / "export_service.py").read_text(encoding="utf-8")
     assert "booktracker_backup_bundle_v2" in exp_src and "backup_manifest.json" in exp_src
+    assert "def get_backups_dir(" not in exp_src, "core/export_service.py 禁止重複定義 get_backups_dir()，必複用 core/paths.py！"
+    assert "from core.paths import get_backups_dir" in exp_src
+
+    series_src = (ROOT / "routes" / "series.py").read_text(encoding="utf-8")
+    assert 'get_backups_dir("config")' in series_src, "routes/series.py 歸檔 config.legacy.json 必統一寫入 data/backups/config/！"
+
+    mv_src = (ROOT / "core" / "media_vault.py").read_text(encoding="utf-8")
+    assert '("covers", "creators", "collection_public")' in mv_src, "core/media_vault.py 公開統計與分享列表必須納入 creators 分區！"
+
+    assert "get_exports_dir()" in app_src and "tidy_legacy_data_files()" in app_src, "app.py 必須統一使用 core/paths.py get_exports_dir() 與 tidy_legacy_data_files()！"
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for tok in ('"is_favorite"', '"favorite_group"', '"is_supporting"', '"support_platforms_json"', '"avatar_media"', '"banner_media"'):
