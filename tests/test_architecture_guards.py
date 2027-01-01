@@ -180,7 +180,7 @@ def test_guard_heavy_write_actions_and_gas_single_sheet_protection():
 
 
 def test_guard_all_component_versions_aligned():
-    assert app_mod.APP_VERSION == "5.1.14"
+    assert app_mod.APP_VERSION == "5.1.15"
     assert app_mod.REQUIRED_GAS_VERSION == "5.0.15"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
@@ -1266,6 +1266,18 @@ def test_guard_v5112_unified_rollback_isbn_creator_cards_and_storage():
     ):
         assert tok in sp_js, f"web/js/sync_panel.js 缺少雙軌備份／一鍵恢復介面標記：{tok}"
     assert "書店書封快取" not in sp_js, "sync_panel.js 不得使用誤導文案「書店書封快取」，必正名為「全部已下載書籍封面圖」！"
+
+    # v5.1.15 防回歸守門：嚴禁在 JS 範本字串內誤寫未跳脫 Markdown 反引號（如 `.zip` / `.btenc`）導致執行期 TypeError 讓整個卡片消失！
+    bt_trap_re = re.compile(r"`\.(zip|btenc|db|json|webp|png|jpg|exe|gs)`")
+    js_scan_targets = (
+        [ROOT / "web" / "index.html"]
+        + sorted((ROOT / "web" / "js").glob("*.js"))
+        + sorted((ROOT / "mobile_src").rglob("*.js"))
+        + sorted((ROOT / "browser_extension").glob("*.js"))
+    )
+    for fp in js_scan_targets:
+        m_trap = bt_trap_re.search(fp.read_text(encoding="utf-8"))
+        assert m_trap is None, f"{fp.relative_to(ROOT)} 偵測到未跳脫反引號 {m_trap.group(0)}，將觸發 tagged-template 執行期 TypeError！"
     exp_src = (ROOT / "core" / "export_service.py").read_text(encoding="utf-8")
     assert "booktracker_backup_bundle_v2" in exp_src and "backup_manifest.json" in exp_src
     assert "def get_backups_dir(" not in exp_src, "core/export_service.py 禁止重複定義 get_backups_dir()，必複用 core/paths.py！"

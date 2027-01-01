@@ -1,5 +1,5 @@
 /**
- * BookTracker 雲端寫入閘道、500 萬格配額監控、雙軌自動備份（雲端輕量核心＋本地完整含圖路徑）與一鍵智慧恢復面板（web/js/sync_panel.js，v5.1.14）
+ * BookTracker 雲端寫入閘道、500 萬格配額監控、雙軌自動備份（雲端輕量核心＋本地完整含圖路徑）與一鍵智慧恢復面板（web/js/sync_panel.js，v5.1.15）
  */
 (function () {
   if (window.__btSyncPanelInit) return;
@@ -38,7 +38,7 @@
     card.style.marginTop = "14px";
     card.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
-        <h3 style="margin:0;font-size:1.04rem;">☁️ 雲端寫入閘道、雙軌自動備份（雲端輕量＋本地完整含圖）與一鍵智慧恢復（v5.1.14）</h3>
+        <h3 style="margin:0;font-size:1.04rem;">☁️ 雲端寫入閘道、雙軌自動備份（雲端輕量＋本地完整含圖）與一鍵智慧恢復（v5.1.15）</h3>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button type="button" id="btn-sp-refresh" class="btn btn-sm">🔄 重新整理狀態</button>
           <button type="button" id="btn-sp-check-quota" class="btn btn-sm btn-accent">📊 檢查試算表配額</button>
@@ -125,13 +125,13 @@
           </label>
           <button type="button" id="btn-sp-export-bundle" class="btn btn-sm btn-primary">📥 打包並下載備份檔</button>
         </div>
-        <div id="sp-export-hint" style="display:none;font-size:0.78rem;color:#f59e0b;margin-bottom:4px;">💡 提醒：您已勾選「含完整系統設定與密鑰」但未勾選加密，產出檔將為不加密 `.zip`（僅限本人電腦保管，切勿外傳）。</div>
+        <div id="sp-export-hint" style="display:none;font-size:0.78rem;color:#f59e0b;margin-bottom:4px;">💡 提醒：您已勾選「含完整系統設定與密鑰」但未勾選加密，產出檔將為不加密 <code>.zip</code>（僅限本人電腦保管，切勿外傳）。</div>
         <div id="sp-export-result" style="font-size:0.8rem;color:var(--muted);"></div>
       </div>
 
       <!-- ♻️ 一鍵智慧恢復（支援上傳任意 .zip/.btenc 或直接從下方清單還原） -->
       <div style="padding:10px 12px;border-radius:10px;border:1px solid rgba(59,130,246,0.4);background:rgba(59,130,246,0.08);margin-bottom:10px;">
-        <div style="font-weight:700;font-size:0.88rem;margin-bottom:6px;">♻️ 一鍵智慧恢復（自動讀取 <code>backup_manifest.json</code> 歸位資料庫、全部系統設定與各分區圖片；支援不加密 `.zip` 與加密 `.btenc`；覆寫前自動備份原 DB 與原設定）</div>
+        <div style="font-weight:700;font-size:0.88rem;margin-bottom:6px;">♻️ 一鍵智慧恢復（自動讀取 <code>backup_manifest.json</code> 歸位資料庫、全部系統設定與各分區圖片；支援不加密 <code>.zip</code> 與加密 <code>.btenc</code>；覆寫前自動備份原 DB 與原設定）</div>
         <div class="toolbar" style="flex-wrap:wrap;gap:8px;">
           <input type="file" id="sp-restore-file" accept=".zip,.btenc" style="font-size:0.82rem;" />
           <input type="password" id="sp-restore-pwd" placeholder="僅 .btenc 加密檔需填密碼（不加密檔免填）" style="min-width:250px;flex:1;" />
