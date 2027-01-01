@@ -31,7 +31,7 @@ from core.sync_engine import LocalFirstSyncEngine
 
 
 def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
-    assert app_mod.APP_VERSION == "5.1.9"
+    assert app_mod.APP_VERSION == "5.1.10"
     assert app_mod.REQUIRED_GAS_VERSION == "5.0.13"
     gas_text = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     assert 'const GAS_VERSION = "5.0.13";' in gas_text
@@ -950,7 +950,7 @@ def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, mo
     import app as app_mod_local
     import time as _time
 
-    assert app_mod_local.APP_VERSION == "5.1.9"
+    assert app_mod_local.APP_VERSION == "5.1.10"
     assert app_mod_local.REQUIRED_GAS_VERSION == "5.0.13"
     gs_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     assert 'const GAS_VERSION = "5.0.13";' in gs_src

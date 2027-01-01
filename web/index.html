@@ -4448,7 +4448,7 @@
       <div class="header-top-row">
         <div class="brand" style="margin-bottom:0;">
           📚 BookTracker 追書小幫手
-          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v5.1.9</span>
+          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v5.1.10</span>
         </div>
         <div class="header-actions" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
           <select id="sel-theme-style" class="theme-style-sel" onchange="setThemeStyle(this.value, true)" title="自由切換 11 套旗艦視覺風格（深淺雙色皆通過高對比檢核・自動記憶）">
@@ -5353,7 +5353,7 @@
 
         <div class="toolbar" style="margin-bottom:8px;">
           <input type="text" id="doujin-search" placeholder="搜尋社團名、繪師／別名、哈密瓜/虎之穴 ID 或已購作品..." style="flex:1;min-width:240px;" />
-          <label style="font-size:0.8rem;display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="doujin-notify-only" onchange="renderDoujinTable()" /> 🔔 僅看開啟新刊偵測</label>
+          <label style="font-size:0.8rem;display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="doujin-notify-only" onchange="renderDoujinTable(true)" /> 🔔 僅看開啟新刊偵測</label>
           <button type="button" class="btn btn-sm" onclick="batchToggleDoujinNotify(false)" title="一次關閉所有社團的背景新刊偵測">🔕 全部關閉新刊偵測</button>
           <span id="doujin-count-label" style="font-size:0.82rem;color:var(--muted);"></span>
         </div>
@@ -5377,6 +5377,9 @@
             </tbody>
           </table>
         </div>
+        <div id="doujin-load-more-wrap" style="text-align:center;margin-top:10px;display:none;">
+          <button type="button" id="btn-doujin-load-more" class="btn btn-sm">➕ 載入更多同人社團</button>
+        </div>
         </div>
 
         <!-- v4.13.0 ✍️ 繪師／作者關聯總覽（跨商業書＆同人社團＋潛在配對建議） -->
@@ -5390,11 +5393,11 @@
           </div>
 
           <div class="toolbar" style="margin-bottom:8px;">
-            <input type="text" id="creators-search" placeholder="搜尋繪師、作者、別名、關聯同人社團或作品書名..." oninput="renderCreatorsTable()" style="flex:1;min-width:240px;" />
-            <label style="font-size:0.8rem;display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="creators-crossover-only" onchange="renderCreatorsTable()" /> ✨ 僅看「商業＋同人」跨界創作者</label>
+            <input type="text" id="creators-search" placeholder="搜尋繪師、作者、別名、關聯同人社團或作品書名..." oninput="renderCreatorsTable(true)" style="flex:1;min-width:240px;" />
+            <label style="font-size:0.8rem;display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="creators-crossover-only" onchange="renderCreatorsTable(true)" /> ✨ 僅看「商業＋同人」跨界創作者</label>
             <span id="creators-count-label" style="font-size:0.82rem;color:var(--muted);"></span>
           </div>
-          <div class="table-wrap" style="max-height:54vh;">
+          <div class="table-wrap" id="creators-table-wrap" style="max-height:54vh;">
             <table>
               <thead>
                 <tr>
@@ -5410,6 +5413,9 @@
                 <tr><td colspan="6" style="text-align:center;color:var(--muted);">點上方分頁載入創作者關聯總覽...</td></tr>
               </tbody>
             </table>
+            <div id="creators-load-more-wrap" style="text-align:center;margin:10px 0;display:none;">
+              <button type="button" id="btn-creators-load-more" class="btn btn-sm">➕ 載入更多創作者</button>
+            </div>
           </div>
         </div>
       </div>
@@ -7385,7 +7391,10 @@
         }
         if (anchor.rowKey) {
           const panel = document.getElementById("tab-" + anchor.tab);
-          const rows = panel ? panel.querySelectorAll("[data-row-anchor]") : [];
+          let rows = panel ? Array.from(panel.querySelectorAll("[data-row-anchor]")) : [];
+          if (!rows.some(el => el.getAttribute("data-row-anchor") === anchor.rowKey)) {
+            rows = Array.from(document.querySelectorAll("[data-row-anchor]"));
+          }
           for (const el of rows) {
             if (el.getAttribute("data-row-anchor") === anchor.rowKey) {
               const rect = el.getBoundingClientRect();
@@ -7407,6 +7416,9 @@
         }
       });
     }
+    window.setupAutoLoadObserver = setupAutoLoadObserver;
+    window.captureScrollAnchor = captureScrollAnchor;
+    window.restoreScrollAnchor = restoreScrollAnchor;
 
     function prepareSheetRenderCache() {
       const st = state.sheetState || {};
@@ -17170,9 +17182,10 @@
       }
     };
 
-    function renderDoujinTable() {
+    function renderDoujinTable(resetLimit = false) {
       const tb = document.getElementById("doujin-circles-body");
       if (!tb || !state.doujinData) return;
+      if (resetLimit || !state.doujinShowLimit) state.doujinShowLimit = 100;
       const kw = (document.getElementById("doujin-search")?.value || "").trim().toLowerCase();
       const notifyOnly = Boolean(document.getElementById("doujin-notify-only")?.checked);
       const list = (state.doujinData.circles || []).filter(c => {
@@ -17181,14 +17194,21 @@
         const hay = `${c.circle_name} ${(c.authors || []).join(" ")} ${c.melon_circle_id || ""} ${c.tora_circle_id || ""} ${(c.owned_titles || []).join(" ")} ${c.note || ""}`.toLowerCase();
         return hay.includes(kw);
       });
+      const visible = list.slice(0, state.doujinShowLimit);
+      const hasMore = list.length > visible.length;
       const cntLbl = document.getElementById("doujin-count-label");
       const enabledTot = (state.doujinData.circles || []).filter(x => x.notify_new_releases).length;
-      if (cntLbl) cntLbl.textContent = `顯示 ${list.length} / 共 ${(state.doujinData.circles || []).length} 個社團（🔔 開啟新刊偵測：${enabledTot}）`;
+      if (cntLbl) cntLbl.textContent = `顯示 ${visible.length} / 符合 ${list.length}（總計 ${(state.doujinData.circles || []).length} 個社團・🔔 新刊偵測：${enabledTot}）`;
+      const moreWrap = document.getElementById("doujin-load-more-wrap");
+      const moreBtn = document.getElementById("btn-doujin-load-more");
       if (!list.length) {
         tb.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--muted);">尚無符合條件的社團資料</td></tr>`;
+        state._doujinRendered = [];
+        if (moreWrap) moreWrap.style.display = "none";
+        setupAutoLoadObserver("doujin_circles", null, () => {});
         return;
       }
-      tb.innerHTML = list.slice(0, 200).map((c, idx) => {
+      tb.innerHTML = visible.map((c, idx) => {
         const links = [];
         if (c.melon_circle_id) links.push(`<a class="badge badge-green" href="https://www.melonbooks.co.jp/circle/index.php?circle_id=${esc(c.melon_circle_id)}" target="_blank" rel="noopener">🍈 哈密瓜</a>`);
         if (c.tora_circle_id) links.push(`<a class="badge badge-amber" href="https://ec.toranoana.jp/tora_r/ec/cot/circle/${esc(c.tora_circle_id)}/all/" target="_blank" rel="noopener">🐯 虎之穴</a>`);
@@ -17198,8 +17218,9 @@
         const idSafe = esc(c.id).replace(/'/g, "\\'");
         const nameSafe = esc(c.circle_name).replace(/'/g, "\\'");
         const hasStoreId = Boolean(c.melon_circle_id || c.tora_circle_id);
+        const anchorKey = `doujin:${c.id || c.circle_name}`;
         return `
-          <tr>
+          <tr data-row-anchor="${esc(anchorKey)}">
             <td style="text-align:center;">
               <input type="checkbox" ${c.notify_new_releases ? "checked" : ""} onchange="toggleDoujinNotify('${idSafe}','${nameSafe}', this.checked)" title="${hasStoreId ? "勾選後擴充套件才會在背景依設定期間偵測此社團新刊" : "可先勾選；補上哈密瓜或虎之穴 ID 後即啟動背景新刊偵測"}" />
             </td>
@@ -17225,12 +17246,30 @@
           </tr>
         `;
       }).join("");
-      state._doujinRendered = list.slice(0, 200);
+      state._doujinRendered = visible;
+      if (moreWrap && moreBtn) {
+        if (hasMore) {
+          moreWrap.style.display = "block";
+          moreBtn.textContent = `➕ 載入更多同人社團（尚餘 ${list.length - visible.length} 個・往下滾自動展開）`;
+          const loadMoreDoujin = () => {
+            const sy = window.scrollY;
+            state.doujinShowLimit = (state.doujinShowLimit || 100) + 100;
+            renderDoujinTable(false);
+            requestAnimationFrame(() => window.scrollTo({ top: sy, behavior: "instant" }));
+          };
+          moreBtn.onclick = loadMoreDoujin;
+          setupAutoLoadObserver("doujin_circles", moreBtn, loadMoreDoujin);
+        } else {
+          moreWrap.style.display = "none";
+          setupAutoLoadObserver("doujin_circles", null, () => {});
+        }
+      }
     }
 
     window.fillDoujinFormFromRow = (idx) => {
       const c = (state._doujinRendered || [])[idx];
       if (!c) return;
+      state._doujinEditAnchor = captureScrollAnchor(`doujin:${c.id || c.circle_name}`);
       state._editingDoujinCircleId = c.from_sheet_only ? "" : (c.id || "");
       const det = document.getElementById("dj-add-circle-details");
       if (det) { det.open = true; det.scrollIntoView({ behavior: "smooth", block: "nearest" }); }
@@ -17259,6 +17298,7 @@
 
     window.deleteDoujinCircle = async (id, name) => {
       if (!confirm(`確定從對應表移除社團「${name}」嗎？（不會刪除試算表藏書）`)) return;
+      const anchor = captureScrollAnchor("");
       try {
         await api("/api/doujin/circles", {
           method: "POST",
@@ -17267,11 +17307,13 @@
         });
         showToast(`🗑️ 已移除社團「${name}」`);
         await loadDoujinOverview();
+        restoreScrollAnchor(anchor);
       } catch (e) { showToast(e.message, true); }
     };
 
     window.promoteCircleToCommercial = async (name) => {
       if (!confirm(`確定將「${name}」永久改歸「🏢 商業出版社」嗎？\n\n系統將立即：\n• 把所有 T 社團為「${name}」的書籍清空社團、歸位一般實體書架（同人誌版改回普通版）\n• 從同人社團清單移出，並記住為商業出版社永不再誤判\n• 自動留存「♻️ 操作還原中心」快照可供救回`)) return;
+      const anchor = captureScrollAnchor("");
       try {
         const res = await api("/api/doujin/promote_commercial", {
           method: "POST",
@@ -17281,12 +17323,15 @@
         showToast(`🏢 已將「${name}」改歸商業出版社（歸位 ${res.fixed_commercial || 0} 本書・移出 ${res.removed_circles || 0} 個社團設定）`);
         await loadCachedSheetState();
         await loadDoujinOverview();
+        restoreScrollAnchor(anchor);
       } catch (e) { showToast("改歸失敗：" + e.message, true); }
     };
 
     document.getElementById("btn-dj-add-circle")?.addEventListener("click", async () => {
       const circle_name = (document.getElementById("dj-inp-circle")?.value || "").trim();
       if (!circle_name) return showToast("請輸入社團名稱", true);
+      const savedEditId = state._editingDoujinCircleId || "";
+      const editAnchor = state._doujinEditAnchor || captureScrollAnchor(`doujin:${savedEditId || circle_name}`);
       const saveBtn = document.getElementById("btn-dj-add-circle");
       if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = "⏳ 儲存並同步試算表中..."; }
       try {
@@ -17294,7 +17339,7 @@
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            id: state._editingDoujinCircleId || "",
+            id: savedEditId,
             manual_edit: true,
             circle_name,
             authors: (document.getElementById("dj-inp-authors")?.value || "").trim(),
@@ -17306,16 +17351,23 @@
           }),
         });
         state._editingDoujinCircleId = "";
+        state._doujinEditAnchor = null;
         ["dj-inp-circle", "dj-inp-authors", "dj-inp-melon", "dj-inp-tora", "dj-inp-pixiv", "dj-inp-twitter", "dj-inp-note"].forEach(id => {
           const el = document.getElementById(id);
           if (el) el.value = "";
         });
+        const det = document.getElementById("dj-add-circle-details");
+        if (det && savedEditId) det.open = false;
         if (res.sheet_sync_error) {
           showToast(`✅ 本機已儲存社團「${circle_name}」，但同步試算表時失敗：${res.sheet_sync_error}`, true);
         } else {
           showToast(`✅ 已儲存社團「${circle_name}」${res.sheet_synced ? "並同步寫回試算表「同人社團」分頁！" : "！"}`);
         }
         await loadDoujinOverview();
+        if (editAnchor) {
+          if (!editAnchor.rowKey) editAnchor.rowKey = `doujin:${savedEditId || circle_name}`;
+          restoreScrollAnchor(editAnchor);
+        }
       } catch (e) {
         showToast("儲存失敗：" + e.message, true);
       } finally {
@@ -17608,10 +17660,11 @@
       }
     };
 
-    window.renderCreatorsTable = () => {
+    window.renderCreatorsTable = (resetLimit = false) => {
       const tb = document.getElementById("creators-overview-body");
       const data = state._creatorsOverview;
       if (!tb || !data) return;
+      if (resetLimit || !state.creatorsShowLimit) state.creatorsShowLimit = 100;
       const kw = (document.getElementById("creators-search")?.value || "").trim().toLowerCase();
       const crossOnly = Boolean(document.getElementById("creators-crossover-only")?.checked);
       const list = (data.creators || []).filter(c => {
@@ -17626,13 +17679,20 @@
         ].join(" ").toLowerCase();
         return hay.includes(kw);
       });
+      const visible = list.slice(0, state.creatorsShowLimit);
+      const hasMore = list.length > visible.length;
       const lbl = document.getElementById("creators-count-label");
-      if (lbl) lbl.textContent = `顯示 ${list.length} / 共 ${data.total_creators || 0} 位創作者（跨商業＋同人：${data.crossover_count || 0} 位）`;
+      if (lbl) lbl.textContent = `顯示 ${visible.length} / 符合 ${list.length}（總計 ${data.total_creators || 0} 位・跨界：${data.crossover_count || 0} 位）`;
+      const moreWrap = document.getElementById("creators-load-more-wrap");
+      const moreBtn = document.getElementById("btn-creators-load-more");
+      const wrapEl = document.getElementById("creators-table-wrap");
       if (!list.length) {
         tb.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--muted);">查無符合的創作者資料</td></tr>`;
+        if (moreWrap) moreWrap.style.display = "none";
+        setupAutoLoadObserver("creators_overview", null, () => {});
         return;
       }
-      tb.innerHTML = list.slice(0, 200).map(c => {
+      tb.innerHTML = visible.map(c => {
         const nameS = esc(c.name).replace(/'/g, "\\'");
         const cirHtml = (c.circles || []).map(x => {
           const cnS = esc(x.circle_name).replace(/'/g, "\\'");
@@ -17640,7 +17700,7 @@
         }).join("") || `<span style="color:var(--muted);">尚未關聯</span>`;
         const sampleTip = (arr) => arr && arr.length ? ` title="${esc(arr.slice(0, 10).map(x => x.title).join("\n"))}"` : "";
         return `
-          <tr>
+          <tr data-row-anchor="creator:${esc(c.name)}">
             <td>
               <strong>${esc(c.name)}</strong>${c.is_crossover ? ` <span class="badge badge-amber" style="font-size:0.68rem;">✨ 跨界</span>` : ""}
               ${(c.aliases && c.aliases.length) ? `<div style="font-size:0.72rem;color:var(--muted);">別名：${esc(c.aliases.join(" / "))}</div>` : ""}
@@ -17655,9 +17715,33 @@
           </tr>
         `;
       }).join("");
+      if (moreWrap && moreBtn) {
+        if (hasMore) {
+          moreWrap.style.display = "block";
+          moreBtn.textContent = `➕ 載入更多創作者（尚餘 ${list.length - visible.length} 位・往下滾自動展開）`;
+          const loadMoreCreators = () => {
+            const stTop = wrapEl ? wrapEl.scrollTop : 0;
+            const sy = window.scrollY;
+            state.creatorsShowLimit = (state.creatorsShowLimit || 100) + 100;
+            renderCreatorsTable(false);
+            requestAnimationFrame(() => {
+              if (wrapEl) wrapEl.scrollTop = stTop;
+              window.scrollTo({ top: sy, behavior: "instant" });
+            });
+          };
+          moreBtn.onclick = loadMoreCreators;
+          setupAutoLoadObserver("creators_overview", moreBtn, loadMoreCreators, wrapEl || null);
+        } else {
+          moreWrap.style.display = "none";
+          setupAutoLoadObserver("creators_overview", null, () => {});
+        }
+      }
     };
 
     window.applyCreatorCircleLink = async (circleId, circleName, creatorName) => {
+      const wrapEl = document.getElementById("creators-table-wrap");
+      const savedTop = wrapEl ? wrapEl.scrollTop : 0;
+      const anchor = captureScrollAnchor(`creator:${creatorName}`);
       try {
         await api("/api/doujin/apply_link", {
           method: "POST",
@@ -17667,6 +17751,10 @@
         showToast(`✅ 已建立關聯：「${creatorName}」↔ 同人社團《${circleName}》！`);
         await loadDoujinOverview();
         await loadCreatorsOverview();
+        requestAnimationFrame(() => {
+          if (wrapEl) wrapEl.scrollTop = savedTop;
+          restoreScrollAnchor(anchor);
+        });
       } catch (e) { showToast("建立關聯失敗：" + e.message, true); }
     };
 
@@ -17879,7 +17967,7 @@
       }
     };
 
-    bindSmartSearch("doujin-search", renderDoujinTable, 160);
+    bindSmartSearch("doujin-search", () => renderDoujinTable(true), 160);
 
     // ==================== v4.4.1 本機背景分段校正哈密瓜／虎之穴書單（即時進度條） ====================
     let _localAuditTimer = null;
@@ -18243,7 +18331,7 @@
   <script src="/static/js/logs_center.js?v=5.0.2"></script>
   <script src="/static/js/sync_panel.js?v=5.0.2"></script>
   <script src="/static/js/series_hub.js?v=5.0.11"></script>
-  <script src="/static/js/collection_hub.js?v=5.1.3"></script>
-  <script src="/static/js/v510_ux_studio.js?v=5.1.9"></script>
+  <script src="/static/js/collection_hub.js?v=5.1.10"></script>
+  <script src="/static/js/v510_ux_studio.js?v=5.1.10"></script>
 </body>
 </html>

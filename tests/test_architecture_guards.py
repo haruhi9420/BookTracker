@@ -180,7 +180,7 @@ def test_guard_heavy_write_actions_and_gas_single_sheet_protection():
 
 
 def test_guard_all_component_versions_aligned():
-    assert app_mod.APP_VERSION == "5.1.9"
+    assert app_mod.APP_VERSION == "5.1.10"
     assert app_mod.REQUIRED_GAS_VERSION == "5.0.13"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
@@ -1152,6 +1152,24 @@ def test_guard_browser_extension_v507_unified_popup_and_concise_buttons():
     assert "state._extStatus.bundled_version" in html_src
     assert "setSettingsSub('connect')" in html_src
     assert "res.needs_dir_config" in html_src
+
+    # v5.1.10 創作者與收藏館三子頁（創作人／簽名／同人社團）統一自動展開＋編輯原位不收縮守門
+    assert "window.setupAutoLoadObserver = setupAutoLoadObserver;" in html_src
+    assert "window.captureScrollAnchor = captureScrollAnchor;" in html_src
+    assert "window.restoreScrollAnchor = restoreScrollAnchor;" in html_src
+    assert 'setupAutoLoadObserver("doujin_circles"' in html_src
+    assert "list.slice(0, 200)" not in html_src, "renderDoujinTable 禁止硬截斷 200 筆上限，必採統一自動展開！"
+    assert "state._doujinEditAnchor" in html_src
+    col_js = (ROOT / "web" / "js" / "collection_hub.js").read_text(encoding="utf-8")
+    for tok in (
+        'setupAutoLoadObserver("collection_persons"',
+        'setupAutoLoadObserver("collection_signatures"',
+        "window.captureScrollAnchor",
+        "window.restoreScrollAnchor",
+        'data-row-anchor="person:',
+        'data-row-anchor="sig:',
+    ):
+        assert tok in col_js, f"collection_hub.js 缺少統一自動展開／原位還原標記：{tok}"
 
 
 

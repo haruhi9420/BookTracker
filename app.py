@@ -161,7 +161,7 @@ from core.tray import start_system_tray
 from routes import register_blueprints
 from routes.lookup import get_books_ext_search_relay
 
-APP_VERSION = "5.1.9"
+APP_VERSION = "5.1.10"
 # 嚴格所需最新雲端 GAS 版號（v5.0.13：五大通道全面統一收斂＋清理 6 個未呼叫 GAS 殭屍函式與 9 個手機端殭屍函式）
 REQUIRED_GAS_VERSION = "5.0.13"
 

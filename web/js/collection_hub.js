@@ -1,5 +1,5 @@
 /**
- * BookTracker v5.0.1 — 👤 創作人共通樞紐 ＋ ✍️ 簽名收藏館前端模組（web/js/collection_hub.js）
+ * BookTracker v5.1.10 — 👤 創作人共通樞紐 ＋ ✍️ 簽名收藏館前端模組（web/js/collection_hub.js）
  * --------------------------------------------------------------------------------------
  * - 零編譯原生 ES6，100% 遵循 CSS 變數設計，確保 4 套主題於深色／淺色模式下皆具備高對比可讀性。
  * - 內建全域「🛡️ 公開展示模式」開關：開啟後所有請求自動附帶 ?public_mode=1，
@@ -41,6 +41,7 @@
     personSort: "works_desc", // "works_desc" | "sig_desc" | "name_asc"
     personQuick: "all",       // "all" | "signed" | "doujin" | "crossover"
     personShowLimit: 120,
+    sigShowLimit: 80,
     sigVisibility: "",
     sigRole: "",
     sigItemType: "",
@@ -298,11 +299,27 @@
     colState.privateCount = data.private_count || 0;
   }
 
-  async function loadAll() {
+  function _captureAnchor(rowKey) {
+    return typeof window.captureScrollAnchor === "function"
+      ? window.captureScrollAnchor(rowKey || "")
+      : { scrollY: window.scrollY, rowKey: String(rowKey || "") };
+  }
+
+  function _restoreAnchor(anchor) {
+    if (!anchor) return;
+    if (typeof window.restoreScrollAnchor === "function") {
+      window.restoreScrollAnchor(anchor);
+    } else {
+      requestAnimationFrame(() => window.scrollTo({ top: anchor.scrollY || 0, behavior: "instant" }));
+    }
+  }
+
+  async function loadAll(anchor) {
     if (!ensureShell()) return;
     try {
       await Promise.all([loadPersons(), loadSignatures()]);
       renderCurrentBody();
+      if (anchor) _restoreAnchor(anchor);
     } catch (err) {
       toast("載入創作人與簽名館失敗：" + err.message, true);
     }
@@ -367,7 +384,7 @@
             ? `<button type="button" class="btn btn-sm" data-act="split" data-id="${esc(p.person_id)}" title="將誤合併的別名拆分為另一位獨立創作人">✂️ 拆分同名</button>`
             : "";
           return `
-            <div class="btc-card">
+            <div class="btc-card" data-row-anchor="person:${esc(p.person_id)}">
               <div class="btc-card-head">
                 <div class="btc-title">👤 ${esc(p.display_name)}</div>
                 <span class="btc-chip">總計 ${p.total_works || 0}</span>
@@ -427,7 +444,7 @@
         </div>
       </div>
       <div class="btc-grid" id="btc-persons-grid">${cardsHtml}</div>
-      ${hasMore ? `<div style="text-align:center;margin-top:12px;"><button type="button" class="btn" id="btc-per-more">顯示更多（尚有 ${filtered.length - visible.length} 位）</button></div>` : ""}
+      ${hasMore ? `<div style="text-align:center;margin-top:12px;"><button type="button" class="btn btn-sm" id="btc-per-more">➕ 載入更多創作人（尚餘 ${filtered.length - visible.length} 位・往下滾自動展開）</button></div>` : ""}
     `;
 
     document.getElementById("btc-per-search").addEventListener("click", async () => {
@@ -456,10 +473,18 @@
     });
     const moreBtn = document.getElementById("btc-per-more");
     if (moreBtn) {
-      moreBtn.addEventListener("click", () => {
+      const loadMorePersons = () => {
+        const sy = window.scrollY;
         colState.personShowLimit += 120;
         renderCurrentBody();
-      });
+        requestAnimationFrame(() => window.scrollTo({ top: sy, behavior: "instant" }));
+      };
+      moreBtn.addEventListener("click", loadMorePersons);
+      if (typeof window.setupAutoLoadObserver === "function") {
+        window.setupAutoLoadObserver("collection_persons", moreBtn, loadMorePersons);
+      }
+    } else if (typeof window.setupAutoLoadObserver === "function") {
+      window.setupAutoLoadObserver("collection_persons", null, () => {});
     }
 
     document.getElementById("btc-per-sync-all").addEventListener("click", async () => {
@@ -490,25 +515,27 @@
       if (act === "wall") {
         await openPersonWall(pid);
       } else if (act === "edit" && person) {
-        openPersonModal(person);
+        openPersonModal(person, _captureAnchor("person:" + pid));
       } else if (act === "split" && person) {
-        openSplitModal(person);
+        openSplitModal(person, _captureAnchor("person:" + pid));
       } else if (act === "remove_ignore" && person) {
         if (!confirm(`確定將「${person.display_name}」移出創作人樞紐並加入「排除名單」？\n（日後同步試算表不會再自動匯入此名稱；隨時可於「🚫 排除名單」還原）`)) return;
+        const anchor = _captureAnchor("");
         try {
           await reqJson(`/api/persons/${encodeURIComponent(pid)}?ignore=1`, { method: "DELETE" });
           toast(`🚫 已移出並加入排除名單：${person.display_name}`);
           if (typeof window.refreshRulesManifest === "function") await window.refreshRulesManifest();
-          await loadAll();
+          await loadAll(anchor);
         } catch (err) {
           toast("排除失敗：" + err.message, true);
         }
       } else if (act === "del" && person) {
         if (!confirm(`確定刪除創作人「${person.display_name}」主檔？（不會刪除書籍或簽名；若不要下次同步再自動匯入，請改點「🚫 排除」）`)) return;
+        const anchor = _captureAnchor("");
         try {
           await reqJson(`/api/persons/${encodeURIComponent(pid)}`, { method: "DELETE" });
           toast(`已刪除創作人：${person.display_name}`);
-          await loadAll();
+          await loadAll(anchor);
         } catch (err) {
           toast("刪除失敗：" + err.message, true);
         }
@@ -644,7 +671,7 @@
     }
     const edBtn = document.getElementById("btc-wall-edit-person");
     if (edBtn) {
-      edBtn.addEventListener("click", () => openPersonModal(p));
+      edBtn.addEventListener("click", () => openPersonModal(p, _captureAnchor(p.person_id ? ("person:" + p.person_id) : "")));
     }
   }
 
@@ -678,8 +705,9 @@
     }
   }
 
-  function openPersonModal(person) {
+  function openPersonModal(person, savedAnchor) {
     const isEdit = !!(person && person.person_id);
+    const anchor = savedAnchor || _captureAnchor(isEdit ? ("person:" + person.person_id) : "");
     const existingRoles = new Set(person ? (person.roles || []) : []);
     const customRoles = Array.from(existingRoles).filter(r => !BUILTIN_ROLES.includes(r));
     const links = (person && person.links) || {};
@@ -769,7 +797,7 @@
         });
         closeModal();
         toast(`✅ 已儲存創作人：${display_name}`);
-        await loadAll();
+        await loadAll(anchor);
       } catch (err) {
         toast("儲存失敗：" + err.message, true);
       }
@@ -956,6 +984,7 @@
         toast("請選擇兩位不同的創作人", true);
         return;
       }
+      const anchor = _captureAnchor("person:" + keep_person_id);
       try {
         await reqJson("/api/persons/merge", {
           method: "POST",
@@ -964,14 +993,15 @@
         });
         closeModal();
         toast("✅ 已完成創作人合併");
-        await loadAll();
+        await loadAll(anchor);
       } catch (err) {
         toast("合併失敗：" + err.message, true);
       }
     });
   }
 
-  function openSplitModal(person) {
+  function openSplitModal(person, savedAnchor) {
+    const anchor = savedAnchor || _captureAnchor("person:" + person.person_id);
     const aliasOpts = (person.alias_names || []).map(a => `<option value="${esc(a)}">${esc(a)}</option>`).join("");
     showModal(`
       <div class="btc-modal">
@@ -1002,7 +1032,7 @@
         });
         closeModal();
         toast("✅ 已拆分為獨立創作人");
-        await loadAll();
+        await loadAll(anchor);
       } catch (err) {
         toast("拆分失敗：" + err.message, true);
       }
@@ -1031,8 +1061,10 @@
       ? `🌐 可公開簽名：<strong>${colState.publicCount}</strong> 件（私密紀錄已隱藏）`
       : `🌐 可公開：<strong>${colState.publicCount}</strong> 件 ｜ 🔒 不可公開：<strong>${colState.privateCount}</strong> 件`;
 
-    const cardsHtml = colState.signatures.length
-      ? colState.signatures.map(s => {
+    const visibleSigs = colState.signatures.slice(0, colState.sigShowLimit || 80);
+    const hasMoreSigs = colState.signatures.length > visibleSigs.length;
+    const cardsHtml = visibleSigs.length
+      ? visibleSigs.map(s => {
           const isPriv = s.visibility === "private";
           const visChip = isPriv
             ? '<span class="btc-chip btc-chip-priv">🔒 不可公開</span>'
@@ -1064,7 +1096,7 @@
             ? ""
             : `<button type="button" class="btn btn-sm" data-sact="toggle_vis" data-id="${esc(s.signature_id)}">${isPriv ? "🌐 轉公開" : "🔒 轉私密"}</button>`;
           return `
-            <div class="btc-card">
+            <div class="btc-card" data-row-anchor="sig:${esc(s.signature_id)}">
               <div class="btc-card-head">
                 <div class="btc-title">✍️ ${esc(s.item_title)}</div>
                 ${visChip}
@@ -1114,13 +1146,31 @@
         </div>
       </div>
       <div class="btc-grid" id="btc-sigs-grid">${cardsHtml}</div>
+      ${hasMoreSigs ? `<div style="text-align:center;margin-top:12px;"><button type="button" class="btn btn-sm" id="btc-sig-more">➕ 載入更多簽名收藏（尚餘 ${colState.signatures.length - visibleSigs.length} 件・往下滾自動展開）</button></div>` : ""}
     `;
+
+    const sigMoreBtn = document.getElementById("btc-sig-more");
+    if (sigMoreBtn) {
+      const loadMoreSigs = () => {
+        const sy = window.scrollY;
+        colState.sigShowLimit = (colState.sigShowLimit || 80) + 80;
+        renderCurrentBody();
+        requestAnimationFrame(() => window.scrollTo({ top: sy, behavior: "instant" }));
+      };
+      sigMoreBtn.addEventListener("click", loadMoreSigs);
+      if (typeof window.setupAutoLoadObserver === "function") {
+        window.setupAutoLoadObserver("collection_signatures", sigMoreBtn, loadMoreSigs);
+      }
+    } else if (typeof window.setupAutoLoadObserver === "function") {
+      window.setupAutoLoadObserver("collection_signatures", null, () => {});
+    }
 
     const doFilter = async () => {
       colState.sigQuery = document.getElementById("btc-sig-q").value.trim();
       colState.sigVisibility = colState.publicMode ? "" : document.getElementById("btc-sig-vis").value;
       colState.sigRole = document.getElementById("btc-sig-role").value;
       colState.sigItemType = document.getElementById("btc-sig-type").value;
+      colState.sigShowLimit = 80;
       await loadSignatures();
       renderCurrentBody();
     };
@@ -1174,9 +1224,10 @@
       if (!sig) return;
 
       if (act === "edit") {
-        openSignatureModal(sig);
+        openSignatureModal(sig, _captureAnchor("sig:" + sid));
       } else if (act === "toggle_vis") {
         const nextVis = sig.visibility === "private" ? "public" : "private";
+        const anchor = _captureAnchor("sig:" + sid);
         try {
           const res = await reqJson("/api/signatures", {
             method: "POST",
@@ -1185,16 +1236,17 @@
           });
           const movedTxt = res.moved_media ? `（已同步搬移 ${res.moved_media} 張實拍圖至隔離目錄）` : "";
           toast(`✅ 已切換為 ${nextVis === "public" ? "🌐 可公開" : "🔒 不可公開"}${movedTxt}`);
-          await loadAll();
+          await loadAll(anchor);
         } catch (err) {
           toast("切換隱私狀態失敗：" + err.message, true);
         }
       } else if (act === "del") {
         if (!confirm(`確定刪除簽名收藏「${sig.item_title}」？（本機將保留可逆還原快照）`)) return;
+        const anchor = _captureAnchor("");
         try {
           await reqJson(`/api/signatures/${encodeURIComponent(sid)}`, { method: "DELETE" });
           toast(`已刪除簽名收藏：${sig.item_title}`);
-          await loadAll();
+          await loadAll(anchor);
         } catch (err) {
           toast("刪除失敗：" + err.message, true);
         }
@@ -1202,8 +1254,9 @@
     });
   }
 
-  function openSignatureModal(sig) {
+  function openSignatureModal(sig, savedAnchor) {
     const isEdit = !!(sig && sig.signature_id);
+    const anchor = savedAnchor || _captureAnchor(isEdit ? ("sig:" + sig.signature_id) : "");
     const vis = colState.publicMode ? "public" : ((sig && sig.visibility) || "public");
     colState.editingMediaKeys = Array.from((sig && sig.media_keys) || []);
     colState.editingMediaZone = vis === "private" ? "collection_private" : "collection_public";
@@ -1423,7 +1476,7 @@
         closeModal();
         const mv = res.moved_media ? `（已搬移 ${res.moved_media} 張圖）` : "";
         toast(`✅ 已儲存簽名收藏：${item_title}${mv}`);
-        await loadAll();
+        await loadAll(anchor);
       } catch (err) {
         toast("儲存失敗：" + err.message, true);
       }
