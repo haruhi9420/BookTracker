@@ -1,5 +1,5 @@
 /**
- * BookTracker v5.1.12 — 👤 創作人共通樞紐（海報圖卡牆＋最愛分群＋多平台贊助＋12 平台彩標）＋ ✍️ 簽名收藏館前端模組
+ * BookTracker v5.1.13 — 👤 創作人共通樞紐（海報圖卡牆＋最愛分群＋多平台贊助＋12 平台彩標）＋ ✍️ 簽名收藏館前端模組
  * -------------------------------------------------------------------------------------------------------------
  * - 零編譯原生 ES6，12 大平台與 3 款贊助徽章規則直接讀取 /api/rules/manifest（單一真相源）。
  * - 頭像與背景橫幅上傳統一收容至 data/media/creators/（/api/media/creators/<key>），未設定時自動帶代表作書封。
@@ -656,7 +656,7 @@
                   </div>
                 </div>
               </div>
-              <div class="btc-poster-foot" onclick="event.stopPropagation();">
+              <div class="btc-poster-foot">
                 <span style="font-size:0.73rem;color:rgba(226,232,240,0.82);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:52%;">
                   ${p.affiliation ? `🏢 ${esc(p.affiliation)}` : ((p.alias_names || []).length ? `🏷️ ${esc((p.alias_names || []).slice(0, 2).join("、"))}` : `總計 ${p.total_works || 0} 件`)}
                 </span>
@@ -838,6 +838,7 @@
       if (e.target.closest("a[href]")) return;
       const btn = e.target.closest("button[data-act]");
       if (!btn) {
+        if (e.target.closest(".btc-poster-foot")) return;
         const card = e.target.closest("[data-card-wall]");
         if (card) await openPersonWall(card.dataset.cardWall);
         return;
@@ -1216,6 +1217,20 @@
       bindUpload("btc-up-banner", "banner", "btc-pf-banner");
     }
 
+    const supToggle = document.getElementById("btc-pf-sup");
+    if (supToggle) {
+      document.querySelectorAll(".btc-sup-plat-chk").forEach(chk => {
+        chk.addEventListener("change", () => {
+          if (chk.checked) supToggle.checked = true;
+        });
+      });
+      supToggle.addEventListener("change", () => {
+        if (!supToggle.checked) {
+          document.querySelectorAll(".btc-sup-plat-chk").forEach(chk => { chk.checked = false; });
+        }
+      });
+    }
+
     document.getElementById("btc-m-cancel").addEventListener("click", closeModal);
     document.getElementById("btc-pf-save").addEventListener("click", async () => {
       const display_name = document.getElementById("btc-pf-name").value.trim();
@@ -1234,7 +1249,7 @@
       const is_favorite = Boolean(document.getElementById("btc-pf-fav")?.checked);
       const favorite_group = is_favorite ? (document.getElementById("btc-pf-fav-grp")?.value || "").trim() : "";
       const supPlatsChecked = Array.from(document.querySelectorAll(".btc-sup-plat-chk:checked")).map(el => el.value);
-      const is_supporting = Boolean(document.getElementById("btc-pf-sup")?.checked) || supPlatsChecked.length > 0;
+      const is_supporting = Boolean(document.getElementById("btc-pf-sup")?.checked);
       const payload = {
         person_id: isEdit ? person.person_id : "",
         display_name,

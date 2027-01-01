@@ -130,3 +130,175 @@ def test_unified_rollback_manager_and_series_group_replace(tmp_path):
     assert rep["removed_series"] == ["星光物語 外傳"]
     full_g = srepo.get_group_with_members(g1["group_id"])
     assert len(full_g["members"]) == 2
+
+
+def test_v5113_selective_structured_backup_export_inspect_and_one_click_restore(tmp_path, monkeypatch):
+    """v5.1.13 測試：自訂選擇性備份（DB＋個人圖片＋全部書封＋內嵌 backup_manifest.json）、認證加密與一鍵智慧恢復。"""
+    import json
+    import sqlite3
+    import zipfile
+    import app as app_mod
+    import core.config as cfg_mod
+    import core.db.connection as conn_mod
+    import core.export_service as exp_mod
+    import core.logger as log_mod
+    import core.paths as paths_mod
+    import routes.backup as bak_route_mod
+
+    src_data = tmp_path / "src_data"
+    src_db = src_data / "booktracker.db"
+    reset_migration_cache()
+    ensure_db_migrated(str(src_db))
+
+    # 寫入測試人物、custom_cover_keys 與暫存快取（應於備份時被精簡清除）
+    repo_src = CollectionRepository(db_path=str(src_db))
+    saved_p = repo_src.upsert_person({
+        "person_id": "per_bak_1",
+        "display_name": "範例老師X",
+        "roles": ["繪師"],
+        "is_favorite": True,
+        "favorite_group": "🌟 本命必收",
+    })
+    assert saved_p["person_id"] == "per_bak_1"
+    conn = sqlite3.connect(str(src_db))
+    conn.execute(
+        "INSERT OR REPLACE INTO kv_cache (key, value_json, updated_at) VALUES (?, ?, '2026-01-01 00:00:00')",
+        ("custom_cover_keys", json.dumps(["cov_custom_1"])),
+    )
+    conn.execute(
+        "INSERT OR REPLACE INTO kv_cache (key, value_json, updated_at) VALUES (?, ?, '2026-01-01 00:00:00')",
+        ("latest_fetch", json.dumps({"heavy": "ephemeral"})),
+    )
+    conn.commit()
+    conn.close()
+
+    # 建立四類圖片素材
+    (src_data / "media" / "creators").mkdir(parents=True)
+    (src_data / "media" / "collection_public").mkdir(parents=True)
+    (src_data / "media" / "collection_private").mkdir(parents=True)
+    (src_data / "covers").mkdir(parents=True)
+    (src_data / "media" / "creators" / "av1.webp").write_bytes(b"CREATOR_AVATAR_BYTES")
+    (src_data / "media" / "collection_public" / "pub1.webp").write_bytes(b"SIG_PUB_BYTES")
+    (src_data / "media" / "collection_private" / "priv1.webp").write_bytes(b"SIG_PRIV_BYTES")
+    (src_data / "covers" / "cov_custom_1.jpg").write_bytes(b"CUSTOM_COV_BYTES")
+    (src_data / "covers" / "cov_auto_2.jpg").write_bytes(b"AUTO_COV_BYTES")
+
+    # 1. 預設結構化快照（DB＋個人圖片＋自訂書封，不含一般自動書封），且帶加密密碼
+    bak_dir = src_data / "backups"
+    res_enc = exp_mod.create_slim_sqlite_backup(
+        db_path=src_db,
+        backups_dir=bak_dir,
+        data_dir=src_data,
+        encrypt_password="demo-secret-pass",
+        date_tag="2026-05-01_120000",
+        include_db=True,
+        include_personal_media=True,
+        include_private_media=True,
+        include_all_covers=False,
+        filename_prefix="BookTracker_Backup_",
+        prune_old=False,
+    )
+    assert res_enc["ok"] is True and res_enc["encrypted"] is True
+    assert res_enc["manifest"]["schema"] == "booktracker_backup_bundle_v2"
+    assert res_enc["manifest"]["counts"] == {
+        "creators_media": 1,
+        "collection_public": 1,
+        "collection_private": 1,
+        "custom_covers": 1,
+        "all_covers": 0,
+    }
+    enc_bytes = Path(res_enc["file_path"]).read_bytes()
+
+    # 2. 預檢（錯密碼必報錯，正密碼正確回報結構）
+    try:
+        exp_mod.inspect_backup_bytes(enc_bytes, filename=res_enc["filename"], password="wrong")
+        assert False, "錯誤密碼應拋出 ValueError"
+    except ValueError:
+        pass
+    insp = exp_mod.inspect_backup_bytes(enc_bytes, filename=res_enc["filename"], password="demo-secret-pass")
+    assert insp["ok"] is True and insp["has_database"] is True and insp["total_media_files"] == 4
+
+    # 3. 模擬換新電腦 / 既有資料庫覆寫前自動備份 + 一鍵智慧恢復
+    dst_data = tmp_path / "dst_data"
+    dst_db = dst_data / "booktracker.db"
+    reset_migration_cache()
+    ensure_db_migrated(str(dst_db))  # 建立一份既有舊 DB 驗證覆寫前會自動留存 .bak
+    restored = exp_mod.restore_backup_bytes(
+        enc_bytes,
+        dst_db,
+        filename=res_enc["filename"],
+        password="demo-secret-pass",
+        data_dir=dst_data,
+    )
+    assert restored["ok"] is True and restored["restored_db"] is True
+    assert restored["pre_restore_backup"] and Path(restored["pre_restore_backup"]).exists()
+    assert restored["restored_media_total"] == 4
+    assert (dst_data / "media" / "creators" / "av1.webp").read_bytes() == b"CREATOR_AVATAR_BYTES"
+    assert (dst_data / "media" / "collection_public" / "pub1.webp").read_bytes() == b"SIG_PUB_BYTES"
+    assert (dst_data / "media" / "collection_private" / "priv1.webp").read_bytes() == b"SIG_PRIV_BYTES"
+    assert (dst_data / "covers" / "cov_custom_1.jpg").read_bytes() == b"CUSTOM_COV_BYTES"
+    assert not (dst_data / "covers" / "cov_auto_2.jpg").exists()
+
+    # 驗證還原後 DB 含人物資料且暫存快取 latest_fetch 已被精簡移除
+    c2 = sqlite3.connect(str(dst_db))
+    row_p = c2.execute("SELECT display_name, favorite_group FROM persons WHERE person_id='per_bak_1'").fetchone()
+    row_ep = c2.execute("SELECT value_json FROM kv_cache WHERE key='latest_fetch'").fetchone()
+    c2.close()
+    assert row_p == ("範例老師X", "🌟 本命必收")
+    assert row_ep is None
+
+    # 4. 驗證完整 Flask API：/api/backup/export → /api/backup/download/<fn> → /api/backup/inspect → /api/backup/restore（含全部書封）
+    api_root = tmp_path / "api_env"
+    api_data = api_root / "data"
+    api_db = api_data / "booktracker.db"
+    reset_migration_cache()
+    ensure_db_migrated(str(api_db))
+    (api_data / "covers").mkdir(parents=True, exist_ok=True)
+    (api_data / "covers" / "all_1.jpg").write_bytes(b"ALL_COV_1")
+
+    monkeypatch.setattr(paths_mod, "get_app_root", lambda *a, **kw: api_root)
+    monkeypatch.setattr(paths_mod, "get_data_dir", lambda *a, **kw: api_data)
+    monkeypatch.setattr(paths_mod, "get_logs_dir", lambda *a, **kw: api_root / "logs")
+    monkeypatch.setattr(cfg_mod, "get_config_path", lambda *a, **kw: api_root / "config.json")
+    monkeypatch.setattr(app_mod, "get_app_root", lambda *a, **kw: api_root)
+    monkeypatch.setattr(app_mod, "get_logs_dir", lambda *a, **kw: api_root / "logs")
+    monkeypatch.setattr(conn_mod, "get_db_path", lambda *a, **kw: api_db)
+    monkeypatch.setattr(bak_route_mod, "get_db_path", lambda *a, **kw: api_db)
+    monkeypatch.setattr(exp_mod, "get_data_dir", lambda *a, **kw: api_data)
+    monkeypatch.setattr(log_mod, "_GLOBAL_LOGGER", log_mod.ActionLogger(logs_dir=api_root / "logs"))
+
+    client = app_mod.create_app().test_client()
+    r_exp = client.post(
+        "/api/backup/export",
+        json={"include_db": True, "include_personal_media": True, "include_private_media": False, "include_all_covers": True, "encrypt": False},
+    )
+    assert r_exp.status_code == 200
+    exp_body = r_exp.get_json()
+    assert exp_body["ok"] is True and exp_body["download_url"].startswith("/api/backup/download/")
+    assert exp_body["manifest"]["counts"]["all_covers"] == 1
+
+    r_dl = client.get(exp_body["download_url"])
+    assert r_dl.status_code == 200
+    dl_bytes = r_dl.data
+    with zipfile.ZipFile(io.BytesIO(dl_bytes), "r") as zf:
+        assert "backup_manifest.json" in zf.namelist()
+        assert "covers/all_1.jpg" in zf.namelist()
+
+    # 刪除書封後透過上傳 /api/backup/inspect ＋ /api/backup/restore 一鍵歸位
+    (api_data / "covers" / "all_1.jpg").unlink()
+    r_insp = client.post(
+        "/api/backup/inspect",
+        data={"file": (io.BytesIO(dl_bytes), exp_body["filename"])},
+        content_type="multipart/form-data",
+    )
+    assert r_insp.status_code == 200, r_insp.get_json()
+    assert r_insp.get_json()["counts"]["all_covers"] == 1
+
+    r_res = client.post(
+        "/api/backup/restore",
+        data={"file": (io.BytesIO(dl_bytes), exp_body["filename"])},
+        content_type="multipart/form-data",
+    )
+    assert r_res.status_code == 200, r_res.get_json()
+    assert r_res.get_json()["restored_media_total"] == 1
+    assert (api_data / "covers" / "all_1.jpg").read_bytes() == b"ALL_COV_1"

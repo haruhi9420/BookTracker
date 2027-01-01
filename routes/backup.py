@@ -1,15 +1,20 @@
-"""每日精簡 SQLite 備份、Google Drive 備份與 500 萬格試算表配額監控路由（routes/backup.py，v4.14.0）。"""
+"""每日精簡 SQLite＋個人圖片備份、選擇性匯出、一鍵智慧恢復、Google Drive 備份與 500 萬格配額監控路由（routes/backup.py，v5.1.13）。"""
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
-from flask import Blueprint, current_app, jsonify, request
+from flask import Blueprint, current_app, jsonify, request, send_file
 
 from core.config import load_config, save_config
 from core.db.connection import get_db_path
 from core.export_service import (
+    _is_backup_filename,
+    create_slim_sqlite_backup,
     get_backups_dir,
+    inspect_backup_bytes,
     list_local_backups,
+    restore_backup_bytes,
     restore_backup_to_path,
     run_daily_backup_pipeline,
 )
@@ -27,6 +32,17 @@ def _get_gas():
 def _logger():
     ctx = current_app.config.get("BT_CTX") or {}
     return ctx.get("logger") or get_action_logger()
+
+
+def _parse_bool(val, default: bool = True) -> bool:
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        return val
+    s = str(val).strip().lower()
+    if s in ("0", "false", "no", "off", ""):
+        return False
+    return True
 
 
 @bp.route("/api/backup/status", methods=["GET"])
@@ -111,50 +127,174 @@ def api_backup_db_now():
     save_config({"drive_backup": patch_bak})
 
     enc_tag = "（已加密）" if res.get("encrypted") else ""
+    media_total = int(((res.get("manifest") or {}).get("total_media_files")) or 0)
+    media_tag = f"・含個人圖片 {media_total} 檔" if media_total else ""
     if drive_ok:
         _logger().success(
             "SYNC",
             "sync.backup.done",
-            f"已完成精簡 DB 快照 {res['filename']}（{res['size_bytes'] / 1024:.1f} KB{enc_tag} ＋ 已上傳 Google Drive）",
+            f"已完成結構化快照 {res['filename']}（{res['size_bytes'] / 1024:.1f} KB{media_tag}{enc_tag} ＋ 已上傳 Google Drive）",
             details=drive_folder_url,
         )
     elif upload_to_drive and drive_err:
         _logger().warn(
             "SYNC",
             "sync.backup.drive_warn",
-            f"本機精簡快照 {res['filename']} 已完成（{res['size_bytes'] / 1024:.1f} KB{enc_tag}），但 Google Drive 上傳未成功",
+            f"本機結構化快照 {res['filename']} 已完成（{res['size_bytes'] / 1024:.1f} KB{media_tag}{enc_tag}），但 Google Drive 上傳未成功",
             details=drive_err,
         )
     else:
         _logger().success(
             "SYNC",
             "sync.backup.done",
-            f"已完成本機精簡 DB 快照 {res['filename']}（{res['size_bytes'] / 1024:.1f} KB{enc_tag}）",
+            f"已完成本機結構化快照 {res['filename']}（{res['size_bytes'] / 1024:.1f} KB{media_tag}{enc_tag}）",
         )
     return jsonify(res)
 
 
-@bp.route("/api/backup/restore", methods=["POST"])
-def api_backup_restore():
-    """從本機備份檔（.db.zip 或 .db.zip.btenc）解密並還原資料庫（還原前自動備份現有 DB）。"""
+@bp.route("/api/backup/export", methods=["POST"])
+def api_backup_export():
+    """選擇性匯出結構化備份檔（可自由勾選資料庫、個人上傳圖片、私密簽名照、全部書封與加密；自動內嵌 backup_manifest.json）。"""
     data = request.get_json(silent=True) or {}
-    fname = Path(str(data.get("filename") or "")).name
-    if not fname or not fname.startswith("BookTracker_DB_"):
+    include_db = _parse_bool(data.get("include_db"), True)
+    include_personal = _parse_bool(data.get("include_personal_media"), True)
+    include_private = _parse_bool(data.get("include_private_media"), True)
+    include_all_covers = _parse_bool(data.get("include_all_covers"), False)
+    want_encrypt = _parse_bool(data.get("encrypt"), False)
+
+    pwd = ""
+    if want_encrypt:
+        pwd = str(data.get("password") or "").strip() or str(load_config().get("drive_backup_password") or "").strip()
+        if not pwd:
+            return jsonify({"ok": False, "error": "已勾選加密匯出，請先設定或填入備份加密密碼"}), 400
+
+    res = create_slim_sqlite_backup(
+        db_path=get_db_path(),
+        include_db=include_db,
+        include_personal_media=include_personal,
+        include_private_media=include_private,
+        include_all_covers=include_all_covers,
+        encrypt_password=pwd,
+        date_tag=datetime.now().strftime("%Y-%m-%d_%H%M%S"),
+        filename_prefix="BookTracker_Backup_",
+        prune_old=False,
+    )
+    if not res.get("ok"):
+        return jsonify(res), 400
+
+    fname = res["filename"]
+    media_total = int(((res.get("manifest") or {}).get("total_media_files")) or 0)
+    _logger().success(
+        "SYNC",
+        "sync.backup.export",
+        f"已產出選擇性結構化備份檔：{fname}（{res['size_bytes'] / 1024:.1f} KB・圖片 {media_total} 檔）",
+    )
+    return jsonify({
+        **res,
+        "download_url": f"/api/backup/download/{fname}",
+    })
+
+
+@bp.route("/api/backup/download/<filename>", methods=["GET"])
+def api_backup_download(filename: str):
+    """下載本機備份檔（.db.zip / .zip / .btenc）。"""
+    fname = Path(str(filename or "")).name
+    if not fname or fname != str(filename) or not _is_backup_filename(fname):
         return jsonify({"ok": False, "error": "無效的備份檔名"}), 400
     bpath = get_backups_dir() / fname
-    if not bpath.exists():
+    if not bpath.exists() or not bpath.is_file():
         return jsonify({"ok": False, "error": f"找不到備份檔：{fname}"}), 404
-    pwd = str(data.get("password") or "")
-    if not pwd and fname.endswith(".btenc"):
-        pwd = str(load_config().get("drive_backup_password") or "")
+    return send_file(bpath, as_attachment=True, download_name=fname)
+
+
+@bp.route("/api/backup/inspect", methods=["POST"])
+def api_backup_inspect():
+    """預檢備份檔內容結構（支援表單上傳 .zip/.btenc 或指定本機備份檔名）。"""
+    cfg = load_config()
+    if "file" in request.files:
+        f = request.files["file"]
+        fname = Path(str(f.filename or "upload.zip")).name
+        raw = f.read()
+        pwd = str(request.form.get("password") or "")
+        if not pwd and fname.endswith(".btenc"):
+            pwd = str(cfg.get("drive_backup_password") or "")
+    else:
+        data = request.get_json(silent=True) or {}
+        fname = Path(str(data.get("filename") or "")).name
+        if not fname or not _is_backup_filename(fname):
+            return jsonify({"ok": False, "error": "無效的備份檔名"}), 400
+        bpath = get_backups_dir() / fname
+        if not bpath.exists():
+            return jsonify({"ok": False, "error": f"找不到備份檔：{fname}"}), 404
+        raw = bpath.read_bytes()
+        pwd = str(data.get("password") or "")
+        if not pwd and fname.endswith(".btenc"):
+            pwd = str(cfg.get("drive_backup_password") or "")
+
     try:
-        res = restore_backup_to_path(bpath, get_db_path(), password=pwd)
-        if res.get("ok"):
-            _logger().warn("SYNC", "sync.backup.restore", f"已從備份檔還原 SQLite 資料庫：{fname}")
-            return jsonify(res)
-        return jsonify(res), 400
+        res = inspect_backup_bytes(raw, filename=fname, password=pwd)
+        return jsonify(res), (200 if res.get("ok") else 400)
     except ValueError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
+
+
+@bp.route("/api/backup/restore", methods=["POST"])
+def api_backup_restore():
+    """一鍵智慧恢復（支援表單上傳任意 .zip/.btenc 或從本機備份清單還原資料庫與分區圖片；覆寫前自動備份現有 DB）。"""
+    cfg = load_config()
+    if "file" in request.files:
+        f = request.files["file"]
+        fname = Path(str(f.filename or "upload.zip")).name
+        raw = f.read()
+        pwd = str(request.form.get("password") or "")
+        if not pwd and fname.endswith(".btenc"):
+            pwd = str(cfg.get("drive_backup_password") or "")
+        restore_db = _parse_bool(request.form.get("restore_db"), True)
+        restore_media = _parse_bool(request.form.get("restore_media"), True)
+        try:
+            res = restore_backup_bytes(
+                raw,
+                get_db_path(),
+                filename=fname,
+                password=pwd,
+                restore_db=restore_db,
+                restore_media=restore_media,
+            )
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+    else:
+        data = request.get_json(silent=True) or {}
+        fname = Path(str(data.get("filename") or "")).name
+        if not fname or not _is_backup_filename(fname):
+            return jsonify({"ok": False, "error": "無效的備份檔名"}), 400
+        bpath = get_backups_dir() / fname
+        if not bpath.exists():
+            return jsonify({"ok": False, "error": f"找不到備份檔：{fname}"}), 404
+        pwd = str(data.get("password") or "")
+        if not pwd and fname.endswith(".btenc"):
+            pwd = str(cfg.get("drive_backup_password") or "")
+        restore_db = _parse_bool(data.get("restore_db"), True)
+        restore_media = _parse_bool(data.get("restore_media"), True)
+        try:
+            res = restore_backup_to_path(
+                bpath,
+                get_db_path(),
+                password=pwd,
+                restore_db=restore_db,
+                restore_media=restore_media,
+            )
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    if res.get("ok"):
+        media_total = int(res.get("restored_media_total") or 0)
+        _logger().warn(
+            "SYNC",
+            "sync.backup.restore",
+            f"已一鍵智慧恢復備份檔：{fname}（資料庫：{'已還原' if res.get('restored_db') else '未更動'}・圖片歸位 {media_total} 檔）",
+        )
+        return jsonify(res)
+    return jsonify(res), 400
 
 
 @bp.route("/api/sheet/quota", methods=["GET"])

@@ -1,9 +1,11 @@
 /**
- * BookTracker 雲端寫入閘道、500 萬格配額監控與 Google Drive 每日備份面板（web/js/sync_panel.js，v4.14.0）
+ * BookTracker 雲端寫入閘道、500 萬格配額監控、選擇性結構備份與一鍵智慧恢復面板（web/js/sync_panel.js，v5.1.13）
  */
 (function () {
   if (window.__btSyncPanelInit) return;
   window.__btSyncPanelInit = true;
+
+  let _inspectedUploadFile = null;
 
   function _esc(s) {
     return String(s || "").replace(/[&<>"']/g, (c) => ({
@@ -36,11 +38,11 @@
     card.style.marginTop = "14px";
     card.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
-        <h3 style="margin:0;font-size:1.04rem;">☁️ 雲端寫入閘道、500 萬儲存格配額與 Google Drive 每日自動備份（v4.14.0）</h3>
+        <h3 style="margin:0;font-size:1.04rem;">☁️ 雲端寫入閘道、結構化備份匯出與一鍵智慧恢復（v5.1.13）</h3>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button type="button" id="btn-sp-refresh" class="btn btn-sm">🔄 重新整理狀態</button>
           <button type="button" id="btn-sp-check-quota" class="btn btn-sm btn-accent">📊 檢查試算表配額</button>
-          <button type="button" id="btn-sp-backup-now" class="btn btn-sm btn-primary">💾 立即備份 DB（本機＋Drive）</button>
+          <button type="button" id="btn-sp-backup-now" class="btn btn-sm btn-primary">💾 立即備份（DB＋個人圖片 → 本機＋Drive）</button>
         </div>
       </div>
 
@@ -52,7 +54,7 @@
 
       <div class="toolbar" style="margin-bottom:10px;flex-wrap:wrap;gap:10px;">
         <label style="font-size:0.84rem;display:inline-flex;align-items:center;gap:5px;">
-          <input type="checkbox" id="sp-bak-enabled" checked /> 啟用每日精簡 DB 快照
+          <input type="checkbox" id="sp-bak-enabled" checked /> 啟用每日自動快照（含 DB＋個人珍貴圖片）
         </label>
         <label style="font-size:0.84rem;display:inline-flex;align-items:center;gap:5px;">
           本機留存(份)：
@@ -69,6 +71,42 @@
         <button type="button" id="btn-sp-save-bak-cfg" class="btn btn-sm btn-primary">💾 儲存備份設定</button>
       </div>
 
+      <!-- 📦 自訂選擇性匯出備份檔（內嵌 backup_manifest.json 資料結構） -->
+      <div style="padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--surface-inset);margin-bottom:10px;">
+        <div style="font-weight:700;font-size:0.88rem;margin-bottom:6px;">📦 自訂匯出結構化備份檔（每次打包自動內嵌 <code>backup_manifest.json</code> 資料結構供系統自動恢復）</div>
+        <div class="toolbar" style="flex-wrap:wrap;gap:10px;margin-bottom:6px;">
+          <label style="font-size:0.82rem;display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+            <input type="checkbox" id="sp-exp-db" checked /> 🗄️ 核心資料庫（booktracker.db）
+          </label>
+          <label style="font-size:0.82rem;display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+            <input type="checkbox" id="sp-exp-personal" checked /> 🖼️ 個人上傳圖片（創作者頭像／橫幅・公開簽名照・自訂書封）
+          </label>
+          <label style="font-size:0.82rem;display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+            <input type="checkbox" id="sp-exp-private" checked /> 🔒 含私密簽名照
+          </label>
+          <label style="font-size:0.82rem;display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+            <input type="checkbox" id="sp-exp-all-covers" /> 📚 含全部書店書封快取（換電腦搬家免重抓）
+          </label>
+          <label style="font-size:0.82rem;display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+            <input type="checkbox" id="sp-exp-encrypt" /> 🔐 密碼加密匯出
+          </label>
+          <button type="button" id="btn-sp-export-bundle" class="btn btn-sm btn-primary">📥 打包並下載備份檔</button>
+        </div>
+        <div id="sp-export-result" style="font-size:0.8rem;color:var(--muted);"></div>
+      </div>
+
+      <!-- ♻️ 一鍵智慧恢復（支援從電腦選擇任意 .zip/.btenc 或本機備份清單直接還原） -->
+      <div style="padding:10px 12px;border-radius:10px;border:1px solid rgba(59,130,246,0.4);background:rgba(59,130,246,0.08);margin-bottom:10px;">
+        <div style="font-weight:700;font-size:0.88rem;margin-bottom:6px;">♻️ 一鍵智慧恢復（自動讀取備份結構歸位資料庫與所有分區圖片；覆寫前自動留存現有 DB 備份）</div>
+        <div class="toolbar" style="flex-wrap:wrap;gap:8px;">
+          <input type="file" id="sp-restore-file" accept=".zip,.btenc" style="font-size:0.82rem;" />
+          <input type="password" id="sp-restore-pwd" placeholder="若為 .btenc 加密檔請填密碼（留空自動用已存密碼）" style="min-width:250px;flex:1;" />
+          <button type="button" id="btn-sp-inspect-upload" class="btn btn-sm">🔍 預檢備份內容</button>
+          <button type="button" id="btn-sp-restore-upload" class="btn btn-sm btn-danger" disabled>♻️ 確認一鍵恢復</button>
+        </div>
+        <div id="sp-restore-preview" style="margin-top:6px;font-size:0.81rem;color:var(--muted);"></div>
+      </div>
+
       <div id="sp-drive-status" style="font-size:0.83rem;margin-bottom:8px;"></div>
       <div id="sp-backups-list" style="font-size:0.83rem;color:var(--muted);margin-bottom:10px;"></div>
       <div id="sp-jobs-box" style="font-size:0.83rem;color:var(--muted);"></div>
@@ -79,6 +117,136 @@
     document.getElementById("btn-sp-check-quota").addEventListener("click", checkSheetQuota);
     document.getElementById("btn-sp-backup-now").addEventListener("click", runBackupNow);
     document.getElementById("btn-sp-save-bak-cfg").addEventListener("click", saveBackupConfig);
+    document.getElementById("btn-sp-export-bundle").addEventListener("click", exportCustomBackup);
+    document.getElementById("sp-restore-file").addEventListener("change", () => {
+      const inp = document.getElementById("sp-restore-file");
+      _inspectedUploadFile = (inp && inp.files && inp.files[0]) ? inp.files[0] : null;
+      document.getElementById("btn-sp-restore-upload").disabled = true;
+      document.getElementById("sp-restore-preview").textContent = _inspectedUploadFile
+        ? `已選擇檔案：${_inspectedUploadFile.name}，請點「🔍 預檢備份內容」確認結構後再一鍵恢復。`
+        : "";
+    });
+    document.getElementById("btn-sp-inspect-upload").addEventListener("click", inspectUploadedBackup);
+    document.getElementById("btn-sp-restore-upload").addEventListener("click", restoreUploadedBackup);
+  }
+
+  function _formatManifestSummary(info) {
+    const c = info.counts || {};
+    const parts = [];
+    if (info.has_database) parts.push(`🗄️ 資料庫（Schema v${info.db_schema_version || "?"}）`);
+    if (c.creators_media) parts.push(`🎨 創作者圖 ${c.creators_media} 檔`);
+    if (c.collection_public) parts.push(`✍️ 公開簽名照 ${c.collection_public} 檔`);
+    if (c.collection_private) parts.push(`🔒 私密簽名照 ${c.collection_private} 檔`);
+    if (c.custom_covers) parts.push(`🖼️ 自訂書封 ${c.custom_covers} 檔`);
+    if (c.all_covers) parts.push(`📚 全部書封 ${c.all_covers} 檔`);
+    return parts.join(" ｜ ") || "（無可識別內容）";
+  }
+
+  async function exportCustomBackup() {
+    const btn = document.getElementById("btn-sp-export-bundle");
+    const out = document.getElementById("sp-export-result");
+    const payload = {
+      include_db: Boolean(document.getElementById("sp-exp-db")?.checked),
+      include_personal_media: Boolean(document.getElementById("sp-exp-personal")?.checked),
+      include_private_media: Boolean(document.getElementById("sp-exp-private")?.checked),
+      include_all_covers: Boolean(document.getElementById("sp-exp-all-covers")?.checked),
+      encrypt: Boolean(document.getElementById("sp-exp-encrypt")?.checked),
+    };
+    if (!payload.include_db && !payload.include_personal_media && !payload.include_all_covers) {
+      return _toast("請至少勾選一項要匯出的項目", true);
+    }
+    btn.disabled = true;
+    btn.textContent = "⏳ 打包結構化備份中...";
+    try {
+      const res = await _req("/api/backup/export", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const kb = (Number(res.size_bytes || 0) / 1024).toFixed(1);
+      const m = res.manifest || {};
+      const c = m.counts || {};
+      const summary = `已產出 <code>${_esc(res.filename)}</code>（${kb} KB・個人圖 ${(c.creators_media || 0) + (c.collection_public || 0) + (c.collection_private || 0)} 檔・書封 ${(c.custom_covers || 0) + (c.all_covers || 0)} 檔）`;
+      if (out) {
+        out.innerHTML = `✅ ${summary} <a href="${_esc(res.download_url)}" class="btn btn-sm btn-success" style="margin-left:8px;text-decoration:none;">⬇️ 立即下載</a>`;
+      }
+      _toast(`✅ 已打包備份檔：${res.filename}，開始下載！`);
+      if (res.download_url) {
+        const a = document.createElement("a");
+        a.href = res.download_url;
+        a.download = res.filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }
+      refreshAll();
+    } catch (err) {
+      _toast("匯出備份失敗：" + err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "📥 打包並下載備份檔";
+    }
+  }
+
+  async function inspectUploadedBackup() {
+    if (!_inspectedUploadFile) return _toast("請先選擇要預檢的備份檔（.zip 或 .btenc）", true);
+    const pv = document.getElementById("sp-restore-preview");
+    pv.textContent = "⏳ 正在解密並解析 backup_manifest.json 結構...";
+    try {
+      const fd = new FormData();
+      fd.append("file", _inspectedUploadFile);
+      const pwd = document.getElementById("sp-restore-pwd")?.value || "";
+      if (pwd) fd.append("password", pwd);
+      const res = await _req("/api/backup/inspect", { method: "POST", body: fd });
+      pv.innerHTML = `✅ <strong>結構預檢通過</strong>（${_esc(res.schema)}${res.created_at ? "・建立於 " + _esc(res.created_at) : ""}）：<br/>${_formatManifestSummary(res)}`;
+      document.getElementById("btn-sp-restore-upload").disabled = false;
+    } catch (err) {
+      pv.innerHTML = `<span style="color:#ef4444;">❌ 預檢失敗：${_esc(err.message)}</span>`;
+      document.getElementById("btn-sp-restore-upload").disabled = true;
+    }
+  }
+
+  async function restoreUploadedBackup() {
+    if (!_inspectedUploadFile) return _toast("請先選擇並預檢備份檔", true);
+    if (!confirm(`確定從「${_inspectedUploadFile.name}」執行一鍵智慧恢復嗎？\n\n系統會自動先備份目前資料庫至 data/backups/db/，再依 backup_manifest.json 還原資料庫與所有分區圖片。`)) return;
+    const btn = document.getElementById("btn-sp-restore-upload");
+    btn.disabled = true;
+    btn.textContent = "⏳ 一鍵恢復中...";
+    try {
+      const fd = new FormData();
+      fd.append("file", _inspectedUploadFile);
+      const pwd = document.getElementById("sp-restore-pwd")?.value || "";
+      if (pwd) fd.append("password", pwd);
+      const res = await _req("/api/backup/restore", { method: "POST", body: fd });
+      _toast(`♻️ 一鍵恢復完成（資料庫：${res.restored_db ? "已還原" : "未更動"}・圖片歸位 ${res.restored_media_total || 0} 檔），即將重新整理畫面！`);
+      setTimeout(() => window.location.reload(), 900);
+    } catch (err) {
+      _toast("一鍵恢復失敗：" + err.message, true);
+      btn.disabled = false;
+      btn.textContent = "♻️ 確認一鍵恢復";
+    }
+  }
+
+  async function restoreLocalBackupFile(filename) {
+    try {
+      const pwd = document.getElementById("sp-restore-pwd")?.value || "";
+      const info = await _req("/api/backup/inspect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filename, password: pwd }),
+      });
+      const detail = _formatManifestSummary(info).replace(/<[^>]+>/g, "");
+      if (!confirm(`確定從本機備份「${filename}」執行一鍵智慧恢復嗎？\n\n偵測內容：${detail}\n\n（覆寫前會自動將現有資料庫安全備份至 data/backups/db/）`)) return;
+      const res = await _req("/api/backup/restore", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filename, password: pwd, restore_db: true, restore_media: true }),
+      });
+      _toast(`♻️ 一鍵恢復完成（資料庫：${res.restored_db ? "已還原" : "未更動"}・圖片歸位 ${res.restored_media_total || 0} 檔），即將重新整理畫面！`);
+      setTimeout(() => window.location.reload(), 900);
+    } catch (err) {
+      _toast("一鍵恢復失敗：" + err.message, true);
+    }
   }
 
   async function refreshAll() {
@@ -140,14 +308,22 @@
         const listEl = document.getElementById("sp-backups-list");
         const list = bakRes.local_backups || [];
         if (!list.length) {
-          listEl.textContent = "本機尚無 SQLite 精簡快照（點擊上方「立即備份 DB」即可建立，資料夾不含 config.json 密鑰）。";
+          listEl.textContent = "本機尚無備份檔（點擊上方「立即備份」或「打包並下載備份檔」即可建立）。";
         } else {
-          listEl.innerHTML = `<strong>📦 本機精簡快照（共 ${list.length} 份，上限 ${c.local_keep_count || 7} 份）：</strong>` +
-            list.slice(0, 5).map((b) => `
-              <span class="badge" style="margin:3px 6px 3px 0;">
-                ${b.encrypted ? "🔐" : "🗜️"} ${_esc(b.filename)} (${b.size_mb} MB)
-              </span>
-            `).join("");
+          listEl.innerHTML = `<div style="font-weight:700;margin-bottom:5px;color:var(--text);">📦 本機備份檔案清單（共 ${list.length} 份・支援直接下載或一鍵智慧恢復）：</div>` +
+            `<div style="display:flex;flex-direction:column;gap:5px;">` +
+            list.slice(0, 8).map((b) => `
+              <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--panel-2);">
+                <span>${b.encrypted ? "🔐" : "🗜️"} <code>${_esc(b.filename)}</code> <span style="opacity:0.78;">(${b.size_mb} MB・${_esc(b.created_at)})</span></span>
+                <span style="display:flex;gap:6px;">
+                  <a href="/api/backup/download/${encodeURIComponent(b.filename)}" class="btn btn-sm" style="text-decoration:none;padding:2px 8px;font-size:0.74rem;">⬇️ 下載</a>
+                  <button type="button" class="btn btn-sm btn-primary" data-sp-restore-fn="${_esc(b.filename)}" style="padding:2px 8px;font-size:0.74rem;">♻️ 一鍵恢復</button>
+                </span>
+              </div>
+            `).join("") + `</div>`;
+          listEl.querySelectorAll("[data-sp-restore-fn]").forEach((btn) => {
+            btn.addEventListener("click", () => restoreLocalBackupFile(btn.dataset.spRestoreFn));
+          });
         }
       }
 
@@ -201,7 +377,7 @@
         body: JSON.stringify(payload),
       });
       document.getElementById("sp-bak-password").value = "";
-      _toast("✅ 已儲存每日精簡 DB 與 Google Drive 備份設定！");
+      _toast("✅ 已儲存每日自動備份與 Google Drive 設定！");
       refreshAll();
     } catch (err) {
       _toast("儲存失敗：" + err.message, true);
@@ -219,8 +395,8 @@
       });
       const drv = res.drive || {};
       const msg = drv.uploaded
-        ? `✅ 已建立精簡快照 ${res.filename} 並上傳至 Google Drive！`
-        : `✅ 已建立本機精簡快照 ${res.filename}（Drive：${drv.error || "尚未設定 GAS 或略過"}）`;
+        ? `✅ 已建立結構化備份 ${res.filename}（含個人圖片）並上傳至 Google Drive！`
+        : `✅ 已建立本機結構化備份 ${res.filename}（Drive：${drv.error || "尚未設定 GAS 或略過"}）`;
       _toast(msg);
       refreshAll();
     } catch (err) {
@@ -230,7 +406,7 @@
     }
   }
 
-  window.BTSyncPanel = { mountPanel, refreshAll, checkSheetQuota, runBackupNow };
+  window.BTSyncPanel = { mountPanel, refreshAll, checkSheetQuota, runBackupNow, exportCustomBackup, restoreLocalBackupFile };
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", refreshAll);

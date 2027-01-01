@@ -180,7 +180,7 @@ def test_guard_heavy_write_actions_and_gas_single_sheet_protection():
 
 
 def test_guard_all_component_versions_aligned():
-    assert app_mod.APP_VERSION == "5.1.12"
+    assert app_mod.APP_VERSION == "5.1.13"
     assert app_mod.REQUIRED_GAS_VERSION == "5.0.15"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
@@ -1252,6 +1252,17 @@ def test_guard_v5112_unified_rollback_isbn_creator_cards_and_storage():
     col_js = (ROOT / "web" / "js" / "collection_hub.js").read_text(encoding="utf-8")
     for tok in ("btc-poster-card", "btc-sup-royal", "/api/persons/sponsor_badge_style", "/api/persons/sync_favorites_vip", "event.stopPropagation()"):
         assert tok in col_js, f"collection_hub.js 缺少海報圖卡／贊助徽章標記：{tok}"
+    # v5.1.13 防回歸守門：.btc-poster-foot 嚴禁加 onclick="event.stopPropagation()"，否則卡片底部編輯／拆分／排除／刪除按鈕會完全無反應！
+    assert 'class="btc-poster-foot" onclick="event.stopPropagation()' not in col_js, (
+        ".btc-poster-foot 嚴禁使用 inline event.stopPropagation()，否則事件委派會攔截不到 ✏️ 編輯等按鈕點擊！"
+    )
+
+    # v5.1.13 結構化選擇性備份（DB＋圖片＋backup_manifest.json）與一鍵智慧恢復守門
+    sp_js = (ROOT / "web" / "js" / "sync_panel.js").read_text(encoding="utf-8")
+    for tok in ("/api/backup/export", "/api/backup/inspect", "/api/backup/restore", "/api/backup/download/", "backup_manifest.json"):
+        assert tok in sp_js, f"web/js/sync_panel.js 缺少結構化備份／一鍵恢復介面標記：{tok}"
+    exp_src = (ROOT / "core" / "export_service.py").read_text(encoding="utf-8")
+    assert "booktracker_backup_bundle_v2" in exp_src and "backup_manifest.json" in exp_src
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for tok in ('"is_favorite"', '"favorite_group"', '"is_supporting"', '"support_platforms_json"', '"avatar_media"', '"banner_media"'):
