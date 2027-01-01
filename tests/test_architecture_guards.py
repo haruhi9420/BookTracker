@@ -180,8 +180,8 @@ def test_guard_heavy_write_actions_and_gas_single_sheet_protection():
 
 
 def test_guard_all_component_versions_aligned():
-    assert app_mod.APP_VERSION == "5.1.18"
-    assert app_mod.REQUIRED_GAS_VERSION == "5.0.18"
+    assert app_mod.APP_VERSION == "5.1.19"
+    assert app_mod.REQUIRED_GAS_VERSION == "5.0.19"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     assert f"v{app_mod.APP_VERSION}" in html
@@ -1376,7 +1376,7 @@ def test_guard_v5117_rules_ssot_semantic_surfaces_and_toast_zindex():
     assert m_z and int(m_z.group(1)) >= 9000, f"#toast z-index 過低（{m_z.group(1) if m_z else 'none'}），會被彈窗霧化遮擋！"
 
     # 4. 全端嚴格簽名判定與規則單一真相源
-    assert '/static/js/book_rules.js?v=5.1.18' in html_full
+    assert '/static/js/book_rules.js?v=5.1.19' in html_full
     assert "window.BTBookRules.isConfirmedSigned" in html_full
     doujin_py = (ROOT / "core" / "doujin.py").read_text(encoding="utf-8")
     assert "is_confirmed_signed_book" in doujin_py
@@ -1427,11 +1427,19 @@ def test_guard_v5118_unified_notifier_scrapers_and_telegram():
     for sk in ("telegram_bot_token", "telegram_chat_id", "telegram_allowed_chat_ids", "telegram_webhook_secret"):
         assert sk in notif_secrets, f"敏感欄位 notifications.{sk} 未納入 _NESTED_SECRET_CONFIG_KEYS"
 
-    # 5. app.py 不再殘留寫死的 5 大查詢來源
+    # 5. app.py 不再殘留寫死的 5 大查詢來源，且 Telegram 規則 100% 委派唯一真相源
     app_src = (ROOT / "app.py").read_text(encoding="utf-8")
     for dead_fn in ("def _search_openbd(", "def _run_ncl_isbn(", "def _run_sanmin(", "def _run_taaze(", "def _run_google_books("):
         assert dead_fn not in app_src, f"app.py 仍殘留應已抽離至 scrapers/ 的 {dead_fn}"
     assert "dispatch_scraper_health_alert(" in app_src, "app.py 書源失敗告警必須走統一 dispatch_scraper_health_alert()"
+    tg_py = (ROOT / "core" / "telegram_bot.py").read_text(encoding="utf-8")
+    assert "is_confirmed_signed_book(" in tg_py, "core/telegram_bot.py 簽名書計數必須委派 core.rules.title.is_confirmed_signed_book"
+    assert '"books.telegram.quick_add"' in tg_py and '"barcode.telegram.decode_photo"' in tg_py
+    m_tg_add = re.search(r"def _telegram_quick_add_book[\s\S]{0,2500}", app_src)
+    assert m_tg_add and "resolve_book_flag_updates(" in m_tg_add.group(0), "app.py _telegram_quick_add_book 必須呼叫統一 resolve_book_flag_updates"
+    gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
+    m_tg_gas = re.search(r"function handleTelegramWebhook_[\s\S]{0,5000}", gas_src)
+    assert m_tg_gas and "normalizeSignedJs_(" in m_tg_gas.group(0), "gas/Code.gs Telegram 統計必須呼叫統一 normalizeSignedJs_"
 
 
 

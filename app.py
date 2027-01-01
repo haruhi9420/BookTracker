@@ -176,9 +176,9 @@ from core.tray import start_system_tray
 from routes import register_blueprints
 from routes.lookup import get_books_ext_search_relay
 
-APP_VERSION = "5.1.18"
-# 嚴格所需最新雲端 GAS 版號（v5.0.18：書源與書目查詢模組統一化＋Telegram 24H Webhook 雙軌查書與掃碼入口）
-REQUIRED_GAS_VERSION = "5.0.18"
+APP_VERSION = "5.1.19"
+# 嚴格所需最新雲端 GAS 版號（v5.0.19：Telegram 規則完全委派唯一真相源、統一旗標寫入與 3 段式 LOG 動作代碼收斂）
+REQUIRED_GAS_VERSION = "5.0.19"
 
 
 def _parse_semver_tuple(ver_str: str) -> tuple:
@@ -13452,6 +13452,13 @@ def create_app() -> Flask:
             target_code = "physical"
             media_t = "實體書"
             dest_lbl = "待購買清單（實體）"
+        tg_flags, _ = resolve_book_flag_updates(
+            existing_row=None,
+            orig_title=bi_t.title,
+            new_title=bi_t.title,
+            incoming=book_dict,
+            auto_lock=True,
+        )
         payload_b = {
             "title": bi_t.title,
             "volume_label": bi_t.volume_label or "",
@@ -13470,6 +13477,8 @@ def create_app() -> Flask:
             "book_key": bi_t.book_key,
             "record_id": rec_id_t,
             "series_name": bi_t.series_name or "",
+            "signed_book": tg_flags.get("signed_book", ""),
+            "completed_book": tg_flags.get("completed_book", ""),
             "target_sheet": target_code,
             "purchased_date": today_t if target_code == "purchased" else "",
         }

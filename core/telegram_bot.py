@@ -23,6 +23,7 @@ from core.analytics import compute_collection_stats, compute_upcoming_releases, 
 from core.barcode_decoder import extract_best_isbn_from_image_bytes
 from core.logger import get_action_logger
 from core.normalizer import normalize_isbn
+from core.rules.title import is_confirmed_signed_book
 
 _TG_API_BASE = "https://api.telegram.org/bot{token}/{method}"
 _TG_FILE_BASE = "https://api.telegram.org/file/bot{token}/{file_path}"
@@ -356,7 +357,7 @@ def handle_telegram_update(
                         f"目標：{_html.escape(str(res_add.get('destination') or dest_code))}\n"
                         f"（已透過統一雲端寫入閘道排程同步並建立回滾快照）"
                     )
-                log.success("BOOKS", "telegram.quick_add", f"🤖 Telegram 一鍵入庫：《{book.get('title', '')}》→ {dest_arg}")
+                log.success("BOOKS", "books.telegram.quick_add", f"🤖 Telegram 一鍵入庫：《{book.get('title', '')}》→ {dest_arg}")
             else:
                 toast_t = f"入庫失敗：{res_add.get('error', '未知錯誤')}"[:180]
                 msg_t = f"❌ 入庫失敗：{_html.escape(str(res_add.get('error') or '未知錯誤'))}"
@@ -394,7 +395,7 @@ def handle_telegram_update(
                 "• 或點下方按鈕開啟「手機即時相機掃碼頁」連續掃描！",
                 reply_markup=_build_scanner_markup(scanner_url),
             )
-        log.info("FETCH", "telegram.photo_barcode", f"🤖 Telegram 條碼相片解碼成功：{isbn_decoded}")
+        log.info("BARCODE", "barcode.telegram.decode_photo", f"🤖 Telegram 條碼相片解碼成功：{isbn_decoded}")
         return _handle_book_query(
             chat_id=chat_id,
             query=isbn_decoded,
@@ -473,7 +474,7 @@ def handle_telegram_update(
             1
             for k in ("purchased", "wishlist", "ebook_wishlist")
             for r in (state.get(k) or [])
-            if isinstance(r, dict) and str(r.get("簽名書") or "").strip() == "是"
+            if isinstance(r, dict) and is_confirmed_signed_book(r)
         )
         txt = (
             "📊 <b>BookTracker 書庫統計總覽</b>\n"
@@ -649,7 +650,7 @@ class TelegramPollingService:
             self._running = True
             self._thread = threading.Thread(target=self._loop, name="BookTracker-TelegramPolling", daemon=True)
             self._thread.start()
-        get_action_logger().info("SYSTEM", "telegram.polling.start", "🤖 已啟動 Telegram Bot 本機長輪詢（支援條碼拍照離線解碼）")
+        get_action_logger().info("SYSTEM", "system.telegram.polling_start", "🤖 已啟動 Telegram Bot 本機長輪詢（支援條碼拍照離線解碼）")
         return {"ok": True, "running": True}
 
     def stop(self) -> Dict[str, Any]:
@@ -703,7 +704,7 @@ class TelegramPollingService:
                         with self._lock:
                             self._processed_count += 1
                     except Exception as exc:
-                        log.error("SYSTEM", "telegram.update.error", f"處理 Telegram 訊息異常：{exc}")
+                        log.error("SYSTEM", "system.telegram.update_error", f"處理 Telegram 訊息異常：{exc}")
             except Exception as exc:
                 with self._lock:
                     self._last_error = str(exc)

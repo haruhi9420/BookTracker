@@ -279,3 +279,35 @@ def test_settings_reorganization_and_gas_webhook_contract():
     assert 'action === "save_telegram_settings"' in gas_src
     assert "function handleTelegramWebhook_(" in gas_src
     assert "https://holmes.eslite.com/v1/search" in gas_src
+    assert 'normalizeSignedJs_(r["簽名書"]) === "是"' in gas_src
+
+
+def test_telegram_quick_add_applies_unified_book_flags(tmp_path, monkeypatch):
+    """v5.1.19：驗證 Telegram 互動按鈕一鍵入庫套用 core.rules.title.resolve_book_flag_updates（完結書自動填 Z 完結）。"""
+    import app as app_mod
+    import core.paths as paths_mod
+
+    monkeypatch.setattr(app_mod, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(app_mod, "get_bundle_root", lambda: tmp_path)
+    monkeypatch.setattr(paths_mod, "get_app_root", lambda: tmp_path)
+    monkeypatch.setattr(paths_mod, "get_bundle_root", lambda: tmp_path)
+
+    flask_app = app_mod.create_app()
+    svc = flask_app.telegram_service  # type: ignore[attr-defined]
+    res = svc._quick_add_fn(
+        {
+            "title": "星塵物語 (05)(完)",
+            "author": "測試作者",
+            "publisher": "東立",
+            "isbn": "9786260009999",
+            "store": "國圖ISBN庫",
+        },
+        "wishlist_physical",
+    )
+    assert res["ok"] is True and res["duplicate_skipped"] is False
+    st = flask_app.config["BT_CTX"]["storage"].get_kv("sheet_state") or {}
+    wl = st.get("wishlist") or []
+    assert len(wl) == 1
+    assert wl[0]["完結"] == "是"
+    assert wl[0]["簽名書"] == ""
+
