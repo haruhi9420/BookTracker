@@ -180,8 +180,8 @@ def test_guard_heavy_write_actions_and_gas_single_sheet_protection():
 
 
 def test_guard_all_component_versions_aligned():
-    assert app_mod.APP_VERSION == "5.1.10"
-    assert app_mod.REQUIRED_GAS_VERSION == "5.0.13"
+    assert app_mod.APP_VERSION == "5.1.11"
+    assert app_mod.REQUIRED_GAS_VERSION == "5.0.14"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     assert f"v{app_mod.APP_VERSION}" in html
@@ -1153,13 +1153,29 @@ def test_guard_browser_extension_v507_unified_popup_and_concise_buttons():
     assert "setSettingsSub('connect')" in html_src
     assert "res.needs_dir_config" in html_src
 
-    # v5.1.10 創作者與收藏館三子頁（創作人／簽名／同人社團）統一自動展開＋編輯原位不收縮守門
+    # v5.1.10 / v5.1.11 全系統 100% 統一自動展開＋內層滾動 sentinel 零回拉＋編輯原位不收縮守門
     assert "window.setupAutoLoadObserver = setupAutoLoadObserver;" in html_src
     assert "window.captureScrollAnchor = captureScrollAnchor;" in html_src
     assert "window.restoreScrollAnchor = restoreScrollAnchor;" in html_src
-    assert 'setupAutoLoadObserver("doujin_circles"' in html_src
-    assert "list.slice(0, 200)" not in html_src, "renderDoujinTable 禁止硬截斷 200 筆上限，必採統一自動展開！"
-    assert "state._doujinEditAnchor" in html_src
+    # 內層滾動表格必具獨立 wrapper id 且 sentinel 位於 tbody 內，嚴禁外層 #doujin-load-more-wrap 造成滾輪回拉
+    for tok in (
+        'id="doujin-table-wrap"',
+        'id="gaps-table-wrap"',
+        'id="cover-failure-table-wrap"',
+        'setupAutoLoadObserver("doujin_circles"',
+        'setupAutoLoadObserver("creators_overview"',
+        'setupAutoLoadObserver("gaps"',
+        'setupAutoLoadObserver("cover_failures"',
+        'setupAutoLoadObserver("shelf_circles"',
+        'setupAutoLoadObserver("bookshelf"',
+        "state._doujinEditAnchor",
+        "state._gapEditAnchor",
+    ):
+        assert tok in html_src, f"web/index.html 缺少統一自動展開／內層滾動標記：{tok}"
+    assert 'id="doujin-load-more-wrap"' not in html_src, "同人社團 sentinel 不可置於 .table-wrap 外側（會觸發滾動回拉）！"
+    for banned in ("list.slice(0, 200)", "filtered.slice(0, 150)", "rows.slice(0, 200)", "entries.slice(0, 200)", "entries.slice(0, 80)"):
+        assert banned not in html_src, f"web/index.html 仍殘留硬上限截斷 {banned}，必採統一自動展開！"
+
     col_js = (ROOT / "web" / "js" / "collection_hub.js").read_text(encoding="utf-8")
     for tok in (
         'setupAutoLoadObserver("collection_persons"',
@@ -1170,6 +1186,32 @@ def test_guard_browser_extension_v507_unified_popup_and_concise_buttons():
         'data-row-anchor="sig:',
     ):
         assert tok in col_js, f"collection_hub.js 缺少統一自動展開／原位還原標記：{tok}"
+    assert "const sy = window.scrollY;" not in col_js, "collection_hub.js 不可在自動展開回呼使用 window.scrollTo（會與滾輪衝突回拉）！"
+
+    sh_js = (ROOT / "web" / "js" / "series_hub.js").read_text(encoding="utf-8")
+    for tok in ('setupAutoLoadObserver("series_hub_similar"', 'setupAutoLoadObserver("series_hub_decisions"'):
+        assert tok in sh_js, f"series_hub.js 缺少統一自動展開標記：{tok}"
+    for banned in ("pairs.slice(0, 30)", "decisions.slice(0, 12)"):
+        assert banned not in sh_js, f"series_hub.js 仍殘留硬上限截斷 {banned}！"
+
+    ux_js = (ROOT / "web" / "js" / "v510_ux_studio.js").read_text(encoding="utf-8")
+    assert 'setupAutoLoadObserver("wl_board_"' in ux_js, "v510_ux_studio.js 待購看板缺少統一自動展開！"
+    assert "arr.slice(0, 60)" not in ux_js, "v510_ux_studio.js 待購看板仍殘留硬上限 arr.slice(0, 60)！"
+
+    # 手機端（mobile_src/）全視圖統一自動展開＋同步保留滾軸守門
+    m_state = (ROOT / "mobile_src" / "state.js").read_text(encoding="utf-8")
+    m_shelf = (ROOT / "mobile_src" / "views" / "bookshelf.js").read_text(encoding="utf-8")
+    m_wl = (ROOT / "mobile_src" / "views" / "wishlist.js").read_text(encoding="utf-8")
+    m_col = (ROOT / "mobile_src" / "views" / "collection.js").read_text(encoding="utf-8")
+    assert "function setupMobileAutoLoad(" in m_state
+    assert "savedScrollY" in m_state
+    assert "setupMobileAutoLoad(" in m_shelf
+    assert "singleSlice.slice(0, 90)" not in m_shelf
+    assert "setupMobileAutoLoad(" in m_wl
+    assert "list.slice(0, 120)" not in m_wl and "list.slice(0, 60)" not in m_wl
+    assert "setupMobileAutoLoad(" in m_col
+    for banned in ("arr.slice(0, 100)", "filteredC.slice(0, 120)", "sigs.slice(0, 100)"):
+        assert banned not in m_col, f"mobile_src/views/collection.js 仍殘留硬上限 {banned}！"
 
 
 

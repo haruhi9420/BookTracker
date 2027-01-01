@@ -1,4 +1,4 @@
-// BookTracker Mobile App v5.0.13 — 核心狀態、11 套主題雙端同步、離線快取、IndexedDB 縮圖 LRU、私密 PIN 記憶體層與共用元件
+// BookTracker Mobile App v5.0.14 — 核心狀態、11 套主題雙端同步、離線快取、IndexedDB 縮圖 LRU、私密 PIN 記憶體層與共用元件
 
 const OFFLINE_KEY = "bt_mobile_snap_v5";
 const SHELF_MODE_KEY = "bt_mobile_shelf_mode_v1";
@@ -595,11 +595,15 @@ function syncOfflineCache(forceFull, onDone, showNotify) {
       return;
     }
     if (r && r.ok) {
+      const savedScrollY = window.scrollY || 0;
       saveOfflineSnap(r);
       if (_mTab === "pur") renderMobilePurchased();
       if (_mTab === "wl") renderMobileWishlists();
       if (_mTab === "col") renderMobileCollection();
       if (_mTab === "more") renderMobileMore();
+      if (savedScrollY > 0) {
+        requestAnimationFrame(function () { window.scrollTo(0, savedScrollY); });
+      }
       if (typeof onDone === "function") onDone(true);
       if (showNotify) showToast("✅ 已同步書單（已購 " + _purData.length + "・公開簽名 " + _pubSigsData.length + "）");
     } else {
@@ -832,4 +836,29 @@ function openChangePinSheet() {
     "<label class='flbl'>確認新 PIN 碼</label><input id='m-pin-confirm' type='password' inputmode='numeric' maxlength='8' />" +
     "<button type='button' class='btn btn-pri' style='width:100%;' onclick='submitSetPrivatePin(true)'>💾 儲存新 PIN 碼</button>"
   );
+}
+
+// ==================== 統一手機端滾輪自動展開引擎（與電腦端對齊） ====================
+const _mobAutoObservers = {};
+function setupMobileAutoLoad(key, sentinelEl, onLoadMore) {
+  if (_mobAutoObservers[key]) {
+    try { _mobAutoObservers[key].disconnect(); } catch (_) {}
+    delete _mobAutoObservers[key];
+  }
+  if (!sentinelEl || typeof IntersectionObserver === "undefined") return;
+  let fired = false;
+  const obs = new IntersectionObserver(function (entries) {
+    if (fired) return;
+    for (let i = 0; i < entries.length; i++) {
+      if (entries[i].isIntersecting) {
+        fired = true;
+        obs.disconnect();
+        delete _mobAutoObservers[key];
+        requestAnimationFrame(function () { onLoadMore(); });
+        break;
+      }
+    }
+  }, { root: null, rootMargin: "280px 0px", threshold: 0.01 });
+  obs.observe(sentinelEl);
+  _mobAutoObservers[key] = obs;
 }

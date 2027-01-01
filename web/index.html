@@ -4448,7 +4448,7 @@
       <div class="header-top-row">
         <div class="brand" style="margin-bottom:0;">
           📚 BookTracker 追書小幫手
-          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v5.1.10</span>
+          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v5.1.11</span>
         </div>
         <div class="header-actions" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
           <select id="sel-theme-style" class="theme-style-sel" onchange="setThemeStyle(this.value, true)" title="自由切換 11 套旗艦視覺風格（深淺雙色皆通過高對比檢核・自動記憶）">
@@ -4734,17 +4734,17 @@
               背景下載新書或書庫封面失敗時，系統會自動記錄確切失敗原因並採低頻退避（24h → 3 天 → 14 天；若書店換了新圖網址自動解凍），且每次背景執行仍於 LOG 誠實回報未修復數。確認為死圖或無圖書目可按「<strong>⏭ 永久跳過</strong>」省去重複查詢。
             </p>
             <div class="toolbar" style="margin-bottom:8px;gap:6px;">
-              <select id="cover-failure-filter" onchange="renderCoverFailureLedger()" style="font-size:0.8rem;">
+              <select id="cover-failure-filter" onchange="renderCoverFailureLedger(true)" style="font-size:0.8rem;">
                 <option value="active">⚠️ 僅看未修復（含冷卻中）</option>
                 <option value="skipped">⏭ 僅看永久跳過</option>
                 <option value="all">📋 顯示全部失敗帳本</option>
               </select>
-              <input type="text" id="cover-failure-search" placeholder="篩選書名／來源／原因..." oninput="renderCoverFailureLedger()" style="width:190px;font-size:0.8rem;" />
+              <input type="text" id="cover-failure-search" placeholder="篩選書名／來源／原因..." oninput="renderCoverFailureLedger(true)" style="width:190px;font-size:0.8rem;" />
               <div class="spacer"></div>
               <button type="button" class="btn btn-sm" onclick="loadCoverFailureLedger()">🔄 重新整理</button>
               <button type="button" id="btn-retry-all-covers" class="btn btn-sm btn-accent" onclick="retryAllCoverFailures()">🔄 立即重試全部未修復</button>
             </div>
-            <div class="table-wrap" style="max-height:38vh;">
+            <div class="table-wrap" id="cover-failure-table-wrap" style="max-height:38vh;">
               <table>
                 <thead>
                   <tr>
@@ -5357,7 +5357,7 @@
           <button type="button" class="btn btn-sm" onclick="batchToggleDoujinNotify(false)" title="一次關閉所有社團的背景新刊偵測">🔕 全部關閉新刊偵測</button>
           <span id="doujin-count-label" style="font-size:0.82rem;color:var(--muted);"></span>
         </div>
-        <div class="table-wrap" style="max-height:52vh;">
+        <div class="table-wrap" id="doujin-table-wrap" style="max-height:52vh;">
           <table>
             <thead>
               <tr>
@@ -5376,9 +5376,6 @@
               <tr><td colspan="9" style="text-align:center;color:var(--muted);">載入中...</td></tr>
             </tbody>
           </table>
-        </div>
-        <div id="doujin-load-more-wrap" style="text-align:center;margin-top:10px;display:none;">
-          <button type="button" id="btn-doujin-load-more" class="btn btn-sm">➕ 載入更多同人社團</button>
         </div>
         </div>
 
@@ -5413,9 +5410,6 @@
                 <tr><td colspan="6" style="text-align:center;color:var(--muted);">點上方分頁載入創作者關聯總覽...</td></tr>
               </tbody>
             </table>
-            <div id="creators-load-more-wrap" style="text-align:center;margin:10px 0;display:none;">
-              <button type="button" id="btn-creators-load-more" class="btn btn-sm">➕ 載入更多創作者</button>
-            </div>
           </div>
         </div>
       </div>
@@ -5525,7 +5519,7 @@
         <p style="margin:0 0 10px 0;font-size:0.84rem;color:var(--muted);">
           自動掃描你在所有分頁（已購買＋待購買）的系列集數。<strong>直接點擊下方任一紅色缺集膠囊</strong>，系統將自動跨 6 大書店搜尋該集資料，讓您自由選擇 <strong>「✅ 補登至已購買清單(新)」</strong>（以前已買但漏登）或 <strong>「📋 加入待購買清單」</strong>！
         </p>
-        <div class="table-wrap" style="max-height:340px;">
+        <div class="table-wrap" id="gaps-table-wrap" style="max-height:340px;">
           <table>
             <thead>
               <tr><th>系列名</th><th>出版社</th><th>最高集數</th><th>已買冊數</th><th>待買冊數</th><th>⚠️ 偵測到缺少的中間集數</th></tr>
@@ -7371,12 +7365,25 @@
       _autoLoadObservers[key] = obs;
     }
 
-    // v5.0.11：統一捲軸與點擊書籍列精準還原引擎（修改／操作後穩回原書籍位置並短暫高亮對焦）
+    // v5.0.11 / v5.1.11：統一捲軸與點擊列精準還原引擎（涵蓋全站外層頁面與所有內層捲動表格）
+    const _INNER_SCROLL_WRAP_IDS = [
+      "tracked-table-wrap",
+      "doujin-table-wrap",
+      "creators-table-wrap",
+      "gaps-table-wrap",
+      "cover-failure-table-wrap",
+    ];
     function captureScrollAnchor(rowKey = "") {
+      const innerTops = {};
+      _INNER_SCROLL_WRAP_IDS.forEach(id => {
+        const el = document.getElementById(id);
+        if (el) innerTops[id] = el.scrollTop || 0;
+      });
       return {
         tab: getActiveTabName(),
         scrollY: window.scrollY,
-        trackedTop: document.getElementById("tracked-table-wrap")?.scrollTop || 0,
+        trackedTop: innerTops["tracked-table-wrap"] || 0,
+        innerTops,
         rowKey: String(rowKey || "").trim(),
       };
     }
@@ -7385,8 +7392,13 @@
       if (!anchor) return;
       requestAnimationFrame(() => {
         window.scrollTo({ top: anchor.scrollY || 0, behavior: "instant" });
+        const tops = anchor.innerTops || {};
+        _INNER_SCROLL_WRAP_IDS.forEach(id => {
+          const el = document.getElementById(id);
+          if (el && typeof tops[id] === "number") el.scrollTop = tops[id];
+        });
         const trWrap = document.getElementById("tracked-table-wrap");
-        if (trWrap && anchor.tab === "tracked") {
+        if (trWrap && anchor.tab === "tracked" && typeof tops["tracked-table-wrap"] !== "number") {
           trWrap.scrollTop = anchor.trackedTop || 0;
         }
         if (anchor.rowKey) {
@@ -10219,10 +10231,11 @@
       }
     };
 
-    window.renderCoverFailureLedger = () => {
+    window.renderCoverFailureLedger = (resetLimit = false) => {
       const tb = document.getElementById("cover-failure-tbody");
       const data = state._coverFailureData;
       if (!tb || !data) return;
+      if (resetLimit || !state.coverFailLimit) state.coverFailLimit = 100;
       const flt = document.getElementById("cover-failure-filter")?.value || "active";
       const kw = (document.getElementById("cover-failure-search")?.value || "").trim().toLowerCase();
       const rows = (data.items || []).filter(it => {
@@ -10236,9 +10249,11 @@
       });
       if (!rows.length) {
         tb.innerHTML = `<tr><td colspan="5" style="text-align:center;color:var(--muted);">目前篩選條件下沒有封面失敗紀錄</td></tr>`;
+        setupAutoLoadObserver("cover_failures", null, () => {});
         return;
       }
-      tb.innerHTML = rows.slice(0, 200).map(it => {
+      const lim = state.coverFailLimit;
+      let html = rows.slice(0, lim).map(it => {
         const ckS = esc(it.cover_key).replace(/'/g, "\\'");
         const stateBadge = it.permanent_skip
           ? `<span class="badge badge-gray" style="font-size:0.7rem;">⏭ 永久跳過</span>`
@@ -10249,7 +10264,7 @@
           ? `<div style="font-size:0.7rem;color:var(--muted);word-break:break-all;margin-top:2px;"><a href="${esc(it.last_url)}" target="_blank" rel="noopener" style="color:var(--link);">${esc(it.last_url.slice(0, 80))}${it.last_url.length > 80 ? "…" : ""}</a></div>`
           : "";
         return `
-          <tr>
+          <tr data-row-anchor="covfail:${esc(it.cover_key)}">
             <td class="wrap">
               <strong>${esc(it.title || it.cover_key)}</strong>
               ${it.isbn ? `<div style="font-size:0.72rem;color:var(--muted);">ISBN: ${esc(it.isbn)}</div>` : ""}
@@ -10271,9 +10286,24 @@
           </tr>
         `;
       }).join("");
+      if (rows.length > lim) {
+        html += `<tr><td colspan="5" style="text-align:center;padding:8px;"><button type="button" id="btn-covfail-load-more" class="btn btn-sm btn-primary" onclick="state.coverFailLimit=(state.coverFailLimit||100)+100;renderCoverFailureLedger(false)">➕ 表格內往下滾動自動展開（尚餘 ${rows.length - lim} 筆）</button></td></tr>`;
+      }
+      tb.innerHTML = html;
+      const cfMoreBtn = document.getElementById("btn-covfail-load-more");
+      setupAutoLoadObserver(
+        "cover_failures",
+        cfMoreBtn,
+        () => {
+          state.coverFailLimit = (state.coverFailLimit || 100) + 100;
+          renderCoverFailureLedger(false);
+        },
+        document.getElementById("cover-failure-table-wrap")
+      );
     };
 
     window.toggleCoverFailureSkip = async (coverKey, permanentSkip) => {
+      const anchor = captureScrollAnchor(`covfail:${coverKey}`);
       try {
         await api("/api/media/cover_failures/skip", {
           method: "POST",
@@ -10282,10 +10312,12 @@
         });
         showToast(permanentSkip ? "⏭ 已設為永久跳過，背景不再重複下載" : "♻️ 已取消永久跳過，恢復重試排程");
         await loadCoverFailureLedger();
+        restoreScrollAnchor(anchor);
       } catch (e) { showToast("設定失敗：" + e.message, true); }
     };
 
     window.retryCoverFailure = async (coverKey) => {
+      const anchor = captureScrollAnchor(`covfail:${coverKey}`);
       try {
         const res = await api("/api/media/cover_failures/retry", {
           method: "POST",
@@ -10295,6 +10327,7 @@
         if (res.succeeded > 0) showToast("✅ 封面重試下載成功並已轉存本機圖庫！");
         else showToast("⚠️ 重試仍失敗：" + ((res.failed_details && res.failed_details[0]) || "請至 LOG 中心檢視明細"), true);
         await loadCoverFailureLedger();
+        restoreScrollAnchor(anchor);
       } catch (e) { showToast("重試失敗：" + e.message, true); }
     };
 
@@ -12419,6 +12452,7 @@
       const vStr = String(vol || "").trim();
       const pub = String(publisher || "").trim();
       const q = vStr ? `${sName} ${vStr}` : sName;
+      state._gapEditAnchor = captureScrollAnchor("gap:" + sName);
       state._bvOriginalIsbn = "";
       state._bvCandidates = [];
       state._bvActiveStoreFilter = "";
@@ -12441,6 +12475,7 @@
     };
 
     window.openManualBookModal = () => {
+      state._gapEditAnchor = null;
       state._bvOriginalIsbn = "";
       state._bvCandidates = [];
       state._bvActiveStoreFilter = "";
@@ -12462,6 +12497,7 @@
     window.openBarcodeVerifyModal = (idx) => {
       const s = (state._recentScans || [])[idx];
       if (!s) return;
+      state._gapEditAnchor = null;
       if (s.scan_id) state._promptedScanIds.add(s.scan_id);
       state._bvOriginalIsbn = s.barcode || "";
       state._bvActiveStoreFilter = "";
@@ -12593,7 +12629,14 @@
         }
         await loadCachedSheetState();
         loadCachedBooks(false);
-        if (document.getElementById("tab-stats").classList.contains("active")) loadAnalyticsOverview();
+        if (document.getElementById("tab-stats").classList.contains("active")) {
+          const gapAnchor = state._gapEditAnchor;
+          await loadAnalyticsOverview();
+          if (gapAnchor) {
+            restoreScrollAnchor(gapAnchor);
+            state._gapEditAnchor = null;
+          }
+        }
         if (!res.local_first) refreshSheetState();
       } catch (e) {
         showToast(e.message, true);
@@ -13060,22 +13103,25 @@
       } catch (e) {}
     }
 
-    function renderGapsTable() {
+    function renderGapsTable(resetLimit = false) {
+      if (resetLimit || !state.gapsLimit) state.gapsLimit = 100;
       const kw = (document.getElementById("gap-search").value || "").trim().toLowerCase();
       const filtered = state.allGaps.filter(g => !kw || g.series_name.toLowerCase().includes(kw) || g.publisher.toLowerCase().includes(kw));
       const tb = document.getElementById("gaps-body");
       if (!filtered.length) {
         tb.innerHTML = `<tr><td colspan="6" style="text-align:center;color:#86efac;">🎉 太棒了！目前沒有偵測到漏收的中間斷集。</td></tr>`;
+        setupAutoLoadObserver("gaps", null, () => {});
         return;
       }
-      tb.innerHTML = filtered.slice(0, 150).map(g => {
+      const lim = state.gapsLimit;
+      let html = filtered.slice(0, lim).map(g => {
         const chips = (g.missing_vols || []).map(v => {
           const sEsc = esc(g.series_name).replace(/'/g, "\\'");
           const pEsc = esc(g.publisher || "").replace(/'/g, "\\'");
           return `<button type="button" class="gap-chip" onclick="openGapFillModal('${sEsc}', '${v}', '${pEsc}')" title="點擊跨 6 大書店搜尋第 ${v} 集，可補登至「已購買清單(新)」或「待購買清單」">缺第 ${v} 集 ➕補登</button>`;
         }).join("");
         return `
-        <tr>
+        <tr data-row-anchor="gap:${esc(g.series_name)}">
           <td><strong>${esc(g.series_name)}</strong></td>
           <td>${esc(g.publisher)}</td>
           <td>第 ${g.max_vol} 集</td>
@@ -13085,8 +13131,22 @@
         </tr>
       `;
       }).join("");
+      if (filtered.length > lim) {
+        html += `<tr><td colspan="6" style="text-align:center;padding:8px;"><button type="button" id="btn-gaps-load-more" class="btn btn-sm btn-primary" onclick="state.gapsLimit=(state.gapsLimit||100)+100;renderGapsTable(false)">➕ 表格內往下滾動自動展開（尚餘 ${filtered.length - lim} 個斷集系列）</button></td></tr>`;
+      }
+      tb.innerHTML = html;
+      const gMoreBtn = document.getElementById("btn-gaps-load-more");
+      setupAutoLoadObserver(
+        "gaps",
+        gMoreBtn,
+        () => {
+          state.gapsLimit = (state.gapsLimit || 100) + 100;
+          renderGapsTable(false);
+        },
+        document.getElementById("gaps-table-wrap")
+      );
     }
-    bindSmartSearch("gap-search", renderGapsTable, 180);
+    bindSmartSearch("gap-search", () => renderGapsTable(true), 180);
     document.getElementById("btn-export-excel").addEventListener("click", () => {
       window.location.href = "/api/export/excel";
     });
@@ -15518,9 +15578,10 @@
       renderBookshelfWall(false);
     };
 
-    function renderShelfCircleList() {
+    function renderShelfCircleList(resetLimit = false) {
       const box = document.getElementById("shelf-circle-list");
       if (!box) return;
+      if (resetLimit || !state.shelfCircleLimit) state.shelfCircleLimit = 120;
       const kw = (document.getElementById("shelf-circle-search")?.value || "").trim().toLowerCase();
       const counts = state._shelfCircleCounts || {};
       const entries = Object.entries(counts)
@@ -15528,9 +15589,11 @@
         .sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0], "zh-Hant-TW"));
       if (!entries.length) {
         box.innerHTML = `<div style="padding:10px;text-align:center;color:var(--muted);font-size:0.8rem;">找不到符合「${esc(kw)}」的社團</div>`;
+        setupAutoLoadObserver("shelf_circles", null, () => {});
         return;
       }
-      box.innerHTML = entries.slice(0, 200).map(([name, cnt]) => {
+      const lim = state.shelfCircleLimit;
+      let html = entries.slice(0, lim).map(([name, cnt]) => {
         const active = state.shelfSelectedCircle === name;
         const safeN = esc(name).replace(/'/g, "\\'");
         return `
@@ -15540,8 +15603,22 @@
           </div>
         `;
       }).join("");
+      if (entries.length > lim) {
+        html += `<div style="text-align:center;padding:6px;"><button type="button" id="btn-shelf-circle-more" class="btn btn-sm" onclick="state.shelfCircleLimit=(state.shelfCircleLimit||120)+120;renderShelfCircleList(false)">➕ 往下滾動自動展開（尚餘 ${entries.length - lim} 個社團）</button></div>`;
+      }
+      box.innerHTML = html;
+      const scMore = document.getElementById("btn-shelf-circle-more");
+      setupAutoLoadObserver(
+        "shelf_circles",
+        scMore,
+        () => {
+          state.shelfCircleLimit = (state.shelfCircleLimit || 120) + 120;
+          renderShelfCircleList(false);
+        },
+        box
+      );
     }
-    bindSmartSearch("shelf-circle-search", renderShelfCircleList, 120);
+    bindSmartSearch("shelf-circle-search", () => renderShelfCircleList(true), 120);
     document.addEventListener("click", (e) => {
       const dd = document.getElementById("shelf-circle-dropdown");
       if (dd && !dd.contains(e.target)) {
@@ -15973,10 +16050,15 @@
         const locatedCnt = filtered.filter(x => !!x.attrs.location).length;
         if (bar) bar.textContent = `${activeCatTitle}｜🗄️ 實體書櫃地圖：共 ${cabs.length} 個書櫃區（已登記位置 ${locatedCnt} 冊／未設定 ${filtered.length - locatedCnt} 冊・點擊任一冊編輯書櫃位置）`;
         if (moreWrap) moreWrap.style.display = "none";
-        grid.innerHTML = cabs.map(cab => {
+        if (!state._cabinetTierLimits) state._cabinetTierLimits = {};
+        if (!keepLimit) state._cabinetTierLimits = {};
+        let cabAutoTargets = [];
+        grid.innerHTML = cabs.map((cab, cIdx) => {
           const tiersArr = Array.from(cab.tiers.entries()).sort((a, b) => a[0].localeCompare(b[0], "zh-Hant-TW", { numeric: true }));
-          const tiersHtml = tiersArr.map(([tierName, entries]) => {
-            const cards = entries.slice(0, 80).map(({ x, fIdx }) => {
+          const tiersHtml = tiersArr.map(([tierName, entries], tIdx) => {
+            const tierKey = `${cab.name}::${tierName}`;
+            const tLim = state._cabinetTierLimits[tierKey] || 80;
+            const cards = entries.slice(0, tLim).map(({ x, fIdx }) => {
               const pStyle = PUB_STYLE[x.r["出版社"]] || { grad: "linear-gradient(145deg,#1e3a8a,#0f172a)" };
               const img = x.r._cover_url
                 ? `<img src="${esc(x.r._cover_url)}" loading="lazy" alt="" onload="this.parentElement.classList.add('has-cover')" onerror="this.style.display='none';this.parentElement.classList.remove('has-cover')" />`
@@ -15988,7 +16070,7 @@
               const uidC = _shelfUidOfRow(x.r);
               const isSelC = state.shelfSelectMode && state.shelfSelectedUids.has(uidC);
               return `
-                <div class="shelf-card ${x.attrs.loan ? "is-lent" : ""} ${x.sensitive ? "is-sensitive" : ""} ${isSelC ? "is-selected" : ""}" data-book-uid="${esc(uidC)}" onclick="onShelfBookCardClick(${fIdx})">
+                <div class="shelf-card ${x.attrs.loan ? "is-lent" : ""} ${x.sensitive ? "is-sensitive" : ""} ${isSelC ? "is-selected" : ""}" data-book-uid="${esc(uidC)}" data-row-anchor="shelf:${esc(uidC)}" onclick="onShelfBookCardClick(${fIdx})">
                   <div class="shelf-cov" style="background:${pStyle.grad};">
                     ${img}
                     ${state.shelfSelectMode ? `<span class="shelf-sel-mark">${isSelC ? "✓" : ""}</span>` : ""}
@@ -16003,11 +16085,35 @@
                 </div>
               `;
             }).join("");
-            const extraNote = entries.length > 80 ? `<div style="font-size:0.74rem;color:var(--muted);margin-top:6px;">（此層尚有 ${entries.length - 80} 冊，請用搜尋框進一步篩選）</div>` : "";
-            return `<div class="cab-tier"><div class="cab-tier-title"><span>📚 ${esc(tierName)}</span><span>${entries.length} 冊</span></div><div class="cab-tier-grid">${cards}</div>${extraNote}</div>`;
+            let extraBtn = "";
+            if (entries.length > tLim) {
+              const btnId = `btn-cab-more-${cIdx}-${tIdx}`;
+              cabAutoTargets.push({ btnId, tierKey });
+              extraBtn = `<div style="text-align:center;margin-top:8px;"><button type="button" id="${btnId}" class="btn btn-sm" data-cab-tier="${esc(tierKey)}">➕ 展開此層剩餘 ${entries.length - tLim} 冊（往下滾自動展開）</button></div>`;
+            }
+            return `<div class="cab-tier"><div class="cab-tier-title"><span>📚 ${esc(tierName)}</span><span>${entries.length} 冊</span></div><div class="cab-tier-grid">${cards}</div>${extraBtn}</div>`;
           }).join("");
           return `<div class="cab-card"><div class="cab-head"><span>🗄️ ${esc(cab.name)}</span><span class="badge badge-blue">${cab.total} 冊</span></div>${tiersHtml}</div>`;
         }).join("");
+        if (cabAutoTargets.length) {
+          cabAutoTargets.forEach(({ btnId, tierKey }) => {
+            const b = document.getElementById(btnId);
+            if (!b) return;
+            const loadMoreTier = () => {
+              state._cabinetTierLimits[tierKey] = (state._cabinetTierLimits[tierKey] || 80) + 120;
+              renderBookshelfWall(true);
+            };
+            b.onclick = loadMoreTier;
+          });
+          const firstT = cabAutoTargets[0];
+          const firstBtn = document.getElementById(firstT.btnId);
+          setupAutoLoadObserver("bookshelf", firstBtn, () => {
+            state._cabinetTierLimits[firstT.tierKey] = (state._cabinetTierLimits[firstT.tierKey] || 80) + 120;
+            renderBookshelfWall(true);
+          });
+        } else {
+          setupAutoLoadObserver("bookshelf", null, () => {});
+        }
         return;
       }
 
@@ -17199,16 +17305,13 @@
       const cntLbl = document.getElementById("doujin-count-label");
       const enabledTot = (state.doujinData.circles || []).filter(x => x.notify_new_releases).length;
       if (cntLbl) cntLbl.textContent = `顯示 ${visible.length} / 符合 ${list.length}（總計 ${(state.doujinData.circles || []).length} 個社團・🔔 新刊偵測：${enabledTot}）`;
-      const moreWrap = document.getElementById("doujin-load-more-wrap");
-      const moreBtn = document.getElementById("btn-doujin-load-more");
       if (!list.length) {
         tb.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--muted);">尚無符合條件的社團資料</td></tr>`;
         state._doujinRendered = [];
-        if (moreWrap) moreWrap.style.display = "none";
         setupAutoLoadObserver("doujin_circles", null, () => {});
         return;
       }
-      tb.innerHTML = visible.map((c, idx) => {
+      let djHtml = visible.map((c, idx) => {
         const links = [];
         if (c.melon_circle_id) links.push(`<a class="badge badge-green" href="https://www.melonbooks.co.jp/circle/index.php?circle_id=${esc(c.melon_circle_id)}" target="_blank" rel="noopener">🍈 哈密瓜</a>`);
         if (c.tora_circle_id) links.push(`<a class="badge badge-amber" href="https://ec.toranoana.jp/tora_r/ec/cot/circle/${esc(c.tora_circle_id)}/all/" target="_blank" rel="noopener">🐯 虎之穴</a>`);
@@ -17246,24 +17349,21 @@
           </tr>
         `;
       }).join("");
-      state._doujinRendered = visible;
-      if (moreWrap && moreBtn) {
-        if (hasMore) {
-          moreWrap.style.display = "block";
-          moreBtn.textContent = `➕ 載入更多同人社團（尚餘 ${list.length - visible.length} 個・往下滾自動展開）`;
-          const loadMoreDoujin = () => {
-            const sy = window.scrollY;
-            state.doujinShowLimit = (state.doujinShowLimit || 100) + 100;
-            renderDoujinTable(false);
-            requestAnimationFrame(() => window.scrollTo({ top: sy, behavior: "instant" }));
-          };
-          moreBtn.onclick = loadMoreDoujin;
-          setupAutoLoadObserver("doujin_circles", moreBtn, loadMoreDoujin);
-        } else {
-          moreWrap.style.display = "none";
-          setupAutoLoadObserver("doujin_circles", null, () => {});
-        }
+      if (hasMore) {
+        djHtml += `<tr><td colspan="9" style="text-align:center;padding:10px;"><button type="button" id="btn-doujin-load-more" class="btn btn-sm btn-primary" onclick="state.doujinShowLimit=(state.doujinShowLimit||100)+100;renderDoujinTable(false)">➕ 表格內往下滾動自動展開（尚餘 ${list.length - visible.length} 個社團）</button></td></tr>`;
       }
+      tb.innerHTML = djHtml;
+      state._doujinRendered = visible;
+      const djMoreBtn = document.getElementById("btn-doujin-load-more");
+      setupAutoLoadObserver(
+        "doujin_circles",
+        djMoreBtn,
+        () => {
+          state.doujinShowLimit = (state.doujinShowLimit || 100) + 100;
+          renderDoujinTable(false);
+        },
+        document.getElementById("doujin-table-wrap")
+      );
     }
 
     window.fillDoujinFormFromRow = (idx) => {
@@ -17683,16 +17783,13 @@
       const hasMore = list.length > visible.length;
       const lbl = document.getElementById("creators-count-label");
       if (lbl) lbl.textContent = `顯示 ${visible.length} / 符合 ${list.length}（總計 ${data.total_creators || 0} 位・跨界：${data.crossover_count || 0} 位）`;
-      const moreWrap = document.getElementById("creators-load-more-wrap");
-      const moreBtn = document.getElementById("btn-creators-load-more");
       const wrapEl = document.getElementById("creators-table-wrap");
       if (!list.length) {
         tb.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--muted);">查無符合的創作者資料</td></tr>`;
-        if (moreWrap) moreWrap.style.display = "none";
         setupAutoLoadObserver("creators_overview", null, () => {});
         return;
       }
-      tb.innerHTML = visible.map(c => {
+      let crHtml = visible.map(c => {
         const nameS = esc(c.name).replace(/'/g, "\\'");
         const cirHtml = (c.circles || []).map(x => {
           const cnS = esc(x.circle_name).replace(/'/g, "\\'");
@@ -17715,27 +17812,20 @@
           </tr>
         `;
       }).join("");
-      if (moreWrap && moreBtn) {
-        if (hasMore) {
-          moreWrap.style.display = "block";
-          moreBtn.textContent = `➕ 載入更多創作者（尚餘 ${list.length - visible.length} 位・往下滾自動展開）`;
-          const loadMoreCreators = () => {
-            const stTop = wrapEl ? wrapEl.scrollTop : 0;
-            const sy = window.scrollY;
-            state.creatorsShowLimit = (state.creatorsShowLimit || 100) + 100;
-            renderCreatorsTable(false);
-            requestAnimationFrame(() => {
-              if (wrapEl) wrapEl.scrollTop = stTop;
-              window.scrollTo({ top: sy, behavior: "instant" });
-            });
-          };
-          moreBtn.onclick = loadMoreCreators;
-          setupAutoLoadObserver("creators_overview", moreBtn, loadMoreCreators, wrapEl || null);
-        } else {
-          moreWrap.style.display = "none";
-          setupAutoLoadObserver("creators_overview", null, () => {});
-        }
+      if (hasMore) {
+        crHtml += `<tr><td colspan="6" style="text-align:center;padding:10px;"><button type="button" id="btn-creators-load-more" class="btn btn-sm btn-primary" onclick="state.creatorsShowLimit=(state.creatorsShowLimit||100)+100;renderCreatorsTable(false)">➕ 表格內往下滾動自動展開（尚餘 ${list.length - visible.length} 位）</button></td></tr>`;
       }
+      tb.innerHTML = crHtml;
+      const crMoreBtn = document.getElementById("btn-creators-load-more");
+      setupAutoLoadObserver(
+        "creators_overview",
+        crMoreBtn,
+        () => {
+          state.creatorsShowLimit = (state.creatorsShowLimit || 100) + 100;
+          renderCreatorsTable(false);
+        },
+        wrapEl || null
+      );
     };
 
     window.applyCreatorCircleLink = async (circleId, circleName, creatorName) => {
@@ -18330,8 +18420,8 @@
   </script>
   <script src="/static/js/logs_center.js?v=5.0.2"></script>
   <script src="/static/js/sync_panel.js?v=5.0.2"></script>
-  <script src="/static/js/series_hub.js?v=5.0.11"></script>
-  <script src="/static/js/collection_hub.js?v=5.1.10"></script>
-  <script src="/static/js/v510_ux_studio.js?v=5.1.10"></script>
+  <script src="/static/js/series_hub.js?v=5.1.11"></script>
+  <script src="/static/js/collection_hub.js?v=5.1.11"></script>
+  <script src="/static/js/v510_ux_studio.js?v=5.1.11"></script>
 </body>
 </html>

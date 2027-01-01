@@ -1,5 +1,5 @@
 /**
- * BookTracker v5.1.10 — 👤 創作人共通樞紐 ＋ ✍️ 簽名收藏館前端模組（web/js/collection_hub.js）
+ * BookTracker v5.1.11 — 👤 創作人共通樞紐 ＋ ✍️ 簽名收藏館前端模組（web/js/collection_hub.js）
  * --------------------------------------------------------------------------------------
  * - 零編譯原生 ES6，100% 遵循 CSS 變數設計，確保 4 套主題於深色／淺色模式下皆具備高對比可讀性。
  * - 內建全域「🛡️ 公開展示模式」開關：開啟後所有請求自動附帶 ?public_mode=1，
@@ -474,10 +474,8 @@
     const moreBtn = document.getElementById("btc-per-more");
     if (moreBtn) {
       const loadMorePersons = () => {
-        const sy = window.scrollY;
         colState.personShowLimit += 120;
         renderCurrentBody();
-        requestAnimationFrame(() => window.scrollTo({ top: sy, behavior: "instant" }));
       };
       moreBtn.addEventListener("click", loadMorePersons);
       if (typeof window.setupAutoLoadObserver === "function") {
@@ -1152,10 +1150,8 @@
     const sigMoreBtn = document.getElementById("btc-sig-more");
     if (sigMoreBtn) {
       const loadMoreSigs = () => {
-        const sy = window.scrollY;
         colState.sigShowLimit = (colState.sigShowLimit || 80) + 80;
         renderCurrentBody();
-        requestAnimationFrame(() => window.scrollTo({ top: sy, behavior: "instant" }));
       };
       sigMoreBtn.addEventListener("click", loadMoreSigs);
       if (typeof window.setupAutoLoadObserver === "function") {

@@ -1,5 +1,5 @@
 // =========================================================================
-// BookTracker Mobile v5.0.13 — views/collection.js
+// BookTracker Mobile v5.0.14 — views/collection.js
 // 全新「✨ 收藏」分頁：
 //   1. 👤 創作人關聯（商業書／同人誌／社團／公開與解鎖後私密簽名聚合）
 //   2. ✍️ 簽名收藏（2B 精緻文字＋徽章畫廊 + 2A 單創作者自選實拍圖本機快取）
@@ -10,9 +10,12 @@ function _normCreatorKeyMob(s) {
   return String(s || "").trim().toLowerCase().replace(/[\s\u3000・･\-_()（）【】\[\]]+/g, "");
 }
 
+let _mColLimit = 80;
+
 function setMobileColSub(sub) {
   _colSub = sub || "creators";
   _colFilter = "all";
+  _mColLimit = 80;
   const bCr = document.getElementById("mcol-sub-creators");
   const bSg = document.getElementById("mcol-sub-sigs");
   const bCi = document.getElementById("mcol-sub-circles");
@@ -51,6 +54,7 @@ function openMobileCircleSheet(circleName) {
 
 function setMobileColFilter(f) {
   _colFilter = f || "all";
+  _mColLimit = 80;
   renderMobileCollection();
 }
 
@@ -272,10 +276,11 @@ function renderMobileCollection() {
 
     if (!arr.length) {
       host.innerHTML = "<div class='card meta' style='text-align:center;padding:22px 12px;'>找不到符合條件的創作者紀錄。</div>";
+      setupMobileAutoLoad("mob_collection", null, function () {});
       return;
     }
 
-    host.innerHTML = arr.slice(0, 100).map(function (c) {
+    let cHtml = arr.slice(0, _mColLimit).map(function (c) {
       const badges = [];
       if (c.commercial.length) badges.push("<span class='tag'>📘 商業 " + c.commercial.length + "</span>");
       if (c.doujin.length) badges.push("<span class='tag'>🎨 同人 " + c.doujin.length + "</span>");
@@ -287,6 +292,14 @@ function renderMobileCollection() {
         (c.circles.length ? "<div class='meta' style='margin-top:3px;'>🎪 社團：" + esc(c.circles.slice(0, 3).join("、")) + "</div>" : "") +
         "<div style='display:flex;gap:5px;flex-wrap:wrap;margin-top:7px;'>" + badges.join("") + "</div></div>";
     }).join("");
+    if (arr.length > _mColLimit) {
+      cHtml += "<button type='button' id='mcol-more-btn' class='btn btn-gray' style='width:100%;margin-top:8px;' onclick='_mColLimit+=80;renderMobileCollection()'>➕ 往下滑自動展開創作者（剩餘 " + (arr.length - _mColLimit) + "）</button>";
+    }
+    host.innerHTML = cHtml;
+    setupMobileAutoLoad("mob_collection", document.getElementById("mcol-more-btn"), function () {
+      _mColLimit += 80;
+      renderMobileCollection();
+    });
     return;
   }
 
@@ -339,9 +352,10 @@ function renderMobileCollection() {
     }
     if (!filteredC.length) {
       host.innerHTML = "<div class='card meta' style='text-align:center;padding:22px 12px;'>找不到符合條件的同人社團。</div>";
+      setupMobileAutoLoad("mob_collection", null, function () {});
       return;
     }
-    host.innerHTML = filteredC.slice(0, 120).map(function (c) {
+    let cirHtml = filteredC.slice(0, _mColLimit).map(function (c) {
       const badges = [];
       badges.push("<span class='tag'>📚 已購 " + c.owned + " 冊</span>");
       if (c.notify) badges.push("<span class='tag badge-info'>🔔 新刊偵測</span>");
@@ -350,6 +364,14 @@ function renderMobileCollection() {
         (c.authors.length ? "<div class='meta' style='margin-top:3px;'>🎨 關聯繪師：" + esc(c.authors.slice(0, 4).join("、")) + "</div>" : "") +
         "<div style='display:flex;gap:5px;flex-wrap:wrap;margin-top:7px;'>" + badges.join("") + "</div></div>";
     }).join("");
+    if (filteredC.length > _mColLimit) {
+      cirHtml += "<button type='button' id='mcol-more-btn' class='btn btn-gray' style='width:100%;margin-top:8px;' onclick='_mColLimit+=80;renderMobileCollection()'>➕ 往下滑自動展開社團（剩餘 " + (filteredC.length - _mColLimit) + "）</button>";
+    }
+    host.innerHTML = cirHtml;
+    setupMobileAutoLoad("mob_collection", document.getElementById("mcol-more-btn"), function () {
+      _mColLimit += 80;
+      renderMobileCollection();
+    });
     return;
   }
 
@@ -381,10 +403,19 @@ function renderMobileCollection() {
   if (!sigs.length) {
     host.innerHTML = "<div class='card meta' style='text-align:center;padding:22px 12px;'>" +
       (_privUnlocked ? "目前沒有符合條件的簽名收藏紀錄。" : "目前沒有公開簽名紀錄；若要查看私密簽名，請點「🛡️ 公開」輸入 PIN 碼解鎖。") + "</div>";
+    setupMobileAutoLoad("mob_collection", null, function () {});
     return;
   }
 
-  host.innerHTML = sigs.slice(0, 100).map(function (s) { return _renderSignatureCardMob(s); }).join("");
+  let sigHtml = sigs.slice(0, _mColLimit).map(function (s) { return _renderSignatureCardMob(s); }).join("");
+  if (sigs.length > _mColLimit) {
+    sigHtml += "<button type='button' id='mcol-more-btn' class='btn btn-gray' style='width:100%;margin-top:8px;' onclick='_mColLimit+=80;renderMobileCollection()'>➕ 往下滑自動展開簽名（剩餘 " + (sigs.length - _mColLimit) + "）</button>";
+  }
+  host.innerHTML = sigHtml;
+  setupMobileAutoLoad("mob_collection", document.getElementById("mcol-more-btn"), function () {
+    _mColLimit += 80;
+    renderMobileCollection();
+  });
   host.querySelectorAll("img[data-sig-src]").forEach(function (imgEl) {
     const u = imgEl.getAttribute("data-sig-src");
     if (u) loadCoverIntoImg(imgEl, u);

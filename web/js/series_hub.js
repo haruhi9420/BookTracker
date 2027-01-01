@@ -23,6 +23,23 @@
   let _activeSubTab = "dual";
   let _lastHubData = null;
   let _lastHealthData = null;
+  let _similarLimit = 30;
+  let _decisionsLimit = 20;
+
+  function _captureShAnchor(rowKey) {
+    return typeof window.captureScrollAnchor === "function"
+      ? window.captureScrollAnchor(rowKey || "")
+      : { scrollY: window.scrollY, rowKey: String(rowKey || "") };
+  }
+
+  function _restoreShAnchor(anchor) {
+    if (!anchor) return;
+    if (typeof window.restoreScrollAnchor === "function") {
+      window.restoreScrollAnchor(anchor);
+    } else {
+      requestAnimationFrame(() => window.scrollTo({ top: anchor.scrollY || 0, behavior: "instant" }));
+    }
+  }
 
   function _esc(s) {
     return String(s || "").replace(/[&<>"']/g, (c) => ({
@@ -86,7 +103,7 @@
     });
   }
 
-  async function loadSeriesHub() {
+  async function loadSeriesHub(anchor) {
     mountSeriesHub();
     try {
       const [hub, health] = await Promise.all([
@@ -107,6 +124,7 @@
         setTxt("health", `🩺 資料健康檢查 (${health.score ?? 100} 分)`);
       }
       renderActivePanel();
+      if (anchor) _restoreShAnchor(anchor);
     } catch (err) {
       const body = document.getElementById("sh-panel-body");
       if (body) body.innerHTML = `<div style="color:#ef4444;">❌ 載入系列關係中心失敗：${_esc(err.message)}</div>`;
@@ -145,6 +163,7 @@
       btn.addEventListener("click", async () => {
         const c = list[Number(btn.dataset.mergeDualIdx)];
         if (!c) return;
+        const anchor = _captureShAnchor("");
         btn.disabled = true;
         try {
           await _req("/api/series/merge_dual", {
@@ -158,7 +177,7 @@
             }),
           });
           _toast(`✅ 已合併「${c.keep.title}」為實體+電子並寫入防重墓碑！`);
-          loadSeriesHub();
+          loadSeriesHub(anchor);
         } catch (err) {
           _toast("合併失敗：" + err.message, true);
           btn.disabled = false;
@@ -224,13 +243,14 @@
         members.push({ series_name: sn, relation_type: subRel, sort_order: i + 1 });
       });
       try {
+        const anchor = _captureShAnchor("");
         const res = await _req("/api/series/group", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ group_name: gname, members }),
         });
         _toast(`✅ 已儲存作品群組「${gname}」（同步標記 ${res.updated_books || 0} 本書）！`);
-        loadSeriesHub();
+        loadSeriesHub(anchor);
       } catch (err) {
         _toast("建立群組失敗：" + err.message, true);
       }
@@ -240,10 +260,11 @@
       btn.addEventListener("click", async () => {
         const gid = btn.dataset.delGid;
         if (!confirm("確定解散此作品群組？（僅清空 AB 作品群組標記，絕不刪除書籍）")) return;
+        const anchor = _captureShAnchor("");
         try {
           await _req(`/api/series/group/${encodeURIComponent(gid)}`, { method: "DELETE" });
           _toast("已解散作品群組");
-          loadSeriesHub();
+          loadSeriesHub(anchor);
         } catch (err) {
           _toast("解散失敗：" + err.message, true);
         }
@@ -255,11 +276,13 @@
     const hub = _lastHubData || {};
     const pairs = hub.similar_pairs || [];
     const decisions = hub.decisions || [];
+    const visPairs = pairs.slice(0, _similarLimit);
+    const visDecs = decisions.slice(0, _decisionsLimit);
 
     const pairsHtml = !pairs.length
       ? `<div style="padding:14px;text-align:center;color:var(--muted);border:1px dashed var(--border);border-radius:10px;margin-bottom:12px;">✅ 目前無待確認的疑似同名或外傳配對！</div>`
-      : pairs.slice(0, 30).map((p, idx) => `
-          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--panel-2);margin-bottom:8px;">
+      : visPairs.map((p, idx) => `
+          <div data-row-anchor="sh_pair:${_esc(p.series_a)}|${_esc(p.series_b)}" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--panel-2);margin-bottom:8px;">
             <div style="flex:1;min-width:240px;">
               <strong>${_esc(p.series_a)}</strong> (${p.count_a} 本・${_esc(p.relation_label_a)})
               <span style="margin:0 6px;color:var(--muted);">↔</span>
@@ -272,23 +295,45 @@
               <button type="button" class="btn btn-sm" data-dec-idx="${idx}" data-dec-type="series_distinct">🚫 不同系列（永不提醒）</button>
             </div>
           </div>
-        `).join("");
+        `).join("") + (pairs.length > visPairs.length
+          ? `<div style="text-align:center;margin:8px 0 12px;"><button type="button" id="btn-sh-sim-more" class="btn btn-sm">➕ 往下滾動自動展開配對（尚餘 ${pairs.length - visPairs.length} 組）</button></div>`
+          : "");
 
     const decHtml = `
       <div style="margin-top:12px;">
         <div style="font-weight:700;margin-bottom:6px;">📋 近期決策紀錄（共 ${hub.decisions_count || 0} 筆｜已鎖定一致化書籍 ${hub.normalized_book_count || 0} 本）</div>
         ${!decisions.length
           ? `<div style="color:var(--muted);font-size:0.82rem;">尚無決策紀錄。</div>`
-          : decisions.slice(0, 12).map((d) => `
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-bottom:1px solid var(--border);font-size:0.82rem;">
+          : visDecs.map((d) => `
+              <div data-row-anchor="sh_dec:${_esc(d.decision_key)}" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-bottom:1px solid var(--border);font-size:0.82rem;">
                 <span><code>${_esc(d.decision_type)}</code> ${_esc(d.decision_key)} <span style="color:var(--muted);">(${_esc(d.decided_at)})</span></span>
                 <button type="button" class="btn btn-sm" data-revoke-dk="${_esc(d.decision_key)}">↩️ 撤銷</button>
               </div>
-            `).join("")}
+            `).join("") + (decisions.length > visDecs.length
+              ? `<div style="text-align:center;margin-top:8px;"><button type="button" id="btn-sh-dec-more" class="btn btn-sm">➕ 往下滾動自動展開決策紀錄（尚餘 ${decisions.length - visDecs.length} 筆）</button></div>`
+              : "")}
       </div>
     `;
 
     body.innerHTML = pairsHtml + decHtml;
+
+    const simMore = document.getElementById("btn-sh-sim-more");
+    if (simMore) {
+      const loadMoreSim = () => { _similarLimit += 30; renderSimilarPanel(body); };
+      simMore.onclick = loadMoreSim;
+      if (typeof window.setupAutoLoadObserver === "function") window.setupAutoLoadObserver("series_hub_similar", simMore, loadMoreSim);
+    } else if (typeof window.setupAutoLoadObserver === "function") {
+      window.setupAutoLoadObserver("series_hub_similar", null, () => {});
+    }
+
+    const decMore = document.getElementById("btn-sh-dec-more");
+    if (decMore) {
+      const loadMoreDec = () => { _decisionsLimit += 30; renderSimilarPanel(body); };
+      decMore.onclick = loadMoreDec;
+      if (typeof window.setupAutoLoadObserver === "function") window.setupAutoLoadObserver("series_hub_decisions", decMore, loadMoreDec);
+    } else if (typeof window.setupAutoLoadObserver === "function") {
+      window.setupAutoLoadObserver("series_hub_decisions", null, () => {});
+    }
 
     body.querySelectorAll("[data-norm-idx]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -309,6 +354,7 @@
         const p = pairs[Number(btn.dataset.decIdx)];
         const dtype = btn.dataset.decType;
         if (!p) return;
+        const anchor = _captureShAnchor("");
         btn.disabled = true;
         try {
           await _req("/api/series/decide", {
@@ -323,7 +369,7 @@
             }),
           });
           _toast("✅ 已記錄系列決策！");
-          loadSeriesHub();
+          loadSeriesHub(anchor);
         } catch (err) {
           _toast("寫入決策失敗：" + err.message, true);
           btn.disabled = false;
@@ -333,6 +379,7 @@
 
     body.querySelectorAll("[data-revoke-dk]").forEach((btn) => {
       btn.addEventListener("click", async () => {
+        const anchor = _captureShAnchor("");
         try {
           await _req("/api/series/decide/revoke", {
             method: "POST",
@@ -340,7 +387,7 @@
             body: JSON.stringify({ decision_key: btn.dataset.revokeDk }),
           });
           _toast("↩️ 已撤銷決策紀錄");
-          loadSeriesHub();
+          loadSeriesHub(anchor);
         } catch (err) {
           _toast("撤銷失敗：" + err.message, true);
         }

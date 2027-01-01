@@ -1,5 +1,5 @@
 // =========================================================================
-// BookTracker Mobile v5.0.13 — views/bookshelf.js
+// BookTracker Mobile v5.0.14 — views/bookshelf.js
 // 行動書架（套書／單冊／書櫃 3 視圖、安全模式模糊、封面快取列、
 // 系列集數 Bottom Sheet、自訂系列封面、單筆編輯與刪除）
 // =========================================================================
@@ -263,9 +263,13 @@ function renderMobilePurchased() {
     });
     html += "</div>";
     if (order.length > _purLimit) {
-      html += "<button type='button' class='btn btn-gray' style='width:100%;margin-top:8px;' onclick='_purLimit+=90;renderMobilePurchased()'>載入更多系列（剩餘 " + (order.length - _purLimit) + "）</button>";
+      html += "<button type='button' id='mpur-more-btn' class='btn btn-gray' style='width:100%;margin-top:8px;' onclick='_purLimit+=90;renderMobilePurchased()'>➕ 往下滑自動展開系列（剩餘 " + (order.length - _purLimit) + "）</button>";
     }
     host.innerHTML = html;
+    setupMobileAutoLoad("mob_bookshelf", document.getElementById("mpur-more-btn"), function () {
+      _purLimit += 90;
+      renderMobilePurchased();
+    });
 
     if (_showCovers) {
       host.querySelectorAll("img[data-src]").forEach(function (imgEl) {
@@ -277,6 +281,7 @@ function renderMobilePurchased() {
   }
 
   if (_shelfMode === "loc") {
+    setupMobileAutoLoad("mob_bookshelf", null, function () {});
     const locs = {};
     filtered.forEach(function (it) {
       const loc = String(it.location || "未設定書櫃位置").trim();
@@ -297,7 +302,7 @@ function renderMobilePurchased() {
   }
 
   const singleSlice = filtered.slice(0, _purLimit);
-  host.innerHTML = singleSlice.map(function (it, idx) {
+  let sHtml = singleSlice.map(function (it, idx) {
     const disp = formatMobileDisplayTitle(it);
     const pills = [renderCreatorPillsMob(it.author, "✍️"), renderCreatorPillsMob(it.illustrator, "🎨"), renderCreatorPillsMob(it.circle, "🎪")].filter(Boolean).join(" ");
     const sens = _mSafeMode && isMobileSensitive(it, classifyMobileCat(it, getBookAttrs(it)));
@@ -321,9 +326,17 @@ function renderMobilePurchased() {
       "<button type='button' class='btn btn-gray btn-sm' onclick=\"openEditBookSheet('purchased','" + escAttr(it.book_key || it.title) + "')\">✏️</button>" +
       "</div></div>";
   }).join("");
+  if (filtered.length > _purLimit) {
+    sHtml += "<button type='button' id='mpur-more-btn' class='btn btn-gray' style='width:100%;margin-top:8px;' onclick='_purLimit+=90;renderMobilePurchased()'>➕ 往下滑自動展開單冊（剩餘 " + (filtered.length - _purLimit) + "）</button>";
+  }
+  host.innerHTML = sHtml;
+  setupMobileAutoLoad("mob_bookshelf", document.getElementById("mpur-more-btn"), function () {
+    _purLimit += 90;
+    renderMobilePurchased();
+  });
 
   if (_showCovers) {
-    singleSlice.slice(0, 90).forEach(function (it, idx) {
+    singleSlice.forEach(function (it, idx) {
       if (!it || !it.cover_url) return;
       const img = document.getElementById("msingle-cov-" + idx);
       if (img) loadCoverIntoImg(img, it.cover_url, "bk_" + (it.record_id || it.book_key || it.title));

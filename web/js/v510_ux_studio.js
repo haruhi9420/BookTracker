@@ -1,5 +1,5 @@
 /**
- * BookTracker v5.1.10 — 精品個人圖書館前端體驗模組（web/js/v510_ux_studio.js）
+ * BookTracker v5.1.11 — 精品個人圖書館前端體驗模組（web/js/v510_ux_studio.js）
  * =========================================================================
  * 職責：
  *   1. 6 主頁 ＋ 右上角 4 快捷圖示統一導覽路由（向下相容既有一切內部跳轉）
@@ -25,6 +25,7 @@
     shelfStyle: "grid",         // "grid" | "wood"
     cardDensity: "full",        // "full" | "minimal"
     coverFit: "cover",          // "cover" | "fit"
+    wlBoardLimits: { released: 60, thisMonth: 60, future: 60, gaps: 40 },
   };
 
   function esc(s) {
@@ -312,9 +313,10 @@
     const gaps = Array.isArray(window.state.allGaps) ? window.state.allGaps : [];
 
     const safeBlurOn = isDesktopSafeBlurActive();
-    const renderCards = (arr, emptyTxt) => {
+    const renderCards = (colKey, arr, emptyTxt) => {
       if (!arr.length) return `<div style="padding:14px;text-align:center;font-size:0.78rem;color:var(--muted);">${emptyTxt}</div>`;
-      return arr.slice(0, 60).map(({ r, stype }) => {
+      const lim = (studio.wlBoardLimits && studio.wlBoardLimits[colKey]) || 60;
+      const cardsHtml = arr.slice(0, lim).map(({ r, stype }) => {
         const disp = formatRowTitleDesktop(r);
         const title = disp.text || String(r["書名"] || "");
         const pub = String(r["出版社"] || "");
@@ -327,7 +329,7 @@
         const cov = r._cover_url || "";
         const blurStyle = (safeBlurOn && isRowSensitiveDesktop(r)) ? "filter:blur(9px) brightness(0.75);" : "";
         return `
-          <div class="kanban-card" onclick="openEditBookModal('${esc(stype)}','${esc(rid || bk).replace(/'/g, "\\'")}')">
+          <div class="kanban-card" data-row-anchor="wlboard:${esc(rid || bk)}" onclick="openEditBookModal('${esc(stype)}','${esc(rid || bk).replace(/'/g, "\\'")}')">
             ${cov ? `<img class="kanban-thumb" style="${blurStyle}" src="${esc(cov)}" loading="lazy" alt="" onerror="this.style.display='none'" />` : ""}
             <div style="flex:1;min-width:0;">
               <div style="font-weight:800;font-size:0.81rem;line-height:1.3;word-break:break-word;">${disp.isSigned ? "✍️ " : ""}${esc(title)}</div>
@@ -338,11 +340,16 @@
           </div>
         `;
       }).join("");
+      const moreHtml = arr.length > lim
+        ? `<div style="text-align:center;padding:6px;"><button type="button" class="btn btn-sm" data-wlboard-more="${colKey}">➕ 往下滾動展開（尚餘 ${arr.length - lim} 本）</button></div>`
+        : "";
+      return cardsHtml + moreHtml;
     };
 
+    const gLim = (studio.wlBoardLimits && studio.wlBoardLimits.gaps) || 40;
     const gapsHtml = !gaps.length
       ? `<div style="padding:14px;text-align:center;font-size:0.78rem;color:var(--muted);">🎉 目前沒有偵測到商業書缺集</div>`
-      : gaps.slice(0, 30).map(g => {
+      : gaps.slice(0, gLim).map(g => {
           const sn = String(g.series_name || "");
           const pub = String(g.publisher || "");
           const miss = (g.missing_vols || g.missing_volumes || []).slice(0, 8);
@@ -355,28 +362,50 @@
               </div>
             </div>
           `;
-        }).join("");
+        }).join("") + (gaps.length > gLim
+          ? `<div style="text-align:center;padding:6px;"><button type="button" class="btn btn-sm" data-wlboard-more="gaps">➕ 往下滾動展開（尚餘 ${gaps.length - gLim} 個系列）</button></div>`
+          : "");
 
     host.innerHTML = `
       <div class="kanban-board">
         <div class="kanban-col">
           <div class="kanban-col-hd"><span>✅ 已發售待買</span><span class="badge badge-green">${cols.released.length}</span></div>
-          <div class="kanban-col-body">${renderCards(cols.released, "目前沒有已發售待買書籍")}</div>
+          <div class="kanban-col-body" data-wlboard-col="released">${renderCards("released", cols.released, "目前沒有已發售待買書籍")}</div>
         </div>
         <div class="kanban-col">
           <div class="kanban-col-hd"><span>🗓️ 本月即將發售</span><span class="badge badge-amber">${cols.thisMonth.length}</span></div>
-          <div class="kanban-col-body">${renderCards(cols.thisMonth, "本月無待發售預購書籍")}</div>
+          <div class="kanban-col-body" data-wlboard-col="thisMonth">${renderCards("thisMonth", cols.thisMonth, "本月無待發售預購書籍")}</div>
         </div>
         <div class="kanban-col">
           <div class="kanban-col-hd"><span>⏳ 未來預購／未定</span><span class="badge badge-blue">${cols.future.length}</span></div>
-          <div class="kanban-col-body">${renderCards(cols.future, "無未來預購書籍")}</div>
+          <div class="kanban-col-body" data-wlboard-col="future">${renderCards("future", cols.future, "無未來預購書籍")}</div>
         </div>
         <div class="kanban-col">
           <div class="kanban-col-hd"><span>🧩 斷集待補</span><span class="badge badge-red">${gaps.length}</span></div>
-          <div class="kanban-col-body">${gapsHtml}</div>
+          <div class="kanban-col-body" data-wlboard-col="gaps">${gapsHtml}</div>
         </div>
       </div>
     `;
+
+    ["released", "thisMonth", "future", "gaps"].forEach(colKey => {
+      const colBody = host.querySelector(`[data-wlboard-col="${colKey}"]`);
+      const moreBtn = host.querySelector(`[data-wlboard-more="${colKey}"]`);
+      if (moreBtn) {
+        const loadMoreCol = () => {
+          const prevScroll = colBody ? colBody.scrollTop : 0;
+          studio.wlBoardLimits[colKey] = (studio.wlBoardLimits[colKey] || 60) + 60;
+          renderWishlistBoard();
+          const newBody = host.querySelector(`[data-wlboard-col="${colKey}"]`);
+          if (newBody) newBody.scrollTop = prevScroll;
+        };
+        moreBtn.onclick = loadMoreCol;
+        if (typeof window.setupAutoLoadObserver === "function") {
+          window.setupAutoLoadObserver("wl_board_" + colKey, moreBtn, loadMoreCol, colBody || null);
+        }
+      } else if (typeof window.setupAutoLoadObserver === "function") {
+        window.setupAutoLoadObserver("wl_board_" + colKey, null, () => {});
+      }
+    });
   }
 
   // ==================== 4. 📅 多功能書封月曆（未來發售 / 入手書封 / 完讀書封） ====================

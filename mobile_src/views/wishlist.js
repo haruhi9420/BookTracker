@@ -1,17 +1,20 @@
 // =========================================================================
-// BookTracker Mobile v5.0.13 — views/wishlist.js
+// BookTracker Mobile v5.0.14 — views/wishlist.js
 // 待購清單（實體／電子切換、已發售／未發售篩選、雙幣別購物籃批次結帳）
 // =========================================================================
 
 let _mwlSortAsc = true;
+let _mwlLimit = 80;
 
 function setMobileWlKind(k) {
   _wlKind = k || "physical";
+  _mwlLimit = 80;
   renderMobileWishlists();
 }
 
 function setMobileRelMode(m) {
   _wlRelMode = m || "released";
+  _mwlLimit = 80;
   renderMobileWishlists();
 }
 
@@ -70,11 +73,13 @@ function renderMobileWishlists() {
 
   if (!list.length) {
     host.innerHTML = "<div class='card meta' style='text-align:center;padding:22px 12px;'>目前沒有符合條件的待購書目。</div>";
+    setupMobileAutoLoad("mob_wishlist", null, function () {});
     updateBasketBar();
     return;
   }
 
-  host.innerHTML = list.slice(0, 120).map(function (it, idx) {
+  const visWl = list.slice(0, _mwlLimit);
+  let wlHtml = visWl.map(function (it, idx) {
     const key = _wlKind + "::" + (it.book_key || it.title);
     const checked = !!_basketMap[key];
     const dt = String(it.publish_date || "").slice(0, 10);
@@ -105,9 +110,17 @@ function renderMobileWishlists() {
       "<button type='button' class='btn btn-gray btn-sm' style='min-height:34px;' onclick=\"openEditBookSheet('" + escAttr(_wlKind) + "','" + escAttr(it.book_key || it.title) + "')\">✏️ 編輯</button>" +
       "</div></div></div></div>";
   }).join("");
+  if (list.length > _mwlLimit) {
+    wlHtml += "<button type='button' id='mwl-more-btn' class='btn btn-gray' style='width:100%;margin-top:8px;' onclick='_mwlLimit+=80;renderMobileWishlists()'>➕ 往下滑自動展開待購（剩餘 " + (list.length - _mwlLimit) + "）</button>";
+  }
+  host.innerHTML = wlHtml;
+  setupMobileAutoLoad("mob_wishlist", document.getElementById("mwl-more-btn"), function () {
+    _mwlLimit += 80;
+    renderMobileWishlists();
+  });
 
   if (_showCovers) {
-    list.slice(0, 60).forEach(function (it, idx) {
+    visWl.forEach(function (it, idx) {
       if (!it || !it.cover_url) return;
       const img = document.getElementById("mwl-cov-" + idx);
       if (img) loadCoverIntoImg(img, it.cover_url, "wl_" + (it.record_id || it.book_key || it.title));
@@ -118,6 +131,7 @@ function renderMobileWishlists() {
 }
 
 function toggleBasketItem(bucket, bookKey) {
+  const sy = window.scrollY || 0;
   const key = bucket + "::" + bookKey;
   if (_basketMap[key]) delete _basketMap[key];
   else {
@@ -125,6 +139,7 @@ function toggleBasketItem(bucket, bookKey) {
     if (it) _basketMap[key] = { sheet: bucket, item: it };
   }
   renderMobileWishlists();
+  if (sy > 0) requestAnimationFrame(function () { window.scrollTo(0, sy); });
 }
 
 function clearBasket() {
