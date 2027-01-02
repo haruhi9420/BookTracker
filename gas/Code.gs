@@ -1,18 +1,17 @@
 /**
- * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v5.0.22）
+ * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v5.0.23）
  * ============================================================
- * v5.0.22 升級重點（Telegram 待購／新書自訂顯示規則、未來預購新書篩選與 24H 雲端同步）：
- * 1. 新增 PROP_TG_DISPLAY_PREFS 與 save_telegram_settings 同步預設規則：24H 雲端選單與桌面端共用同一套篩選、排序與每頁筆數。
- * 2. 待購清單（m:wl）支援 5 種篩選（實體／電子／已發售／未來未發售／全部）× 5 種排序；
- *    新書清單（m:new）支援 4 種範圍（關注+追蹤／VIP／追蹤續集／全部）× 4 種時間區間（全部／未來未發售／本月發售／已發售）× 4 種排序，並修正讀取 snap.newbooks。
- * 3. 完整保留 v5.0.21 原生互動主選單、群組 100% 相容標準 url 按鈕、Holmes 誠品 API、書名／集數／簽名唯一真相源與 11 套主題。
+ * v5.0.23 升級重點（Telegram 出版日統一「舊→新／新→舊」＋近期發售升級 5 段天數 7/14/30/60/全部未來含翻頁）：
+ * 1. 近期發售（m:week）升級支援 7／14／30／60／全部未來（365 天）5 段天數切換與分頁（套用自訂每頁筆數），並整合雲端新書快照之關注／追蹤預購書與快捷跳轉「新書清單總覽」。
+ * 2. 待購清單與新書清單之出版日排序文案全面統一為「📅 出版 舊→新」與「📅 出版 新→舊」，同步支援 PROP_TG_DISPLAY_PREFS 內之 upcoming_days 預設天數。
+ * 3. 完整保留 v5.0.22 待購 5 篩選×5 排序、新書 4 範圍×4 時間含未來預購×4 排序、群組 100% 相容標準 url 按鈕、Holmes 誠品 API、書名／集數／簽名唯一真相源與 11 套主題。
  *
  * 更新部署方式：
  * 1. 全選貼上覆蓋 Code.gs 並按 Ctrl+S 儲存。
  * 2. 右上角「部署」->「管理部署作業」-> 鉛筆編輯 -> 版本選「新版本」->「部署」（原 /exec 網址不變！）。
  */
 
-const GAS_VERSION = "5.0.22";
+const GAS_VERSION = "5.0.23";
 const API_TOKEN = "";
 // （選填）若需啟用 Google Custom Search API 作為最後一層搜尋備援，請填入 API Key 與搜尋引擎 ID（留空即不啟用）
 const GOOGLE_CSE_API_KEY = "";
@@ -5409,7 +5408,7 @@ function buildMobileScannerHtml_() {
     "  <title>📚 BookTracker 追書小幫手</title>\n",
     "  <script>(function(){try{const s=localStorage.getItem('bt_mobile_style')||'eslite';document.documentElement.setAttribute('data-style',s);if(localStorage.getItem('bt_mobile_theme')==='light')document.documentElement.setAttribute('data-theme','light');}catch(_){}})();</script>\n",
     "  <script src=\"https://cdn.jsdelivr.net/npm/zxing-wasm@2.2.4/dist/iife/reader/index.js\"></script>\n",
-    "  <style>/* BookTracker Mobile App v5.0.22 — 11 套旗艦視覺風格 × 深淺雙色高對比 × 主題適配海報圖卡牆 × HCI 單手元件系統 */\n",
+    "  <style>/* BookTracker Mobile App v5.0.23 — 11 套旗艦視覺風格 × 深淺雙色高對比 × 主題適配海報圖卡牆 × HCI 單手元件系統 */\n",
     "/* === THEMES_START === */\n",
     "html[data-style='eslite']{--m-bg:#11100f;--m-card:#1a1816;--m-inset:#151311;--m-bd:rgba(217,164,65,.22);--m-bd2:rgba(217,164,65,.4);--m-txt:#f5f2eb;--m-txt2:#d6cfc3;--m-muted:#a39b8f;--m-link:#e8c06a;--m-pri:#d9a441;--m-pfg:#1a1408;--m-psoft:rgba(217,164,65,.18);--m-bnav:rgba(17,16,15,.92)}\n",
     "html[data-style='eslite'][data-theme='light']{--m-bg:#f6f3ec;--m-card:#ffffff;--m-inset:#efeae0;--m-bd:#e5ddd0;--m-bd2:#d5c9b6;--m-txt:#1c1917;--m-txt2:#44403c;--m-muted:#6e655a;--m-link:#9a5b13;--m-pri:#935f1a;--m-pfg:#ffffff;--m-psoft:rgba(147,95,26,.13);--m-bnav:rgba(255,255,255,.95)}\n",
@@ -5648,7 +5647,7 @@ function buildMobileScannerHtml_() {
     "    <div class=\"m-brand\">\n",
     "      <span id=\"m-sync-dot\" class=\"m-sync-dot\" title=\"同步狀態\"></span>\n",
     "      <span class=\"m-brand-t\">📚 BookTracker</span>\n",
-    "      <span id=\"m-ver-tag\" style=\"font-size:.66rem;color:var(--m-muted);font-weight:700;\">v5.0.22</span>\n",
+    "      <span id=\"m-ver-tag\" style=\"font-size:.66rem;color:var(--m-muted);font-weight:700;\">v5.0.23</span>\n",
     "    </div>\n",
     "    <div class=\"m-top-acts\">\n",
     "      <button type=\"button\" id=\"m-priv-pill\" class=\"m-icon-btn\" onclick=\"toggleMobilePrivacy()\" title=\"切換公開展示／PIN 解鎖私密簽名\">🛡️ 公開</button>\n",
@@ -5796,7 +5795,7 @@ function buildMobileScannerHtml_() {
     "  <div id=\"m-toast\" class=\"m-toast\"></div>\n",
     "\n",
     "  <script>\n",
-    "// BookTracker Mobile App v5.0.22 — 核心狀態、11 套主題與贊助徽章雙端同步、唯一真相源書名／簽名規則、離線快取、IndexedDB 縮圖 LRU、私密 PIN 記憶體層與共用元件\n",
+    "// BookTracker Mobile App v5.0.23 — 核心狀態、11 套主題與贊助徽章雙端同步、唯一真相源書名／簽名規則、離線快取、IndexedDB 縮圖 LRU、私密 PIN 記憶體層與共用元件\n",
     "\n",
     "const OFFLINE_KEY = \"bt_mobile_snap_v5\";\n",
     "const SHELF_MODE_KEY = \"bt_mobile_shelf_mode_v1\";\n",
@@ -6802,7 +6801,7 @@ function buildMobileScannerHtml_() {
     "}\n",
     "\n",
     "// =========================================================================\n",
-    "// BookTracker Mobile v5.0.22 — views/scan.js\n",
+    "// BookTracker Mobile v5.0.23 — views/scan.js\n",
     "// 條碼掃描（ZXing WASM + BarcodeDetector）、台灣 IP 雙源直查 + GAS 查書、\n",
     "// 候選比對與一鍵入庫表單\n",
     "// =========================================================================\n",
@@ -7313,7 +7312,7 @@ function buildMobileScannerHtml_() {
     "}\n",
     "\n",
     "// =========================================================================\n",
-    "// BookTracker Mobile v5.0.22 — views/bookshelf.js\n",
+    "// BookTracker Mobile v5.0.23 — views/bookshelf.js\n",
     "// 行動書架（套書／單冊／書櫃 3 視圖、安全模式模糊、封面快取列、\n",
     "// 系列集數 Bottom Sheet、自訂系列封面、單筆編輯與刪除）\n",
     "// =========================================================================\n",
@@ -7813,7 +7812,7 @@ function buildMobileScannerHtml_() {
     "}\n",
     "\n",
     "// =========================================================================\n",
-    "// BookTracker Mobile v5.0.22 — views/wishlist.js\n",
+    "// BookTracker Mobile v5.0.23 — views/wishlist.js\n",
     "// 待購清單（實體／電子切換、已發售／未發售篩選、雙幣別購物籃批次結帳）\n",
     "// =========================================================================\n",
     "\n",
@@ -8023,7 +8022,7 @@ function buildMobileScannerHtml_() {
     "}\n",
     "\n",
     "// =========================================================================\n",
-    "// BookTracker Mobile v5.0.22 — views/collection.js\n",
+    "// BookTracker Mobile v5.0.23 — views/collection.js\n",
     "// 全新「✨ 收藏」分頁（v5.0.15 海報圖卡牆＋最愛分群＋多平台贊助中＋12 大平台彩標）：\n",
     "//   1. 👤 創作人關聯（海報圖卡牆：商業書／同人誌／社團／最愛分群／獨立贊助徽章／12 平台連結）\n",
     "//   2. ✍️ 簽名收藏（2B 精緻文字＋徽章畫廊 + 2A 單創作者自選實拍圖本機快取）\n",
@@ -8644,7 +8643,7 @@ function buildMobileScannerHtml_() {
     "}\n",
     "\n",
     "// =========================================================================\n",
-    "// BookTracker Mobile v5.0.22 — views/more.js\n",
+    "// BookTracker Mobile v5.0.23 — views/more.js\n",
     "// 「📊 更多」分頁：發售月曆／斷集偵測 + 消費統計／追蹤系列 + App 啟動初始化\n",
     "// =========================================================================\n",
     "\n",
@@ -9266,8 +9265,8 @@ const TG_WL_FILTER_LABELS_ = {
 };
 const TG_WL_SORTS_ = ["pub_asc", "pub_desc", "added_desc", "publisher", "title"];
 const TG_WL_SORT_LABELS_ = {
-  pub_asc: "📅 出版近→遠",
-  pub_desc: "📅 出版遠→近",
+  pub_asc: "📅 出版 舊→新",
+  pub_desc: "📅 出版 新→舊",
   added_desc: "🆕 加入新→舊",
   publisher: "🏢 出版社",
   title: "🔤 書名"
@@ -9289,9 +9288,17 @@ const TG_NB_TIME_LABELS_ = {
 const TG_NB_SORTS_ = ["vip_first", "pub_asc", "pub_desc", "publisher"];
 const TG_NB_SORT_LABELS_ = {
   vip_first: "👑 關注優先",
-  pub_asc: "📅 出版近→遠",
-  pub_desc: "📅 出版新→舊",
+  pub_asc: "📅 出版 舊→新",
+  pub_desc: "📅 出版 新→舊",
   publisher: "🏢 出版社"
+};
+const TG_UPCOMING_DAYS_ = [7, 14, 30, 60, 365];
+const TG_UPCOMING_DAY_LABELS_ = {
+  7: "7 天內",
+  14: "14 天內",
+  30: "30 天內",
+  60: "60 天內",
+  365: "全部未來"
 };
 
 function tgGetDisplayPrefs_() {
@@ -9301,6 +9308,7 @@ function tgGetDisplayPrefs_() {
     nb_filter: "focus",
     nb_time: "all",
     nb_sort: "vip_first",
+    upcoming_days: 30,
     page_size: 10
   };
   try {
@@ -9308,12 +9316,14 @@ function tgGetDisplayPrefs_() {
     if (!raw) return def;
     const p = JSON.parse(raw) || {};
     const ps = parseInt(p.page_size, 10);
+    const ud = parseInt(p.upcoming_days, 10);
     return {
       wl_filter: TG_WL_FILTERS_.indexOf(p.wl_filter) >= 0 ? p.wl_filter : def.wl_filter,
       wl_sort: TG_WL_SORTS_.indexOf(p.wl_sort) >= 0 ? p.wl_sort : def.wl_sort,
       nb_filter: TG_NB_FILTERS_.indexOf(p.nb_filter) >= 0 ? p.nb_filter : def.nb_filter,
       nb_time: TG_NB_TIMES_.indexOf(p.nb_time) >= 0 ? p.nb_time : def.nb_time,
       nb_sort: TG_NB_SORTS_.indexOf(p.nb_sort) >= 0 ? p.nb_sort : def.nb_sort,
+      upcoming_days: TG_UPCOMING_DAYS_.indexOf(ud) >= 0 ? ud : def.upcoming_days,
       page_size: [5, 10, 15, 20].indexOf(ps) >= 0 ? ps : 10
     };
   } catch (_) {
@@ -9425,7 +9435,7 @@ function tgSortNewbooks_(items, sortBy) {
 function tgMainMenuMarkup_(scannerUrl) {
   const rows = [
     [
-      { text: "📅 本週發售新書", callback_data: "m:week:7" },
+      { text: "📅 近期發售新書", callback_data: "m:week" },
       { text: "🛒 待購清單總覽", callback_data: "m:wl" }
     ],
     [
@@ -9486,22 +9496,76 @@ function tgRenderMenuView_(routeKey, st, scannerUrl) {
     };
   }
   if (sec === "week") {
-    const days = parts[2] === "14" ? 14 : 7;
+    const prefs = tgGetDisplayPrefs_();
+    let days = prefs.upcoming_days;
+    if (parts.length > 2) {
+      const rawD = String(parts[2] || "").trim().toLowerCase();
+      if (rawD === "all") days = 365;
+      else {
+        const parsedD = parseInt(rawD, 10);
+        if (TG_UPCOMING_DAYS_.indexOf(parsedD) >= 0) days = parsedD;
+      }
+    }
+    let page = Math.max(0, parseInt(parts[3] || "0", 10) || 0);
     const endDate = Utilities.formatDate(new Date(Date.now() + days * 86400000), Session.getScriptTimeZone(), "yyyy-MM-dd");
     const items = [];
+    const seen = {};
     [["📦 實體", st.wishlist || []], ["📱 電子", st.ebook_wishlist || []]].forEach(function (g) {
       g[1].forEach(function (r) {
         const pd = String(r["出版日"] || "").slice(0, 10);
-        if (pd && pd >= todayStr && pd <= endDate) items.push({ pd: pd, title: r["書名"] || "", src: g[0] });
+        const ti = String(r["書名"] || "").trim();
+        const k = ti.toLowerCase();
+        if (pd && pd >= todayStr && pd <= endDate && ti && !seen[k]) {
+          seen[k] = true;
+          items.push({ pd: pd, title: ti, src: g[0] });
+        }
       });
     });
-    items.sort(function (a, b) { return a.pd.localeCompare(b.pd); });
-    const txt = !items.length
-      ? ("📅 未來 <b>" + days + " 天</b>內暫無待購書籍發售。")
-      : ("📅 <b>未來 " + days + " 天即將發售（共 " + items.length + " 本）</b>\n" +
-        items.slice(0, 15).map(function (it) { return "• <code>" + it.pd + "</code> 《" + tgEscapeHtml_(it.title) + "》(" + it.src + ")"; }).join("\n"));
-    const sw = days === 7 ? { text: "📅 改看 14 天內", callback_data: "m:week:14" } : { text: "📅 改看 7 天內", callback_data: "m:week:7" };
-    return { text: txt, markup: { inline_keyboard: [[sw, homeBtn]] } };
+    const snapW = (typeof loadMobileNewbooksSnapshot_ === "function") ? (loadMobileNewbooksSnapshot_() || {}) : {};
+    const snapArr = Array.isArray(snapW.newbooks) ? snapW.newbooks : (Array.isArray(snapW.books) ? snapW.books : []);
+    snapArr.forEach(function (b) {
+      if (!(b.is_vip || b.is_tracked || b.status === "tracked")) return;
+      const pd = String(b.publish_date || "").slice(0, 10);
+      const ti = String(b.title || "").trim();
+      const k = ti.toLowerCase();
+      if (pd && pd >= todayStr && pd <= endDate && ti && !seen[k]) {
+        seen[k] = true;
+        items.push({ pd: pd, title: ti, src: b.is_vip ? "👑 關注" : "⭐ 續集" });
+      }
+    });
+    items.sort(function (a, b) { return a.pd.localeCompare(b.pd) || a.title.localeCompare(b.title); });
+    const dayLbl = TG_UPCOMING_DAY_LABELS_[days] || (days + " 天內");
+    const perPage = prefs.page_size;
+    const maxPage = Math.max(0, Math.floor((Math.max(1, items.length) - 1) / perPage));
+    if (page > maxPage) page = maxPage;
+    const chunk = items.slice(page * perPage, (page + 1) * perPage);
+    let txt = "📅 <b>近期發售（" + dayLbl + "・共 " + items.length + " 本・第 " + (page + 1) + "/" + (maxPage + 1) + " 頁）</b>\n";
+    txt += !chunk.length
+      ? "目前此區間內暫無待購或關注書籍發售，可點下方按鈕拉長天數或切換查看全部新書。"
+      : chunk.map(function (it, i) {
+          return (page * perPage + i + 1) + ". <code>" + it.pd + "</code> 《" + tgEscapeHtml_(it.title) + "》(" + it.src + ")";
+        }).join("\n");
+    const dayRow = [
+      { text: days === 7 ? "• 7天" : "7天", callback_data: "m:week:7:0" },
+      { text: days === 14 ? "• 14天" : "14天", callback_data: "m:week:14:0" },
+      { text: days === 30 ? "• 30天" : "30天", callback_data: "m:week:30:0" },
+      { text: days === 60 ? "• 60天" : "60天", callback_data: "m:week:60:0" },
+      { text: days === 365 ? "• 全部" : "全部", callback_data: "m:week:365:0" }
+    ];
+    const navW = [];
+    if (page > 0) navW.push({ text: "⬅️ 上頁", callback_data: "m:week:" + days + ":" + (page - 1) });
+    if (page < maxPage) navW.push({ text: "➡️ 下頁", callback_data: "m:week:" + days + ":" + (page + 1) });
+    navW.push(homeBtn);
+    return {
+      text: txt,
+      markup: {
+        inline_keyboard: [
+          dayRow,
+          [{ text: "🆕 改看新書清單總覽（可切全部／未來）", callback_data: "m:new" }],
+          navW
+        ]
+      }
+    };
   }
   if (sec === "wl") {
     const prefs = tgGetDisplayPrefs_();
@@ -9868,7 +9932,7 @@ function handleTelegramWebhook_(update) {
     return { handled: true, action: "stats" };
   }
   if (cmd === "/week") {
-    const viewWk = tgRenderMenuView_("m:week:7", st, scannerUrl);
+    const viewWk = tgRenderMenuView_("m:week", st, scannerUrl);
     sendMsg_(chatId, viewWk.text, viewWk.markup);
     return { handled: true, action: "week" };
   }

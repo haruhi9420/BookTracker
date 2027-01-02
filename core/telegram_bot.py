@@ -1,7 +1,7 @@
 """
-Telegram 雙軌追書機器人與拍照條碼查書引擎（core/telegram_bot.py，v5.1.23）：
+Telegram 雙軌追書機器人與拍照條碼查書引擎（core/telegram_bot.py，v5.1.24）：
 - 整合 3 種查書與掃碼體驗：
-  1. Bot 原生互動功能主選單（待購清單 5 種篩選×5 種排序、新書清單 4 種範圍×4 種時間含未來未發售×4 種排序、自訂每頁筆數）
+  1. Bot 原生互動功能主選單（近期發售 5 段天數 7/14/30/60/全部未來含翻頁、待購清單 5 篩選×5 排序、新書清單 4 範圍×4 時間含未來未發售×4 排序、統一「出版 舊→新／新→舊」、自訂每頁筆數）
   2. 直接於聊天室傳送書籍條碼照片 → 本機純 Pillow 離線解碼 EAN-13/ISBN-13 並即時反查書庫＋線上書源
   3. 直接輸入 ISBN／書名或指令（/menu、/week、/gap、/stats、/circle、/author）查詢並透過互動按鈕一鍵入庫
 - 支援預設自動接力互動模式（auto：開機本機拍照輪詢 ⇄ 關機 5 秒自動交棒 24H GAS 雲端 Webhook）、固定 24H 雲端與關閉三模式。
@@ -327,8 +327,8 @@ TG_WL_FILTER_LABELS: Dict[str, str] = {
 }
 TG_WL_SORTS: Tuple[str, ...] = ("pub_asc", "pub_desc", "added_desc", "publisher", "title")
 TG_WL_SORT_LABELS: Dict[str, str] = {
-    "pub_asc": "📅 出版近→遠",
-    "pub_desc": "📅 出版遠→近",
+    "pub_asc": "📅 出版 舊→新",
+    "pub_desc": "📅 出版 新→舊",
     "added_desc": "🆕 加入新→舊",
     "publisher": "🏢 出版社",
     "title": "🔤 書名",
@@ -351,15 +351,23 @@ TG_NB_TIME_LABELS: Dict[str, str] = {
 TG_NB_SORTS: Tuple[str, ...] = ("vip_first", "pub_asc", "pub_desc", "publisher")
 TG_NB_SORT_LABELS: Dict[str, str] = {
     "vip_first": "👑 關注優先",
-    "pub_asc": "📅 出版近→遠",
-    "pub_desc": "📅 出版新→舊",
+    "pub_asc": "📅 出版 舊→新",
+    "pub_desc": "📅 出版 新→舊",
     "publisher": "🏢 出版社",
+}
+TG_UPCOMING_DAYS: Tuple[int, ...] = (7, 14, 30, 60, 365)
+TG_UPCOMING_DAY_LABELS: Dict[int, str] = {
+    7: "7 天內",
+    14: "14 天內",
+    30: "30 天內",
+    60: "60 天內",
+    365: "全部未來",
 }
 TG_PAGE_SIZES: Tuple[int, ...] = (5, 10, 15, 20)
 
 
 def get_telegram_display_prefs(cfg: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """讀取並正規化 Telegram 待購清單／新書清單預設顯示規則（本機輪詢與 24H GAS 雲端共用契約）。"""
+    """讀取並正規化 Telegram 待購清單／新書清單／近期發售預設顯示規則（本機輪詢與 24H GAS 雲端共用契約）。"""
     ncfg = (cfg or {}).get("notifications") or {}
     wl_filter = str(ncfg.get("telegram_wishlist_default_filter") or "phys").strip().lower()
     if wl_filter not in TG_WL_FILTERS:
@@ -377,6 +385,12 @@ def get_telegram_display_prefs(cfg: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     if nb_sort not in TG_NB_SORTS:
         nb_sort = "vip_first"
     try:
+        upcoming_days = int(ncfg.get("telegram_upcoming_default_days") or 30)
+    except (TypeError, ValueError):
+        upcoming_days = 30
+    if upcoming_days not in TG_UPCOMING_DAYS:
+        upcoming_days = 30
+    try:
         page_size = int(ncfg.get("telegram_page_size") or 10)
     except (TypeError, ValueError):
         page_size = 10
@@ -388,6 +402,7 @@ def get_telegram_display_prefs(cfg: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "nb_filter": nb_filter,
         "nb_time": nb_time,
         "nb_sort": nb_sort,
+        "upcoming_days": upcoming_days,
         "page_size": page_size,
     }
 
@@ -474,7 +489,7 @@ def build_main_menu_markup(scanner_url: str = "", chat_id: Any = None) -> Dict[s
     """產生 BookTracker Telegram 原生互動功能主選單（個人／群組全相容）。"""
     rows: List[List[Dict[str, Any]]] = [
         [
-            {"text": "📅 本週發售新書", "callback_data": "m:week:7"},
+            {"text": "📅 近期發售新書", "callback_data": "m:week"},
             {"text": "🛒 待購清單總覽", "callback_data": "m:wl"},
         ],
         [
@@ -566,27 +581,65 @@ def render_menu_view(
         return txt, build_main_menu_markup(scanner_url=scanner_url, chat_id=chat_id)
 
     if sec == "week":
-        days = 14 if (len(parts) > 2 and parts[2] == "14") else 7
+        prefs = get_telegram_display_prefs(cfg)
+        days = prefs["upcoming_days"]
+        if len(parts) > 2:
+            raw_d = str(parts[2] or "").strip().lower()
+            if raw_d == "all":
+                days = 365
+            else:
+                try:
+                    cand_d = int(raw_d)
+                    if cand_d in TG_UPCOMING_DAYS:
+                        days = cand_d
+                except ValueError:
+                    pass
+        try:
+            page = max(0, int(parts[3])) if len(parts) > 3 else 0
+        except ValueError:
+            page = 0
         upcoming = compute_upcoming_releases(
             state,
             latest.get("books") or [],
             days_ahead=days,
             vip_cfg=cfg.get("vip_watch"),
         )
-        if not upcoming:
-            txt = f"📅 未來 <b>{days} 天</b>內暫無待購或關注書籍發售。"
+        day_lbl = TG_UPCOMING_DAY_LABELS.get(days, f"{days} 天內")
+        per_page = prefs["page_size"]
+        total = len(upcoming)
+        max_page = max(0, (total - 1) // per_page)
+        page = min(page, max_page)
+        chunk = upcoming[page * per_page : (page + 1) * per_page]
+        if not chunk:
+            txt = f"📅 <b>近期發售（{day_lbl}・0 本）</b>\n目前此區間內暫無待購或關注書籍發售，可點下方按鈕拉長天數或切換查看全部新書。"
         else:
-            lines = [f"📅 <b>未來 {days} 天即將發售（共 {len(upcoming)} 本）</b>"]
-            for it in upcoming[:15]:
+            lines = [f"📅 <b>近期發售（{day_lbl}・共 {total} 本・第 {page + 1}/{max_page + 1} 頁）</b>"]
+            for idx, it in enumerate(chunk, start=page * per_page + 1):
                 dt = str(it.get("publish_date") or "")
                 t = _html.escape(str(it.get("title") or ""))
                 src = _html.escape(str(it.get("source_label") or it.get("publisher") or ""))
-                lines.append(f"• <code>{dt}</code> 《{t}》({src})")
-            if len(upcoming) > 15:
-                lines.append(f"…尚有 {len(upcoming) - 15} 本")
+                lines.append(f"{idx}. <code>{dt}</code> 《{t}》({src})")
             txt = "\n".join(lines)
-        sw = {"text": "📅 改看 14 天內", "callback_data": "m:week:14"} if days == 7 else {"text": "📅 改看 7 天內", "callback_data": "m:week:7"}
-        return txt, {"inline_keyboard": [[sw, home_row[0]]]}
+        day_row: List[Dict[str, Any]] = [
+            {"text": ("• 7天" if days == 7 else "7天"), "callback_data": "m:week:7:0"},
+            {"text": ("• 14天" if days == 14 else "14天"), "callback_data": "m:week:14:0"},
+            {"text": ("• 30天" if days == 30 else "30天"), "callback_data": "m:week:30:0"},
+            {"text": ("• 60天" if days == 60 else "60天"), "callback_data": "m:week:60:0"},
+            {"text": ("• 全部" if days == 365 else "全部"), "callback_data": "m:week:365:0"},
+        ]
+        nav_w: List[Dict[str, Any]] = []
+        if page > 0:
+            nav_w.append({"text": "⬅️ 上頁", "callback_data": f"m:week:{days}:{page - 1}"})
+        if page < max_page:
+            nav_w.append({"text": "➡️ 下頁", "callback_data": f"m:week:{days}:{page + 1}"})
+        nav_w.append(home_row[0])
+        return txt, {
+            "inline_keyboard": [
+                day_row,
+                [{"text": "🆕 改看新書清單總覽（可切全部／未來）", "callback_data": "m:new"}],
+                nav_w,
+            ]
+        }
 
     if sec == "wl":
         prefs = get_telegram_display_prefs(cfg)
@@ -1158,7 +1211,7 @@ def handle_telegram_update(
         return _reply(chat_id, txt_home, reply_markup=mk_home)
 
     if cmd == "/week":
-        txt_w, mk_w = render_menu_view("m:week:7", state=state, latest=latest, cfg=cfg, scanner_url=scanner_url, chat_id=chat_id)
+        txt_w, mk_w = render_menu_view("m:week", state=state, latest=latest, cfg=cfg, scanner_url=scanner_url, chat_id=chat_id)
         return _reply(chat_id, txt_w, reply_markup=mk_w)
 
     if cmd == "/gap":

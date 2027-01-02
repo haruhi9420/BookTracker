@@ -180,6 +180,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "telegram_newbooks_default_filter": "focus",  # "focus" | "vip" | "tracked" | "all"
         "telegram_newbooks_default_time": "all",      # "all" | "future" | "month" | "released"
         "telegram_newbooks_default_sort": "vip_first",  # "vip_first" | "pub_asc" | "pub_desc" | "publisher"
+        "telegram_upcoming_default_days": 30,         # 7 | 14 | 30 | 60 | 365（全部未來）
         "telegram_page_size": 10,                     # 5 | 10 | 15 | 20
     },
     "github_repo": "haruhi9420/BookTracker",

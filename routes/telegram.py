@@ -1,5 +1,5 @@
 """
-Telegram Bot 管理與雙軌切換路由（routes/telegram.py，v5.1.23）：
+Telegram Bot 管理與雙軌切換路由（routes/telegram.py，v5.1.24）：
 - GET  /api/telegram/status         ：查詢 Bot 設定狀態、互動模式、本機輪詢狀態與雲端 Webhook 資訊
 - POST /api/telegram/test           ：驗證 Bot Token（getMe）並經由統一通知通道送出測試訊息
 - POST /api/telegram/detect_chat_id ：偵測最近互動的個人／群組 Chat ID 供多選套用
@@ -221,7 +221,7 @@ def api_telegram_setup_webhook():
     if not gas_sync_ok:
         return jsonify({
             "ok": False,
-            "error": f"同步 Telegram 憑證至 GAS Script Properties 失敗（請先更新並部署 GAS v5.0.22）：{gas_sync_err}",
+            "error": f"同步 Telegram 憑證至 GAS Script Properties 失敗（請先更新並部署 GAS v5.0.23）：{gas_sync_err}",
         }), 400
 
     wh_res = configure_gas_webhook(tok, gas_url, sec)

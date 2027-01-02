@@ -412,7 +412,7 @@ def test_telegram_native_menu_navigation_and_group_compatibility():
 
 
 def test_telegram_interaction_mode_cycle_and_graceful_shutdown_handoff():
-    """v5.1.23：驗證預設自動接力、三段循環切換（auto → cloud_24h → off → auto）與關機自動交棒 24H 雲端。"""
+    """v5.1.24：驗證預設自動接力、三段循環切換（auto → cloud_24h → off → auto）與關機自動交棒 24H 雲端。"""
     from core import telegram_bot as tb
 
     assert tb.normalize_interaction_mode({}) == "auto"
@@ -480,7 +480,7 @@ def test_telegram_interaction_mode_cycle_and_graceful_shutdown_handoff():
 
 
 def test_telegram_v5123_custom_display_rules_and_future_newbooks():
-    """v5.1.23：驗證待購 5 篩選×5 排序、新書 4 範圍×4 時間（含未來預購）×4 排序、自訂每頁筆數與 GAS 契約。"""
+    """v5.1.24：驗證待購 5 篩選×5 排序、新書 4 範圍×4 時間（含未來預購）×4 排序、自訂每頁筆數與 GAS 契約。"""
     from datetime import datetime, timedelta
     from core import telegram_bot as tb
 
@@ -511,8 +511,13 @@ def test_telegram_v5123_custom_display_rules_and_future_newbooks():
         "nb_filter": "all",
         "nb_time": "future",
         "nb_sort": "pub_asc",
+        "upcoming_days": 30,
         "page_size": 5,
     }
+    assert tb.TG_WL_SORT_LABELS["pub_asc"] == "📅 出版 舊→新"
+    assert tb.TG_WL_SORT_LABELS["pub_desc"] == "📅 出版 新→舊"
+    assert tb.TG_NB_SORT_LABELS["pub_asc"] == "📅 出版 舊→新"
+    assert tb.TG_NB_SORT_LABELS["pub_desc"] == "📅 出版 新→舊"
 
     state = {
         "wishlist": [
@@ -569,9 +574,21 @@ def test_telegram_v5123_custom_display_rules_and_future_newbooks():
                 if "callback_data" in btn:
                     assert len(btn["callback_data"].encode("utf-8")) <= 64
 
-    # 7. GAS Code.gs 同步契約（PROP_TG_DISPLAY_PREFS + snap.newbooks + 未來未發售篩選）
+    # 7. m:week 支援 5 段天數（7/14/30/60/365 全部未來）與翻頁
+    t_wk_30, kb_wk_30 = tb.render_menu_view("m:week:30:0", state=state, latest=latest, cfg=cfg)
+    assert "30 天內" in t_wk_30 and "C未來電子近" in t_wk_30 and "B未來實體遠" not in t_wk_30
+    t_wk_all, kb_wk_all = tb.render_menu_view("m:week:365:0", state=state, latest=latest, cfg=cfg)
+    assert "全部未來" in t_wk_all and "C未來電子近" in t_wk_all and "B未來實體遠" in t_wk_all
+    for kb in (kb_wk_30, kb_wk_all):
+        for row in kb["inline_keyboard"]:
+            for btn in row:
+                assert "web_app" not in btn
+                if "callback_data" in btn:
+                    assert len(btn["callback_data"].encode("utf-8")) <= 64
+
+    # 8. GAS Code.gs 同步契約（PROP_TG_DISPLAY_PREFS + TG_UPCOMING_DAYS_ + snap.newbooks + 出版舊→新／新→舊）
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    for tok in ("PROP_TG_DISPLAY_PREFS", "tgGetDisplayPrefs_", "snap.newbooks", '"unrel"', '"future"'):
+    for tok in ("PROP_TG_DISPLAY_PREFS", "tgGetDisplayPrefs_", "TG_UPCOMING_DAYS_", "snap.newbooks", '"unrel"', '"future"', "📅 出版 舊→新", "📅 出版 新→舊"):
         assert tok in gas_src, f"gas/Code.gs 缺少契約關鍵字：{tok}"
 
 
