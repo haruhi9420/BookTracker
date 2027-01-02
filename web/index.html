@@ -3923,8 +3923,8 @@
       color: var(--surface-ok-fg) !important;
     }
   </style>
-  <link rel="stylesheet" href="/static/css/themes.css?v=5.1.19" />
-  <script src="/static/js/book_rules.js?v=5.1.19"></script>
+  <link rel="stylesheet" href="/static/css/themes.css?v=5.1.20" />
+  <script src="/static/js/book_rules.js?v=5.1.20"></script>
 </head>
 <body>
   <header>
@@ -3932,7 +3932,7 @@
       <div class="header-top-row">
         <div class="brand" style="margin-bottom:0;">
           📚 BookTracker 追書小幫手
-          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v5.1.19</span>
+          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v5.1.20</span>
         </div>
         <div class="header-actions" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
           <select id="sel-theme-style" class="theme-style-sel" onchange="setThemeStyle(this.value, true)" title="自由切換 11 套旗艦視覺風格（深淺雙色皆通過高對比檢核・自動記憶）">
@@ -5529,9 +5529,12 @@
             <label style="font-size:0.84rem;"><input type="checkbox" id="cfg-tg-enabled" /> 啟用 Telegram 主動推播與查書機器人</label>
             <label style="font-size:0.83rem;"><input type="checkbox" id="cfg-tg-release" checked /> 發售倒數提醒同步推送至 Telegram</label>
             <input type="password" id="cfg-tg-token" placeholder="BotFather 取得的 Telegram Bot Token（例：123456:ABC...）" />
-            <input type="text" id="cfg-tg-chat-id" placeholder="主要通知對象 Chat ID（純數字，例：123456789）" />
+            <div style="display:flex;gap:6px;align-items:center;">
+              <input type="text" id="cfg-tg-chat-id" placeholder="主要通知對象 Chat ID（純數字；點右側按鈕自動抓取）" style="flex:1;" />
+              <button type="button" id="btn-tg-detect-chat" class="btn btn-sm" onclick="tgDetectChatId()" title="請先在 Telegram 開啟此 Bot 按 START 或傳一句話，再按此鍵自動帶入正確 Chat ID">🔍 自動抓 Chat ID</button>
+            </div>
             <input type="text" id="cfg-tg-allowed-chats" placeholder="允許查書／入庫白名單 Chat ID（多個以逗號分隔；留空自動納入主要 Chat ID）" />
-            <input type="text" id="cfg-tg-webapp-url" placeholder="手機掃碼 Web App 網址（選填，留空自動帶入 GAS /exec?tab=scan）" />
+            <input type="text" id="cfg-tg-webapp-url" placeholder="手機掃碼 Web App 網址（選填，留空自動帶入 GAS /exec?page=mobile）" />
             <div class="toolbar" style="gap:6px;margin-top:4px;">
               <button type="button" id="btn-tg-test" class="btn btn-sm btn-success" onclick="tgTestConnection()">🧪 驗證並測試推播</button>
               <button type="button" id="btn-tg-menu" class="btn btn-sm btn-primary" onclick="tgSetupMenu()">📷 設定掃碼選單按鈕</button>
@@ -12720,11 +12723,38 @@
           el.textContent = "尚未設定 Telegram Bot（所有 Token 與 Chat ID 均列為敏感密鑰，乾淨分享包自動排除）。";
           return;
         }
-        const pollTxt = (st.polling && st.polling.running)
-          ? `💻 本機拍照條碼輪詢運行中（已處理 ${st.polling.processed_count || 0} 則）`
-          : "⏸️ 本機輪詢未開啟（可改用 24H GAS Webhook）";
-        el.textContent = `${st.enabled ? "🟢 已啟用" : "⚪ 未啟用"}｜白名單 ${st.allowed_count || 0} 組｜${pollTxt}`;
+        const modeTxt = st.mode === "polling"
+          ? `💻 本機拍照條碼輪詢中（已處理 ${st.polling?.processed_count || 0} 則）`
+          : (st.mode === "webhook" ? "☁️ 24H GAS Webhook 雲端接手模式" : "⏸️ 僅主動推播（尚未啟用互動模式）");
+        el.textContent = `${st.enabled ? "🟢 已啟用" : "⚪ 未啟用"}｜白名單 ${st.allowed_count || 0} 組｜${modeTxt}`;
       } catch (_) {}
+    }
+
+    async function tgDetectChatId() {
+      try {
+        const tok = (document.getElementById("cfg-tg-token")?.value || "").trim();
+        if (!tok) {
+          showToast("請先填入 Telegram Bot Token 後再自動偵測 Chat ID。", true);
+          return;
+        }
+        const res = await api("/api/telegram/detect_chat_id", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ telegram_bot_token: tok }),
+        });
+        const chats = Array.isArray(res.chats) ? res.chats : [];
+        if (!chats.length) {
+          const hint = res.hint ? `（${res.hint}）` : "";
+          showToast(`尚未偵測到對話紀錄：請先在 Telegram 打開您的 Bot 按「START」或隨便傳一句話，再點一次「🔍 自動抓 Chat ID」！${hint}`, true);
+          return;
+        }
+        const picked = chats[0];
+        const cidEl = document.getElementById("cfg-tg-chat-id");
+        if (cidEl) cidEl.value = String(picked.chat_id || "");
+        const stEl = document.getElementById("cfg-tg-status");
+        if (stEl) stEl.textContent = `🎯 已偵測到對話：${picked.label || picked.chat_id}（Chat ID=${picked.chat_id}），請記得按「儲存」並測試推播！`;
+        showToast(`✅ 已自動填入 Chat ID（${picked.label || picked.chat_id}），請按「💾 儲存通知設定」並點「🧪 驗證並測試推播」！`);
+      } catch (e) { showToast(e.message, true); }
     }
 
     async function tgTestConnection() {
@@ -12736,7 +12766,13 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ telegram_bot_token: tok, telegram_chat_id: cid }),
         });
-        showToast(res.sent ? `✅ 已驗證 @${res.bot_username} 並成功送出 Telegram 測試推播！` : `✅ Bot Token 有效（@${res.bot_username}），填入 Chat ID 後即可收到推播。`);
+        if (res.sent) {
+          showToast(`✅ 已驗證 @${res.bot_username} 並成功送出 Telegram 測試推播！`);
+        } else if (res.has_chat_id && res.send_error) {
+          showToast(`⚠️ Bot Token 有效（@${res.bot_username}），但推播失敗：${res.send_error}`, true);
+        } else {
+          showToast(`✅ Bot Token 有效（@${res.bot_username}），請填入 Chat ID（或點「🔍 自動抓 Chat ID」）後即可收到推播。`);
+        }
         refreshTelegramStatusUI();
       } catch (e) { showToast(e.message, true); }
     }
@@ -18285,10 +18321,10 @@
 
     // bookshelf tab rendering is handled cleanly by the unified .tab-btn switcher above
   </script>
-  <script src="/static/js/logs_center.js?v=5.1.19"></script>
-  <script src="/static/js/sync_panel.js?v=5.1.19"></script>
-  <script src="/static/js/series_hub.js?v=5.1.19"></script>
-  <script src="/static/js/collection_hub.js?v=5.1.19"></script>
-  <script src="/static/js/v510_ux_studio.js?v=5.1.19"></script>
+  <script src="/static/js/logs_center.js?v=5.1.20"></script>
+  <script src="/static/js/sync_panel.js?v=5.1.20"></script>
+  <script src="/static/js/series_hub.js?v=5.1.20"></script>
+  <script src="/static/js/collection_hub.js?v=5.1.20"></script>
+  <script src="/static/js/v510_ux_studio.js?v=5.1.20"></script>
 </body>
 </html>

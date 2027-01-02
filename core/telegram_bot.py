@@ -67,16 +67,86 @@ def is_chat_allowed(cfg: Dict[str, Any], chat_id: Any) -> bool:
 
 
 def resolve_scanner_webapp_url(cfg: Dict[str, Any]) -> str:
-    """取得 GAS 手機掃碼頁網址（優先自訂 telegram_menu_webapp_url，其次 gas_url 附帶 ?tab=scan）。"""
+    """取得 GAS 手機掃碼頁網址（與主程式 mobile_url 唯一規則對齊：強制附帶 ?page=mobile，若有 gas_token 則附帶 &token=...）。"""
     ncfg = cfg.get("notifications") or {}
+    gas_tok = str(cfg.get("gas_token") or "").strip()
+
+    def _ensure_mobile_params(raw_u: str) -> str:
+        u = str(raw_u or "").strip()
+        if not u.startswith("https://"):
+            return ""
+        # 若為 GAS /exec 網址且未帶 page=mobile，自動補齊（防止誤回傳連線狀態 JSON）
+        if "script.google.com/macros/" in u and "page=mobile" not in u.lower():
+            sep = "&" if "?" in u else "?"
+            u = f"{u}{sep}page=mobile"
+        if gas_tok and "script.google.com/macros/" in u and "token=" not in u.lower():
+            sep = "&" if "?" in u else "?"
+            u = f"{u}{sep}token={urllib.parse.quote(gas_tok)}"
+        return u
+
     custom = str(ncfg.get("telegram_menu_webapp_url") or "").strip()
     if custom.startswith("https://"):
-        return custom
+        return _ensure_mobile_params(custom)
     gas_url = str(cfg.get("gas_url") or "").strip()
     if gas_url.startswith("https://"):
-        sep = "&" if "?" in gas_url else "?"
-        return f"{gas_url}{sep}tab=scan"
+        return _ensure_mobile_params(gas_url)
     return ""
+
+
+_RECENT_CHATS_LOCK = threading.Lock()
+_RECENT_SEEN_CHATS: List[Dict[str, Any]] = []
+
+
+def _record_seen_chat(chat_obj: Dict[str, Any]) -> None:
+    """於記憶體暫存最近傳訊息給 Bot 的對話 ID（最多 10 筆，不寫入磁碟，供設定頁一鍵偵測 Chat ID）。"""
+    if not isinstance(chat_obj, dict):
+        return
+    cid = str(chat_obj.get("id") or "").strip()
+    if not cid:
+        return
+    ctype = str(chat_obj.get("type") or "private")
+    name_parts = [str(chat_obj.get("first_name") or "").strip(), str(chat_obj.get("last_name") or "").strip()]
+    label = str(chat_obj.get("title") or " ".join(p for p in name_parts if p) or chat_obj.get("username") or cid).strip()
+    entry = {
+        "chat_id": cid,
+        "type": ctype,
+        "label": label,
+        "username": str(chat_obj.get("username") or "").strip(),
+        "seen_at": int(time.time()),
+    }
+    with _RECENT_CHATS_LOCK:
+        _RECENT_SEEN_CHATS[:] = [x for x in _RECENT_SEEN_CHATS if x.get("chat_id") != cid]
+        _RECENT_SEEN_CHATS.insert(0, entry)
+        del _RECENT_SEEN_CHATS[10:]
+
+
+def detect_recent_chat_ids(token: str, polling_running: bool = False) -> Dict[str, Any]:
+    """
+    偵測最近曾對 Bot 傳送 /start 或任意訊息之 Chat ID 清單：
+    - 優先合併本機輪詢已捕獲之記憶體對話清單；
+    - 若本機輪詢未啟動，呼叫一次短期 getUpdates（無 Webhook 衝突時）即時擷取。
+    """
+    tok = str(token or "").strip()
+    if not tok:
+        return {"ok": False, "error": "請先輸入 Telegram Bot Token", "chats": []}
+    remote_err = ""
+    if not polling_running:
+        wh = get_webhook_info(tok)
+        wh_url = str(((wh.get("result") or {}).get("url") if wh.get("ok") else "") or "").strip()
+        if wh_url:
+            remote_err = "目前正在使用 24H GAS Webhook 模式，無法同時以 getUpdates 抓取；若要自動偵測，請先暫停 Webhook 或改啟動本機輪詢後對 Bot 傳送 /start。"
+        else:
+            res = _tg_call(tok, "getUpdates", {"timeout": 1, "limit": 20}, timeout=8)
+            if res.get("ok"):
+                for upd in (res.get("result") or []):
+                    m = upd.get("message") or upd.get("edited_message") or ((upd.get("callback_query") or {}).get("message") or {})
+                    if isinstance(m, dict) and isinstance(m.get("chat"), dict):
+                        _record_seen_chat(m.get("chat"))
+            else:
+                remote_err = str(res.get("error") or "")
+    with _RECENT_CHATS_LOCK:
+        chats = [dict(x) for x in _RECENT_SEEN_CHATS]
+    return {"ok": True, "chats": chats, "hint": remote_err}
 
 
 def _tg_call(token: str, method: str, payload: Optional[Dict[str, Any]] = None, timeout: int = 12) -> Dict[str, Any]:
@@ -370,8 +440,15 @@ def handle_telegram_update(
     msg = update.get("message") or update.get("edited_message")
     if not isinstance(msg, dict):
         return {"handled": False, "reason": "no_message"}
-    chat_id = (msg.get("chat") or {}).get("id")
+    chat_obj = msg.get("chat") or {}
+    _record_seen_chat(chat_obj)
+    chat_id = chat_obj.get("id")
     if not is_chat_allowed(cfg, chat_id):
+        log.warn(
+            "SYSTEM",
+            "system.telegram.chat_unauthorized",
+            f"🤖 收到未在白名單內的 Telegram 訊息（已安全攔截），請至設定頁點「🔍 自動抓取我的 Chat ID」確認並加入白名單。",
+        )
         return {"handled": False, "rejected": True, "reason": "unauthorized", "chat_id": str(chat_id or "")}
 
     state = (storage.get_kv("sheet_state") or {}) if storage else {}

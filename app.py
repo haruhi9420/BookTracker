@@ -176,9 +176,9 @@ from core.tray import start_system_tray
 from routes import register_blueprints
 from routes.lookup import get_books_ext_search_relay
 
-APP_VERSION = "5.1.19"
-# 嚴格所需最新雲端 GAS 版號（v5.0.19：Telegram 規則完全委派唯一真相源、統一旗標寫入與 3 段式 LOG 動作代碼收斂）
-REQUIRED_GAS_VERSION = "5.0.19"
+APP_VERSION = "5.1.20"
+# 嚴格所需最新雲端 GAS 版號（v5.0.20：修正 Telegram 掃碼選單 ?page=mobile 網址、顯示真實錯誤與一鍵偵測 Chat ID）
+REQUIRED_GAS_VERSION = "5.0.20"
 
 
 def _parse_semver_tuple(ver_str: str) -> tuple:

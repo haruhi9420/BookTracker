@@ -180,8 +180,8 @@ def test_guard_heavy_write_actions_and_gas_single_sheet_protection():
 
 
 def test_guard_all_component_versions_aligned():
-    assert app_mod.APP_VERSION == "5.1.19"
-    assert app_mod.REQUIRED_GAS_VERSION == "5.0.19"
+    assert app_mod.APP_VERSION == "5.1.20"
+    assert app_mod.REQUIRED_GAS_VERSION == "5.0.20"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     assert f"v{app_mod.APP_VERSION}" in html
@@ -1376,7 +1376,7 @@ def test_guard_v5117_rules_ssot_semantic_surfaces_and_toast_zindex():
     assert m_z and int(m_z.group(1)) >= 9000, f"#toast z-index 過低（{m_z.group(1) if m_z else 'none'}），會被彈窗霧化遮擋！"
 
     # 4. 全端嚴格簽名判定與規則單一真相源
-    assert '/static/js/book_rules.js?v=5.1.19' in html_full
+    assert '/static/js/book_rules.js?v=5.1.20' in html_full
     assert "window.BTBookRules.isConfirmedSigned" in html_full
     doujin_py = (ROOT / "core" / "doujin.py").read_text(encoding="utf-8")
     assert "is_confirmed_signed_book" in doujin_py
@@ -1440,6 +1440,10 @@ def test_guard_v5118_unified_notifier_scrapers_and_telegram():
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     m_tg_gas = re.search(r"function handleTelegramWebhook_[\s\S]{0,5000}", gas_src)
     assert m_tg_gas and "normalizeSignedJs_(" in m_tg_gas.group(0), "gas/Code.gs Telegram 統計必須呼叫統一 normalizeSignedJs_"
+    # 6. Telegram 掃碼 Web App 網址契約必對齊 ?page=mobile（禁止回傳 GAS JSON 狀態頁）
+    from core.telegram_bot import resolve_scanner_webapp_url
+    u_mob = resolve_scanner_webapp_url({"gas_url": "https://script.google.com/macros/s/TEST/exec", "gas_token": "sec123"})
+    assert "page=mobile" in u_mob and "token=sec123" in u_mob, f"Telegram 掃碼網址必須帶 page=mobile 與 token：{u_mob}"
 
 
 

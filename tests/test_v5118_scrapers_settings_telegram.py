@@ -311,3 +311,30 @@ def test_telegram_quick_add_applies_unified_book_flags(tmp_path, monkeypatch):
     assert wl[0]["完結"] == "是"
     assert wl[0]["簽名書"] == ""
 
+
+def test_telegram_scanner_url_and_detect_chat_id():
+    """v5.1.20：驗證掃碼選單網址強制帶 ?page=mobile（含自動補齊自訂 GAS URL）與最近對話自動偵測。"""
+    from core.telegram_bot import detect_recent_chat_ids, handle_telegram_update, resolve_scanner_webapp_url
+
+    u1 = resolve_scanner_webapp_url({"gas_url": "https://script.google.com/macros/s/FAKE/exec"})
+    assert u1 == "https://script.google.com/macros/s/FAKE/exec?page=mobile"
+    u2 = resolve_scanner_webapp_url({
+        "gas_url": "https://script.google.com/macros/s/FAKE/exec",
+        "gas_token": "tok9",
+        "notifications": {"telegram_menu_webapp_url": "https://script.google.com/macros/s/FAKE/exec"},
+    })
+    assert "page=mobile" in u2 and "token=tok9" in u2
+
+    # 收到未在白名單的訊息仍記錄至記憶體最近對話，方便一鍵抓取 Chat ID
+    res_rej = handle_telegram_update(
+        {"message": {"chat": {"id": 88776655, "type": "private", "first_name": "測試讀者"}, "text": "/start"}},
+        cfg={"notifications": {"telegram_chat_id": "10001"}},
+        storage=None,
+        send_reply=False,
+    )
+    assert res_rej["rejected"] is True
+    det = detect_recent_chat_ids("12345:FAKE", polling_running=True)
+    assert det["ok"] is True
+    assert any(c["chat_id"] == "88776655" for c in det["chats"])
+
+

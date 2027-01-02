@@ -81,13 +81,28 @@ def send_windows_toast(title: str, message: str) -> bool:
     return True
 
 
-def _http_post_json(url: str, payload: Dict[str, Any], timeout: int = 10) -> bool:
-    """全系統唯一外部通知 HTTP POST 對口（統一服務 Discord Webhook 與 Telegram Bot API）。"""
+def _http_post_json_detailed(url: str, payload: Dict[str, Any], timeout: int = 10) -> tuple[bool, str]:
+    """全系統唯一外部通知 HTTP POST 對口（統一服務 Discord Webhook 與 Telegram Bot API，並回傳確切錯誤原因）。"""
     try:
         r = requests.post(url, json=payload, timeout=timeout)
-        return 200 <= r.status_code < 300
-    except Exception:
-        return False
+        if 200 <= r.status_code < 300:
+            return True, ""
+        err_msg = f"HTTP {r.status_code}"
+        try:
+            body = r.json() if (r.text or "").strip().startswith("{") else {}
+            desc = str(body.get("description") or body.get("message") or "").strip()
+            if desc:
+                err_msg = desc
+        except Exception:
+            pass
+        return False, err_msg
+    except Exception as exc:
+        return False, str(exc)
+
+
+def _http_post_json(url: str, payload: Dict[str, Any], timeout: int = 10) -> bool:
+    ok, _ = _http_post_json_detailed(url, payload, timeout=timeout)
+    return ok
 
 
 def send_discord_webhook(
@@ -114,7 +129,7 @@ def send_discord_webhook(
     return _http_post_json(url, payload, timeout=10)
 
 
-def send_telegram_message(
+def send_telegram_message_detailed(
     bot_token: str,
     chat_id: str,
     title: str,
@@ -122,12 +137,14 @@ def send_telegram_message(
     *,
     photo_url: str = "",
     reply_markup: Optional[Dict[str, Any]] = None,
-) -> bool:
-    """透過 Telegram Bot API 發送主動通知（唯一 Telegram 推播對口，支援封面圖與互動按鈕）。"""
+) -> tuple[bool, str]:
+    """透過 Telegram Bot API 發送主動通知，並回傳 (是否成功, 失敗原始原因)。"""
     tok = str(bot_token or "").strip()
     cid = str(chat_id or "").strip()
-    if not tok or not cid:
-        return False
+    if not tok:
+        return False, "尚未設定 Telegram Bot Token"
+    if not cid:
+        return False, "尚未填入 Telegram Chat ID"
     base = f"https://api.telegram.org/bot{tok}"
     safe_t = _html.escape(str(title or "BookTracker 通知")[:200])
     safe_m = _html.escape(str(message or "")[:3200])
@@ -143,8 +160,9 @@ def send_telegram_message(
         }
         if reply_markup:
             payload_p["reply_markup"] = reply_markup
-        if _http_post_json(f"{base}/sendPhoto", payload_p, timeout=12):
-            return True
+        ok_p, _ = _http_post_json_detailed(f"{base}/sendPhoto", payload_p, timeout=12)
+        if ok_p:
+            return True, ""
     payload: Dict[str, Any] = {
         "chat_id": cid,
         "text": text_html[:4000],
@@ -153,7 +171,28 @@ def send_telegram_message(
     }
     if reply_markup:
         payload["reply_markup"] = reply_markup
-    return _http_post_json(f"{base}/sendMessage", payload, timeout=10)
+    return _http_post_json_detailed(f"{base}/sendMessage", payload, timeout=10)
+
+
+def send_telegram_message(
+    bot_token: str,
+    chat_id: str,
+    title: str,
+    message: str,
+    *,
+    photo_url: str = "",
+    reply_markup: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """透過 Telegram Bot API 發送主動通知（唯一 Telegram 推播對口，支援封面圖與互動按鈕）。"""
+    ok, _ = send_telegram_message_detailed(
+        bot_token,
+        chat_id,
+        title,
+        message,
+        photo_url=photo_url,
+        reply_markup=reply_markup,
+    )
+    return ok
 
 
 def dispatch_notification(

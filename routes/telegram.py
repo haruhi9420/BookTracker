@@ -15,11 +15,12 @@ from typing import Any, Dict
 from flask import Blueprint, current_app, jsonify, request
 
 from core.config import load_config, save_config
-from core.notifier import send_telegram_message
+from core.notifier import send_telegram_message_detailed
 from core.telegram_bot import (
     clear_webhook,
     configure_bot_commands_and_menu,
     configure_gas_webhook,
+    detect_recent_chat_ids,
     get_bot_info,
     get_webhook_info,
     parse_allowed_chat_ids,
@@ -47,6 +48,8 @@ def api_telegram_status():
         wh_res = get_webhook_info(tok)
         if wh_res.get("ok"):
             wh_info = wh_res.get("result") or {}
+    wh_configured = bool(wh_info.get("url")) if wh_info else bool(str(ncfg.get("telegram_webhook_secret") or "").strip() and not poll_stat.get("running"))
+    mode = "polling" if poll_stat.get("running") else ("webhook" if wh_configured else "push_only")
     return jsonify({
         "ok": True,
         "enabled": bool(ncfg.get("telegram_enabled", False)),
@@ -55,10 +58,20 @@ def api_telegram_status():
         "allowed_count": len(allowed),
         "polling_enabled": bool(ncfg.get("telegram_polling_enabled", False)),
         "polling": poll_stat,
+        "mode": mode,
         "scanner_url": resolve_scanner_webapp_url(cfg),
-        "webhook_configured": bool(wh_info.get("url")),
+        "webhook_configured": wh_configured,
         "webhook_info": wh_info,
     })
+
+
+def _friendly_tg_send_hint(err_text: str) -> str:
+    low = str(err_text or "").lower()
+    if "chat not found" in low or "can't initiate conversation" in low:
+        return f"{err_text}（請先在 Telegram 開啟您的 Bot 聊天室按「START」或傳送 /start，再點「🔍 自動抓取我的 Chat ID」確認號碼無誤！）"
+    if "blocked by the user" in low:
+        return f"{err_text}（您似乎封鎖了此 Bot，請先在 Telegram 解除封鎖並按 START）"
+    return str(err_text or "")
 
 
 @bp.route("/api/telegram/test", methods=["POST"])
@@ -75,6 +88,7 @@ def api_telegram_test():
         return jsonify({"ok": False, "error": f"Bot Token 驗證失敗：{me.get('error', '')}"}), 400
     bot_user = (me.get("result") or {}).get("username") or ""
     sent = False
+    send_error = ""
     if cid:
         scanner_url = resolve_scanner_webapp_url(cfg)
         markup = (
@@ -82,17 +96,43 @@ def api_telegram_test():
             if scanner_url.startswith("https://")
             else None
         )
-        sent = send_telegram_message(
+        sent, raw_err = send_telegram_message_detailed(
             tok,
             cid,
             "🤖 BookTracker Telegram 通知與機器人連線成功！",
             f"已綁定機器人 @{bot_user}。\n您現在可以接收新書／發售倒數／書源異常通知，並直接傳條碼照片或書名查書！",
             reply_markup=markup,
         )
+        if not sent and raw_err:
+            send_error = _friendly_tg_send_hint(raw_err)
     logger = _ctx().get("logger")
     if logger:
-        logger.success("SYSTEM", "telegram.test.ok", f"🤖 Telegram Bot 驗證成功（@{bot_user}，推播={sent}）")
-    return jsonify({"ok": True, "bot_username": bot_user, "sent": sent})
+        if cid and not sent:
+            logger.warn("SYSTEM", "telegram.test.fail", f"🤖 Telegram Bot Token 有效（@{bot_user}），但推播至 Chat ID 失敗：{send_error}")
+        else:
+            logger.success("SYSTEM", "telegram.test.ok", f"🤖 Telegram Bot 驗證成功（@{bot_user}，推播={sent}）")
+    return jsonify({
+        "ok": True,
+        "bot_username": bot_user,
+        "sent": sent,
+        "has_chat_id": bool(cid),
+        "send_error": send_error,
+    })
+
+
+@bp.route("/api/telegram/detect_chat_id", methods=["POST"])
+def api_telegram_detect_chat_id():
+    """偵測最近傳訊息（/start）給 Bot 的 Chat ID，方便使用者一鍵帶入免手查。"""
+    data = request.get_json(silent=True) or {}
+    cfg = load_config()
+    ncfg = cfg.get("notifications") or {}
+    tok = str(data.get("telegram_bot_token") if "telegram_bot_token" in data else (ncfg.get("telegram_bot_token") or "")).strip()
+    if not tok:
+        return jsonify({"ok": False, "error": "請先輸入 Telegram Bot Token"}), 400
+    svc = _ctx().get("telegram_service")
+    poll_running = bool(svc and (svc.status() or {}).get("running"))
+    res = detect_recent_chat_ids(tok, polling_running=poll_running)
+    return jsonify(res), (200 if res.get("ok") else 400)
 
 
 @bp.route("/api/telegram/setup_menu", methods=["POST"])
@@ -170,7 +210,7 @@ def api_telegram_setup_webhook():
     if not gas_sync_ok:
         return jsonify({
             "ok": False,
-            "error": f"同步 Telegram 憑證至 GAS Script Properties 失敗（請先更新並部署 GAS v5.0.19）：{gas_sync_err}",
+            "error": f"同步 Telegram 憑證至 GAS Script Properties 失敗（請先更新並部署 GAS v5.0.20）：{gas_sync_err}",
         }), 400
 
     wh_res = configure_gas_webhook(tok, gas_url, sec)
