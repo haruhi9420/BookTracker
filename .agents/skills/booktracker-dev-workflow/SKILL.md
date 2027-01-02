@@ -53,12 +53,18 @@ description: >-
    - 改動程式碼前確認需求與方案已獲使用者核准。
    - 打包 EXE 前必須檢查 `BookTracker.exe` 是否執行中；**僅於當回合已獲使用者明確核准打包（或明確同意關閉）時**，可呼叫本機安全優雅關機對口 `POST http://127.0.0.1:8765/api/system/shutdown`（先沖刷 SQLite 與佇列後正常結束）並等待最多 8 秒確認程序退出；若為舊版無此對口或逾時未退出，仍須請使用者手動關閉，**嚴禁暴力執行 `Stop-Process -Force` 或 `taskkill /F`，亦嚴禁自動啟動 `BookTracker.exe`**。
    - 僅於使用者明確要求時才 `git push` 或發布 GitHub Release。
-9. **版號與頂部註解嚴格進版規則（強制執行，自動化守門）**：
+9. **版號、詳細頂部註解與開發文件內部資料嚴格同步規則（強制執行，自動化守門）**：
    - **任何位置只要有實質程式碼修改（含測試期二次修補），對應元件就「必須」同步進版號**，嚴禁改了程式碼卻沿用舊版號（否則已部署過前版 GAS 的使用者不會跳出版本升級警告）：
      - 修改主程式或爬蟲（`app.py`、`core/`、`routes/`、`web/`、`scrapers/`）→ 必升 `app.py` 的 `APP_VERSION`、`web/index.html` 頁首版號與靜態腳本快取參數（若為外掛爬蟲改動亦同步更新該模組 `SCRAPER_VERSION`／版號標註）；
      - 修改瀏覽器擴充套件（`browser_extension/*`）→ 必升 `browser_extension/manifest.json` 的 `version`（並同步至 `dist/BookTracker/browser_extension/`，確保設定頁正確亮更新提醒）；
      - 修改雲端腳本或手機端（`gas/Code.gs`、`mobile_src/*`）→ 必升 `GAS_VERSION` 與 `REQUIRED_GAS_VERSION`；
-   - **頂部註解與介面欄位文案強制同步**：修改對應元件進版時，**必須同步更新 `gas/Code.gs` 檔案頂部標頭註解版號、`mobile_src/*` 各檔頂部版本註解，以及 `web/index.html` 的標準欄位數文案（目前為 29 欄）**，由 `test_guard_all_component_versions_aligned` 於每次 `pytest` 強制檢查，漏改註解直接紅燈攔截！
+   - **詳細頂部註解與介面欄位文案強制同步**：修改對應元件進版時，**必須同步更新 `gas/Code.gs` 檔案頂部詳細標頭註解版號與變更摘要、`mobile_src/*` 各檔頂部版本註解、各模組檔頭功能註解，以及 `web/index.html` 的標準欄位數文案（目前為 29 欄）**，由 `test_guard_all_component_versions_aligned` 於每次 `pytest` 強制檢查，漏改註解直接紅燈攔截！
+   - **開發文件內部所屬資料強制同步更新（零漏改、零舊數據殘留）**：凡於開發中新增、修改、改名或調整任一 Blueprint、模組、爬蟲、路由、設定鍵、流程或互動模式，**必須在同一次提交內同步更新四份開發架構文件內部所有對應資料、計數與功能描述**：
+     - `docs/architecture/01_目錄結構圖.md`：檔案樹清單、Blueprint 總數（`全部 N 支 Blueprint`）、各檔案職責註解；
+     - `docs/architecture/02_系統流程圖.md`：流程圖節點、通道分支與最新互動機制；
+     - `docs/architecture/03_關係表總表與各目錄關係表.md`：各目錄模組表、上游依賴、下游呼叫者、API 前綴與功能說明；
+     - `docs/architecture/04_資料字典表.md`：全部 SQLite／試算表欄位、`config.json` 設定鍵、REST API 端點、GAS `action` 與跨層契約名詞；
+     嚴禁只改其中一兩份文件或留下過時的模組數量與舊版互動文案（由 `test_guard_architecture_docs_no_obsolete_names_and_sync_routes` 與 `test_guard_data_dictionary_completeness` 雙向守門）。
 10. **契約名詞零缺漏與資料字典雙向強制守門（Canonical Contract & Data Dictionary Guard）**：
     - 凡撰寫跨層呼叫——包含 **Outbox `op` 鍵與操作值**（必用 `"op"`，嚴禁 `"op_type"`）、**書籍 `updates` 英文鍵**（27 鍵對應 `applyUpdatesToRow_`）、**GAS `doPost` `action`**、**SQLite 資料表／欄位**、**Google 試算表公開與隱藏分頁名**、**`config.json` 鍵名**、**前後端／擴充套件 `/api/*` 路由**——**寫程式前必須先查閱 `docs/architecture/04_資料字典表.md` 使用完全一致的標準名詞**，嚴禁憑記憶手寫或自創別名。
     - **名詞有使用就必須寫入資料字典表**：只要新增或調整任一資料表、欄位、設定鍵、GAS action、Outbox op、隱藏分頁或 REST API 端點，**必須在同一次提交內同步登錄於 `docs/architecture/04_資料字典表.md`**，供後續所有模組與開發者對照。
@@ -101,9 +107,10 @@ description: >-
    ```
 3. **DOM／介面實測**：凡新增或修改書店解析器／重要 UI，透過瀏覽器驗證實際 DOM 結構與淺色／深色主題可讀性。
 
-### 步驟 4：本機提交與去識別化稽核
-1. 檢查 `git diff` 確認無硬編碼個人資料、無 `config.json` 或 `data/` 被誤加入版控。
-2. 依功能小步提交本地 Git commit；若長期暫緩推送 GitHub，可另存一份 `git bundle` 離線備份檔至專案外安全路徑。
+### 步驟 4：開發文件同步檢核、本機提交與去識別化稽核
+1. 依紅線 #9 與 #10 逐檔檢核 `01`～`04` 開發架構文件內部所屬資料（檔案樹、Blueprint／模組總數、流程節點、依賴關係描述、設定鍵與 API 契約）及檔案頂部詳細註解均已與最新程式碼 100% 同步。
+2. 檢查 `git diff` 確認無硬編碼個人資料、無 `config.json` 或 `data/` 被誤加入版控。
+3. 依功能小步提交本地 Git commit；若長期暫緩推送 GitHub，可另存一份 `git bundle` 離線備份檔至專案外安全路徑。
 
 ### 步驟 5：本機打包 `BookTracker.exe`（打包前一律先徵詢使用者確認）
 1. **打包前先確認**：除非當回合使用者已明確要求打包，否則修改與驗證完成後**先向使用者回報結果並徵詢確認**，經核准再執行打包（即使 `BookTracker.exe` 當下未執行亦同）。

@@ -799,10 +799,11 @@ def test_guard_mutating_gate_has_no_dangling_and_covers_cloud_writers():
 
 def test_guard_architecture_docs_no_obsolete_names_and_sync_routes():
     """
-    v5.0.14 守門 ⑤（紅線 #10）：確保架構四件套（01–04）與實際路由、分頁名與契約同步：
+    v5.0.14 / v5.1.21 守門 ⑤（紅線 #9 ＋ #10）：確保架構四件套（01–04）與實際程式碼檔案樹、Blueprint 數量、路由、分頁名與契約 100% 同步：
     1. 03 與 04 不得殘留已更名之舊分頁名 `_人物主檔`（應為 `創作人主檔`）；
-    2. 實際存在之全部 routes/*.py 必登錄於 01 與 03；
-    3. 04 必登錄 `rules_manifest`、`ignored_persons` 與全部 8 張 hidden_table 名稱。
+    2. 實際存在之全部 routes/*.py、core/*.py 與 scrapers/*.py 必登錄於 01，且 routes/*.py 總數與 01 註解「全部 N 支 Blueprint」一致；
+    3. 實際存在之全部 routes/*.py 必登錄於 03，且 03 不得殘留過時互動說明；
+    4. 04 必登錄 `rules_manifest`、`ignored_persons` 與全部 8 張 hidden_table 名稱。
     """
     d01 = (ROOT / "docs" / "architecture" / "01_目錄結構圖.md").read_text(encoding="utf-8")
     d03 = (ROOT / "docs" / "architecture" / "03_關係表總表與各目錄關係表.md").read_text(encoding="utf-8")
@@ -810,12 +811,25 @@ def test_guard_architecture_docs_no_obsolete_names_and_sync_routes():
 
     assert "_人物主檔" not in d03, "03_關係表總表仍殘留舊表名 _人物主檔（請改為 創作人主檔）"
     assert "同步至 `簽名收藏`／`_簽名收藏_私密`／`_人物主檔`" not in d04, "04_資料字典表仍殘留舊表名 _人物主檔"
+    assert "Web App 掃碼選單" not in d03, "03_關係表總表殘留過時的 Telegram Web App 選單文案，請同步更新為原生互動選單"
 
-    for fp in sorted((ROOT / "routes").glob("*.py")):
-        if fp.name == "__init__.py":
-            continue
+    route_files = [fp for fp in sorted((ROOT / "routes").glob("*.py")) if fp.name != "__init__.py"]
+    assert f"全部 {len(route_files)} 支 Blueprint" in d01, (
+        f"01_目錄結構圖.md 的 Blueprint 總數註解未同步（實際為 {len(route_files)} 支）"
+    )
+    for fp in route_files:
         assert fp.name in d01, f"01_目錄結構圖.md 漏列實際路由檔：routes/{fp.name}"
         assert f"routes/{fp.name}" in d03, f"03_關係表總表漏列實際路由檔：routes/{fp.name}"
+
+    for fp in sorted((ROOT / "core").glob("*.py")):
+        if fp.name == "__init__.py":
+            continue
+        assert fp.name in d01, f"01_目錄結構圖.md 漏列實際核心模組：core/{fp.name}"
+
+    for fp in sorted((ROOT / "scrapers").glob("*.py")):
+        if fp.name.startswith("_"):
+            continue
+        assert fp.name in d01, f"01_目錄結構圖.md 漏列實際書源／書目模組：scrapers/{fp.name}"
 
     for tok in ("rules_manifest", "ignored_persons", "decisions", "series_relations", "source_links", "category_overrides", "BOOK_FLAG_FIELDS"):
         assert tok in d04, f"04_資料字典表.md 漏登錄標準契約名詞：{tok}"
