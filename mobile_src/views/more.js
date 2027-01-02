@@ -1,5 +1,5 @@
 // =========================================================================
-// BookTracker Mobile v5.0.23 — views/more.js
+// BookTracker Mobile v5.0.24 — views/more.js
 // 「📊 更多」分頁：發售月曆／斷集偵測 + 消費統計／追蹤系列 + App 啟動初始化
 // =========================================================================
 
@@ -122,12 +122,15 @@ function _renderMobileCoverCalendarHtml(mode) {
     ? (_wlData.physical || []).map(function (x) { return Object.assign({ _calBucket: "physical" }, x); })
         .concat((_wlData.ebook || []).map(function (x) { return Object.assign({ _calBucket: "ebook" }, x); }))
     : (_purData || []);
+  let undatedBoughtCnt = 0;
   srcList.forEach(function (b) {
     if (!b) return;
     let dStr = "";
-    if (mode === "release") dStr = String(b.publish_date || "").slice(0, 10);
-    else if (mode === "bought") dStr = String(b.date || "").slice(0, 10);
-    else dStr = parseMobileFinishedDate(b.note || "");
+    if (mode === "release") dStr = normalizeMobileIsoDate(b.publish_date);
+    else if (mode === "bought") {
+      dStr = normalizeMobileIsoDate(b.date);
+      if (!dStr) undatedBoughtCnt++;
+    } else dStr = normalizeMobileIsoDate(parseMobileFinishedDate(b.note || ""));
     if (dStr && dStr.slice(0, 7) === ym) {
       const dd = parseInt(dStr.slice(8, 10), 10);
       if (dd >= 1 && dd <= daysInMonth) {
@@ -179,7 +182,7 @@ function _renderMobileCoverCalendarHtml(mode) {
   }
   html += "</div></div>";
   _mCalDayCache = nextDayCache;
-  return { html: html, monthItems: monthItems, yr: yr, mo: mo, sumNtd: sumNtd, sumJpy: sumJpy };
+  return { html: html, monthItems: monthItems, yr: yr, mo: mo, sumNtd: sumNtd, sumJpy: sumJpy, undatedBoughtCnt: undatedBoughtCnt };
 }
 
 function renderMobileCalTab() {
@@ -207,6 +210,9 @@ function renderMobileCalTab() {
       html += mItems.slice(0, 100).map(function (it, idx) {
         return _renderMobCalBookCard(it.book, _mCalMode, it.dStr, "m_" + idx);
       }).join("");
+    }
+    if (_mCalMode === "bought" && calObj.undatedBoughtCnt > 0) {
+      html += "<div class='meta' style='text-align:center;padding:8px 4px;font-size:.73rem;'>ℹ️ 另有 " + calObj.undatedBoughtCnt + " 冊未填具體購買日期（如舊表匯入），皆完整保留於「🖼️ 書架」中。</div>";
     }
     host.innerHTML = html;
     _hydrateMobCalImages(host);

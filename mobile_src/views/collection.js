@@ -1,5 +1,5 @@
 // =========================================================================
-// BookTracker Mobile v5.0.23 — views/collection.js
+// BookTracker Mobile v5.0.24 — views/collection.js
 // 全新「✨ 收藏」分頁（v5.0.15 海報圖卡牆＋最愛分群＋多平台贊助中＋12 大平台彩標）：
 //   1. 👤 創作人關聯（海報圖卡牆：商業書／同人誌／社團／最愛分群／獨立贊助徽章／12 平台連結）
 //   2. ✍️ 簽名收藏（2B 精緻文字＋徽章畫廊 + 2A 單創作者自選實拍圖本機快取）
@@ -64,7 +64,7 @@ function openMobileCircleSheet(circleName) {
     body += "<div class='flbl'>📚 已收同人作品</div>" + owned.slice(0, 60).map(function (b) {
       return "<div class='item' style='cursor:pointer;' onclick=\"openEditBookSheet('purchased','" + escAttr(b.book_key || b.title) + "')\">" +
         "<strong style='font-size:.84rem;'>" + esc(formatMobileDisplayTitle(b).text) + "</strong>" +
-        "<div class='meta'>" + esc([b.date, b.location, isMobileSignedBook(b) ? "✍️ 簽名本" : ""].filter(Boolean).join(" · ")) + "</div></div>";
+        "<div class='meta'>" + esc([normalizeMobileIsoDate(b.date) || b.date, b.location, isMobileSignedBook(b) ? "✍️ 簽名本" : ""].filter(Boolean).join(" · ")) + "</div></div>";
     }).join("");
   }
   if (wl.length) {
@@ -163,7 +163,7 @@ function _buildCreatorIndexMob() {
     const isDj = classifyMobileCat(b, getBookAttrs(b)) === "doujin" || !!b.circle;
     const names = splitCreatorNamesMob(b.author).concat(splitCreatorNamesMob(b.illustrator));
     const cov = String(b.cover_url || "").trim();
-    const dt = String(b.date || "").slice(0, 10);
+    const dt = normalizeMobileIsoDate(b.date);
     const seenBook = {};
     names.forEach(function (nm) {
       const rec = ensureCreator(nm);

@@ -1,6 +1,6 @@
-# Google Apps Script（`v5.0.23`）部署與行動 App／Telegram 24H 啟用指南
+# Google Apps Script（`v5.0.24`）部署與行動 App／Telegram 24H 啟用指南
 
-> **相容版本**：搭配 BookTracker 桌面主程式 **`v5.1.24`** 與 Chrome / Edge 伴侶套件 **`v5.0.7`**。
+> **相容版本**：搭配 BookTracker 桌面主程式 **`v5.1.25`** 與 Chrome / Edge 伴侶套件 **`v5.0.7`**。
 
 只需設定一次，無須付費租用伺服器，就能讓你的個人 Google 試算表化身為 **BookTracker 29 欄藏書雲端資料庫**（含獨立 `X 系列名`、`Y 簽名書`、`Z 完結`、`AA 繪師`、`AB 作品群組`、`AC 系統ID`、10 欄追蹤系列、獨立公開保護分頁 `同人社團`、`簽名收藏`、`創作人主檔`、8 張隱藏鎖定備份分頁、500 萬儲存格配額監控與 Google Drive 每日分塊備份），並同步啟用免安裝的 **📱 行動 5 分頁全功能 App（`?page=mobile`）** 與 **✈️ Telegram 24H 雲端接手機器人**！
 
@@ -10,7 +10,7 @@
 
 1. 在你的 Google 雲端硬碟新建一份 **全新空白 Google 試算表**（不需要手動建立任何分頁或欄位，BookTracker 連線後會自動建立標準 29 欄工作表、`同人社團`、`簽名收藏`、`創作人主檔` 與全部隱藏鎖定備份分頁，首次重啟即自動寫入雲端備份）。
 2. 點選上方選單：**擴充功能（Extensions）→ Apps Script**。
-3. 刪除編輯器預設程式碼，將本資料夾中的 `Code.gs`（`v5.0.23`）全部複製貼上（亦可直接於 BookTracker **⚙️ 設定 → 🔌 連線、書源與外掛** 按「📋 一鍵複製 Code.gs」），按 `Ctrl + S` 儲存。
+3. 刪除編輯器預設程式碼，將本資料夾中的 `Code.gs`（`v5.0.24`）全部複製貼上（亦可直接於 BookTracker **⚙️ 設定 → 🔌 連線、書源與外掛** 按「📋 一鍵複製 Code.gs」），按 `Ctrl + S` 儲存。
 4. （選填）若想為連線與手機頁面加設存取密碼，可在程式碼最上方 `const API_TOKEN = "";` 的引號內填入自訂密鑰（例如 `"my-book-2026"`），並於 BookTracker 設定頁填入相同密鑰；`GOOGLE_CSE_API_KEY`／`GOOGLE_CSE_CX` 預設留空即可。
 5. 點選右上角藍色按鈕：**部署（Deploy）→ 新增部署作業（New deployment）**。
 6. 點選左側齒輪圖示，類型選擇 **網頁應用程式（Web app）**：
@@ -25,7 +25,7 @@
 
 BookTracker 採用**嚴格版本核對保護機制**：只有當新版本有修改 `gas/Code.gs` 時才需要更新部署（畫面上方會主動亮起提醒橫幅）；若僅更新桌面主程式則免重貼。需要升級 `Code.gs` 時步驟如下：
 
-1. 打開原本試算表的 **擴充功能（Extensions）→ Apps Script**，全選貼上新版 `Code.gs`（`v5.0.23`）並按 `Ctrl + S` 儲存。
+1. 打開原本試算表的 **擴充功能（Extensions）→ Apps Script**，全選貼上新版 `Code.gs`（`v5.0.24`）並按 `Ctrl + S` 儲存。
 2. 點選右上角 **部署（Deploy）→ 管理部署作業（Manage deployments）**（⚠️ **切勿選「新增部署作業」，才不會換掉原有 `/exec` 網址**）。
 3. 點選現有部署右上角的 **鉛筆圖示（編輯 / Edit）** →「版本（Version）」選擇 **新版本（New version）** → 點 **部署（Deploy）**。
 4. 回到 BookTracker 網頁點擊橫幅上的 **「🔄 已部署，重驗版本解鎖」** 即可繼續使用，原 `/exec` 網址、手機桌面捷徑與 Telegram 24H Webhook 完全不需要重新設定！

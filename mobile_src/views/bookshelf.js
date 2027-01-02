@@ -1,5 +1,5 @@
 // =========================================================================
-// BookTracker Mobile v5.0.23 — views/bookshelf.js
+// BookTracker Mobile v5.0.24 — views/bookshelf.js
 // 行動書架（套書／單冊／書櫃 3 視圖、安全模式模糊、封面快取列、
 // 系列集數 Bottom Sheet、自訂系列封面、單筆編輯與刪除）
 // =========================================================================
@@ -202,11 +202,11 @@ function renderMobilePurchased() {
   });
 
   filtered.sort(function (a, b) {
-    if (sortVal === "date:asc") return String(a.date || "").localeCompare(String(b.date || ""));
+    if (sortVal === "date:asc") return mobileDateSortKey(a.date).localeCompare(mobileDateSortKey(b.date));
     if (sortVal === "title:asc") return String(a.title || "").localeCompare(String(b.title || ""), "zh-Hant");
     if (sortVal === "publisher:asc") return String(a.publisher || "").localeCompare(String(b.publisher || ""), "zh-Hant");
     if (sortVal === "rating:desc") return (Number(b.rating) || 0) - (Number(a.rating) || 0);
-    return String(b.date || "").localeCompare(String(a.date || ""));
+    return mobileDateSortKey(b.date).localeCompare(mobileDateSortKey(a.date));
   });
 
   if (!filtered.length) {

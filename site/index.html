@@ -1,0 +1,558 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" data-style="soft_mist" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BookTracker 追書小幫手 — 免費開源電子書櫃、追書工具與線上互動試玩</title>
+  <meta name="description" content="專為輕小說、漫畫與同人誌收藏家打造的免費開源電腦＋手機＋Telegram 三端追書與高顏值電子書櫃管家。立即線上互動試玩 11 套主題風格、實木書櫃、創作者海報圖卡牆與 Telegram 選單！" />
+  <link rel="stylesheet" href="./css/themes.css" />
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--link); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .wrap { max-width: 1220px; margin: 0 auto; padding: 0 20px; }
+
+    /* Sticky Topbar */
+    .site-nav {
+      position: sticky; top: 0; z-index: 60;
+      background: var(--card);
+      border-bottom: 1px solid var(--border);
+      backdrop-filter: blur(12px);
+    }
+    .nav-inner {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; min-height: 62px; flex-wrap: wrap; padding: 8px 0;
+    }
+    .nav-brand {
+      display: flex; align-items: center; gap: 10px;
+      font-weight: 900; font-size: 1.12rem; color: var(--text);
+    }
+    .nav-brand:hover { text-decoration: none; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 2px 9px; border-radius: 999px; font-size: 0.75rem; font-weight: 700;
+      background: var(--primary-soft); color: var(--primary);
+      border: 1px solid var(--border-strong);
+    }
+    .nav-links { display: flex; align-items: center; gap: 16px; font-size: 0.88rem; font-weight: 700; }
+    .nav-links a { color: var(--text-secondary); }
+    .nav-links a:hover { color: var(--primary); text-decoration: none; }
+    .nav-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+    /* Buttons & Inputs */
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 8px 14px; border-radius: 10px; font-size: 0.86rem; font-weight: 700;
+      border: 1px solid var(--border-strong); background: var(--card); color: var(--text);
+      cursor: pointer; transition: transform .12s, background .15s, border-color .15s;
+      text-decoration: none;
+    }
+    .btn:hover { background: var(--bg-inset); text-decoration: none; }
+    .btn:active { transform: scale(.98); }
+    .btn-primary {
+      background: var(--primary); color: var(--primary-fg); border-color: var(--primary);
+    }
+    .btn-primary:hover { filter: brightness(1.06); background: var(--primary); color: var(--primary-fg); }
+    .btn-lg { padding: 12px 22px; font-size: 0.96rem; border-radius: 12px; }
+    .btn-sm { padding: 5px 10px; font-size: 0.78rem; border-radius: 8px; }
+    .btn-ok { background: var(--surface-ok-bg); color: var(--surface-ok-fg); border-color: var(--surface-ok-border); }
+    .btn-warn { background: var(--surface-warn-bg); color: var(--surface-warn-fg); border-color: var(--surface-warn-border); }
+    .sel, .inp {
+      padding: 6px 10px; border-radius: 8px; font-size: 0.83rem;
+      border: 1px solid var(--border-strong); background: var(--card); color: var(--text);
+    }
+
+    /* Hero */
+    .hero {
+      padding: 54px 0 36px;
+      background: radial-gradient(circle at 80% 10%, var(--primary-soft), transparent 52%);
+    }
+    .hero-grid {
+      display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+      gap: 32px; align-items: center;
+    }
+    .hero h1 {
+      margin: 12px 0 14px; font-size: clamp(1.9rem, 3.8vw, 2.85rem);
+      line-height: 1.2; font-weight: 900; letter-spacing: -0.02em;
+    }
+    .hero p.lead {
+      font-size: 1.03rem; color: var(--text-secondary); margin: 0 0 22px; max-width: 600px;
+    }
+    .hero-cta { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 18px; }
+    .trust-strip {
+      display: flex; flex-wrap: wrap; gap: 10px; font-size: 0.8rem; color: var(--muted);
+    }
+    .trust-strip span {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 4px 10px; border-radius: 999px;
+      background: var(--card); border: 1px solid var(--border);
+    }
+    .hero-preview-card {
+      background: var(--card); border: 1px solid var(--border-strong);
+      border-radius: 18px; padding: 18px;
+      box-shadow: 0 16px 38px rgba(0,0,0,0.12);
+    }
+    .kpi-mini-grid {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 14px;
+    }
+    .kpi-mini {
+      background: var(--bg-inset); border: 1px solid var(--border);
+      border-radius: 12px; padding: 10px; text-align: center;
+    }
+    .kpi-mini .v { font-size: 1.25rem; font-weight: 900; color: var(--primary); }
+    .kpi-mini .l { font-size: 0.74rem; color: var(--muted); }
+    .mini-shelf-row {
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px;
+    }
+    .mini-cov {
+      aspect-ratio: 2 / 3; border-radius: 8px; overflow: hidden;
+      border: 1px solid var(--border); position: relative;
+      box-shadow: 0 4px 10px rgba(0,0,0,0.14);
+    }
+    .mini-cov img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+    /* Sections */
+    .sec { padding: 42px 0; }
+    .sec-head { margin-bottom: 20px; }
+    .sec-head h2 { margin: 0 0 6px; font-size: 1.55rem; font-weight: 900; }
+    .sec-head p { margin: 0; color: var(--muted); font-size: 0.92rem; }
+
+    /* Interactive Sandbox Shell */
+    .sandbox-shell {
+      background: var(--card); border: 1.5px solid var(--border-strong);
+      border-radius: 18px; overflow: hidden;
+      box-shadow: 0 18px 44px rgba(0,0,0,0.12);
+    }
+    .sandbox-shell.is-fullscreen {
+      position: fixed; inset: 12px; z-index: 120; overflow-y: auto;
+      box-shadow: 0 0 0 9999px rgba(0,0,0,0.65);
+    }
+    .sandbox-banner {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      flex-wrap: wrap; padding: 10px 16px;
+      background: var(--surface-info-bg); color: var(--surface-info-fg);
+      border-bottom: 1px solid var(--surface-info-border);
+      font-size: 0.82rem; font-weight: 700;
+    }
+    .sandbox-tabs {
+      display: flex; gap: 6px; flex-wrap: wrap; padding: 12px 16px;
+      background: var(--bg-inset); border-bottom: 1px solid var(--border);
+    }
+    .sb-tab {
+      padding: 8px 14px; border-radius: 10px; font-size: 0.86rem; font-weight: 800;
+      border: 1px solid var(--border); background: var(--card); color: var(--text-secondary);
+      cursor: pointer;
+    }
+    .sb-tab.active {
+      background: var(--primary); color: var(--primary-fg); border-color: var(--primary);
+    }
+    .sandbox-body { padding: 16px; min-height: 520px; }
+    .sb-toolbar {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 14px;
+    }
+    .chip {
+      padding: 5px 11px; border-radius: 999px; font-size: 0.78rem; font-weight: 700;
+      border: 1px solid var(--border-strong); background: var(--card); color: var(--text-secondary);
+      cursor: pointer;
+    }
+    .chip.on { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
+
+    /* Shelf Grid & Wood Shelf */
+    .demo-shelf-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+      gap: 14px;
+    }
+    .demo-shelf-grid.wood-mode {
+      padding: 16px; border-radius: 12px;
+      background: linear-gradient(180deg, rgba(146, 98, 52, 0.14) 0%, rgba(120, 74, 34, 0.08) 88%, rgba(120, 74, 34, 0.38) 88%, rgba(92, 54, 22, 0.45) 100%);
+      background-size: 100% 296px;
+      border: 1px solid rgba(146, 98, 52, 0.38);
+    }
+    .book-card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+      overflow: hidden; cursor: pointer; transition: transform .15s, border-color .15s;
+      display: flex; flex-direction: column;
+    }
+    .book-card:hover { transform: translateY(-3px); border-color: var(--primary); }
+    .book-cov {
+      position: relative; aspect-ratio: 2 / 3; background: var(--bg-inset); overflow: hidden;
+    }
+    .book-cov img { width: 100%; height: 100%; object-fit: cover; display: block; transition: filter .2s; }
+    .book-card.is-sensitive.safe-blur .book-cov img { filter: blur(11px) brightness(0.75); }
+    .blur-badge {
+      display: none; position: absolute; inset: 0; align-items: center; justify-content: center;
+      font-weight: 800; font-size: 0.85rem; color: #fff; text-shadow: 0 2px 6px rgba(0,0,0,0.8);
+    }
+    .book-card.is-sensitive.safe-blur .blur-badge { display: flex; }
+    .cov-tl, .cov-tr, .cov-br {
+      position: absolute; display: flex; gap: 4px; flex-wrap: wrap;
+    }
+    .cov-tl { top: 6px; left: 6px; }
+    .cov-tr { top: 6px; right: 6px; }
+    .cov-br { bottom: 6px; right: 6px; }
+    .mini-tag {
+      padding: 2px 6px; border-radius: 6px; font-size: 0.68rem; font-weight: 800;
+      background: rgba(15, 23, 42, 0.82); color: #fff;
+    }
+    .mini-tag.gold { background: linear-gradient(135deg, #d97706, #b45309); }
+    .mini-tag.ok { background: #15803d; }
+    .mini-tag.warn { background: #dc2626; }
+    .book-meta { padding: 9px 10px; }
+    .demo-shelf-grid.minimal-mode .book-meta { display: none; }
+    .book-title {
+      font-weight: 800; font-size: 0.84rem; line-height: 1.3;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+    }
+    .book-sub { font-size: 0.74rem; color: var(--muted); margin-top: 3px; }
+
+    /* Wishlist Kanban */
+    .kanban-grid {
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px;
+    }
+    .kanban-col {
+      background: var(--bg-inset); border: 1px solid var(--border);
+      border-radius: 12px; padding: 10px;
+    }
+    .kanban-col h4 { margin: 0 0 10px; font-size: 0.88rem; display: flex; justify-content: space-between; }
+    .wl-item {
+      background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+      padding: 9px; margin-bottom: 8px; display: flex; gap: 9px; align-items: flex-start;
+    }
+    .wl-thumb { width: 46px; height: 66px; border-radius: 6px; object-fit: cover; flex-shrink: 0; }
+
+    /* Creator Poster Cards (Theme-Adaptive) */
+    .creator-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px;
+    }
+    .cr-card {
+      background: var(--card); border: 1px solid var(--border-strong);
+      border-radius: 14px; overflow: hidden; position: relative;
+      display: flex; flex-direction: column;
+    }
+    .cr-banner {
+      height: 82px; position: relative; overflow: hidden;
+    }
+    .cr-banner img { width: 100%; height: 100%; object-fit: cover; opacity: 0.9; }
+    .cr-body { padding: 10px 14px 14px; position: relative; }
+    .cr-top { display: flex; align-items: flex-end; gap: 10px; margin-top: -34px; margin-bottom: 8px; }
+    .cr-avatar {
+      width: 56px; height: 56px; border-radius: 12px; object-fit: cover;
+      border: 3px solid var(--card); background: var(--bg-inset); flex-shrink: 0;
+    }
+    .cr-name { font-weight: 900; font-size: 0.98rem; }
+    .cr-pills { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+    .sp-royal {
+      background: linear-gradient(135deg, #f59e0b, #b45309); color: #fff;
+      padding: 2px 8px; border-radius: 999px; font-size: 0.72rem; font-weight: 800;
+    }
+    .sp-pill {
+      background: var(--primary-soft); color: var(--primary); border: 1px solid var(--border-strong);
+      padding: 2px 8px; border-radius: 999px; font-size: 0.72rem; font-weight: 800;
+    }
+
+    /* Calendar */
+    .cal-grid {
+      display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px;
+    }
+    .cal-hd { text-align: center; font-size: 0.76rem; font-weight: 800; color: var(--muted); padding: 4px 0; }
+    .cal-cell {
+      min-height: 86px; background: var(--bg-inset); border: 1px solid var(--border);
+      border-radius: 10px; padding: 5px; display: flex; flex-direction: column; gap: 4px;
+    }
+    .cal-cell.has-books { border-color: var(--primary); cursor: pointer; background: var(--card); }
+    .cal-thumbs { display: flex; gap: 3px; flex-wrap: wrap; }
+    .cal-thumbs img { width: 28px; height: 40px; border-radius: 4px; object-fit: cover; }
+
+    /* Telegram Simulator */
+    .tg-sim-wrap {
+      max-width: 520px; margin: 0 auto;
+      background: var(--bg-inset); border: 1px solid var(--border-strong);
+      border-radius: 18px; overflow: hidden;
+    }
+    .tg-sim-head {
+      padding: 12px 16px; background: var(--primary); color: var(--primary-fg);
+      display: flex; align-items: center; justify-content: space-between; font-weight: 800;
+    }
+    .tg-sim-chat { padding: 14px; }
+    .tg-bubble {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 14px; padding: 12px 14px; font-size: 0.85rem; line-height: 1.55;
+      white-space: pre-line;
+    }
+    .tg-kb { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+    .tg-kb-row { display: flex; gap: 6px; }
+    .tg-kb-btn {
+      flex: 1; padding: 8px 6px; border-radius: 9px; font-size: 0.78rem; font-weight: 700;
+      border: 1px solid var(--border-strong); background: var(--card); color: var(--primary);
+      cursor: pointer; text-align: center;
+    }
+    .tg-kb-btn:hover { background: var(--primary-soft); }
+
+    /* Feature Cards & Install Steps */
+    .feat-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px;
+    }
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 14px; padding: 18px;
+    }
+    .card h3 { margin: 0 0 8px; font-size: 1.03rem; }
+    .card p { margin: 0; font-size: 0.88rem; color: var(--text-secondary); }
+    .step-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+    .step-num {
+      display: inline-flex; width: 30px; height: 30px; border-radius: 999px;
+      align-items: center; justify-content: center; font-weight: 900;
+      background: var(--primary); color: var(--primary-fg); margin-bottom: 10px;
+    }
+    .faq-item {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 12px; padding: 12px 16px; margin-bottom: 10px;
+    }
+    .faq-item summary { cursor: pointer; font-weight: 800; font-size: 0.92rem; }
+    .faq-item p { margin: 8px 0 0; font-size: 0.86rem; color: var(--text-secondary); }
+
+    /* Modal & Toast */
+    .modal-bg {
+      display: none; position: fixed; inset: 0; z-index: 200;
+      background: rgba(0,0,0,0.55); align-items: center; justify-content: center; padding: 16px;
+    }
+    .modal-bg.open { display: flex; }
+    .modal-box {
+      background: var(--card); border: 1px solid var(--border-strong);
+      border-radius: 16px; max-width: 620px; width: 100%; max-height: 85vh;
+      overflow-y: auto; padding: 18px 20px;
+    }
+    .toast {
+      position: fixed; bottom: 20px; right: 20px; z-index: 300;
+      padding: 10px 16px; border-radius: 10px; font-weight: 700; font-size: 0.85rem;
+      background: var(--surface-ok-bg); color: var(--surface-ok-fg);
+      border: 1px solid var(--surface-ok-border);
+      box-shadow: 0 10px 26px rgba(0,0,0,0.2);
+      opacity: 0; transform: translateY(10px); pointer-events: none; transition: all .2s;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+
+    footer {
+      border-top: 1px solid var(--border); padding: 28px 0;
+      color: var(--muted); font-size: 0.84rem; text-align: center;
+    }
+    @media (max-width: 860px) {
+      .hero-grid { grid-template-columns: 1fr; }
+      .kanban-grid { grid-template-columns: 1fr; }
+      .nav-links { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <nav class="site-nav">
+    <div class="wrap nav-inner">
+      <a href="#top" class="nav-brand">
+        <span>📚 BookTracker 追書小幫手</span>
+        <span id="site-ver-pill" class="pill">v5.1.25</span>
+      </a>
+      <div class="nav-links">
+        <a href="#sandbox">🎮 線上互動試玩</a>
+        <a href="#features">✨ 核心亮點</a>
+        <a href="#install">🚀 3 步安裝</a>
+        <a href="#faq">❓ 常見問題</a>
+      </div>
+      <div class="nav-tools">
+        <select id="site-theme-style" class="sel" aria-label="切換 11 套旗艦主題" title="即時體驗全系統 11 套旗艦視覺風格">
+          <option value="soft_mist">🌊 清爽霧灰藍</option>
+          <option value="eslite">🏛️ 誠品精品書店</option>
+          <option value="warm_paper">📜 溫潤紙感文青</option>
+          <option value="kyoto_moss">🍵 京都藝廊松綠</option>
+          <option value="midnight_study">🌙 靜謐深夜書房</option>
+          <option value="vintage_library">🎻 復古學院圖書館</option>
+          <option value="sakura_washi">🌸 櫻花和風手漉紙</option>
+          <option value="cyber_neon">⚡ 賽博霓虹電光</option>
+          <option value="linear">⬛ Linear 極簡</option>
+          <option value="bookwalker">🛍️ 數位書城風</option>
+          <option value="gallery">🎨 日系畫廊風</option>
+        </select>
+        <button type="button" id="btn-site-mode" class="btn btn-sm" title="切換深色／淺色模式">🌙 深色</button>
+        <a id="nav-dl-btn" class="btn btn-sm btn-primary" href="https://github.com/haruhi9420/BookTracker/releases/latest" target="_blank" rel="noopener">⬇️ 下載最新版</a>
+      </div>
+    </div>
+  </nav>
+
+  <header id="top" class="hero">
+    <div class="wrap hero-grid">
+      <div>
+        <span class="pill">✨ 100% 免費開源・免租伺服器・資料存於自己的 Google 試算表</span>
+        <h1>電腦 ＋ 手機 ＋ Telegram<br/>全方位追書與高顏值電子書櫃</h1>
+        <p class="lead">
+          專為輕小說、漫畫與同人誌收藏家打造。自動巡邏 16 支台灣書店與書目查詢模組，結合 11 套旗艦視覺風格、創作者海報圖卡牆、簽名隱私隔離與 24H Telegram 拍照查書機器人。
+        </p>
+        <div class="hero-cta">
+          <a id="hero-dl-btn" class="btn btn-lg btn-primary" href="https://github.com/haruhi9420/BookTracker/releases/latest" target="_blank" rel="noopener">⬇️ 下載 Windows 正式版（v5.1.25）</a>
+          <a class="btn btn-lg" href="#sandbox">🎮 立即線上試玩沙盒</a>
+          <a class="btn btn-lg" href="https://github.com/haruhi9420/BookTracker" target="_blank" rel="noopener">⭐ GitHub 專案頁</a>
+        </div>
+        <div class="trust-strip">
+          <span>🔒 本機優先・零第三方雲端</span>
+          <span>🎨 11 套主題雙端自動同步</span>
+          <span>✈️ Telegram 拍照掃碼 ⇄ 24H 雲端</span>
+          <span>🧩 Chrome / Edge 伴侶擴充套件</span>
+        </div>
+      </div>
+      <div class="hero-preview-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <strong style="font-size:0.9rem;">🖼️ 即時主題預覽（可切換上方 11 套風格）</strong>
+          <span class="pill">Live Preview</span>
+        </div>
+        <div class="kpi-mini-grid">
+          <div class="kpi-mini"><div class="v" id="hero-kpi-owned">12</div><div class="l">示範已購藏書</div></div>
+          <div class="kpi-mini"><div class="v" id="hero-kpi-wl">6</div><div class="l">示範待購清單</div></div>
+          <div class="kpi-mini"><div class="v" id="hero-kpi-sig">4</div><div class="l">簽名收藏件數</div></div>
+        </div>
+        <div id="hero-mini-shelf" class="mini-shelf-row"></div>
+        <div style="margin-top:12px;font-size:0.78rem;color:var(--muted);text-align:center;">
+          💡 下方沙盒所有按鈕、書封、看板、月曆與 Telegram 選單皆可真實點擊操作！
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <section id="sandbox" class="sec">
+    <div class="wrap">
+      <div class="sec-head">
+        <h2>🎮 線上互動試玩沙盒（免安裝・零註冊）</h2>
+        <p>使用 100% 虛構示範藏書庫，所有評分、轉已購、主題切換與防窺開關皆可即時互動（資料僅存於您的瀏覽器本機，隨時可重置）。</p>
+      </div>
+      <div id="sandbox-shell" class="sandbox-shell">
+        <div class="sandbox-banner">
+          <span>🧪 互動展示模式：目前顯示為去識別化虛構示範書庫；下載 Windows 主程式後即可串接您的 Google 試算表與 16 支書源爬蟲！</span>
+          <div style="display:flex;gap:6px;">
+            <button type="button" id="btn-sb-reset" class="btn btn-sm">🔄 重置示範資料</button>
+            <button type="button" id="btn-sb-fs" class="btn btn-sm">⛶ 展開全螢幕</button>
+          </div>
+        </div>
+        <div class="sandbox-tabs" role="tablist">
+          <button type="button" class="sb-tab active" data-sb-tab="shelf">📚 我的藏書（書架與套書）</button>
+          <button type="button" class="sb-tab" data-sb-tab="wishlist">🛒 待購買清單（狀態看板）</button>
+          <button type="button" class="sb-tab" data-sb-tab="creators">👤 創作人圖卡 ＆ ✍️ 簽名館</button>
+          <button type="button" class="sb-tab" data-sb-tab="calendar">📅 多功能書封月曆</button>
+          <button type="button" class="sb-tab" data-sb-tab="telegram">✈️ Telegram 選單模擬器</button>
+        </div>
+        <div id="sandbox-body" class="sandbox-body"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="features" class="sec">
+    <div class="wrap">
+      <div class="sec-head">
+        <h2>✨ 為什麼收藏家都用 BookTracker？</h2>
+        <p>從每日抓書、逛店查重、書架整理到年度展覽與雙軌備份，完整覆蓋買書收書全流程。</p>
+      </div>
+      <div class="feat-grid">
+        <div class="card">
+          <h3>🆕 16 支熱抽換書源與書目查詢模組</h3>
+          <p>內建博客來、誠品新版 Holmes API、金石堂、墊腳石、BOOK☆WALKER、東立、角川、青文、尖端、長鴻、東販，以及國圖 ISBN／三民／讀冊／openBD／Google Books，外附模組免重包即可更新。</p>
+        </div>
+        <div class="card">
+          <h3>✈️ Telegram 雙軌追書與拍照掃碼</h3>
+          <p>預設「自動接力」模式：電腦開機時拍書背條碼離線解碼秒查秒入庫；關機 5 秒內自動交棒給 24H GAS 雲端 Webhook！個人與群組皆支援原生按鈕選單、5 段近期發售與未來預購篩選。</p>
+        </div>
+        <div class="card">
+          <h3>🖼️ 11 套旗艦書房風格 × 深淺雙色</h3>
+          <p>全系統單一真相源統管 11 套通過高對比檢核的視覺風格，支援實木書櫃層板、極簡純書封與防窺模糊；電腦換主題後手機版與創作者海報圖卡自動同步跟上。</p>
+        </div>
+        <div class="card">
+          <h3>👤 創作者海報圖卡牆 ＆ 簽名隱私隔離</h3>
+          <p>把同一位老師的商業書、同人社團、親筆簽名、最愛分群、多平台贊助中徽章與 12 大平台連結全部串在一起；私密簽名實體隔離，開啟「公開展示模式」一鍵防窺。</p>
+        </div>
+        <div class="card">
+          <h3>📱 免裝 App 手機 5 分頁行動書櫃</h3>
+          <p>開啟 GAS 網址加入主畫面即可像原生 App 使用：書店現場鏡頭拍條碼、單手書架抽屜、雙幣購物籃結帳、三模式書封月曆（未來發售／入手／完讀）與 PIN 碼私密解鎖。</p>
+        </div>
+        <div class="card">
+          <h3>🛡️ 雙軌自動備份 ＋ 統一操作回滾中心</h3>
+          <p>雲端每日輕量核心備份（0 圖片秒傳 Google Drive）＋ 本地完整路徑（含全部 4 區圖片實體）雙軌守護；手滑刪錯書或改錯名，隨時從統一回滾中心 3 秒一鍵救回。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="install" class="sec">
+    <div class="wrap">
+      <div class="sec-head">
+        <h2>🚀 新手 3 步驟快速開始（免寫程式碼）</h2>
+        <p>大約 5 分鐘即可完成電腦版、手機版與 Google 雲端書庫連線。</p>
+      </div>
+      <div class="step-grid">
+        <div class="card">
+          <div class="step-num">1</div>
+          <h3>下載並啟動 BookTracker.exe</h3>
+          <p>從 GitHub Releases 下載最新 <code>BookTracker_v5.1.25_Windows.zip</code>，全部解壓縮後雙擊 <code>BookTracker.exe</code>，瀏覽器會自動開啟本機介面（<code>127.0.0.1:8765</code>）。</p>
+        </div>
+        <div class="card">
+          <div class="step-num">2</div>
+          <h3>貼上 Code.gs 連上自己的試算表</h3>
+          <p>新建一份空白 Google 試算表 → 點「擴充功能 → Apps Script」貼上程式附帶的 <code>Code.gs</code> 並部署為網頁應用程式 → 把 <code>/exec</code> 網址貼回 BookTracker 設定頁即可自動建表。</p>
+        </div>
+        <div class="card">
+          <div class="step-num">3</div>
+          <h3>開始追書、綁定 Telegram 與匯入舊單</h3>
+          <p>到「每日新書」一鍵抓書、安裝伴侶套件匯入博客來／BW／哈密瓜／虎之穴歷史訂單，或在設定頁貼上 Telegram Bot Token 享受聊天室選單與拍照查書！</p>
+        </div>
+      </div>
+      <div style="margin-top:16px;display:flex;gap:10px;flex-wrap:wrap;">
+        <a class="btn" href="https://github.com/haruhi9420/BookTracker/blob/main/docs/%E4%BD%BF%E7%94%A8%E8%AA%AA%E6%98%8E%E6%9B%B8.md" target="_blank" rel="noopener">📘 線上閱讀新手完整使用說明書</a>
+        <a class="btn" href="https://github.com/haruhi9420/BookTracker/blob/main/gas/SETUP.md" target="_blank" rel="noopener">☁️ GAS 雲端腳本與 24H Webhook 指南</a>
+        <a class="btn" href="https://github.com/haruhi9420/BookTracker/blob/main/browser_extension/README.md" target="_blank" rel="noopener">🧩 Chrome / Edge 伴侶套件教學</a>
+      </div>
+    </div>
+  </section>
+
+  <section id="faq" class="sec">
+    <div class="wrap">
+      <div class="sec-head">
+        <h2>❓ 新手常見問題</h2>
+      </div>
+      <details class="faq-item" open>
+        <summary>這個線上試玩網頁會存取我的資料嗎？</summary>
+        <p>完全不會！本展示頁為 100% 純靜態網頁（GitHub Pages），內建的全是虛構示範書單，您的操作只暫存在自己瀏覽器的 <code>localStorage</code>，不連任何外部伺服器。要管理自己的真實書單請下載 Windows 主程式並串接自己的 Google 帳號試算表。</p>
+      </details>
+      <details class="faq-item">
+        <summary>完全免費嗎？會不會有資料外洩風險？</summary>
+        <p>完全免費開源、無廣告、無第三方雲端中繼伺服器。您的所有藏書紀錄、封面圖與密鑰都只保存在自己的電腦本機（預設僅監聽 <code>127.0.0.1</code>）與自己的 Google 雲端試算表內。</p>
+      </details>
+      <details class="faq-item">
+        <summary>手機外出買書需要開著家裡電腦嗎？</summary>
+        <p>不需要！部署好 Google Apps Script 後，手機瀏覽器與 Telegram 24H 雲端接手模式都可以全天候直接連線您的雲端試算表查書、逛書櫃、看入手月曆與一鍵入庫；回家開電腦再同步即可。</p>
+      </details>
+    </div>
+  </section>
+
+  <footer>
+    <div class="wrap">
+      <div>📚 <strong>BookTracker 追書小幫手</strong> · 免費開源專案 · <a href="https://github.com/haruhi9420/BookTracker" target="_blank" rel="noopener">GitHub Repository</a> · <a href="https://github.com/haruhi9420/BookTracker/releases/latest" target="_blank" rel="noopener">Latest Release</a></div>
+      <div style="margin-top:6px;font-size:0.78rem;">本展示頁內所有書名、創作者、社團與封面均為 100% 虛構示範資料，僅供介面與功能互動體驗使用。</div>
+    </div>
+  </footer>
+
+  <div id="demo-modal" class="modal-bg" role="dialog" aria-modal="true">
+    <div class="modal-box">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;">
+        <h3 id="demo-modal-title" style="margin:0;font-size:1.05rem;"></h3>
+        <button type="button" id="demo-modal-close" class="btn btn-sm">✕ 關閉</button>
+      </div>
+      <div id="demo-modal-body"></div>
+    </div>
+  </div>
+  <div id="demo-toast" class="toast"></div>
+
+  <script src="./js/demo_app.js"></script>
+</body>
+</html>

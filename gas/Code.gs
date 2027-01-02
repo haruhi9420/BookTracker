@@ -1,17 +1,17 @@
 /**
- * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v5.0.23）
+ * BookTracker 追書小幫手 - Google Apps Script 橋接腳本（v5.0.24）
  * ============================================================
- * v5.0.23 升級重點（Telegram 出版日統一「舊→新／新→舊」＋近期發售升級 5 段天數 7/14/30/60/全部未來含翻頁）：
- * 1. 近期發售（m:week）升級支援 7／14／30／60／全部未來（365 天）5 段天數切換與分頁（套用自訂每頁筆數），並整合雲端新書快照之關注／追蹤預購書與快捷跳轉「新書清單總覽」。
- * 2. 待購清單與新書清單之出版日排序文案全面統一為「📅 出版 舊→新」與「📅 出版 新→舊」，同步支援 PROP_TG_DISPLAY_PREFS 內之 upcoming_days 預設天數。
- * 3. 完整保留 v5.0.22 待購 5 篩選×5 排序、新書 4 範圍×4 時間含未來預購×4 排序、群組 100% 相容標準 url 按鈕、Holmes 誠品 API、書名／集數／簽名唯一真相源與 11 套主題。
+ * v5.0.24 升級重點（徹底修復手機版「🛍️ 入手書封月曆」看不到歷史已購書之日期正規化 Bug）：
+ * 1. 修復 mobileGetWishlists() 讀取 _BookTracker手機精簡索引 購買日期（v[10]）未經 normalizeDateJs_() 導致 Google Sheets Date 物件變成英文長字串、手機入手月曆與日期排序全數比對失敗的問題；並於 rebuildMobileIndexIfStale_() 對第 10、11 日期欄強制鎖定純文字格式 @。
+ * 2. 手機端同步新增 normalizeMobileIsoDate() 離線快取自癒解析與智慧日期排序（真實 YYYY-MM-DD 日期優先於「舊表匯入」文字），並於入手月曆透明顯示未記具體日期之舊表冊數。
+ * 3. 完整保留 v5.0.23 Telegram 原生互動主選單（近期發售 5 段天數含翻頁、待購 5×5、新書 4×4×4 含未來預購）、群組相容、Holmes 誠品 API、11 套主題與 8 張隱藏備份表。
  *
  * 更新部署方式：
  * 1. 全選貼上覆蓋 Code.gs 並按 Ctrl+S 儲存。
  * 2. 右上角「部署」->「管理部署作業」-> 鉛筆編輯 -> 版本選「新版本」->「部署」（原 /exec 網址不變！）。
  */
 
-const GAS_VERSION = "5.0.23";
+const GAS_VERSION = "5.0.24";
 const API_TOKEN = "";
 // （選填）若需啟用 Google Custom Search API 作為最後一層搜尋備援，請填入 API Key 與搜尋引擎 ID（留空即不啟用）
 const GOOGLE_CSE_API_KEY = "";
@@ -3363,6 +3363,10 @@ function rebuildMobileIndexIfStale_(forceRebuild) {
 
   safeRewriteSheetRows_(idxSheet, MOBILE_INDEX_HEADERS.length, outRows, false, false);
   try {
+    if (outRows.length > 0) {
+      // v5.0.24：強制將出版日（第 10 欄）與購買日期（第 11 欄）鎖為純文字 @，避免 Google Sheets 自動轉成 JS Date 物件破壞手機入手月曆
+      idxSheet.getRange(2, 10, outRows.length, 2).setNumberFormat("@");
+    }
     idxSheet.hideSheet();
     PropertiesService.getDocumentProperties().setProperty(PROP_MOBILE_INDEX_REV, String(cloudRev));
   } catch (_) {}
@@ -4892,7 +4896,7 @@ function mobileGetWishlists() {
         author: String(v[7] || "").trim(),
         publisher: normalizePublisherJs_(v[8] || ""),
         publish_date: normalizeDateJs_(v[9] || ""),
-        date: String(v[10] || "").trim(),
+        date: normalizeDateJs_(v[10] || "") || String(v[10] || "").trim(),
         list_price: normalizePriceJs_(v[11]) || 0,
         sale_price: normalizePriceJs_(v[12]) || normalizePriceJs_(v[11]) || 0,
         media_type: normalizeMediaTypeJs_(v[13], cat === "ebook" ? "電子書" : "實體書"),
@@ -5408,7 +5412,7 @@ function buildMobileScannerHtml_() {
     "  <title>📚 BookTracker 追書小幫手</title>\n",
     "  <script>(function(){try{const s=localStorage.getItem('bt_mobile_style')||'eslite';document.documentElement.setAttribute('data-style',s);if(localStorage.getItem('bt_mobile_theme')==='light')document.documentElement.setAttribute('data-theme','light');}catch(_){}})();</script>\n",
     "  <script src=\"https://cdn.jsdelivr.net/npm/zxing-wasm@2.2.4/dist/iife/reader/index.js\"></script>\n",
-    "  <style>/* BookTracker Mobile App v5.0.23 — 11 套旗艦視覺風格 × 深淺雙色高對比 × 主題適配海報圖卡牆 × HCI 單手元件系統 */\n",
+    "  <style>/* BookTracker Mobile App v5.0.24 — 11 套旗艦視覺風格 × 深淺雙色高對比 × 主題適配海報圖卡牆 × HCI 單手元件系統 */\n",
     "/* === THEMES_START === */\n",
     "html[data-style='eslite']{--m-bg:#11100f;--m-card:#1a1816;--m-inset:#151311;--m-bd:rgba(217,164,65,.22);--m-bd2:rgba(217,164,65,.4);--m-txt:#f5f2eb;--m-txt2:#d6cfc3;--m-muted:#a39b8f;--m-link:#e8c06a;--m-pri:#d9a441;--m-pfg:#1a1408;--m-psoft:rgba(217,164,65,.18);--m-bnav:rgba(17,16,15,.92)}\n",
     "html[data-style='eslite'][data-theme='light']{--m-bg:#f6f3ec;--m-card:#ffffff;--m-inset:#efeae0;--m-bd:#e5ddd0;--m-bd2:#d5c9b6;--m-txt:#1c1917;--m-txt2:#44403c;--m-muted:#6e655a;--m-link:#9a5b13;--m-pri:#935f1a;--m-pfg:#ffffff;--m-psoft:rgba(147,95,26,.13);--m-bnav:rgba(255,255,255,.95)}\n",
@@ -5647,7 +5651,7 @@ function buildMobileScannerHtml_() {
     "    <div class=\"m-brand\">\n",
     "      <span id=\"m-sync-dot\" class=\"m-sync-dot\" title=\"同步狀態\"></span>\n",
     "      <span class=\"m-brand-t\">📚 BookTracker</span>\n",
-    "      <span id=\"m-ver-tag\" style=\"font-size:.66rem;color:var(--m-muted);font-weight:700;\">v5.0.23</span>\n",
+    "      <span id=\"m-ver-tag\" style=\"font-size:.66rem;color:var(--m-muted);font-weight:700;\">v5.0.24</span>\n",
     "    </div>\n",
     "    <div class=\"m-top-acts\">\n",
     "      <button type=\"button\" id=\"m-priv-pill\" class=\"m-icon-btn\" onclick=\"toggleMobilePrivacy()\" title=\"切換公開展示／PIN 解鎖私密簽名\">🛡️ 公開</button>\n",
@@ -5795,7 +5799,7 @@ function buildMobileScannerHtml_() {
     "  <div id=\"m-toast\" class=\"m-toast\"></div>\n",
     "\n",
     "  <script>\n",
-    "// BookTracker Mobile App v5.0.23 — 核心狀態、11 套主題與贊助徽章雙端同步、唯一真相源書名／簽名規則、離線快取、IndexedDB 縮圖 LRU、私密 PIN 記憶體層與共用元件\n",
+    "// BookTracker Mobile App v5.0.24 — 核心狀態、11 套主題與贊助徽章雙端同步、唯一真相源書名／簽名規則、日期自癒正規化、離線快取、IndexedDB 縮圖 LRU、私密 PIN 記憶體層與共用元件\n",
     "\n",
     "const OFFLINE_KEY = \"bt_mobile_snap_v5\";\n",
     "const SHELF_MODE_KEY = \"bt_mobile_shelf_mode_v1\";\n",
@@ -5897,6 +5901,29 @@ function buildMobileScannerHtml_() {
     "function _mTodayStr() {\n",
     "  const d = new Date();\n",
     "  return d.getFullYear() + \"-\" + (\"0\" + (d.getMonth() + 1)).slice(-2) + \"-\" + (\"0\" + d.getDate()).slice(-2);\n",
+    "}\n",
+    "\n",
+    "// v5.0.24：統一解析手機端 ISO 日期（自癒舊版快取殘留的 JS Date 字串，如 \"Tue Dec 15 2026...\"，並安全忽略「舊表匯入」等非日期文字）\n",
+    "function normalizeMobileIsoDate(raw) {\n",
+    "  const s = String(raw == null ? \"\" : raw).trim();\n",
+    "  if (!s) return \"\";\n",
+    "  const mIso = s.match(/^(\\d{4})[-\\/](\\d{1,2})[-\\/](\\d{1,2})/);\n",
+    "  if (mIso) {\n",
+    "    return mIso[1] + \"-\" + (\"0\" + mIso[2]).slice(-2) + \"-\" + (\"0\" + mIso[3]).slice(-2);\n",
+    "  }\n",
+    "  if (/^[A-Za-z]{3}\\s+[A-Za-z]{3}\\s+\\d{1,2}\\s+\\d{4}/.test(s) || /^\\d{4}-\\d{2}-\\d{2}T/.test(s)) {\n",
+    "    const dt = new Date(s);\n",
+    "    if (!isNaN(dt.getTime())) {\n",
+    "      return dt.getFullYear() + \"-\" + (\"0\" + (dt.getMonth() + 1)).slice(-2) + \"-\" + (\"0\" + dt.getDate()).slice(-2);\n",
+    "    }\n",
+    "  }\n",
+    "  return \"\";\n",
+    "}\n",
+    "\n",
+    "// v5.0.24：排序專用日期鍵（真實 YYYY-MM-DD 恆排在「舊表匯入」等無日期文字之前）\n",
+    "function mobileDateSortKey(raw) {\n",
+    "  const iso = normalizeMobileIsoDate(raw);\n",
+    "  return iso ? (\"1_\" + iso) : (\"0_\" + String(raw || \"\").trim());\n",
     "}\n",
     "\n",
     "function _normFuzzy(s) {\n",
@@ -6801,7 +6828,7 @@ function buildMobileScannerHtml_() {
     "}\n",
     "\n",
     "// =========================================================================\n",
-    "// BookTracker Mobile v5.0.23 — views/scan.js\n",
+    "// BookTracker Mobile v5.0.24 — views/scan.js\n",
     "// 條碼掃描（ZXing WASM + BarcodeDetector）、台灣 IP 雙源直查 + GAS 查書、\n",
     "// 候選比對與一鍵入庫表單\n",
     "// =========================================================================\n",
@@ -7312,7 +7339,7 @@ function buildMobileScannerHtml_() {
     "}\n",
     "\n",
     "// =========================================================================\n",
-    "// BookTracker Mobile v5.0.23 — views/bookshelf.js\n",
+    "// BookTracker Mobile v5.0.24 — views/bookshelf.js\n",
     "// 行動書架（套書／單冊／書櫃 3 視圖、安全模式模糊、封面快取列、\n",
     "// 系列集數 Bottom Sheet、自訂系列封面、單筆編輯與刪除）\n",
     "// =========================================================================\n",
@@ -7515,11 +7542,11 @@ function buildMobileScannerHtml_() {
     "  });\n",
     "\n",
     "  filtered.sort(function (a, b) {\n",
-    "    if (sortVal === \"date:asc\") return String(a.date || \"\").localeCompare(String(b.date || \"\"));\n",
+    "    if (sortVal === \"date:asc\") return mobileDateSortKey(a.date).localeCompare(mobileDateSortKey(b.date));\n",
     "    if (sortVal === \"title:asc\") return String(a.title || \"\").localeCompare(String(b.title || \"\"), \"zh-Hant\");\n",
     "    if (sortVal === \"publisher:asc\") return String(a.publisher || \"\").localeCompare(String(b.publisher || \"\"), \"zh-Hant\");\n",
     "    if (sortVal === \"rating:desc\") return (Number(b.rating) || 0) - (Number(a.rating) || 0);\n",
-    "    return String(b.date || \"\").localeCompare(String(a.date || \"\"));\n",
+    "    return mobileDateSortKey(b.date).localeCompare(mobileDateSortKey(a.date));\n",
     "  });\n",
     "\n",
     "  if (!filtered.length) {\n",
@@ -7812,7 +7839,7 @@ function buildMobileScannerHtml_() {
     "}\n",
     "\n",
     "// =========================================================================\n",
-    "// BookTracker Mobile v5.0.23 — views/wishlist.js\n",
+    "// BookTracker Mobile v5.0.24 — views/wishlist.js\n",
     "// 待購清單（實體／電子切換、已發售／未發售篩選、雙幣別購物籃批次結帳）\n",
     "// =========================================================================\n",
     "\n",
@@ -8022,7 +8049,7 @@ function buildMobileScannerHtml_() {
     "}\n",
     "\n",
     "// =========================================================================\n",
-    "// BookTracker Mobile v5.0.23 — views/collection.js\n",
+    "// BookTracker Mobile v5.0.24 — views/collection.js\n",
     "// 全新「✨ 收藏」分頁（v5.0.15 海報圖卡牆＋最愛分群＋多平台贊助中＋12 大平台彩標）：\n",
     "//   1. 👤 創作人關聯（海報圖卡牆：商業書／同人誌／社團／最愛分群／獨立贊助徽章／12 平台連結）\n",
     "//   2. ✍️ 簽名收藏（2B 精緻文字＋徽章畫廊 + 2A 單創作者自選實拍圖本機快取）\n",
@@ -8087,7 +8114,7 @@ function buildMobileScannerHtml_() {
     "    body += \"<div class='flbl'>📚 已收同人作品</div>\" + owned.slice(0, 60).map(function (b) {\n",
     "      return \"<div class='item' style='cursor:pointer;' onclick=\\\"openEditBookSheet('purchased','\" + escAttr(b.book_key || b.title) + \"')\\\">\" +\n",
     "        \"<strong style='font-size:.84rem;'>\" + esc(formatMobileDisplayTitle(b).text) + \"</strong>\" +\n",
-    "        \"<div class='meta'>\" + esc([b.date, b.location, isMobileSignedBook(b) ? \"✍️ 簽名本\" : \"\"].filter(Boolean).join(\" · \")) + \"</div></div>\";\n",
+    "        \"<div class='meta'>\" + esc([normalizeMobileIsoDate(b.date) || b.date, b.location, isMobileSignedBook(b) ? \"✍️ 簽名本\" : \"\"].filter(Boolean).join(\" · \")) + \"</div></div>\";\n",
     "    }).join(\"\");\n",
     "  }\n",
     "  if (wl.length) {\n",
@@ -8186,7 +8213,7 @@ function buildMobileScannerHtml_() {
     "    const isDj = classifyMobileCat(b, getBookAttrs(b)) === \"doujin\" || !!b.circle;\n",
     "    const names = splitCreatorNamesMob(b.author).concat(splitCreatorNamesMob(b.illustrator));\n",
     "    const cov = String(b.cover_url || \"\").trim();\n",
-    "    const dt = String(b.date || \"\").slice(0, 10);\n",
+    "    const dt = normalizeMobileIsoDate(b.date);\n",
     "    const seenBook = {};\n",
     "    names.forEach(function (nm) {\n",
     "      const rec = ensureCreator(nm);\n",
@@ -8643,7 +8670,7 @@ function buildMobileScannerHtml_() {
     "}\n",
     "\n",
     "// =========================================================================\n",
-    "// BookTracker Mobile v5.0.23 — views/more.js\n",
+    "// BookTracker Mobile v5.0.24 — views/more.js\n",
     "// 「📊 更多」分頁：發售月曆／斷集偵測 + 消費統計／追蹤系列 + App 啟動初始化\n",
     "// =========================================================================\n",
     "\n",
@@ -8766,12 +8793,15 @@ function buildMobileScannerHtml_() {
     "    ? (_wlData.physical || []).map(function (x) { return Object.assign({ _calBucket: \"physical\" }, x); })\n",
     "        .concat((_wlData.ebook || []).map(function (x) { return Object.assign({ _calBucket: \"ebook\" }, x); }))\n",
     "    : (_purData || []);\n",
+    "  let undatedBoughtCnt = 0;\n",
     "  srcList.forEach(function (b) {\n",
     "    if (!b) return;\n",
     "    let dStr = \"\";\n",
-    "    if (mode === \"release\") dStr = String(b.publish_date || \"\").slice(0, 10);\n",
-    "    else if (mode === \"bought\") dStr = String(b.date || \"\").slice(0, 10);\n",
-    "    else dStr = parseMobileFinishedDate(b.note || \"\");\n",
+    "    if (mode === \"release\") dStr = normalizeMobileIsoDate(b.publish_date);\n",
+    "    else if (mode === \"bought\") {\n",
+    "      dStr = normalizeMobileIsoDate(b.date);\n",
+    "      if (!dStr) undatedBoughtCnt++;\n",
+    "    } else dStr = normalizeMobileIsoDate(parseMobileFinishedDate(b.note || \"\"));\n",
     "    if (dStr && dStr.slice(0, 7) === ym) {\n",
     "      const dd = parseInt(dStr.slice(8, 10), 10);\n",
     "      if (dd >= 1 && dd <= daysInMonth) {\n",
@@ -8823,7 +8853,7 @@ function buildMobileScannerHtml_() {
     "  }\n",
     "  html += \"</div></div>\";\n",
     "  _mCalDayCache = nextDayCache;\n",
-    "  return { html: html, monthItems: monthItems, yr: yr, mo: mo, sumNtd: sumNtd, sumJpy: sumJpy };\n",
+    "  return { html: html, monthItems: monthItems, yr: yr, mo: mo, sumNtd: sumNtd, sumJpy: sumJpy, undatedBoughtCnt: undatedBoughtCnt };\n",
     "}\n",
     "\n",
     "function renderMobileCalTab() {\n",
@@ -8851,6 +8881,9 @@ function buildMobileScannerHtml_() {
     "      html += mItems.slice(0, 100).map(function (it, idx) {\n",
     "        return _renderMobCalBookCard(it.book, _mCalMode, it.dStr, \"m_\" + idx);\n",
     "      }).join(\"\");\n",
+    "    }\n",
+    "    if (_mCalMode === \"bought\" && calObj.undatedBoughtCnt > 0) {\n",
+    "      html += \"<div class='meta' style='text-align:center;padding:8px 4px;font-size:.73rem;'>ℹ️ 另有 \" + calObj.undatedBoughtCnt + \" 冊未填具體購買日期（如舊表匯入），皆完整保留於「🖼️ 書架」中。</div>\";\n",
     "    }\n",
     "    host.innerHTML = html;\n",
     "    _hydrateMobCalImages(host);\n",

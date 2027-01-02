@@ -3923,8 +3923,8 @@
       color: var(--surface-ok-fg) !important;
     }
   </style>
-  <link rel="stylesheet" href="/static/css/themes.css?v=5.1.24" />
-  <script src="/static/js/book_rules.js?v=5.1.24"></script>
+  <link rel="stylesheet" href="/static/css/themes.css?v=5.1.25" />
+  <script src="/static/js/book_rules.js?v=5.1.25"></script>
 </head>
 <body>
   <header>
@@ -3932,7 +3932,7 @@
       <div class="header-top-row">
         <div class="brand" style="margin-bottom:0;">
           📚 BookTracker 追書小幫手
-          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v5.1.24</span>
+          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v5.1.25</span>
         </div>
         <div class="header-actions" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
           <select id="sel-theme-style" class="theme-style-sel" onchange="setThemeStyle(this.value, true)" title="自由切換 11 套旗艦視覺風格（深淺雙色皆通過高對比檢核・自動記憶）">
@@ -15956,8 +15956,16 @@
 
     function _shelfSortVal(r, field, attrs) {
       if (field === "rating") return Number(attrs.rating || 0);
-      if (field === "buy_date") return String(r["購買日期"] || "");
-      if (field === "publish_date") return String(r["出版日"] || "");
+      if (field === "buy_date") {
+        const rawD = String(r["購買日期"] || "").trim();
+        const m = rawD.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/);
+        return m ? `1_${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}` : `0_${rawD}`;
+      }
+      if (field === "publish_date") {
+        const rawP = String(r["出版日"] || "").trim();
+        const m = rawP.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/);
+        return m ? `1_${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}` : `0_${rawP}`;
+      }
       if (field === "series") return r._seriesCache || extractSeriesNameFromTitle(r["書名"] || "");
       if (field === "publisher") return String(r["出版社"] || "");
       if (field === "location") return String(attrs.location || "");
@@ -18487,10 +18495,10 @@
 
     // bookshelf tab rendering is handled cleanly by the unified .tab-btn switcher above
   </script>
-  <script src="/static/js/logs_center.js?v=5.1.24"></script>
-  <script src="/static/js/sync_panel.js?v=5.1.24"></script>
-  <script src="/static/js/series_hub.js?v=5.1.24"></script>
-  <script src="/static/js/collection_hub.js?v=5.1.24"></script>
-  <script src="/static/js/v510_ux_studio.js?v=5.1.24"></script>
+  <script src="/static/js/logs_center.js?v=5.1.25"></script>
+  <script src="/static/js/sync_panel.js?v=5.1.25"></script>
+  <script src="/static/js/series_hub.js?v=5.1.25"></script>
+  <script src="/static/js/collection_hub.js?v=5.1.25"></script>
+  <script src="/static/js/v510_ux_studio.js?v=5.1.25"></script>
 </body>
 </html>

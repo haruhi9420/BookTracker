@@ -44,7 +44,7 @@ def test_v505_mobile_src_modules_and_build_script():
     assert spec and spec.loader
     spec.loader.exec_module(mod)
 
-    compiled = mod.compile_mobile_html("5.0.23")
+    compiled = mod.compile_mobile_html("5.0.24")
     for token in (
         "v5.0.15",
         'id="mpanel-col"',
@@ -64,7 +64,7 @@ def test_v505_gas_privacy_1b_and_collection_contracts():
 
     # 1. 後端 API 契約
     for tok in (
-        'const GAS_VERSION = "5.0.23";',
+        'const GAS_VERSION = "5.0.24";',
         'const PROP_MOBILE_PRIV_PIN_HASH = "bt_mobile_private_pin_hash";',
         "function _hashMobilePin_(pin)",
         "Utilities.DigestAlgorithm.SHA_256",
@@ -112,3 +112,31 @@ def test_v505_mobile_frontend_ram_only_privacy_and_2a_optin():
     assert "image_url: imgUrl" in scan_js
     assert "applyMobileNoteCat(" in scan_js
     assert '"電子書待購買清單"' in scan_js and '"電子書待購買清單"' in wl_js
+
+
+def test_v5125_mobile_bought_calendar_date_normalization_and_github_pages_site():
+    """v5.1.25 / GAS v5.0.24：守門手機入手月曆購買日期正規化、純文字 @ 防轉型與 GitHub Pages 展示站一致性。"""
+    gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
+    state_js = (MOBILE_DIR / "state.js").read_text(encoding="utf-8")
+    more_js = (MOBILE_DIR / "views" / "more.js").read_text(encoding="utf-8")
+    shelf_js = (MOBILE_DIR / "views" / "bookshelf.js").read_text(encoding="utf-8")
+
+    # 1. GAS 必須對 _BookTracker手機精簡索引 的購買日期 v[10] 呼叫 normalizeDateJs_ 並鎖定純文字 @
+    assert "date: normalizeDateJs_(v[10] || \"\") || String(v[10] || \"\").trim()," in gas_src
+    assert 'idxSheet.getRange(2, 10, outRows.length, 2).setNumberFormat("@");' in gas_src
+
+    # 2. 手機端必須具備 normalizeMobileIsoDate / mobileDateSortKey 自癒解析並用於入手月曆與書架排序
+    assert "function normalizeMobileIsoDate(" in state_js
+    assert "function mobileDateSortKey(" in state_js
+    assert "normalizeMobileIsoDate(b.date)" in more_js
+    assert "mobileDateSortKey(" in shelf_js
+
+    # 3. GitHub Pages 方案 A 官網與互動沙盒：主題 CSS 與核心唯一真相源 web/css/themes.css 完全一致
+    site_dir = ROOT / "site"
+    assert (site_dir / "index.html").is_file()
+    assert (site_dir / "js" / "demo_app.js").is_file()
+    assert (ROOT / ".github" / "workflows" / "pages.yml").is_file()
+    assert (site_dir / "css" / "themes.css").read_bytes() == (ROOT / "web" / "css" / "themes.css").read_bytes()
+    demo_js = (site_dir / "js" / "demo_app.js").read_text(encoding="utf-8")
+    assert "script.google.com/macros/s/" not in demo_js, "展示沙盒不得包含任何私人 GAS 網址"
+

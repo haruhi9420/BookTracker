@@ -181,9 +181,9 @@ from core.tray import start_system_tray
 from routes import register_blueprints
 from routes.lookup import get_books_ext_search_relay
 
-APP_VERSION = "5.1.24"
-# 嚴格所需最新雲端 GAS 版號（v5.0.23：Telegram 出版日統一舊→新／新→舊＋近期發售 5 段天數含翻頁）
-REQUIRED_GAS_VERSION = "5.0.23"
+APP_VERSION = "5.1.25"
+# 嚴格所需最新雲端 GAS 版號（v5.0.24：修復手機入手書封月曆購買日期 Date 物件未正規化 Bug 與智慧日期排序）
+REQUIRED_GAS_VERSION = "5.0.24"
 
 
 def _parse_semver_tuple(ver_str: str) -> tuple:

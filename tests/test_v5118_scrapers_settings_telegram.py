@@ -412,7 +412,7 @@ def test_telegram_native_menu_navigation_and_group_compatibility():
 
 
 def test_telegram_interaction_mode_cycle_and_graceful_shutdown_handoff():
-    """v5.1.24：驗證預設自動接力、三段循環切換（auto → cloud_24h → off → auto）與關機自動交棒 24H 雲端。"""
+    """v5.1.25：驗證預設自動接力、三段循環切換（auto → cloud_24h → off → auto）與關機自動交棒 24H 雲端。"""
     from core import telegram_bot as tb
 
     assert tb.normalize_interaction_mode({}) == "auto"
@@ -480,7 +480,7 @@ def test_telegram_interaction_mode_cycle_and_graceful_shutdown_handoff():
 
 
 def test_telegram_v5123_custom_display_rules_and_future_newbooks():
-    """v5.1.24：驗證待購 5 篩選×5 排序、新書 4 範圍×4 時間（含未來預購）×4 排序、自訂每頁筆數與 GAS 契約。"""
+    """v5.1.25：驗證待購 5 篩選×5 排序、新書 4 範圍×4 時間（含未來預購）×4 排序、自訂每頁筆數與 GAS 契約。"""
     from datetime import datetime, timedelta
     from core import telegram_bot as tb
 

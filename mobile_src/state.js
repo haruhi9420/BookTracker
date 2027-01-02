@@ -1,4 +1,4 @@
-// BookTracker Mobile App v5.0.23 — 核心狀態、11 套主題與贊助徽章雙端同步、唯一真相源書名／簽名規則、離線快取、IndexedDB 縮圖 LRU、私密 PIN 記憶體層與共用元件
+// BookTracker Mobile App v5.0.24 — 核心狀態、11 套主題與贊助徽章雙端同步、唯一真相源書名／簽名規則、日期自癒正規化、離線快取、IndexedDB 縮圖 LRU、私密 PIN 記憶體層與共用元件
 
 const OFFLINE_KEY = "bt_mobile_snap_v5";
 const SHELF_MODE_KEY = "bt_mobile_shelf_mode_v1";
@@ -100,6 +100,29 @@ function loadOfflineCache() {
 function _mTodayStr() {
   const d = new Date();
   return d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) + "-" + ("0" + d.getDate()).slice(-2);
+}
+
+// v5.0.24：統一解析手機端 ISO 日期（自癒舊版快取殘留的 JS Date 字串，如 "Tue Dec 15 2026..."，並安全忽略「舊表匯入」等非日期文字）
+function normalizeMobileIsoDate(raw) {
+  const s = String(raw == null ? "" : raw).trim();
+  if (!s) return "";
+  const mIso = s.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/);
+  if (mIso) {
+    return mIso[1] + "-" + ("0" + mIso[2]).slice(-2) + "-" + ("0" + mIso[3]).slice(-2);
+  }
+  if (/^[A-Za-z]{3}\s+[A-Za-z]{3}\s+\d{1,2}\s+\d{4}/.test(s) || /^\d{4}-\d{2}-\d{2}T/.test(s)) {
+    const dt = new Date(s);
+    if (!isNaN(dt.getTime())) {
+      return dt.getFullYear() + "-" + ("0" + (dt.getMonth() + 1)).slice(-2) + "-" + ("0" + dt.getDate()).slice(-2);
+    }
+  }
+  return "";
+}
+
+// v5.0.24：排序專用日期鍵（真實 YYYY-MM-DD 恆排在「舊表匯入」等無日期文字之前）
+function mobileDateSortKey(raw) {
+  const iso = normalizeMobileIsoDate(raw);
+  return iso ? ("1_" + iso) : ("0_" + String(raw || "").trim());
 }
 
 function _normFuzzy(s) {

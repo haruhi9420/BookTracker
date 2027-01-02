@@ -1,13 +1,15 @@
-# 📚 BookTracker 追書小幫手（v5.1.24）
+# 📚 BookTracker 追書小幫手（v5.1.25）
 
 > **專為輕小說、漫畫與同人誌收藏家打造的「電腦 ＋ 手機 ＋ Telegram 機器人」全方位追書與電子書櫃管家。**  
-> **完全免費、開源無廣告、資料 100% 存在你自己的電腦與 Google 雲端硬碟，不用付月費、免寫程式碼、開箱就能用！**
+> **完全免費、開源無廣告、資料 100% 存在你自己的電腦與 Google 雲端硬碟，不用付月費、免寫程式碼、開箱就能用！**  
+> 🌐 **立即線上互動試玩官網（免安裝・11 套主題與沙盒體驗）**：**[https://haruhi9420.github.io/BookTracker/](https://haruhi9420.github.io/BookTracker/)**
 
 | 元件 | 最新版本 | 說明 |
 |---|---|---|
-| 💻 Windows 桌面主程式 | **`v5.1.24`** | 免安裝解壓即用（`BookTracker.exe`），內含 16 支可熱抽換書源與書目查詢模組 |
-| ☁️ Google Apps Script（`Code.gs`） | **`v5.0.23`** | 雲端 29 欄書庫橋接 ＋ 行動 5 分頁 Web App ＋ Telegram 24H 雲端接手 |
+| 💻 Windows 桌面主程式 | **`v5.1.25`** | 免安裝解壓即用（`BookTracker.exe`），內含 16 支可熱抽換書源與書目查詢模組 |
+| ☁️ Google Apps Script（`Code.gs`） | **`v5.0.24`** | 雲端 29 欄書庫橋接 ＋ 行動 5 分頁 Web App ＋ Telegram 24H 雲端接手 |
 | 🧩 Chrome / Edge 伴侶擴充套件 | **`v5.0.7`** | 逛台灣三大書店、BW、哈密瓜與虎之穴即時查重與訂單批次匯入 |
+| 🌐 線上展示與互動試玩站 | **GitHub Pages** | 免安裝體驗 11 套主題、實木書櫃、待購看板、創作者圖卡、月曆與 Telegram 選單 |
 
 ---
 
@@ -52,8 +54,8 @@
 
 ## 🚀 新手 3 步驟快速開始（完全免寫程式）
 
-1. **下載主程式**：前往右側 **Releases** 下載最新 `BookTracker_v5.1.24_Windows.zip` 並解壓縮，雙擊執行 `BookTracker.exe`。
-2. **連上你自己的 Google 試算表**：開一份全新空白 Google 試算表 → 點上方「擴充功能 → Apps Script」貼上程式附帶的 `Code.gs`（`v5.0.23`）並部署 → 把 `/exec` 網址貼回 BookTracker 設定頁即可自動建立雲端書庫。
+1. **下載主程式**：前往右側 **Releases**（或 [線上官網](https://haruhi9420.github.io/BookTracker/)）下載最新 `BookTracker_v5.1.25_Windows.zip` 並解壓縮，雙擊執行 `BookTracker.exe`。
+2. **連上你自己的 Google 試算表**：開一份全新空白 Google 試算表 → 點上方「擴充功能 → Apps Script」貼上程式附帶的 `Code.gs`（`v5.0.24`）並部署 → 把 `/exec` 網址貼回 BookTracker 設定頁即可自動建立雲端書庫。
 3. **開始追書、綁定 Telegram 與逛書櫃**：回到「每日新書」按一下抓取，或安裝瀏覽器伴侶套件匯入歷史訂單，並於設定頁綁定 Telegram Bot 享受聊天室選單與拍照掃碼查書！
 
 > 📖 **第一次使用、不太確定怎麼點？**  

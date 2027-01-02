@@ -211,7 +211,7 @@ def test_health_check_cleanup_legacy_and_drive_backup_ux(tmp_path, monkeypatch):
 
     # 驗證 GAS v4.15.0 具備公開 authorizeDriveBackup() 與 folder_url 回傳
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "5.0.23";' in gas_src
+    assert 'const GAS_VERSION = "5.0.24";' in gas_src
     assert "function authorizeDriveBackup()" in gas_src
     assert "folder_url: folder.getUrl()" in gas_src
 

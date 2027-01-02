@@ -495,12 +495,19 @@
     const dayMapObj = {};
     const monthItems = [];
     let totalInMonth = 0;
+    let undatedBoughtCnt = 0;
     let sumNtd = 0;
     let sumJpy = 0;
+    const _normIsoDesk = (raw) => {
+      const s = String(raw || "").trim();
+      const m = s.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/);
+      return m ? `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}` : "";
+    };
     rows.forEach(r => {
       const dStr = studio.calMode === "bought"
-        ? String(r["購買日期"] || "").trim().slice(0, 10)
-        : parseFinishedDateJs(r["備註"] || "");
+        ? _normIsoDesk(r["購買日期"])
+        : _normIsoDesk(parseFinishedDateJs(r["備註"] || ""));
+      if (studio.calMode === "bought" && !dStr) undatedBoughtCnt++;
       if (dStr && dStr.slice(0, 7) === ym) {
         const dd = parseInt(dStr.slice(8, 10), 10);
         if (dd >= 1 && dd <= daysInMonth) {
@@ -582,6 +589,9 @@
               </div>
             `;
           }).join("") + `</div>`;
+      const undatedNote = (studio.calMode === "bought" && undatedBoughtCnt > 0)
+        ? `<div style="font-size:0.75rem;color:var(--muted);margin-top:8px;">ℹ️ 另有 ${undatedBoughtCnt} 冊未填具體購買日期（如舊表匯入），皆完整保留於「📚 我的藏書」中。</div>`
+        : "";
       monthBox.innerHTML = `
         <div style="border-top:1px solid var(--border);padding-top:10px;">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px;">
@@ -589,6 +599,7 @@
             <span style="font-size:0.75rem;color:var(--muted);">點擊日期冊數可展開單日清單；點擊任一書籍卡片可直接編輯</span>
           </div>
           ${mListHtml}
+          ${undatedNote}
         </div>
       `;
     }

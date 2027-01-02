@@ -1,6 +1,6 @@
 # BookTracker 追書伴侶（Chrome / Edge 擴充套件 `v5.0.7`）
 
-> **相容版本**：搭配 BookTracker 桌面主程式 **`v5.1.24`** 與 Google Apps Script **`v5.0.23`**。
+> **相容版本**：搭配 BookTracker 桌面主程式 **`v5.1.25`** 與 Google Apps Script **`v5.0.24`**。
 
 本資料夾為 **Manifest V3 本機瀏覽器擴充套件**，專門搭配本機執行的 `BookTracker` 使用。  
 **所有資料 100% 僅在本機 `127.0.0.1` 與你的瀏覽器之間通訊，絕不傳送至第三方伺服器，也絕不儲存任何帳號密碼。**
