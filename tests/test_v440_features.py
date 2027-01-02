@@ -31,10 +31,10 @@ from core.sync_engine import LocalFirstSyncEngine
 
 
 def test_v440_strict_version_alignment_and_sync_unlock(tmp_path):
-    assert app_mod.APP_VERSION == "5.1.20"
-    assert app_mod.REQUIRED_GAS_VERSION == "5.0.20"
+    assert app_mod.APP_VERSION == "5.1.21"
+    assert app_mod.REQUIRED_GAS_VERSION == "5.0.21"
     gas_text = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "5.0.20";' in gas_text
+    assert 'const GAS_VERSION = "5.0.21";' in gas_text
     assert "const COL_SERIES = 23;" in gas_text
     assert "const COL_SIGNED = 24;" in gas_text
     assert "const COL_COMPLETED = 25;" in gas_text
@@ -950,10 +950,10 @@ def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, mo
     import app as app_mod_local
     import time as _time
 
-    assert app_mod_local.APP_VERSION == "5.1.20"
-    assert app_mod_local.REQUIRED_GAS_VERSION == "5.0.20"
+    assert app_mod_local.APP_VERSION == "5.1.21"
+    assert app_mod_local.REQUIRED_GAS_VERSION == "5.0.21"
     gs_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
-    assert 'const GAS_VERSION = "5.0.20";' in gs_src
+    assert 'const GAS_VERSION = "5.0.21";' in gs_src
 
     monkeypatch.setattr("core.paths.get_app_root", lambda: tmp_path)
     monkeypatch.setattr("core.paths.get_config_path", lambda: tmp_path / "config.json")
@@ -985,7 +985,7 @@ def test_v445_decoupled_version_covers_only_mode_and_collapsible_ui(tmp_path, mo
     st = LocalStorage(tmp_path / "data" / "booktracker.db")
     assert st.get_kv("sheet_state") is None or True
     st.set_kv("sheet_state", {
-        "version": "5.0.20",
+        "version": "5.0.21",
         "revision": 3,
         "purchased": [
             {
@@ -1172,7 +1172,7 @@ def test_v450_commercial_theme_calendar_mobile_parity_and_signed_badge():
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for marker in (
-        'const GAS_VERSION = "5.0.20";',
+        'const GAS_VERSION = "5.0.21";',
         "function mobileDeleteBook(",
         "series_statuses: seriesStatuses",
         "toggleMobileDarkLight",
@@ -1327,7 +1327,7 @@ def test_v460_four_commercial_themes_and_layout_system():
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for marker in (
-        'const GAS_VERSION = "5.0.20";',
+        'const GAS_VERSION = "5.0.21";',
         "html[data-style='eslite']",
         "html[data-style='linear']",
         "html[data-style='bookwalker']",
@@ -1471,7 +1471,7 @@ def test_v470_unified_category_sync_and_multi_field_batch_edit(tmp_path, monkeyp
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for marker in (
-        'const GAS_VERSION = "5.0.20";',
+        'const GAS_VERSION = "5.0.21";',
         "book_category_overrides: bookCatOverrides",
         "series_category_overrides: seriesCatOverrides",
         "parseMobileNoteCat",
@@ -1772,7 +1772,7 @@ def test_v490_signed_book_col_and_commercial_affixes(tmp_path, monkeypatch):
 
     gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
     for marker in (
-        'const GAS_VERSION = "5.0.20";',
+        'const GAS_VERSION = "5.0.21";',
         "const COL_SIGNED = 24;",
         "const COL_COMPLETED = 25;",
         "function normalizeSignedJs_(",

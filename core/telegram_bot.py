@@ -10,6 +10,8 @@ Telegram 雙軌追書機器人與拍照條碼查書引擎（core/telegram_bot.py
 
 from __future__ import annotations
 
+from collections import Counter
+from datetime import datetime
 import html as _html
 import secrets
 import threading
@@ -29,13 +31,14 @@ _TG_API_BASE = "https://api.telegram.org/bot{token}/{method}"
 _TG_FILE_BASE = "https://api.telegram.org/file/bot{token}/{file_path}"
 
 BOT_COMMANDS = [
-    {"command": "start", "description": "開啟歡迎說明與手機掃碼入口"},
-    {"command": "help", "description": "查看所有查書與追書指令"},
+    {"command": "menu", "description": "開啟原生互動功能主選單"},
+    {"command": "start", "description": "開啟追書主選單與使用說明"},
     {"command": "week", "description": "查詢本週即將發售新書"},
     {"command": "gap", "description": "檢查收藏斷集與缺卷清單"},
     {"command": "stats", "description": "查看書庫藏書統計總覽"},
     {"command": "circle", "description": "查詢同人社團（例：/circle 社團名）"},
     {"command": "author", "description": "查詢作者／繪師作品（例：/author 名字）"},
+    {"command": "help", "description": "查看所有查書與追書指令"},
 ]
 
 
@@ -176,27 +179,14 @@ def get_webhook_info(token: str) -> Dict[str, Any]:
 
 
 def configure_bot_commands_and_menu(token: str, scanner_url: str = "") -> Dict[str, Any]:
-    """設定 Telegram Bot 指令列表與左下角 Menu Button（直開 GAS 手機掃碼 Web App）。"""
+    """設定 Telegram Bot 原生指令選單（點左下角 Menu 直接列出 /menu 主選單與各快捷功能，手機掃碼則以原生選單外部瀏覽器連結開啟）。"""
     cmd_res = _tg_call(token, "setMyCommands", {"commands": BOT_COMMANDS})
-    menu_res: Dict[str, Any] = {"ok": True, "skipped": True}
-    clean_url = str(scanner_url or "").strip()
-    if clean_url.startswith("https://"):
-        menu_res = _tg_call(
-            token,
-            "setChatMenuButton",
-            {
-                "menu_button": {
-                    "type": "web_app",
-                    "text": "📷 掃碼查書",
-                    "web_app": {"url": clean_url},
-                }
-            },
-        )
+    menu_res = _tg_call(token, "setChatMenuButton", {"menu_button": {"type": "commands"}})
     return {
         "ok": bool(cmd_res.get("ok") and menu_res.get("ok")),
         "commands": cmd_res,
         "menu_button": menu_res,
-        "scanner_url": clean_url,
+        "scanner_url": str(scanner_url or "").strip(),
     }
 
 
@@ -310,17 +300,57 @@ class _CandidateCache:
 _CANDIDATE_CACHE = _CandidateCache()
 
 
-def _build_scanner_markup(scanner_url: str) -> Optional[Dict[str, Any]]:
-    if not scanner_url or not scanner_url.startswith("https://"):
+def is_group_chat_id(chat_id: Any) -> bool:
+    """群組／超級群組／頻道的 Telegram Chat ID 恆為負數。"""
+    return str(chat_id or "").strip().startswith("-")
+
+
+def build_scanner_button(scanner_url: str, chat_id: Any = None, label: str = "🌐 外部瀏覽器開啟手機版") -> Optional[Dict[str, Any]]:
+    """
+    統一手機掃碼頁連結按鈕產生器（個人與群組 100% 相容）：
+    一律使用標準 `url` 按鈕直接以外部瀏覽器開啟手機版（避免 Telegram 群組報 BUTTON_TYPE_INVALID，也避免內嵌小視窗難操作）。
+    """
+    u = str(scanner_url or "").strip()
+    if not u.startswith("https://"):
         return None
-    return {
-        "inline_keyboard": [
-            [{"text": "📷 開啟手機掃碼查書頁（24H）", "web_app": {"url": scanner_url}}]
-        ]
-    }
+    return {"text": label, "url": u}
 
 
-def _build_book_action_markup(tok: str, scanner_url: str = "") -> Dict[str, Any]:
+def build_main_menu_markup(scanner_url: str = "", chat_id: Any = None) -> Dict[str, Any]:
+    """產生 BookTracker Telegram 原生互動功能主選單（個人／群組全相容）。"""
+    rows: List[List[Dict[str, Any]]] = [
+        [
+            {"text": "📅 本週發售新書", "callback_data": "m:week:7"},
+            {"text": "🛒 待購清單總覽", "callback_data": "m:wl:phys:0"},
+        ],
+        [
+            {"text": "🧩 斷集缺卷清單", "callback_data": "m:gap:0"},
+            {"text": "📊 書庫統計總覽", "callback_data": "m:stats"},
+        ],
+        [
+            {"text": "🆕 關注與續集新書", "callback_data": "m:new:0"},
+            {"text": "✍️ 簽名書清單", "callback_data": "m:sig:0"},
+        ],
+        [
+            {"text": "🔍 查書與拍照說明", "callback_data": "m:search"},
+            {"text": "🎨 社團／創作者", "callback_data": "m:creators"},
+        ],
+    ]
+    btn_url = build_scanner_button(scanner_url, chat_id=chat_id)
+    if btn_url:
+        rows.append([btn_url])
+    return {"inline_keyboard": rows}
+
+
+def _build_scanner_markup(scanner_url: str, chat_id: Any = None) -> Dict[str, Any]:
+    rows: List[List[Dict[str, Any]]] = [[{"text": "🏠 開啟功能主選單", "callback_data": "m:home"}]]
+    btn_url = build_scanner_button(scanner_url, chat_id=chat_id)
+    if btn_url:
+        rows.append([btn_url])
+    return {"inline_keyboard": rows}
+
+
+def _build_book_action_markup(tok: str, scanner_url: str = "", chat_id: Any = None) -> Dict[str, Any]:
     rows: List[List[Dict[str, Any]]] = [
         [
             {"text": "📦 加實體待購", "callback_data": f"add:physical:{tok}"},
@@ -328,11 +358,327 @@ def _build_book_action_markup(tok: str, scanner_url: str = "") -> Dict[str, Any]
         ],
         [
             {"text": "✅ 記為已購買", "callback_data": f"add:purchased:{tok}"},
+            {"text": "🏠 返回主選單", "callback_data": "m:home"},
         ],
     ]
-    if scanner_url and scanner_url.startswith("https://"):
-        rows.append([{"text": "📷 開啟手機掃碼頁", "web_app": {"url": scanner_url}}])
+    btn_url = build_scanner_button(scanner_url, chat_id=chat_id, label="🌐 開啟手機掃碼頁")
+    if btn_url:
+        rows.append([btn_url])
     return {"inline_keyboard": rows}
+
+
+def _collect_top_creators_and_circles(state: Dict[str, Any]) -> Tuple[List[Tuple[str, int]], List[Tuple[str, int]]]:
+    au_cnt: Counter = Counter()
+    cir_cnt: Counter = Counter()
+    for fld in ("purchased", "wishlist", "ebook_wishlist"):
+        for r in (state.get(fld) or []):
+            if not isinstance(r, dict):
+                continue
+            for raw_k in ("作者", "繪師"):
+                val = str(r.get(raw_k) or "").strip()
+                if val:
+                    for part in val.replace("／", "/").split("/"):
+                        name = part.strip()
+                        if len(name) >= 2:
+                            au_cnt[name] += 1
+            cir = str(r.get("社團") or "").strip()
+            if len(cir) >= 2:
+                cir_cnt[cir] += 1
+    return au_cnt.most_common(6), cir_cnt.most_common(4)
+
+
+def render_menu_view(
+    route_key: str,
+    *,
+    state: Dict[str, Any],
+    latest: Dict[str, Any],
+    cfg: Dict[str, Any],
+    scanner_url: str = "",
+    chat_id: Any = None,
+) -> Tuple[str, Dict[str, Any]]:
+    """
+    統一原生選單視圖產生器（全部委派 core/analytics.py 與 core/rules/title.py 唯一真相源，純唯讀零副作用）。
+    回傳 (html_text, inline_keyboard_markup)。
+    """
+    parts = str(route_key or "m:home").split(":")
+    sec = parts[1] if len(parts) > 1 else "home"
+    home_row = [{"text": "🏠 返回主選單", "callback_data": "m:home"}]
+
+    if sec == "home":
+        txt = (
+            "📚 <b>BookTracker 追書小幫手選單</b>\n"
+            "點下方按鈕直接在聊天室瀏覽書庫與新書，或直接輸入 <b>ISBN／書名</b>／<b>傳條碼照片</b> 立即查書入庫！"
+        )
+        return txt, build_main_menu_markup(scanner_url=scanner_url, chat_id=chat_id)
+
+    if sec == "week":
+        days = 14 if (len(parts) > 2 and parts[2] == "14") else 7
+        upcoming = compute_upcoming_releases(
+            state,
+            latest.get("books") or [],
+            days_ahead=days,
+            vip_cfg=cfg.get("vip_watch"),
+        )
+        if not upcoming:
+            txt = f"📅 未來 <b>{days} 天</b>內暫無待購或關注書籍發售。"
+        else:
+            lines = [f"📅 <b>未來 {days} 天即將發售（共 {len(upcoming)} 本）</b>"]
+            for it in upcoming[:15]:
+                dt = str(it.get("publish_date") or "")
+                t = _html.escape(str(it.get("title") or ""))
+                src = _html.escape(str(it.get("source_label") or it.get("publisher") or ""))
+                lines.append(f"• <code>{dt}</code> 《{t}》({src})")
+            if len(upcoming) > 15:
+                lines.append(f"…尚有 {len(upcoming) - 15} 本")
+            txt = "\n".join(lines)
+        sw = {"text": "📅 改看 14 天內", "callback_data": "m:week:14"} if days == 7 else {"text": "📅 改看 7 天內", "callback_data": "m:week:7"}
+        return txt, {"inline_keyboard": [[sw, home_row[0]]]}
+
+    if sec == "wl":
+        kind = parts[2] if len(parts) > 2 else "phys"
+        try:
+            page = max(0, int(parts[3])) if len(parts) > 3 else 0
+        except ValueError:
+            page = 0
+        today_s = datetime.now().strftime("%Y-%m-%d")
+        phys_list = [r for r in (state.get("wishlist") or []) if isinstance(r, dict)]
+        eb_list = [r for r in (state.get("ebook_wishlist") or []) if isinstance(r, dict)]
+        if kind == "eb":
+            rows_src, lbl = eb_list, "📱 電子待購"
+        elif kind == "rel":
+            rows_src = [
+                r for r in (phys_list + eb_list)
+                if str(r.get("出版日") or "").strip()[:10] and str(r.get("出版日") or "").strip()[:10] <= today_s
+            ]
+            lbl = "🔥 已發售待買"
+        else:
+            rows_src, lbl = phys_list, "📦 實體待購"
+            kind = "phys"
+
+        per_page = 10
+        total = len(rows_src)
+        max_page = max(0, (total - 1) // per_page)
+        page = min(page, max_page)
+        chunk = rows_src[page * per_page : (page + 1) * per_page]
+        if not chunk:
+            txt = f"🛒 <b>{lbl}（0 本）</b>\n目前此清單為空。"
+        else:
+            lines = [f"🛒 <b>{lbl}（共 {total} 本・第 {page + 1}/{max_page + 1} 頁）</b>"]
+            for idx, r in enumerate(chunk, start=page * per_page + 1):
+                t = _html.escape(str(r.get("書名") or ""))
+                pub = _html.escape(str(r.get("出版社") or ""))
+                pd = str(r.get("出版日") or "")[:10]
+                pr = r.get("優惠價") or r.get("定價") or ""
+                meta = "｜".join(x for x in (pub, pd, f"${pr}" if pr else "") if x)
+                lines.append(f"{idx}. 《{t}》" + (f"\n   <i>{meta}</i>" if meta else ""))
+            txt = "\n".join(lines)
+
+        kb: List[List[Dict[str, Any]]] = [
+            [
+                {"text": ("• 📦 實體" if kind == "phys" else "📦 實體"), "callback_data": "m:wl:phys:0"},
+                {"text": ("• 📱 電子" if kind == "eb" else "📱 電子"), "callback_data": "m:wl:eb:0"},
+                {"text": ("• 🔥 已發售" if kind == "rel" else "🔥 已發售"), "callback_data": "m:wl:rel:0"},
+            ]
+        ]
+        nav: List[Dict[str, Any]] = []
+        if page > 0:
+            nav.append({"text": "⬅️ 上頁", "callback_data": f"m:wl:{kind}:{page - 1}"})
+        if page < max_page:
+            nav.append({"text": "➡️ 下頁", "callback_data": f"m:wl:{kind}:{page + 1}"})
+        nav.append(home_row[0])
+        kb.append(nav)
+        return txt, {"inline_keyboard": kb}
+
+    if sec == "new":
+        try:
+            page = max(0, int(parts[2])) if len(parts) > 2 else 0
+        except ValueError:
+            page = 0
+        all_nb = [b for b in (latest.get("books") or []) if isinstance(b, dict)]
+        focus_nb = [b for b in all_nb if b.get("is_vip") or b.get("is_tracked") or b.get("status") == "tracked"]
+        show_list = focus_nb if focus_nb else all_nb[:30]
+        hdr_lbl = "👑 關注與追蹤續集新書" if focus_nb else "🆕 最近抓取新書"
+        per_page = 10
+        total = len(show_list)
+        max_page = max(0, (total - 1) // per_page)
+        page = min(page, max_page)
+        chunk = show_list[page * per_page : (page + 1) * per_page]
+        fetched_at = str(latest.get("fetched_at") or "尚無紀錄")
+        if not chunk:
+            txt = f"🆕 <b>{hdr_lbl}</b>\n尚未有最近抓取紀錄（上次抓取：{_html.escape(fetched_at)}）。"
+        else:
+            lines = [f"🆕 <b>{hdr_lbl}（共 {total} 本・第 {page + 1}/{max_page + 1} 頁）</b>\n<i>更新時間：{_html.escape(fetched_at)}</i>"]
+            for idx, b in enumerate(chunk, start=page * per_page + 1):
+                tag = "👑" if b.get("is_vip") else ("⭐" if (b.get("is_tracked") or b.get("status") == "tracked") else "•")
+                t = _html.escape(str(b.get("title") or ""))
+                pub = _html.escape(str(b.get("publisher") or ""))
+                pd = str(b.get("publish_date") or "")[:10]
+                lines.append(f"{idx}. {tag}《{t}》" + (f"（{pub} {pd}）" if (pub or pd) else ""))
+            txt = "\n".join(lines)
+        nav = []
+        if page > 0:
+            nav.append({"text": "⬅️ 上頁", "callback_data": f"m:new:{page - 1}"})
+        if page < max_page:
+            nav.append({"text": "➡️ 下頁", "callback_data": f"m:new:{page + 1}"})
+        nav.append(home_row[0])
+        return txt, {"inline_keyboard": [nav]}
+
+    if sec == "gap":
+        try:
+            page = max(0, int(parts[2])) if len(parts) > 2 else 0
+        except ValueError:
+            page = 0
+        gaps = detect_volume_gaps(state)
+        per_page = 10
+        total = len(gaps)
+        max_page = max(0, (total - 1) // per_page)
+        page = min(page, max_page)
+        chunk = gaps[page * per_page : (page + 1) * per_page]
+        if not chunk:
+            txt = "🎉 太棒了！目前藏書中沒有偵測到明顯斷集缺卷。"
+        else:
+            lines = [f"🧩 <b>斷集缺卷清單（共 {total} 組系列・第 {page + 1}/{max_page + 1} 頁）</b>"]
+            for idx, g in enumerate(chunk, start=page * per_page + 1):
+                sn = _html.escape(str(g.get("series_name") or ""))
+                miss = ", ".join(str(x) for x in (g.get("missing_volumes") or g.get("missing_vols") or [])[:8])
+                lines.append(f"{idx}. <b>{sn}</b>：缺第 {miss} 集")
+            txt = "\n".join(lines)
+        nav = []
+        if page > 0:
+            nav.append({"text": "⬅️ 上頁", "callback_data": f"m:gap:{page - 1}"})
+        if page < max_page:
+            nav.append({"text": "➡️ 下頁", "callback_data": f"m:gap:{page + 1}"})
+        nav.append(home_row[0])
+        return txt, {"inline_keyboard": [nav]}
+
+    if sec == "stats":
+        st = compute_collection_stats(state)
+        ov = st.get("overview") or {}
+        purchased_n = int(ov.get("purchased_count") or len(state.get("purchased") or []))
+        phys_n = int(ov.get("physical_wishlist_count") or len(state.get("wishlist") or []))
+        ebook_n = int(ov.get("ebook_wishlist_count") or len(state.get("ebook_wishlist") or []))
+        total_spend = int(ov.get("total_spent") or 0)
+        signed_n = sum(
+            1
+            for k in ("purchased", "wishlist", "ebook_wishlist")
+            for r in (state.get(k) or [])
+            if isinstance(r, dict) and is_confirmed_signed_book(r)
+        )
+        txt = (
+            "📊 <b>BookTracker 書庫統計總覽</b>\n"
+            f"• ✅ 已購買藏書：<b>{purchased_n}</b> 本\n"
+            f"• 📦 實體待購買：<b>{phys_n}</b> 本\n"
+            f"• 📱 電子待購買：<b>{ebook_n}</b> 本\n"
+            f"• ✍️ 簽名書收藏：<b>{signed_n}</b> 本\n"
+            f"• 💰 累計已購金額：<b>NT$ {total_spend:,}</b>"
+        )
+        return txt, {"inline_keyboard": [[
+            {"text": "🛒 看待購清單", "callback_data": "m:wl:phys:0"},
+            {"text": "✍️ 看簽名書", "callback_data": "m:sig:0"},
+        ], home_row]}
+
+    if sec == "sig":
+        try:
+            page = max(0, int(parts[2])) if len(parts) > 2 else 0
+        except ValueError:
+            page = 0
+        # 嚴格只認 Y 欄（簽名書 == "是"），絕不存取私密簽名收藏
+        signed_rows = [
+            (lbl, r)
+            for lbl, fld in (("✅ 已購", "purchased"), ("📦 待購", "wishlist"), ("📱 電子待購", "ebook_wishlist"))
+            for r in (state.get(fld) or [])
+            if isinstance(r, dict) and is_confirmed_signed_book(r)
+        ]
+        per_page = 10
+        total = len(signed_rows)
+        max_page = max(0, (total - 1) // per_page)
+        page = min(page, max_page)
+        chunk = signed_rows[page * per_page : (page + 1) * per_page]
+        if not chunk:
+            txt = "✍️ <b>簽名書清單（0 本）</b>\n書單中尚無 Y 欄已標記「簽名書=是」的書籍。"
+        else:
+            lines = [f"✍️ <b>簽名書清單（共 {total} 本・第 {page + 1}/{max_page + 1} 頁）</b>"]
+            for idx, (lbl, r) in enumerate(chunk, start=page * per_page + 1):
+                t = _html.escape(str(r.get("書名") or ""))
+                au = _html.escape(str(r.get("作者") or r.get("繪師") or ""))
+                lines.append(f"{idx}. {lbl}《{t}》" + (f"（{au}）" if au else ""))
+            txt = "\n".join(lines)
+        nav = []
+        if page > 0:
+            nav.append({"text": "⬅️ 上頁", "callback_data": f"m:sig:{page - 1}"})
+        if page < max_page:
+            nav.append({"text": "➡️ 下頁", "callback_data": f"m:sig:{page + 1}"})
+        nav.append(home_row[0])
+        return txt, {"inline_keyboard": [nav]}
+
+    if sec == "search":
+        txt = (
+            "🔍 <b>聊天室直接查書與拍照掃碼說明</b>\n"
+            "• <b>文字查書</b>：直接在聊天室輸入 <b>13 碼 ISBN</b> 或 <b>書名關鍵字</b>，馬上比對你的已購／待購書庫並線上反查，直接點按鈕一鍵入庫！\n"
+            "• <b>拍條碼查書</b>：電腦開機並啟用「本機輪詢」時，直接拍下書背條碼傳圖，會離線解碼 ISBN 立即查書！\n"
+            "• <b>群組使用提示</b>：在群組內可直接按按鈕或輸入 <code>/menu</code>、<code>/circle 社團</code>、<code>/author 作者</code>；若要在群組直接貼書名／傳條碼照，請於 @BotFather 設定 <code>/setprivacy → Disable</code>。"
+        )
+        rows_s: List[List[Dict[str, Any]]] = [home_row]
+        btn_u = build_scanner_button(scanner_url, chat_id=chat_id)
+        if btn_u:
+            rows_s.insert(0, [btn_u])
+        return txt, {"inline_keyboard": rows_s}
+
+    if sec == "creators":
+        top_au, top_cir = _collect_top_creators_and_circles(state)
+        kb_c: List[List[Dict[str, Any]]] = []
+        au_row: List[Dict[str, Any]] = []
+        for idx, (name, cnt) in enumerate(top_au):
+            au_row.append({"text": f"🖋️ {name[:12]} ({cnt})", "callback_data": f"m:cr_a:{idx}"})
+            if len(au_row) == 2:
+                kb_c.append(au_row)
+                au_row = []
+        if au_row:
+            kb_c.append(au_row)
+        cir_row: List[Dict[str, Any]] = []
+        for idx, (name, cnt) in enumerate(top_cir):
+            cir_row.append({"text": f"🎨 {name[:12]} ({cnt})", "callback_data": f"m:cr_c:{idx}"})
+            if len(cir_row) == 2:
+                kb_c.append(cir_row)
+                cir_row = []
+        if cir_row:
+            kb_c.append(cir_row)
+        kb_c.append(home_row)
+        txt = (
+            "🎨 <b>熱門創作者與同人社團快選</b>\n"
+            "點下方按鈕直接查看藏書清單，或直接輸入：\n"
+            "• <code>/author 創作者名</code>\n"
+            "• <code>/circle 社團名稱</code>"
+        )
+        return txt, {"inline_keyboard": kb_c}
+
+    if sec in ("cr_a", "cr_c"):
+        try:
+            idx = int(parts[2]) if len(parts) > 2 else 0
+        except ValueError:
+            idx = 0
+        top_au, top_cir = _collect_top_creators_and_circles(state)
+        src_arr = top_au if sec == "cr_a" else top_cir
+        if 0 <= idx < len(src_arr):
+            target_name = src_arr[idx][0]
+            kw = target_name.lower()
+            hits_c: List[str] = []
+            for lbl, fld in (("✅ 已購", "purchased"), ("📦 待購", "wishlist"), ("📱 電子待購", "ebook_wishlist")):
+                for r in (state.get(fld) or []):
+                    if not isinstance(r, dict):
+                        continue
+                    hay = (f"{r.get('作者') or ''} {r.get('繪師') or ''}" if sec == "cr_a" else str(r.get("社團") or "")).lower()
+                    if kw in hay:
+                        hits_c.append(f"• {lbl}《{_html.escape(str(r.get('書名') or ''))}》")
+            icon = "🖋️ 創作者" if sec == "cr_a" else "🎨 同人社團"
+            txt = f"{icon}<b>「{_html.escape(target_name)}」藏書（共 {len(hits_c)} 本）</b>\n" + ("\n".join(hits_c[:15]) or "查無紀錄")
+            if len(hits_c) > 15:
+                txt += f"\n…尚有 {len(hits_c) - 15} 本"
+        else:
+            txt = "找不到指定的創作者或社團項目，請返回重選。"
+        return txt, {"inline_keyboard": [[{"text": "🔙 回到熱門列表", "callback_data": "m:creators"}, home_row[0]]]}
+
+    return render_menu_view("m:home", state=state, latest=latest, cfg=cfg, scanner_url=scanner_url, chat_id=chat_id)
 
 
 def handle_telegram_update(
@@ -401,6 +747,40 @@ def handle_telegram_update(
 
         cb_data = str(cb.get("data") or "")
         parts = cb_data.split(":")
+        # 1a. 原生互動功能選單切換（原地編輯訊息不洗版）
+        if parts and parts[0] == "m":
+            state_m = (storage.get_kv("sheet_state") or {}) if storage else {}
+            latest_m = (storage.get_kv("latest_fetch") or {}) if storage else {}
+            txt_m, mk_m = render_menu_view(
+                cb_data,
+                state=state_m,
+                latest=latest_m,
+                cfg=cfg,
+                scanner_url=scanner_url,
+                chat_id=chat_id,
+            )
+            msg_id = msg_obj.get("message_id")
+            if send_reply and token:
+                if cb_id:
+                    _tg_call(token, "answerCallbackQuery", {"callback_query_id": cb_id})
+                if msg_id:
+                    ed = _tg_call(
+                        token,
+                        "editMessageText",
+                        {
+                            "chat_id": str(chat_id),
+                            "message_id": msg_id,
+                            "text": txt_m[:4000],
+                            "parse_mode": "HTML",
+                            "disable_web_page_preview": True,
+                            "reply_markup": mk_m,
+                        },
+                    )
+                    if ed.get("ok") or "message is not modified" in str(ed.get("error") or "").lower():
+                        return {"handled": True, "edited": True, "chat_id": str(chat_id), "text_html": txt_m, "reply_markup": mk_m}
+                return _reply(chat_id, txt_m, reply_markup=mk_m)
+            return {"handled": True, "edited": bool(msg_id), "chat_id": str(chat_id), "text_html": txt_m, "reply_markup": mk_m}
+
         if len(parts) == 3 and parts[0] == "add":
             dest_code, tok = parts[1], parts[2]
             book = _CANDIDATE_CACHE.get(tok)
@@ -492,76 +872,28 @@ def handle_telegram_update(
     cmd = cmd_parts[0].lower().split("@")[0]
     arg = cmd_parts[1].strip() if len(cmd_parts) > 1 else ""
 
-    if cmd in ("/start", "/help"):
-        help_txt = (
-            "📚 <b>BookTracker 追書小幫手機器人</b>\n"
-            "您可以用三種方式隨時查書與入庫：\n"
-            "1️⃣ 點下方按鈕開啟 <b>手機相機掃碼頁</b>（24H 雲端直連）\n"
-            "2️⃣ 直接<b>拍下書背條碼傳圖</b>（電腦開機時自動離線解碼查書）\n"
-            "3️⃣ 直接輸入 <b>ISBN 或書名關鍵字</b> 立即查已買／待購並一鍵入庫\n\n"
-            "<b>快捷指令：</b>\n"
-            "• <code>/week</code> — 本週即將發售新書\n"
-            "• <code>/gap</code> — 收藏斷集與缺卷清單\n"
-            "• <code>/stats</code> — 書庫藏書統計總覽\n"
-            "• <code>/circle 社團名</code> — 查同人社團藏書\n"
-            "• <code>/author 作者名</code> — 查作者／繪師作品"
+    if cmd in ("/start", "/menu", "/help"):
+        txt_home, mk_home = render_menu_view(
+            "m:home",
+            state=state,
+            latest=latest,
+            cfg=cfg,
+            scanner_url=scanner_url,
+            chat_id=chat_id,
         )
-        return _reply(chat_id, help_txt, reply_markup=_build_scanner_markup(scanner_url))
+        return _reply(chat_id, txt_home, reply_markup=mk_home)
 
     if cmd == "/week":
-        upcoming = compute_upcoming_releases(
-            state,
-            latest.get("books") or [],
-            days_ahead=7,
-            vip_cfg=cfg.get("vip_watch"),
-        )
-        if not upcoming:
-            return _reply(chat_id, "📅 未來 7 天內暫無待購或關注書籍發售。")
-        lines = [f"📅 <b>未來 7 天即將發售（共 {len(upcoming)} 本）</b>"]
-        for it in upcoming[:15]:
-            dt = str(it.get("publish_date") or "")
-            t = _html.escape(str(it.get("title") or ""))
-            src = _html.escape(str(it.get("source_label") or it.get("publisher") or ""))
-            lines.append(f"• <code>{dt}</code> 《{t}》({src})")
-        if len(upcoming) > 15:
-            lines.append(f"…其餘 {len(upcoming) - 15} 本請開啟 BookTracker 檢視")
-        return _reply(chat_id, "\n".join(lines))
+        txt_w, mk_w = render_menu_view("m:week:7", state=state, latest=latest, cfg=cfg, scanner_url=scanner_url, chat_id=chat_id)
+        return _reply(chat_id, txt_w, reply_markup=mk_w)
 
     if cmd == "/gap":
-        gaps = detect_volume_gaps(state)
-        if not gaps:
-            return _reply(chat_id, "🎉 太棒了！目前藏書中沒有偵測到明顯斷集缺卷。")
-        lines = [f"🧩 <b>偵測到 {len(gaps)} 組系列有缺卷</b>"]
-        for g in gaps[:12]:
-            sn = _html.escape(str(g.get("series_name") or ""))
-            miss = ", ".join(str(x) for x in (g.get("missing_volumes") or [])[:8])
-            lines.append(f"• <b>{sn}</b>：缺第 {miss} 集")
-        if len(gaps) > 12:
-            lines.append(f"…共 {len(gaps)} 組系列")
-        return _reply(chat_id, "\n".join(lines))
+        txt_g, mk_g = render_menu_view("m:gap:0", state=state, latest=latest, cfg=cfg, scanner_url=scanner_url, chat_id=chat_id)
+        return _reply(chat_id, txt_g, reply_markup=mk_g)
 
     if cmd == "/stats":
-        st = compute_collection_stats(state)
-        ov = st.get("overview") or {}
-        purchased_n = int(ov.get("purchased_count") or len(state.get("purchased") or []))
-        phys_n = int(ov.get("physical_wishlist_count") or len(state.get("wishlist") or []))
-        ebook_n = int(ov.get("ebook_wishlist_count") or len(state.get("ebook_wishlist") or []))
-        total_spend = int(ov.get("total_spent") or 0)
-        signed_n = sum(
-            1
-            for k in ("purchased", "wishlist", "ebook_wishlist")
-            for r in (state.get(k) or [])
-            if isinstance(r, dict) and is_confirmed_signed_book(r)
-        )
-        txt = (
-            "📊 <b>BookTracker 書庫統計總覽</b>\n"
-            f"• ✅ 已購買藏書：<b>{purchased_n}</b> 本\n"
-            f"• 📦 實體待購買：<b>{phys_n}</b> 本\n"
-            f"• 📱 電子待購買：<b>{ebook_n}</b> 本\n"
-            f"• ✍️ 簽名書收藏：<b>{signed_n}</b> 本\n"
-            f"• 💰 累計已購金額：<b>NT$ {total_spend:,}</b>"
-        )
-        return _reply(chat_id, txt)
+        txt_s, mk_s = render_menu_view("m:stats", state=state, latest=latest, cfg=cfg, scanner_url=scanner_url, chat_id=chat_id)
+        return _reply(chat_id, txt_s, reply_markup=mk_s)
 
     if cmd == "/circle":
         if not arg:
@@ -667,7 +999,7 @@ def _handle_book_query(
             meta_parts.append(f"ISBN：<code>{isbn_on}</code>")
         lines.append("｜".join(meta_parts))
         tok = _CANDIDATE_CACHE.put(online_best)
-        markup = _build_book_action_markup(tok, scanner_url=scanner_url)
+        markup = _build_book_action_markup(tok, scanner_url=scanner_url, chat_id=chat_id)
         return reply_fn(
             chat_id,
             "\n".join(lines),
@@ -675,7 +1007,7 @@ def _handle_book_query(
             photo_url=str(online_best.get("image_url") or ""),
         )
 
-    return reply_fn(chat_id, "\n".join(lines), reply_markup=_build_scanner_markup(scanner_url))
+    return reply_fn(chat_id, "\n".join(lines), reply_markup=_build_scanner_markup(scanner_url, chat_id=chat_id))
 
 
 class TelegramPollingService:

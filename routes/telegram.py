@@ -17,6 +17,7 @@ from flask import Blueprint, current_app, jsonify, request
 from core.config import load_config, save_config
 from core.notifier import send_telegram_message_detailed
 from core.telegram_bot import (
+    build_main_menu_markup,
     clear_webhook,
     configure_bot_commands_and_menu,
     configure_gas_webhook,
@@ -91,16 +92,13 @@ def api_telegram_test():
     send_error = ""
     if cid:
         scanner_url = resolve_scanner_webapp_url(cfg)
-        markup = (
-            {"inline_keyboard": [[{"text": "📷 開啟手機掃碼頁", "web_app": {"url": scanner_url}}]]}
-            if scanner_url.startswith("https://")
-            else None
-        )
+        # 統一呼叫 build_main_menu_markup（個人／群組全相容，標準 url＋原生選單按鈕，絕不觸發 BUTTON_TYPE_INVALID）
+        markup = build_main_menu_markup(scanner_url=scanner_url, chat_id=cid)
         sent, raw_err = send_telegram_message_detailed(
             tok,
             cid,
-            "🤖 BookTracker Telegram 通知與機器人連線成功！",
-            f"已綁定機器人 @{bot_user}。\n您現在可以接收新書／發售倒數／書源異常通知，並直接傳條碼照片或書名查書！",
+            "🤖 BookTracker Telegram 通知與原生選單連線成功！",
+            f"已綁定機器人 @{bot_user}（個人與群組皆相容）。\n點下方按鈕即可直接在聊天室瀏覽待購、新書、斷集、簽名書與統計！",
             reply_markup=markup,
         )
         if not sent and raw_err:
@@ -210,7 +208,7 @@ def api_telegram_setup_webhook():
     if not gas_sync_ok:
         return jsonify({
             "ok": False,
-            "error": f"同步 Telegram 憑證至 GAS Script Properties 失敗（請先更新並部署 GAS v5.0.20）：{gas_sync_err}",
+            "error": f"同步 Telegram 憑證至 GAS Script Properties 失敗（請先更新並部署 GAS v5.0.21）：{gas_sync_err}",
         }), 400
 
     wh_res = configure_gas_webhook(tok, gas_url, sec)

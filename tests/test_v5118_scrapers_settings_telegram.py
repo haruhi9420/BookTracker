@@ -338,3 +338,77 @@ def test_telegram_scanner_url_and_detect_chat_id():
     assert any(c["chat_id"] == "88776655" for c in det["chats"])
 
 
+def test_telegram_native_menu_navigation_and_group_compatibility():
+    """v5.1.21：驗證原生互動選單所有子頁與分頁切換，以及負數群組 Chat ID 零 web_app 相容性。"""
+    from core.telegram_bot import handle_telegram_update
+
+    cfg = {
+        "gas_url": "https://script.google.com/macros/s/FAKE/exec",
+        "notifications": {
+            "telegram_enabled": True,
+            "telegram_bot_token": "12345:FAKE",
+            "telegram_chat_id": "-1001234567890",
+            "telegram_allowed_chat_ids": ["10001"],
+        },
+    }
+
+    class _FakeStorage:
+        def get_kv(self, key, default=None):
+            if key == "sheet_state":
+                return {
+                    "purchased": [
+                        {"書名": "測試系列 (01)", "作者": "作者甲", "出版社": "東立", "社團": "星塵社", "簽名書": "是", "優惠價": 200},
+                        {"書名": "測試系列 (03)", "作者": "作者甲", "出版社": "東立", "簽名書": "", "優惠價": 200},
+                    ],
+                    "wishlist": [
+                        {"書名": "待購實體書 (01)", "作者": "作者乙", "出版社": "東立", "出版日": "2026-01-01", "優惠價": 220},
+                    ],
+                    "ebook_wishlist": [
+                        {"書名": "待購電子書 (02)", "作者": "作者丙", "出版社": "台灣角川", "出版日": "2027-01-05", "優惠價": 180},
+                    ],
+                }
+            if key == "latest_fetch":
+                return {
+                    "fetched_at": "2027-01-02 12:00:00",
+                    "books": [{"title": "關注新書 (04)", "publisher": "東立", "publish_date": "2027-01-04", "is_vip": True}],
+                }
+            return default if default is not None else {}
+
+    # 群組內呼叫 /menu 應回傳原生主選單且無任何 web_app 鍵
+    r_menu = handle_telegram_update(
+        {"message": {"chat": {"id": -1001234567890, "type": "supergroup", "title": "追書群"}, "text": "/menu"}},
+        cfg=cfg,
+        storage=_FakeStorage(),
+        send_reply=False,
+    )
+    assert "追書小幫手選單" in r_menu["text_html"]
+    for row in r_menu["reply_markup"]["inline_keyboard"]:
+        for btn in row:
+            assert "web_app" not in btn
+
+    # 測試各個選單回呼頁面（原地切換）
+    for route, expected_kw in (
+        ("m:wl:phys:0", "待購實體書"),
+        ("m:wl:eb:0", "待購電子書"),
+        ("m:wl:rel:0", "已發售待買"),
+        ("m:new:0", "關注新書"),
+        ("m:gap:0", "測試系列"),
+        ("m:stats", "已購買藏書"),
+        ("m:sig:0", "測試系列 (01)"),
+        ("m:search", "直接查書"),
+        ("m:creators", "熱門創作者"),
+        ("m:cr_a:0", "作者甲"),
+        ("m:cr_c:0", "星塵社"),
+        ("m:week:14", "14 天"),
+    ):
+        r_cb = handle_telegram_update(
+            {"callback_query": {"id": "cb_m", "data": route, "message": {"message_id": 42, "chat": {"id": -1001234567890}}}},
+            cfg=cfg,
+            storage=_FakeStorage(),
+            send_reply=False,
+        )
+        assert r_cb["handled"] is True and r_cb["edited"] is True, f"route={route} failed: {r_cb}"
+        assert expected_kw in r_cb["text_html"], f"route={route} missing {expected_kw}: {r_cb['text_html']}"
+
+
+
