@@ -181,9 +181,9 @@ from core.tray import start_system_tray
 from routes import register_blueprints
 from routes.lookup import get_books_ext_search_relay
 
-APP_VERSION = "5.1.22"
-# 嚴格所需最新雲端 GAS 版號（v5.0.21：Telegram 原生互動主選單、分頁瀏覽與群組按鈕 100% 相容）
-REQUIRED_GAS_VERSION = "5.0.21"
+APP_VERSION = "5.1.23"
+# 嚴格所需最新雲端 GAS 版號（v5.0.22：Telegram 待購／新書自訂顯示規則、未來預購新書篩選與 24H 雲端同步）
+REQUIRED_GAS_VERSION = "5.0.22"
 
 
 def _parse_semver_tuple(ver_str: str) -> tuple:
@@ -892,6 +892,7 @@ def create_app() -> Flask:
                 "image_url": b.get("image_url", ""),
                 "is_vip": bool(b.get("is_vip")),
                 "is_tracked": bool(b.get("is_tracked")),
+                "status": str(b.get("status") or ""),
             }
             for b in ranked
         ]

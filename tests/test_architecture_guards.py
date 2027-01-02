@@ -180,8 +180,8 @@ def test_guard_heavy_write_actions_and_gas_single_sheet_protection():
 
 
 def test_guard_all_component_versions_aligned():
-    assert app_mod.APP_VERSION == "5.1.22"
-    assert app_mod.REQUIRED_GAS_VERSION == "5.0.21"
+    assert app_mod.APP_VERSION == "5.1.23"
+    assert app_mod.REQUIRED_GAS_VERSION == "5.0.22"
 
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     assert f"v{app_mod.APP_VERSION}" in html
@@ -1390,7 +1390,7 @@ def test_guard_v5117_rules_ssot_semantic_surfaces_and_toast_zindex():
     assert m_z and int(m_z.group(1)) >= 9000, f"#toast z-index 過低（{m_z.group(1) if m_z else 'none'}），會被彈窗霧化遮擋！"
 
     # 4. 全端嚴格簽名判定與規則單一真相源
-    assert '/static/js/book_rules.js?v=5.1.22' in html_full
+    assert '/static/js/book_rules.js?v=5.1.23' in html_full
     assert "window.BTBookRules.isConfirmedSigned" in html_full
     doujin_py = (ROOT / "core" / "doujin.py").read_text(encoding="utf-8")
     assert "is_confirmed_signed_book" in doujin_py

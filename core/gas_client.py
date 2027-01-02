@@ -444,14 +444,15 @@ class GasClient:
         allowed_chat_ids: List[str],
         webhook_secret: str,
         scanner_url: str = "",
+        display_prefs: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """v5.1.18：將 Telegram Bot Token、白名單與 Webhook 密鑰安全存至 GAS Script Properties（供 24H 雲端接手模式使用）。"""
-        return self._post(
-            "save_telegram_settings",
-            {
-                "bot_token": str(bot_token or "").strip(),
-                "allowed_chat_ids": list(allowed_chat_ids or []),
-                "webhook_secret": str(webhook_secret or "").strip(),
-                "scanner_url": str(scanner_url or "").strip(),
-            },
-        ).get("result", {})
+        """v5.1.23：將 Telegram Bot Token、白名單、Webhook 密鑰與清單預設顯示規則安全存至 GAS Script Properties（供 24H 雲端接手模式使用）。"""
+        payload: Dict[str, Any] = {
+            "bot_token": str(bot_token or "").strip(),
+            "allowed_chat_ids": list(allowed_chat_ids or []),
+            "webhook_secret": str(webhook_secret or "").strip(),
+            "scanner_url": str(scanner_url or "").strip(),
+        }
+        if isinstance(display_prefs, dict):
+            payload["display_prefs"] = dict(display_prefs)
+        return self._post("save_telegram_settings", payload).get("result", {})

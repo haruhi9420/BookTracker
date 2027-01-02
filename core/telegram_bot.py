@@ -1,9 +1,10 @@
 """
-Telegram 雙軌追書機器人與拍照條碼查書引擎（core/telegram_bot.py，v5.1.18）：
+Telegram 雙軌追書機器人與拍照條碼查書引擎（core/telegram_bot.py，v5.1.23）：
 - 整合 3 種查書與掃碼體驗：
-  1. Bot 選單一鍵開啟 GAS 手機掃碼 Web App（24H 雲端相機掃描）
+  1. Bot 原生互動功能主選單（待購清單 5 種篩選×5 種排序、新書清單 4 種範圍×4 種時間含未來未發售×4 種排序、自訂每頁筆數）
   2. 直接於聊天室傳送書籍條碼照片 → 本機純 Pillow 離線解碼 EAN-13/ISBN-13 並即時反查書庫＋線上書源
-  3. 直接輸入 ISBN／書名或指令（/week、/gap、/stats、/circle、/author）查詢並透過互動按鈕一鍵入庫
+  3. 直接輸入 ISBN／書名或指令（/menu、/week、/gap、/stats、/circle、/author）查詢並透過互動按鈕一鍵入庫
+- 支援預設自動接力互動模式（auto：開機本機拍照輪詢 ⇄ 關機 5 秒自動交棒 24H GAS 雲端 Webhook）、固定 24H 雲端與關閉三模式。
 - 安全白名單：預設 fail-closed，僅允許設定檔 `telegram_chat_id` 與 `telegram_allowed_chat_ids` 內之對話 ID。
 - 所有書籍寫入一律經由主程式注入的 `quick_add_fn`（內部走 CloudWriteGateway + undo_snapshots），絕不繞道寫表單。
 """
@@ -316,19 +317,172 @@ def build_scanner_button(scanner_url: str, chat_id: Any = None, label: str = "�
     return {"text": label, "url": u}
 
 
+TG_WL_FILTERS: Tuple[str, ...] = ("phys", "eb", "rel", "unrel", "all")
+TG_WL_FILTER_LABELS: Dict[str, str] = {
+    "phys": "📦 實體待購",
+    "eb": "📱 電子待購",
+    "rel": "🔥 已發售待買",
+    "unrel": "⏳ 未來未發售",
+    "all": "📚 全部待購",
+}
+TG_WL_SORTS: Tuple[str, ...] = ("pub_asc", "pub_desc", "added_desc", "publisher", "title")
+TG_WL_SORT_LABELS: Dict[str, str] = {
+    "pub_asc": "📅 出版近→遠",
+    "pub_desc": "📅 出版遠→近",
+    "added_desc": "🆕 加入新→舊",
+    "publisher": "🏢 出版社",
+    "title": "🔤 書名",
+}
+
+TG_NB_FILTERS: Tuple[str, ...] = ("focus", "vip", "tracked", "all")
+TG_NB_FILTER_LABELS: Dict[str, str] = {
+    "focus": "👑 關注+追蹤",
+    "vip": "👑 僅特別關注",
+    "tracked": "⭐ 僅追蹤續集",
+    "all": "🆕 全部新書",
+}
+TG_NB_TIMES: Tuple[str, ...] = ("all", "future", "month", "released")
+TG_NB_TIME_LABELS: Dict[str, str] = {
+    "all": "📅 全部時間",
+    "future": "⏳ 未來未發售",
+    "month": "📆 本月發售",
+    "released": "✅ 已發售",
+}
+TG_NB_SORTS: Tuple[str, ...] = ("vip_first", "pub_asc", "pub_desc", "publisher")
+TG_NB_SORT_LABELS: Dict[str, str] = {
+    "vip_first": "👑 關注優先",
+    "pub_asc": "📅 出版近→遠",
+    "pub_desc": "📅 出版新→舊",
+    "publisher": "🏢 出版社",
+}
+TG_PAGE_SIZES: Tuple[int, ...] = (5, 10, 15, 20)
+
+
+def get_telegram_display_prefs(cfg: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """讀取並正規化 Telegram 待購清單／新書清單預設顯示規則（本機輪詢與 24H GAS 雲端共用契約）。"""
+    ncfg = (cfg or {}).get("notifications") or {}
+    wl_filter = str(ncfg.get("telegram_wishlist_default_filter") or "phys").strip().lower()
+    if wl_filter not in TG_WL_FILTERS:
+        wl_filter = "phys"
+    wl_sort = str(ncfg.get("telegram_wishlist_default_sort") or "pub_asc").strip().lower()
+    if wl_sort not in TG_WL_SORTS:
+        wl_sort = "pub_asc"
+    nb_filter = str(ncfg.get("telegram_newbooks_default_filter") or "focus").strip().lower()
+    if nb_filter not in TG_NB_FILTERS:
+        nb_filter = "focus"
+    nb_time = str(ncfg.get("telegram_newbooks_default_time") or "all").strip().lower()
+    if nb_time not in TG_NB_TIMES:
+        nb_time = "all"
+    nb_sort = str(ncfg.get("telegram_newbooks_default_sort") or "vip_first").strip().lower()
+    if nb_sort not in TG_NB_SORTS:
+        nb_sort = "vip_first"
+    try:
+        page_size = int(ncfg.get("telegram_page_size") or 10)
+    except (TypeError, ValueError):
+        page_size = 10
+    if page_size not in TG_PAGE_SIZES:
+        page_size = 10
+    return {
+        "wl_filter": wl_filter,
+        "wl_sort": wl_sort,
+        "nb_filter": nb_filter,
+        "nb_time": nb_time,
+        "nb_sort": nb_sort,
+        "page_size": page_size,
+    }
+
+
+def _next_in_seq(cur: str, seq: Tuple[str, ...]) -> str:
+    return seq[(seq.index(cur) + 1) % len(seq)] if cur in seq else seq[0]
+
+
+def _sort_wishlist_items(items: List[Tuple[str, Dict[str, Any], int]], sort_by: str) -> List[Tuple[str, Dict[str, Any], int]]:
+    """對待購清單 (來源徽章, 書本列, 原索引) 依指定規則排序。"""
+    def _pd(r: Dict[str, Any]) -> str:
+        return str(r.get("出版日") or "").strip()[:10]
+
+    def _title(r: Dict[str, Any]) -> str:
+        return str(r.get("書名") or "").strip().lower()
+
+    if sort_by == "pub_desc":
+        dated = [it for it in items if _pd(it[1])]
+        undated = [it for it in items if not _pd(it[1])]
+        dated.sort(key=lambda it: (_pd(it[1]), _title(it[1])), reverse=True)
+        undated.sort(key=lambda it: _title(it[1]))
+        return dated + undated
+    if sort_by == "added_desc":
+        return sorted(
+            items,
+            key=lambda it: (str(it[1].get("新增日期") or it[1].get("更新時間") or "").strip(), it[2]),
+            reverse=True,
+        )
+    if sort_by == "publisher":
+        return sorted(
+            items,
+            key=lambda it: (
+                str(it[1].get("出版社") or "").strip() or "\uffff",
+                _pd(it[1]) or "9999-99-99",
+                _title(it[1]),
+            ),
+        )
+    if sort_by == "title":
+        return sorted(items, key=lambda it: (_title(it[1]), _pd(it[1]) or "9999-99-99"))
+    # default: pub_asc
+    return sorted(
+        items,
+        key=lambda it: (0 if _pd(it[1]) else 1, _pd(it[1]) or "9999-99-99", _title(it[1])),
+    )
+
+
+def _sort_newbook_items(items: List[Dict[str, Any]], sort_by: str) -> List[Dict[str, Any]]:
+    """對新書清單依指定規則排序。"""
+    def _pd(b: Dict[str, Any]) -> str:
+        return str(b.get("publish_date") or "").strip()[:10]
+
+    def _title(b: Dict[str, Any]) -> str:
+        return str(b.get("title") or "").strip().lower()
+
+    def _rank(b: Dict[str, Any]) -> int:
+        if b.get("is_vip"):
+            return 0
+        if b.get("is_tracked") or b.get("status") == "tracked":
+            return 1
+        return 2
+
+    if sort_by == "pub_asc":
+        return sorted(items, key=lambda b: (0 if _pd(b) else 1, _pd(b) or "9999-99-99", _rank(b), _title(b)))
+    if sort_by == "pub_desc":
+        dated = [b for b in items if _pd(b)]
+        undated = [b for b in items if not _pd(b)]
+        dated.sort(key=lambda b: (_pd(b), -_rank(b), _title(b)), reverse=True)
+        undated.sort(key=lambda b: (_rank(b), _title(b)))
+        return dated + undated
+    if sort_by == "publisher":
+        return sorted(
+            items,
+            key=lambda b: (
+                str(b.get("publisher") or "").strip() or "\uffff",
+                _pd(b) or "9999-99-99",
+                _title(b),
+            ),
+        )
+    # default: vip_first
+    return sorted(items, key=lambda b: (_rank(b), 0 if _pd(b) else 1, _pd(b) or "9999-99-99", _title(b)))
+
+
 def build_main_menu_markup(scanner_url: str = "", chat_id: Any = None) -> Dict[str, Any]:
     """產生 BookTracker Telegram 原生互動功能主選單（個人／群組全相容）。"""
     rows: List[List[Dict[str, Any]]] = [
         [
             {"text": "📅 本週發售新書", "callback_data": "m:week:7"},
-            {"text": "🛒 待購清單總覽", "callback_data": "m:wl:phys:0"},
+            {"text": "🛒 待購清單總覽", "callback_data": "m:wl"},
         ],
         [
             {"text": "🧩 斷集缺卷清單", "callback_data": "m:gap:0"},
             {"text": "📊 書庫統計總覽", "callback_data": "m:stats"},
         ],
         [
-            {"text": "🆕 關注與續集新書", "callback_data": "m:new:0"},
+            {"text": "🆕 新書清單總覽", "callback_data": "m:new"},
             {"text": "✍️ 簽名書清單", "callback_data": "m:sig:0"},
         ],
         [
@@ -435,79 +589,181 @@ def render_menu_view(
         return txt, {"inline_keyboard": [[sw, home_row[0]]]}
 
     if sec == "wl":
-        kind = parts[2] if len(parts) > 2 else "phys"
-        try:
-            page = max(0, int(parts[3])) if len(parts) > 3 else 0
-        except ValueError:
-            page = 0
+        prefs = get_telegram_display_prefs(cfg)
+        kind = prefs["wl_filter"]
+        sort_by = prefs["wl_sort"]
+        page = 0
+        if len(parts) == 3 and parts[2] in TG_WL_FILTERS:
+            kind = parts[2]
+        elif len(parts) == 4:
+            if parts[2] in TG_WL_FILTERS:
+                kind = parts[2]
+            if parts[3] in TG_WL_SORTS:
+                sort_by = parts[3]
+            else:
+                try:
+                    page = max(0, int(parts[3]))
+                except ValueError:
+                    page = 0
+        elif len(parts) >= 5:
+            if parts[2] in TG_WL_FILTERS:
+                kind = parts[2]
+            if parts[3] in TG_WL_SORTS:
+                sort_by = parts[3]
+            try:
+                page = max(0, int(parts[4]))
+            except ValueError:
+                page = 0
+
         today_s = datetime.now().strftime("%Y-%m-%d")
-        phys_list = [r for r in (state.get("wishlist") or []) if isinstance(r, dict)]
-        eb_list = [r for r in (state.get("ebook_wishlist") or []) if isinstance(r, dict)]
+        phys_items = [("📦", r, i) for i, r in enumerate(state.get("wishlist") or []) if isinstance(r, dict)]
+        eb_items = [("📱", r, i + 100000) for i, r in enumerate(state.get("ebook_wishlist") or []) if isinstance(r, dict)]
+        mixed_items = phys_items + eb_items
         if kind == "eb":
-            rows_src, lbl = eb_list, "📱 電子待購"
+            rows_src = eb_items
         elif kind == "rel":
             rows_src = [
-                r for r in (phys_list + eb_list)
-                if str(r.get("出版日") or "").strip()[:10] and str(r.get("出版日") or "").strip()[:10] <= today_s
+                it for it in mixed_items
+                if str(it[1].get("出版日") or "").strip()[:10]
+                and str(it[1].get("出版日") or "").strip()[:10] <= today_s
             ]
-            lbl = "🔥 已發售待買"
+        elif kind == "unrel":
+            rows_src = [
+                it for it in mixed_items
+                if str(it[1].get("出版日") or "").strip()[:10]
+                and str(it[1].get("出版日") or "").strip()[:10] > today_s
+            ]
+        elif kind == "all":
+            rows_src = mixed_items
         else:
-            rows_src, lbl = phys_list, "📦 實體待購"
             kind = "phys"
+            rows_src = phys_items
 
-        per_page = 10
-        total = len(rows_src)
+        rows_sorted = _sort_wishlist_items(rows_src, sort_by)
+        lbl = TG_WL_FILTER_LABELS.get(kind, "📦 實體待購")
+        sort_lbl = TG_WL_SORT_LABELS.get(sort_by, "📅 出版近→遠")
+        per_page = prefs["page_size"]
+        total = len(rows_sorted)
         max_page = max(0, (total - 1) // per_page)
         page = min(page, max_page)
-        chunk = rows_src[page * per_page : (page + 1) * per_page]
+        chunk = rows_sorted[page * per_page : (page + 1) * per_page]
+        show_badge = kind in ("rel", "unrel", "all")
         if not chunk:
-            txt = f"🛒 <b>{lbl}（0 本）</b>\n目前此清單為空。"
+            txt = f"🛒 <b>{lbl}（0 本）</b>\n<i>排序：{sort_lbl}</i>\n目前沒有符合此條件的待購書籍，可點下方按鈕切換篩選。"
         else:
-            lines = [f"🛒 <b>{lbl}（共 {total} 本・第 {page + 1}/{max_page + 1} 頁）</b>"]
-            for idx, r in enumerate(chunk, start=page * per_page + 1):
+            lines = [f"🛒 <b>{lbl}（共 {total} 本・第 {page + 1}/{max_page + 1} 頁）</b>\n<i>排序：{sort_lbl}</i>"]
+            for idx, (badge, r, _orig) in enumerate(chunk, start=page * per_page + 1):
                 t = _html.escape(str(r.get("書名") or ""))
                 pub = _html.escape(str(r.get("出版社") or ""))
                 pd = str(r.get("出版日") or "")[:10]
                 pr = r.get("優惠價") or r.get("定價") or ""
                 meta = "｜".join(x for x in (pub, pd, f"${pr}" if pr else "") if x)
-                lines.append(f"{idx}. 《{t}》" + (f"\n   <i>{meta}</i>" if meta else ""))
+                prefix = f"{badge} " if show_badge else ""
+                lines.append(f"{idx}. {prefix}《{t}》" + (f"\n   <i>{meta}</i>" if meta else ""))
             txt = "\n".join(lines)
 
+        next_kind = _next_in_seq(kind, TG_WL_FILTERS)
+        next_sort = _next_in_seq(sort_by, TG_WL_SORTS)
         kb: List[List[Dict[str, Any]]] = [
             [
-                {"text": ("• 📦 實體" if kind == "phys" else "📦 實體"), "callback_data": "m:wl:phys:0"},
-                {"text": ("• 📱 電子" if kind == "eb" else "📱 電子"), "callback_data": "m:wl:eb:0"},
-                {"text": ("• 🔥 已發售" if kind == "rel" else "🔥 已發售"), "callback_data": "m:wl:rel:0"},
-            ]
+                {"text": ("• 📦 實體" if kind == "phys" else "📦 實體"), "callback_data": f"m:wl:phys:{sort_by}:0"},
+                {"text": ("• 📱 電子" if kind == "eb" else "📱 電子"), "callback_data": f"m:wl:eb:{sort_by}:0"},
+                {"text": ("• 🔥 已發售" if kind == "rel" else "🔥 已發售"), "callback_data": f"m:wl:rel:{sort_by}:0"},
+                {"text": ("• ⏳ 未發售" if kind == "unrel" else "⏳ 未發售"), "callback_data": f"m:wl:unrel:{sort_by}:0"},
+            ],
+            [
+                {"text": f"📚 篩選：{lbl} ▸", "callback_data": f"m:wl:{next_kind}:{sort_by}:0"},
+                {"text": f"🔄 {sort_lbl} ▸", "callback_data": f"m:wl:{kind}:{next_sort}:0"},
+            ],
         ]
         nav: List[Dict[str, Any]] = []
         if page > 0:
-            nav.append({"text": "⬅️ 上頁", "callback_data": f"m:wl:{kind}:{page - 1}"})
+            nav.append({"text": "⬅️ 上頁", "callback_data": f"m:wl:{kind}:{sort_by}:{page - 1}"})
         if page < max_page:
-            nav.append({"text": "➡️ 下頁", "callback_data": f"m:wl:{kind}:{page + 1}"})
+            nav.append({"text": "➡️ 下頁", "callback_data": f"m:wl:{kind}:{sort_by}:{page + 1}"})
         nav.append(home_row[0])
         kb.append(nav)
         return txt, {"inline_keyboard": kb}
 
     if sec == "new":
-        try:
-            page = max(0, int(parts[2])) if len(parts) > 2 else 0
-        except ValueError:
-            page = 0
+        prefs = get_telegram_display_prefs(cfg)
+        scope = prefs["nb_filter"]
+        t_win = prefs["nb_time"]
+        sort_by = prefs["nb_sort"]
+        page = 0
+        if len(parts) == 3:
+            if parts[2] in TG_NB_FILTERS:
+                scope = parts[2]
+            else:
+                try:
+                    page = max(0, int(parts[2]))
+                except ValueError:
+                    page = 0
+        elif len(parts) >= 6:
+            if parts[2] in TG_NB_FILTERS:
+                scope = parts[2]
+            if parts[3] in TG_NB_TIMES:
+                t_win = parts[3]
+            if parts[4] in TG_NB_SORTS:
+                sort_by = parts[4]
+            try:
+                page = max(0, int(parts[5]))
+            except ValueError:
+                page = 0
+
+        today_s = datetime.now().strftime("%Y-%m-%d")
+        month_s = today_s[:7]
         all_nb = [b for b in (latest.get("books") or []) if isinstance(b, dict)]
-        focus_nb = [b for b in all_nb if b.get("is_vip") or b.get("is_tracked") or b.get("status") == "tracked"]
-        show_list = focus_nb if focus_nb else all_nb[:30]
-        hdr_lbl = "👑 關注與追蹤續集新書" if focus_nb else "🆕 最近抓取新書"
-        per_page = 10
+        if scope == "vip":
+            scoped = [b for b in all_nb if b.get("is_vip")]
+        elif scope == "tracked":
+            scoped = [b for b in all_nb if b.get("is_tracked") or b.get("status") == "tracked"]
+        elif scope == "all":
+            scoped = [
+                b for b in all_nb
+                if str(b.get("status") or "") not in ("purchased", "wishlist")
+                and not b.get("dismissed")
+                and not b.get("is_blacklisted")
+            ]
+        else:
+            scope = "focus"
+            scoped = [b for b in all_nb if b.get("is_vip") or b.get("is_tracked") or b.get("status") == "tracked"]
+
+        if t_win == "future":
+            timed = [b for b in scoped if str(b.get("publish_date") or "").strip()[:10] > today_s]
+        elif t_win == "month":
+            timed = [b for b in scoped if str(b.get("publish_date") or "").strip()[:7] == month_s]
+        elif t_win == "released":
+            timed = [
+                b for b in scoped
+                if str(b.get("publish_date") or "").strip()[:10]
+                and str(b.get("publish_date") or "").strip()[:10] <= today_s
+            ]
+        else:
+            t_win = "all"
+            timed = scoped
+
+        show_list = _sort_newbook_items(timed, sort_by)
+        scope_lbl = TG_NB_FILTER_LABELS.get(scope, "👑 關注+追蹤")
+        time_lbl = TG_NB_TIME_LABELS.get(t_win, "📅 全部時間")
+        sort_lbl = TG_NB_SORT_LABELS.get(sort_by, "👑 關注優先")
+        per_page = prefs["page_size"]
         total = len(show_list)
         max_page = max(0, (total - 1) // per_page)
         page = min(page, max_page)
         chunk = show_list[page * per_page : (page + 1) * per_page]
         fetched_at = str(latest.get("fetched_at") or "尚無紀錄")
         if not chunk:
-            txt = f"🆕 <b>{hdr_lbl}</b>\n尚未有最近抓取紀錄（上次抓取：{_html.escape(fetched_at)}）。"
+            txt = (
+                f"🆕 <b>{scope_lbl}｜{time_lbl}（0 本）</b>\n"
+                f"<i>排序：{sort_lbl}｜更新：{_html.escape(fetched_at)}</i>\n"
+                "目前沒有符合此條件的新書，可點下方按鈕切換範圍或時間區間。"
+            )
         else:
-            lines = [f"🆕 <b>{hdr_lbl}（共 {total} 本・第 {page + 1}/{max_page + 1} 頁）</b>\n<i>更新時間：{_html.escape(fetched_at)}</i>"]
+            lines = [
+                f"🆕 <b>{scope_lbl}｜{time_lbl}（共 {total} 本・第 {page + 1}/{max_page + 1} 頁）</b>\n"
+                f"<i>排序：{sort_lbl}｜更新：{_html.escape(fetched_at)}</i>"
+            ]
             for idx, b in enumerate(chunk, start=page * per_page + 1):
                 tag = "👑" if b.get("is_vip") else ("⭐" if (b.get("is_tracked") or b.get("status") == "tracked") else "•")
                 t = _html.escape(str(b.get("title") or ""))
@@ -515,21 +771,38 @@ def render_menu_view(
                 pd = str(b.get("publish_date") or "")[:10]
                 lines.append(f"{idx}. {tag}《{t}》" + (f"（{pub} {pd}）" if (pub or pd) else ""))
             txt = "\n".join(lines)
+
+        next_time = _next_in_seq(t_win, TG_NB_TIMES)
+        next_sort = _next_in_seq(sort_by, TG_NB_SORTS)
+        kb_n: List[List[Dict[str, Any]]] = [
+            [
+                {"text": ("• 👑 關注+追蹤" if scope == "focus" else "👑 關注+追蹤"), "callback_data": f"m:new:focus:{t_win}:{sort_by}:0"},
+                {"text": ("• 👑 VIP" if scope == "vip" else "👑 VIP"), "callback_data": f"m:new:vip:{t_win}:{sort_by}:0"},
+                {"text": ("• ⭐ 續集" if scope == "tracked" else "⭐ 續集"), "callback_data": f"m:new:tracked:{t_win}:{sort_by}:0"},
+                {"text": ("• 🆕 全部" if scope == "all" else "🆕 全部"), "callback_data": f"m:new:all:{t_win}:{sort_by}:0"},
+            ],
+            [
+                {"text": f"{time_lbl} ▸", "callback_data": f"m:new:{scope}:{next_time}:{sort_by}:0"},
+                {"text": f"🔄 {sort_lbl} ▸", "callback_data": f"m:new:{scope}:{t_win}:{next_sort}:0"},
+            ],
+        ]
         nav = []
         if page > 0:
-            nav.append({"text": "⬅️ 上頁", "callback_data": f"m:new:{page - 1}"})
+            nav.append({"text": "⬅️ 上頁", "callback_data": f"m:new:{scope}:{t_win}:{sort_by}:{page - 1}"})
         if page < max_page:
-            nav.append({"text": "➡️ 下頁", "callback_data": f"m:new:{page + 1}"})
+            nav.append({"text": "➡️ 下頁", "callback_data": f"m:new:{scope}:{t_win}:{sort_by}:{page + 1}"})
         nav.append(home_row[0])
-        return txt, {"inline_keyboard": [nav]}
+        kb_n.append(nav)
+        return txt, {"inline_keyboard": kb_n}
 
     if sec == "gap":
+        prefs = get_telegram_display_prefs(cfg)
         try:
             page = max(0, int(parts[2])) if len(parts) > 2 else 0
         except ValueError:
             page = 0
         gaps = detect_volume_gaps(state)
-        per_page = 10
+        per_page = prefs["page_size"]
         total = len(gaps)
         max_page = max(0, (total - 1) // per_page)
         page = min(page, max_page)
@@ -573,11 +846,12 @@ def render_menu_view(
             f"• 💰 累計已購金額：<b>NT$ {total_spend:,}</b>"
         )
         return txt, {"inline_keyboard": [[
-            {"text": "🛒 看待購清單", "callback_data": "m:wl:phys:0"},
+            {"text": "🛒 看待購清單", "callback_data": "m:wl"},
             {"text": "✍️ 看簽名書", "callback_data": "m:sig:0"},
         ], home_row]}
 
     if sec == "sig":
+        prefs = get_telegram_display_prefs(cfg)
         try:
             page = max(0, int(parts[2])) if len(parts) > 2 else 0
         except ValueError:
@@ -589,7 +863,7 @@ def render_menu_view(
             for r in (state.get(fld) or [])
             if isinstance(r, dict) and is_confirmed_signed_book(r)
         ]
-        per_page = 10
+        per_page = prefs["page_size"]
         total = len(signed_rows)
         max_page = max(0, (total - 1) // per_page)
         page = min(page, max_page)
@@ -1179,6 +1453,7 @@ def _sync_and_enable_cloud_webhook(
                 allowed_chat_ids=allowed,
                 webhook_secret=sec,
                 scanner_url=resolve_scanner_webapp_url(cfg),
+                display_prefs=get_telegram_display_prefs(cfg),
             )
             if not bool((r_gas or {}).get("ok", True)):
                 return {"ok": False, "error": f"同步憑證至 GAS 失敗：{r_gas.get('error', '未知錯誤')}"}

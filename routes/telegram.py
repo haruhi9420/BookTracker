@@ -1,10 +1,12 @@
 """
-Telegram Bot 管理與雙軌切換路由（routes/telegram.py，v5.1.18）：
-- GET  /api/telegram/status         ：查詢 Bot 設定狀態、本機輪詢狀態與雲端 Webhook 資訊
+Telegram Bot 管理與雙軌切換路由（routes/telegram.py，v5.1.23）：
+- GET  /api/telegram/status         ：查詢 Bot 設定狀態、互動模式、本機輪詢狀態與雲端 Webhook 資訊
 - POST /api/telegram/test           ：驗證 Bot Token（getMe）並經由統一通知通道送出測試訊息
-- POST /api/telegram/setup_menu     ：設定 Bot 指令清單與左下角「📷 掃碼查書」Web App 選單按鈕
-- POST /api/telegram/setup_webhook  ：一鍵啟用／解除 24H GAS Webhook（含透過 GAS 寫入 Script Properties）
+- POST /api/telegram/detect_chat_id ：偵測最近互動的個人／群組 Chat ID 供多選套用
+- POST /api/telegram/setup_menu     ：設定 Bot 指令清單與左下角選單按鈕
+- POST /api/telegram/setup_webhook  ：一鍵啟用／解除 24H GAS Webhook（含同步憑證與清單顯示規則至 Script Properties）
 - POST /api/telegram/polling        ：啟停本機長輪詢（支援條碼照片離線解碼）
+- POST /api/telegram/mode           ：三模式循環／指定切換（auto 自動接力／cloud_24h 固定 24H 雲端／off 關閉互動）
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from core.telegram_bot import (
     configure_gas_webhook,
     detect_recent_chat_ids,
     get_bot_info,
+    get_telegram_display_prefs,
     get_webhook_info,
     next_interaction_mode,
     normalize_interaction_mode,
@@ -207,6 +210,7 @@ def api_telegram_setup_webhook():
                 allowed_chat_ids=allowed,
                 webhook_secret=sec,
                 scanner_url=resolve_scanner_webapp_url(cfg),
+                display_prefs=get_telegram_display_prefs(cfg),
             )
             gas_sync_ok = bool(r_gas.get("ok", True))
             if not gas_sync_ok:
@@ -217,7 +221,7 @@ def api_telegram_setup_webhook():
     if not gas_sync_ok:
         return jsonify({
             "ok": False,
-            "error": f"同步 Telegram 憑證至 GAS Script Properties 失敗（請先更新並部署 GAS v5.0.21）：{gas_sync_err}",
+            "error": f"同步 Telegram 憑證至 GAS Script Properties 失敗（請先更新並部署 GAS v5.0.22）：{gas_sync_err}",
         }), 400
 
     wh_res = configure_gas_webhook(tok, gas_url, sec)

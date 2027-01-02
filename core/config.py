@@ -175,6 +175,12 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "telegram_interaction_mode": "auto",  # "auto"（預設自動接力：開機本機輪詢⇄關機切24H雲端）| "cloud_24h" | "off"
         "telegram_notify_on_release": True,
         "telegram_menu_webapp_url": "",
+        "telegram_wishlist_default_filter": "phys",   # "phys" | "eb" | "rel" | "unrel" | "all"
+        "telegram_wishlist_default_sort": "pub_asc",  # "pub_asc" | "pub_desc" | "added_desc" | "publisher" | "title"
+        "telegram_newbooks_default_filter": "focus",  # "focus" | "vip" | "tracked" | "all"
+        "telegram_newbooks_default_time": "all",      # "all" | "future" | "month" | "released"
+        "telegram_newbooks_default_sort": "vip_first",  # "vip_first" | "pub_asc" | "pub_desc" | "publisher"
+        "telegram_page_size": 10,                     # 5 | 10 | 15 | 20
     },
     "github_repo": "haruhi9420/BookTracker",
     "extension_install_dir": "",

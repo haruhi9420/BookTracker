@@ -412,7 +412,7 @@ def test_telegram_native_menu_navigation_and_group_compatibility():
 
 
 def test_telegram_interaction_mode_cycle_and_graceful_shutdown_handoff():
-    """v5.1.22：驗證預設自動接力、三段循環切換（auto → cloud_24h → off → auto）與關機自動交棒 24H 雲端。"""
+    """v5.1.23：驗證預設自動接力、三段循環切換（auto → cloud_24h → off → auto）與關機自動交棒 24H 雲端。"""
     from core import telegram_bot as tb
 
     assert tb.normalize_interaction_mode({}) == "auto"
@@ -477,6 +477,103 @@ def test_telegram_interaction_mode_cycle_and_graceful_shutdown_handoff():
         cfg_off = dict(cfg_auto, notifications=dict(cfg_auto["notifications"], telegram_interaction_mode="off"))
         r_skip = tb.handoff_to_cloud_webhook_on_shutdown(cfg_off, polling_service=_FakePoll())
         assert r_skip["skipped"] is True and r_skip["reason"] == "not_auto_mode"
+
+
+def test_telegram_v5123_custom_display_rules_and_future_newbooks():
+    """v5.1.23：驗證待購 5 篩選×5 排序、新書 4 範圍×4 時間（含未來預購）×4 排序、自訂每頁筆數與 GAS 契約。"""
+    from datetime import datetime, timedelta
+    from core import telegram_bot as tb
+
+    today = datetime.now()
+    past_d = (today - timedelta(days=45)).strftime("%Y-%m-%d")
+    same_month_d = today.strftime("%Y-%m-%d")
+    future_near = (today + timedelta(days=10)).strftime("%Y-%m-%d")
+    future_far = (today + timedelta(days=40)).strftime("%Y-%m-%d")
+
+    cfg = {
+        "gas_url": "https://script.google.com/macros/s/FAKE/exec",
+        "notifications": {
+            "telegram_enabled": True,
+            "telegram_bot_token": "12345:FAKE",
+            "telegram_chat_id": "10001",
+            "telegram_wishlist_default_filter": "unrel",
+            "telegram_wishlist_default_sort": "pub_asc",
+            "telegram_newbooks_default_filter": "all",
+            "telegram_newbooks_default_time": "future",
+            "telegram_newbooks_default_sort": "pub_asc",
+            "telegram_page_size": 5,
+        },
+    }
+    prefs = tb.get_telegram_display_prefs(cfg)
+    assert prefs == {
+        "wl_filter": "unrel",
+        "wl_sort": "pub_asc",
+        "nb_filter": "all",
+        "nb_time": "future",
+        "nb_sort": "pub_asc",
+        "page_size": 5,
+    }
+
+    state = {
+        "wishlist": [
+            {"書名": "B未來實體遠", "出版社": "角川", "出版日": future_far, "新增日期": "2026-01-01"},
+            {"書名": "A已發售實體", "出版社": "東立", "出版日": past_d, "新增日期": "2026-01-05"},
+        ],
+        "ebook_wishlist": [
+            {"書名": "C未來電子近", "出版社": "青文", "出版日": future_near, "新增日期": "2026-01-10"},
+        ],
+        "purchased": [],
+    }
+    latest = {
+        "fetched_at": "2027-01-02 18:00:00",
+        "books": [
+            {"title": "未來VIP新書", "publisher": "東立", "publish_date": future_far, "is_vip": True, "status": "new"},
+            {"title": "未來追蹤新書", "publisher": "角川", "publish_date": future_near, "is_tracked": True, "status": "tracked"},
+            {"title": "未來一般新書", "publisher": "青文", "publish_date": future_near, "status": "new"},
+            {"title": "已買過未來書", "publisher": "東立", "publish_date": future_near, "status": "purchased"},
+            {"title": "本月今日新書", "publisher": "長鴻", "publish_date": same_month_d, "is_vip": True, "status": "new"},
+            {"title": "過去舊新書", "publisher": "尖端", "publish_date": past_d, "is_tracked": True, "status": "tracked"},
+        ],
+    }
+
+    # 1. m:wl 套用預設規則（unrel + pub_asc）→ 僅含未來兩本且較近的 C 在 B 前面
+    t_wl, kb_wl = tb.render_menu_view("m:wl", state=state, latest=latest, cfg=cfg)
+    assert "未來未發售" in t_wl and "C未來電子近" in t_wl and "B未來實體遠" in t_wl
+    assert "A已發售實體" not in t_wl
+    assert t_wl.index("C未來電子近") < t_wl.index("B未來實體遠")
+
+    # 2. m:wl 全部待購 + 依書名排序（A < B < C）
+    t_wl_all, kb_wl_all = tb.render_menu_view("m:wl:all:title:0", state=state, latest=latest, cfg=cfg)
+    assert "全部待購" in t_wl_all
+    assert t_wl_all.index("A已發售實體") < t_wl_all.index("B未來實體遠") < t_wl_all.index("C未來電子近")
+
+    # 3. m:new 套用預設規則（all + future + pub_asc）→ 自動排除已買過書、僅顯示未來 3 本
+    t_nb, kb_nb = tb.render_menu_view("m:new", state=state, latest=latest, cfg=cfg)
+    assert "全部新書" in t_nb and "未來未發售" in t_nb
+    assert "未來VIP新書" in t_nb and "未來追蹤新書" in t_nb and "未來一般新書" in t_nb
+    assert "已買過未來書" not in t_nb and "過去舊新書" not in t_nb
+
+    # 4. m:new 指定 vip + month + vip_first
+    t_nb_m, _ = tb.render_menu_view("m:new:vip:month:vip_first:0", state=state, latest=latest, cfg=cfg)
+    assert "本月今日新書" in t_nb_m and "過去舊新書" not in t_nb_m
+
+    # 5. m:new 指定 tracked + released + pub_desc
+    t_nb_r, _ = tb.render_menu_view("m:new:tracked:released:pub_desc:0", state=state, latest=latest, cfg=cfg)
+    assert "過去舊新書" in t_nb_r and "未來追蹤新書" not in t_nb_r
+
+    # 6. 所有 inline 按鈕皆無 web_app 且 callback_data 長度嚴格 <= 64 bytes
+    for kb in (kb_wl, kb_wl_all, kb_nb):
+        for row in kb["inline_keyboard"]:
+            for btn in row:
+                assert "web_app" not in btn
+                if "callback_data" in btn:
+                    assert len(btn["callback_data"].encode("utf-8")) <= 64
+
+    # 7. GAS Code.gs 同步契約（PROP_TG_DISPLAY_PREFS + snap.newbooks + 未來未發售篩選）
+    gas_src = (ROOT / "gas" / "Code.gs").read_text(encoding="utf-8")
+    for tok in ("PROP_TG_DISPLAY_PREFS", "tgGetDisplayPrefs_", "snap.newbooks", '"unrel"', '"future"'):
+        assert tok in gas_src, f"gas/Code.gs 缺少契約關鍵字：{tok}"
+
 
 
 
