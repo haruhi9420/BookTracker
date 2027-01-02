@@ -172,6 +172,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "telegram_allowed_chat_ids": [],
         "telegram_webhook_secret": "",
         "telegram_polling_enabled": False,
+        "telegram_interaction_mode": "auto",  # "auto"（預設自動接力：開機本機輪詢⇄關機切24H雲端）| "cloud_24h" | "off"
         "telegram_notify_on_release": True,
         "telegram_menu_webapp_url": "",
     },

@@ -1074,7 +1074,8 @@ class TelegramPollingService:
             cfg = self._cfg_loader()
             ncfg = cfg.get("notifications") or {}
             token = str(ncfg.get("telegram_bot_token") or "").strip()
-            if not token or not ncfg.get("telegram_enabled") or not ncfg.get("telegram_polling_enabled"):
+            mode_cur = normalize_interaction_mode(cfg)
+            if not token or not ncfg.get("telegram_enabled") or (mode_cur != "auto" and not ncfg.get("telegram_polling_enabled")):
                 self._stop_ev.wait(2.5)
                 continue
             try:
@@ -1120,3 +1121,195 @@ class TelegramPollingService:
                 self._stop_ev.wait(5.0)
         with self._lock:
             self._running = False
+
+
+TELEGRAM_INTERACTION_MODES = ("auto", "cloud_24h", "off")
+
+
+def normalize_interaction_mode(cfg: Dict[str, Any]) -> str:
+    """
+    正規化 Telegram 互動模式（預設 'auto'）：
+    - 'auto'      ：自動接力（開機啟用本機拍照條碼輪詢；正常關機／右鍵結束時自動交棒 24H GAS 雲端 Webhook）
+    - 'cloud_24h' ：固定 24H 雲端接手（全天候 GAS Webhook，不開本機輪詢）
+    - 'off'       ：關閉互動（僅發送主動推播通知）
+    """
+    ncfg = (cfg or {}).get("notifications") or {}
+    raw = str(ncfg.get("telegram_interaction_mode") or "").strip().lower()
+    if raw in TELEGRAM_INTERACTION_MODES:
+        return raw
+    return "auto"
+
+
+def next_interaction_mode(current_mode: str) -> str:
+    """點擊整合狀態鈕時依序循環：auto → cloud_24h → off → auto。"""
+    cur = current_mode if current_mode in TELEGRAM_INTERACTION_MODES else "auto"
+    idx = TELEGRAM_INTERACTION_MODES.index(cur)
+    return TELEGRAM_INTERACTION_MODES[(idx + 1) % len(TELEGRAM_INTERACTION_MODES)]
+
+
+def _sync_and_enable_cloud_webhook(
+    cfg: Dict[str, Any],
+    *,
+    get_gas_fn: Optional[Callable[[], Any]] = None,
+    save_cfg_fn: Optional[Callable[[Dict[str, Any]], Any]] = None,
+    token_override: str = "",
+    sync_commands: bool = True,
+) -> Dict[str, Any]:
+    """統一同步憑證至 GAS Script Properties 並向 Telegram 註冊 24H Webhook。"""
+    ncfg = cfg.get("notifications") or {}
+    tok = str(token_override or ncfg.get("telegram_bot_token") or "").strip()
+    if not tok:
+        return {"ok": False, "error": "請先輸入 Telegram Bot Token"}
+    gas_url = str(cfg.get("gas_url") or "").strip()
+    if not gas_url.startswith("https://"):
+        return {"ok": False, "error": "請先於「連線、書源與外掛」設定有效的 GAS Web App 網址"}
+    allowed = parse_allowed_chat_ids(cfg)
+    if not allowed:
+        return {"ok": False, "error": "請先填入 Telegram Chat ID（或點「🔍 自動抓 Chat ID」）"}
+
+    sec = str(ncfg.get("telegram_webhook_secret") or "").strip() or secrets.token_hex(16)
+    if callable(save_cfg_fn) and sec != str(ncfg.get("telegram_webhook_secret") or "").strip():
+        save_cfg_fn({"notifications": {"telegram_webhook_secret": sec}})
+
+    if callable(get_gas_fn):
+        try:
+            gas = get_gas_fn()
+            r_gas = gas.save_telegram_settings(
+                bot_token=tok,
+                allowed_chat_ids=allowed,
+                webhook_secret=sec,
+                scanner_url=resolve_scanner_webapp_url(cfg),
+            )
+            if not bool((r_gas or {}).get("ok", True)):
+                return {"ok": False, "error": f"同步憑證至 GAS 失敗：{r_gas.get('error', '未知錯誤')}"}
+        except Exception as exc:
+            return {"ok": False, "error": f"同步憑證至 GAS 失敗（請確認已部署最新 Code.gs）：{exc}"}
+
+    wh_res = configure_gas_webhook(tok, gas_url, sec)
+    if wh_res.get("ok") and sync_commands:
+        configure_bot_commands_and_menu(tok, scanner_url=resolve_scanner_webapp_url(cfg))
+    return wh_res
+
+
+def apply_interaction_mode(
+    target_mode: str,
+    *,
+    cfg: Dict[str, Any],
+    polling_service: Optional[TelegramPollingService],
+    get_gas_fn: Optional[Callable[[], Any]] = None,
+    save_cfg_fn: Optional[Callable[[Dict[str, Any]], Any]] = None,
+    token_override: str = "",
+) -> Dict[str, Any]:
+    """
+    全系統唯一 Telegram 互動模式切換控制入口（auto / cloud_24h / off）：
+    確保任何切換都不會造成本機輪詢與 24H Webhook 互相打架。
+    """
+    mode = target_mode if target_mode in TELEGRAM_INTERACTION_MODES else "auto"
+    ncfg = cfg.get("notifications") or {}
+    tok = str(token_override or ncfg.get("telegram_bot_token") or "").strip()
+    log = get_action_logger()
+
+    if mode == "off":
+        if polling_service:
+            polling_service.stop()
+        if tok:
+            clear_webhook(tok, drop_pending=False)
+        if callable(save_cfg_fn):
+            save_cfg_fn({"notifications": {"telegram_interaction_mode": "off", "telegram_polling_enabled": False}})
+        log.info("SYSTEM", "system.telegram.mode_off", "🤖 已切換 Telegram 為「⏸️ 關閉互動（僅主動推播）」模式")
+        return {"ok": True, "interaction_mode": "off", "runtime_mode": "push_only"}
+
+    if mode == "cloud_24h":
+        if polling_service:
+            polling_service.stop()
+        res_wh = _sync_and_enable_cloud_webhook(
+            cfg,
+            get_gas_fn=get_gas_fn,
+            save_cfg_fn=save_cfg_fn,
+            token_override=tok,
+            sync_commands=True,
+        )
+        if not res_wh.get("ok"):
+            return res_wh
+        if callable(save_cfg_fn):
+            save_cfg_fn({"notifications": {"telegram_interaction_mode": "cloud_24h", "telegram_polling_enabled": False}})
+        log.success("SYSTEM", "system.telegram.mode_cloud", "🤖 已切換 Telegram 為「☁️ 固定 24H 雲端接手」模式")
+        return {"ok": True, "interaction_mode": "cloud_24h", "runtime_mode": "webhook", "webhook": res_wh}
+
+    # mode == "auto"（預設自動接力：開機立即啟用本機輪詢，正常關機時交棒 24H 雲端）
+    if callable(save_cfg_fn):
+        save_cfg_fn({
+            "notifications": {
+                "telegram_interaction_mode": "auto",
+                "telegram_polling_enabled": True,
+                "telegram_enabled": True if tok else bool(ncfg.get("telegram_enabled")),
+            }
+        })
+    if polling_service and tok and parse_allowed_chat_ids(cfg):
+        st_res = polling_service.start()
+        if not st_res.get("ok"):
+            return st_res
+        log.success("SYSTEM", "system.telegram.mode_auto", "🤖 已切換 Telegram 為「🔁 自動接力（開機本機拍照輪詢 ⇄ 關機自動交棒 24H 雲端）」模式")
+        return {"ok": True, "interaction_mode": "auto", "runtime_mode": "polling"}
+    return {
+        "ok": True,
+        "interaction_mode": "auto",
+        "runtime_mode": "push_only",
+        "hint": "已設為預設自動接力；填妥 Token 與 Chat ID 後將自動啟動本機輪詢。",
+    }
+
+
+def handoff_to_cloud_webhook_on_shutdown(
+    cfg: Dict[str, Any],
+    *,
+    polling_service: Optional[TelegramPollingService],
+    get_gas_fn: Optional[Callable[[], Any]] = None,
+    save_cfg_fn: Optional[Callable[[Dict[str, Any]], Any]] = None,
+    timeout_sec: float = 5.0,
+) -> Dict[str, Any]:
+    """
+    v5.1.22 優雅關機自動交棒（系統匣右鍵結束或 /api/system/shutdown）：
+    - 先立即停止本機輪詢；
+    - 若 telegram_enabled 為 True 且互動模式為 'auto'，在限時內（預設 5 秒）自動將 Webhook 交棒給 24H GAS 雲端（電腦離線模式），
+      逾時或離線絕不阻塞關機！
+    """
+    if polling_service:
+        try:
+            polling_service.stop()
+        except Exception:
+            pass
+    ncfg = (cfg or {}).get("notifications") or {}
+    if not ncfg.get("telegram_enabled"):
+        return {"ok": True, "skipped": True, "reason": "disabled"}
+    if normalize_interaction_mode(cfg) != "auto":
+        return {"ok": True, "skipped": True, "reason": "not_auto_mode"}
+    tok = str(ncfg.get("telegram_bot_token") or "").strip()
+    gas_url = str((cfg or {}).get("gas_url") or "").strip()
+    if not tok or not gas_url.startswith("https://") or not parse_allowed_chat_ids(cfg):
+        return {"ok": True, "skipped": True, "reason": "incomplete_config"}
+
+    result_box: Dict[str, Any] = {"ok": False, "timeout": True}
+
+    def _do_handoff():
+        try:
+            res = _sync_and_enable_cloud_webhook(
+                cfg,
+                get_gas_fn=get_gas_fn,
+                save_cfg_fn=save_cfg_fn,
+                sync_commands=False,
+            )
+            result_box.clear()
+            result_box.update(res)
+        except Exception as exc:
+            result_box.clear()
+            result_box.update({"ok": False, "error": str(exc)})
+
+    th = threading.Thread(target=_do_handoff, name="BookTracker-TelegramHandoff", daemon=True)
+    th.start()
+    th.join(timeout=max(1.0, float(timeout_sec)))
+    log = get_action_logger()
+    if result_box.get("ok"):
+        log.success("SYSTEM", "system.telegram.handoff_cloud", "🤖 優雅關機前已自動交棒 Telegram 至「☁️ 24H GAS 雲端離線接手」模式")
+    else:
+        log.warn("SYSTEM", "system.telegram.handoff_skip", f"🤖 關機交棒 24H 雲端未完成（不阻擋關機）：{result_box.get('error') or '逾時'}")
+    return result_box

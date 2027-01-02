@@ -171,12 +171,17 @@ from core.rules.title import (
 from core.scraper_loader import get_doujin_scraper, load_doujin_scrapers, load_external_scrapers
 from core.storage import LocalStorage
 from core.sync_engine import LocalFirstSyncEngine, is_gas_v4_compatible, is_gas_version_exact_match
-from core.telegram_bot import TelegramPollingService
+from core.telegram_bot import (
+    TelegramPollingService,
+    handoff_to_cloud_webhook_on_shutdown,
+    normalize_interaction_mode,
+    parse_allowed_chat_ids,
+)
 from core.tray import start_system_tray
 from routes import register_blueprints
 from routes.lookup import get_books_ext_search_relay
 
-APP_VERSION = "5.1.21"
+APP_VERSION = "5.1.22"
 # 嚴格所需最新雲端 GAS 版號（v5.0.21：Telegram 原生互動主選單、分頁瀏覽與群組按鈕 100% 相容）
 REQUIRED_GAS_VERSION = "5.0.21"
 
@@ -13296,6 +13301,10 @@ def create_app() -> Flask:
             def _fallback_shutdown(_ctx):
                 time.sleep(0.35)
                 try:
+                    app.telegram_handoff_on_shutdown()  # type: ignore[attr-defined]
+                except Exception:
+                    pass
+                try:
                     app.flush_doujin_circles_sync(wait=True)  # type: ignore[attr-defined]
                 except Exception:
                     pass
@@ -13522,6 +13531,13 @@ def create_app() -> Flask:
     )
     app.config["BT_CTX"]["telegram_service"] = telegram_service
     app.telegram_service = telegram_service  # type: ignore[attr-defined]
+    app.telegram_handoff_on_shutdown = lambda: handoff_to_cloud_webhook_on_shutdown(  # type: ignore[attr-defined]
+        load_config(),
+        polling_service=telegram_service,
+        get_gas_fn=get_gas,
+        save_cfg_fn=save_config,
+        timeout_sec=5.0,
+    )
     return app
 
 
@@ -13572,7 +13588,13 @@ def main() -> None:
     app.barcode_scanner.start()  # type: ignore[attr-defined]
     try:
         _tg_ncfg = (cfg.get("notifications") or {})
-        if _tg_ncfg.get("telegram_enabled") and _tg_ncfg.get("telegram_polling_enabled") and _tg_ncfg.get("telegram_bot_token"):
+        _tg_mode = normalize_interaction_mode(cfg)
+        if (
+            _tg_ncfg.get("telegram_enabled")
+            and _tg_mode == "auto"
+            and _tg_ncfg.get("telegram_bot_token")
+            and parse_allowed_chat_ids(cfg)
+        ):
             app.telegram_service.start()  # type: ignore[attr-defined]
     except Exception:
         pass
@@ -13596,9 +13618,12 @@ def main() -> None:
         except Exception:
             pass
         try:
-            app.telegram_service.stop()  # type: ignore[attr-defined]
+            app.telegram_handoff_on_shutdown()  # type: ignore[attr-defined]
         except Exception:
-            pass
+            try:
+                app.telegram_service.stop()  # type: ignore[attr-defined]
+            except Exception:
+                pass
         try:
             app.flush_doujin_circles_sync(wait=True)  # type: ignore[attr-defined]
         except Exception:

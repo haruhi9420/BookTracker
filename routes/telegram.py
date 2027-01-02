@@ -17,6 +17,7 @@ from flask import Blueprint, current_app, jsonify, request
 from core.config import load_config, save_config
 from core.notifier import send_telegram_message_detailed
 from core.telegram_bot import (
+    apply_interaction_mode,
     build_main_menu_markup,
     clear_webhook,
     configure_bot_commands_and_menu,
@@ -24,6 +25,8 @@ from core.telegram_bot import (
     detect_recent_chat_ids,
     get_bot_info,
     get_webhook_info,
+    next_interaction_mode,
+    normalize_interaction_mode,
     parse_allowed_chat_ids,
     resolve_scanner_webapp_url,
 )
@@ -49,8 +52,12 @@ def api_telegram_status():
         wh_res = get_webhook_info(tok)
         if wh_res.get("ok"):
             wh_info = wh_res.get("result") or {}
-    wh_configured = bool(wh_info.get("url")) if wh_info else bool(str(ncfg.get("telegram_webhook_secret") or "").strip() and not poll_stat.get("running"))
-    mode = "polling" if poll_stat.get("running") else ("webhook" if wh_configured else "push_only")
+    interaction_mode = normalize_interaction_mode(cfg)
+    wh_configured = bool(wh_info.get("url")) if wh_info else bool(
+        interaction_mode == "cloud_24h"
+        or (str(ncfg.get("telegram_webhook_secret") or "").strip() and not poll_stat.get("running") and interaction_mode != "off")
+    )
+    runtime_mode = "polling" if poll_stat.get("running") else ("webhook" if wh_configured else "push_only")
     return jsonify({
         "ok": True,
         "enabled": bool(ncfg.get("telegram_enabled", False)),
@@ -59,7 +66,9 @@ def api_telegram_status():
         "allowed_count": len(allowed),
         "polling_enabled": bool(ncfg.get("telegram_polling_enabled", False)),
         "polling": poll_stat,
-        "mode": mode,
+        "interaction_mode": interaction_mode,
+        "runtime_mode": runtime_mode,
+        "mode": runtime_mode,
         "scanner_url": resolve_scanner_webapp_url(cfg),
         "webhook_configured": wh_configured,
         "webhook_info": wh_info,
@@ -231,4 +240,31 @@ def api_telegram_polling():
         return jsonify({"ok": False, "error": "Telegram 本機輪詢服務尚未初始化"}), 500
     save_config({"notifications": {"telegram_polling_enabled": enable}})
     res = svc.start() if enable else svc.stop()
+    return jsonify(res), (200 if res.get("ok") else 400)
+
+
+@bp.route("/api/telegram/mode", methods=["POST"])
+def api_telegram_mode():
+    """
+    v5.1.22：統一 Telegram 互動模式切換端點（auto / cloud_24h / off）：
+    - 傳 {"cycle": true} 依序循環切換：auto（自動接力）→ cloud_24h（固定 24H 雲端）→ off（關閉互動）→ auto
+    - 或傳 {"mode": "auto" | "cloud_24h" | "off"} 直接指定模式。
+    """
+    data = request.get_json(silent=True) or {}
+    cfg = load_config()
+    cur_mode = normalize_interaction_mode(cfg)
+    if data.get("cycle"):
+        target = next_interaction_mode(cur_mode)
+    else:
+        target = str(data.get("mode") or cur_mode).strip().lower()
+    svc = _ctx().get("telegram_service")
+    tok_ov = str(data.get("telegram_bot_token") or "").strip()
+    res = apply_interaction_mode(
+        target,
+        cfg=cfg,
+        polling_service=svc,
+        get_gas_fn=_ctx().get("get_gas"),
+        save_cfg_fn=save_config,
+        token_override=tok_ov,
+    )
     return jsonify(res), (200 if res.get("ok") else 400)

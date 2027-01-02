@@ -411,4 +411,73 @@ def test_telegram_native_menu_navigation_and_group_compatibility():
         assert expected_kw in r_cb["text_html"], f"route={route} missing {expected_kw}: {r_cb['text_html']}"
 
 
+def test_telegram_interaction_mode_cycle_and_graceful_shutdown_handoff():
+    """v5.1.22：驗證預設自動接力、三段循環切換（auto → cloud_24h → off → auto）與關機自動交棒 24H 雲端。"""
+    from core import telegram_bot as tb
+
+    assert tb.normalize_interaction_mode({}) == "auto"
+    assert tb.next_interaction_mode("auto") == "cloud_24h"
+    assert tb.next_interaction_mode("cloud_24h") == "off"
+    assert tb.next_interaction_mode("off") == "auto"
+
+    calls = []
+
+    class _FakePoll:
+        def start(self):
+            calls.append("poll_start")
+            return {"ok": True, "running": True}
+
+        def stop(self):
+            calls.append("poll_stop")
+            return {"ok": True, "running": False}
+
+    class _FakeGas:
+        def save_telegram_settings(self, **kw):
+            calls.append(("gas_save", kw.get("allowed_chat_ids")))
+            return {"ok": True}
+
+    saved = {}
+
+    def _fake_save(patch):
+        saved.update(patch.get("notifications") or {})
+
+    cfg_auto = {
+        "gas_url": "https://script.google.com/macros/s/FAKE/exec",
+        "notifications": {
+            "telegram_enabled": True,
+            "telegram_bot_token": "12345:FAKE",
+            "telegram_chat_id": "10001",
+            "telegram_interaction_mode": "auto",
+        },
+    }
+
+    with patch.object(tb, "configure_gas_webhook", return_value={"ok": True}) as mock_wh, \
+         patch.object(tb, "configure_bot_commands_and_menu", return_value={"ok": True}), \
+         patch.object(tb, "clear_webhook", return_value={"ok": True}) as mock_clr:
+        # 1. 優雅關機時，auto 模式應停止輪詢並自動交棒至 24H GAS Webhook
+        r_ho = tb.handoff_to_cloud_webhook_on_shutdown(
+            cfg_auto,
+            polling_service=_FakePoll(),
+            get_gas_fn=lambda: _FakeGas(),
+            save_cfg_fn=_fake_save,
+            timeout_sec=3.0,
+        )
+        assert r_ho["ok"] is True
+        assert "poll_stop" in calls
+        assert any(isinstance(c, tuple) and c[0] == "gas_save" for c in calls)
+        assert mock_wh.called
+
+        # 2. 切換至 off 模式應停輪詢並清除 Webhook
+        r_off = tb.apply_interaction_mode("off", cfg=cfg_auto, polling_service=_FakePoll(), save_cfg_fn=_fake_save)
+        assert r_off["ok"] is True and r_off["interaction_mode"] == "off"
+        assert mock_clr.called
+        assert saved.get("telegram_interaction_mode") == "off"
+
+        # 3. off 模式下關機不應交棒給雲端
+        cfg_off = dict(cfg_auto, notifications=dict(cfg_auto["notifications"], telegram_interaction_mode="off"))
+        r_skip = tb.handoff_to_cloud_webhook_on_shutdown(cfg_off, polling_service=_FakePoll())
+        assert r_skip["skipped"] is True and r_skip["reason"] == "not_auto_mode"
+
+
+
 

@@ -3923,8 +3923,8 @@
       color: var(--surface-ok-fg) !important;
     }
   </style>
-  <link rel="stylesheet" href="/static/css/themes.css?v=5.1.21" />
-  <script src="/static/js/book_rules.js?v=5.1.21"></script>
+  <link rel="stylesheet" href="/static/css/themes.css?v=5.1.22" />
+  <script src="/static/js/book_rules.js?v=5.1.22"></script>
 </head>
 <body>
   <header>
@@ -3932,7 +3932,7 @@
       <div class="header-top-row">
         <div class="brand" style="margin-bottom:0;">
           📚 BookTracker 追書小幫手
-          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v5.1.21</span>
+          <span id="header-version-badge" class="badge" style="font-size:0.74rem;vertical-align:middle;background:var(--primary-soft);color:var(--primary);border:1px solid var(--border-strong);">v5.1.22</span>
         </div>
         <div class="header-actions" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
           <select id="sel-theme-style" class="theme-style-sel" onchange="setThemeStyle(this.value, true)" title="自由切換 11 套旗艦視覺風格（深淺雙色皆通過高對比檢核・自動記憶）">
@@ -5540,9 +5540,7 @@
               <button type="button" id="btn-tg-menu" class="btn btn-sm btn-primary" onclick="tgSetupMenu()">📋 同步 Bot 原生選單</button>
             </div>
             <div class="toolbar" style="gap:6px;">
-              <button type="button" id="btn-tg-webhook" class="btn btn-sm btn-accent" onclick="tgSetupWebhook(true)">☁️ 啟用 24H GAS Webhook</button>
-              <button type="button" id="btn-tg-polling-on" class="btn btn-sm" onclick="tgTogglePolling(true)">💻 啟用本機拍照條碼輪詢</button>
-              <button type="button" id="btn-tg-polling-off" class="btn btn-sm" onclick="tgTogglePolling(false)">⏹️ 停止本機輪詢</button>
+              <button type="button" id="btn-tg-mode-cycle" class="btn btn-sm btn-success" onclick="tgCycleInteractionMode()" title="點擊依序循環切換：🔁 自動接力（開機本機⇄關機24H）→ ☁️ 固定 24H 雲端 → ⏸️ 關閉互動（僅推播）">🟢 互動模式：🔁 自動接力（開機本機 ⇄ 關機 24H） ▸ 點擊切換</button>
             </div>
             <div id="cfg-tg-detected-chats" style="display:none;flex-wrap:wrap;gap:6px;margin-top:4px;"></div>
             <div id="cfg-tg-status" style="font-size:0.78rem;color:var(--muted);">尚未設定 Telegram Bot（所有 Token 與 Chat ID 均列為敏感密鑰，乾淨分享包自動排除）。</div>
@@ -12715,20 +12713,64 @@
         : "尚未有抓書健康紀錄（抓取一次新書或反查書目後即自動追蹤）";
     }
 
+    function _renderTgModeCycleBtn(interactionMode, runtimeMode) {
+      const btn = document.getElementById("btn-tg-mode-cycle");
+      if (!btn) return;
+      btn.classList.remove("btn-success", "btn-primary", "btn-warn", "btn-accent");
+      const m = ["auto", "cloud_24h", "off"].includes(interactionMode) ? interactionMode : "auto";
+      if (m === "auto") {
+        btn.classList.add("btn-success");
+        const liveTag = runtimeMode === "polling" ? "目前：💻 本機在線" : "待機中";
+        btn.textContent = `🟢 互動模式：🔁 自動接力（${liveTag}｜關機自動切 24H） ▸ 點擊切換`;
+      } else if (m === "cloud_24h") {
+        btn.classList.add("btn-primary");
+        btn.textContent = "🔵 互動模式：☁️ 固定 24H 雲端模式（免開電腦） ▸ 點擊切換";
+      } else {
+        btn.textContent = "⚪ 互動模式：⏸️ 關閉互動（僅主動推播） ▸ 點擊切換";
+      }
+      btn.dataset.tgMode = m;
+    }
+
     async function refreshTelegramStatusUI() {
       const el = document.getElementById("cfg-tg-status");
       if (!el) return;
       try {
         const st = await api("/api/telegram/status");
+        const imode = st.interaction_mode || "auto";
+        const rmode = st.runtime_mode || st.mode || "push_only";
+        _renderTgModeCycleBtn(imode, rmode);
         if (!st.has_token) {
           el.textContent = "尚未設定 Telegram Bot（所有 Token 與 Chat ID 均列為敏感密鑰，乾淨分享包自動排除）。";
           return;
         }
-        const modeTxt = st.mode === "polling"
+        const modeTxt = rmode === "polling"
           ? `💻 本機拍照條碼輪詢中（已處理 ${st.polling?.processed_count || 0} 則）`
-          : (st.mode === "webhook" ? "☁️ 24H GAS Webhook 雲端接手模式" : "⏸️ 僅主動推播（尚未啟用互動模式）");
-        el.textContent = `${st.enabled ? "🟢 已啟用" : "⚪ 未啟用"}｜白名單 ${st.allowed_count || 0} 組｜${modeTxt}`;
+          : (rmode === "webhook" ? "☁️ 24H GAS Webhook 雲端接手中" : "⏸️ 僅主動推播（互動已關閉）");
+        el.textContent = `${st.enabled ? "🟢 已啟用" : "⚪ 未啟用"}｜白名單 ${st.allowed_count || 0} 組｜目前實際運作：${modeTxt}`;
       } catch (_) {}
+    }
+
+    async function tgCycleInteractionMode() {
+      try {
+        await saveAllConfig();
+        const tok = (document.getElementById("cfg-tg-token")?.value || "").trim();
+        const res = await api("/api/telegram/mode", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ cycle: true, telegram_bot_token: tok }),
+        });
+        const im = res.interaction_mode || "auto";
+        const labelMap = {
+          auto: "🔁 自動接力（開機本機拍照輪詢 ⇄ 優雅關機自動交棒 24H 雲端）",
+          cloud_24h: "☁️ 固定 24H 雲端模式（免開電腦）",
+          off: "⏸️ 關閉互動（僅主動推播）",
+        };
+        if (state.config && state.config.notifications) {
+          state.config.notifications.telegram_interaction_mode = im;
+        }
+        showToast(`✅ 已切換 Telegram 互動模式：${labelMap[im] || im}`);
+        await refreshTelegramStatusUI();
+      } catch (e) { showToast(e.message, true); }
     }
 
     async function tgDetectChatId() {
@@ -18353,10 +18395,10 @@
 
     // bookshelf tab rendering is handled cleanly by the unified .tab-btn switcher above
   </script>
-  <script src="/static/js/logs_center.js?v=5.1.21"></script>
-  <script src="/static/js/sync_panel.js?v=5.1.21"></script>
-  <script src="/static/js/series_hub.js?v=5.1.21"></script>
-  <script src="/static/js/collection_hub.js?v=5.1.21"></script>
-  <script src="/static/js/v510_ux_studio.js?v=5.1.21"></script>
+  <script src="/static/js/logs_center.js?v=5.1.22"></script>
+  <script src="/static/js/sync_panel.js?v=5.1.22"></script>
+  <script src="/static/js/series_hub.js?v=5.1.22"></script>
+  <script src="/static/js/collection_hub.js?v=5.1.22"></script>
+  <script src="/static/js/v510_ux_studio.js?v=5.1.22"></script>
 </body>
 </html>
